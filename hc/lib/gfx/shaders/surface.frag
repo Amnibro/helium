@@ -977,13 +977,19 @@ void main() {
 	vec2 at_dy = dFdy(in_world.xz);
 	sp_dx = dFdx(in_world);
 	sp_dy = dFdy(in_world);
+#ifndef SURF_LITE
 	if (sp_p.w > 1.5) at_setup(in_world);
+#endif
 	vec3 gw = normalize(in_nrm);
 	bool tp = tri.x > 0.0;
 	vec3 tw = pow(abs(gw), vec3(4.0));
 	tw /= tw.x + tw.y + tw.z;
 	sp_g = gw;
+#ifdef SURF_LITE
+	sp_w = tw * step(vec3(0.2), tw);
+#else
 	sp_w = tw * step(vec3(0.03), tw);
+#endif
 	sp_w /= max(sp_w.x + sp_w.y + sp_w.z, 1e-4);
 	vec2 ux = in_world.zy * tri.x;
 	vec2 uy = in_world.xz * tri.x;
@@ -1119,7 +1125,11 @@ void main() {
 		for (int k = 0; k < 4; k++) {
 			if (spf[k] <= 0.0) continue;
 			sn += atsn(tex_ext_l, sp_s[k], sp_n[k], params.z) * spf[k];
+#ifdef SURF_LITE
+			sm += mr * spf[k];
+#else
 			sm += (sp_m[k] < 0.0 ? mr : atst(tex_ext_l, sp_s[k], sp_m[k])) * spf[k];
+#endif
 		}
 		n = normalize(sn);
 		mr = sm;
@@ -1288,6 +1298,15 @@ void main() {
 	vec3 se = env.x > 0.5 ? textureLod(tex_env, vec4(env_dir(d), 0.0), rough * env.z).rgb * env.y : mix(sky_color(d, l, zenith.rgb, horizon.rgb, ground.rgb, vec3(0.0)), env_irr(n), rough * rough) * screen.w;
 	rgb += (albedo * kd * env_irr(n) + ef * se) * occ;
 	if (dot(emissive.rgb, vec3(1.0)) > 0.0) rgb += emissive.rgb * smp(tex_emissive, xuv(uv_sets2.x, xm_emi, xo2.xy)).rgb;
+	if (is_water && dot(v, in_nrm) >= 0.0) {
+		vec4 wc = vp * vec4(in_world, 1.0);
+		vec4 bg = textureLod(tex_trans, clamp(vec2(wc.x / wc.w * 0.5 + 0.5, 0.5 - wc.y / wc.w * 0.5) + n.xz * 0.02, vec2(0.0), vec2(1.0)), 0.0);
+		vec3 tw = exp(-shade_a.rgb * max(bg.a > 0.0 ? max(bg.a - dot(in_world - eye.xyz, view_dir.xyz), 0.0) : 7.0, 0.02));
+		vec3 sk = (env.x > 0.5 ? textureLod(tex_env, vec4(env_dir(vec3(0.0, 1.0, 0.0)), 0.0), env.w).rgb * env.y : sky_color(vec3(0.0, 1.0, 0.0), l, zenith.rgb, horizon.rgb, ground.rgb, vec3(0.0))) + sun_rgb.rgb * max(to_sun.y, 0.0) * 0.318309886;
+		float fw = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+		rgb = mix(bg.rgb * tw + shade_c.rgb * (vec3(1.0) - tw) * sk, se, fw) + sun_rgb.rgb * sun_visibility(in_world, q.gn) * pow(max(dot(n, normalize(l + v)), 0.0), 400.0) * 3.0;
+		oa = 1.0;
+	}
 	if (is_puff) { float ed = clamp(dot(normalize(in_nrm), v), 0.0, 1.0); oa *= ed * ed * ed; }
 	out_rgba = vec4(rgb, oa);
 #else
