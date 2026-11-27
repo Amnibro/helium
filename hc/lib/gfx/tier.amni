@@ -70,6 +70,7 @@ var T_LEFT real = 2.0;
 var LAST_MS real = 0.0;
 var UPS int = 0;
 var SLOW int = 0;
+var RETRY bool = false;
 var DROP_FROM int = -1;
 var DROP_MS real = 0.0;
 var RAISED bool = false;
@@ -242,7 +243,7 @@ fn apply(q int, w int, h int) {
 	FOG_WISH = if FOG_PUT >= 0 && s3d::fog_on == (FOG_PUT == 1) { FOG_WISH } else { s3d::fog_on };
 	AO_WISH = if AO_PUT >= 0 && s3d::look.ssao == (AO_PUT == 1) { AO_WISH } else { s3d::look.ssao };
 	let u = if FORCED { USER } else { clamp(q, 0, 3) };
-	if u != USER { CAP = 3; FROZEN = 0.0; RAISE_LOCK = false; }
+	if u != USER { CAP = 3; FROZEN = 0.0; RAISE_LOCK = false; RETRY = false; }
 	USER = u;
 	LEVEL = min(USER, CAP);
 	W = w;
@@ -333,15 +334,17 @@ fn govern() {
 			let before = LEVEL;
 			step(LEVEL - 1, "slow");
 			DROP_FROM = before;
+			RETRY = true;
 		}
-	} else if LAST_MS < 20.0 && LEVEL < USER && !RAISE_LOCK {
+	} else if LEVEL < USER && !RAISE_LOCK && (LAST_MS < 20.0 || (RETRY && LAST_MS < 33.0)) {
 		DROP_FROM = -1;
 		RAISED = false;
 		SLOW = 0;
 		UPS += 1;
 		if UPS >= 3 {
-			step(LEVEL + 1, "fast");
+			step(LEVEL + 1, if RETRY { "retry" } else { "fast" });
 			RAISED = true;
+			RETRY = false;
 		}
 	} else {
 		DROP_FROM = -1;
