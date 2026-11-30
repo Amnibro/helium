@@ -550,6 +550,7 @@ var imps Impostor[>..] = [];
 var pipe_imp gfx::Pipeline;
 var pipe_imp_depth gfx::Pipeline;
 var pipe_imp_nd gfx::Pipeline;
+var pipe_imp_nd_soft gfx::Pipeline;
 var pipe_imp_bake gfx::Pipeline;
 var pipe_imp_bake_two gfx::Pipeline;
 var pipe_imp_down gfx::Pipeline;
@@ -2488,6 +2489,7 @@ fn imp_pipes() {
 	fade_use();
 	pipe_imp_depth = gfx::pipeline(iv, embed_shader("shaders/impostor_depth.frag"), sd);
 	pipe_imp_nd = gfx::pipeline(iv, embed_shader("shaders/impostor_normals.frag"), sd);
+	pipe_imp_nd_soft = gfx::pipeline(iv, embed_shader("shaders/impostor_normals.frag"), surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, false));
 	pipe_imp_bake = gfx::pipeline(vs, bf, sd);
 	pipe_imp_bake_two = gfx::pipeline(vs, bf, surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true));
 	pipe_imp_down = gfx::pipeline(embed_shader("shaders/screen.vert"), embed_shader("shaders/impostor_down.frag"));
@@ -2589,7 +2591,7 @@ fn imp_draw(b const Batch&) {
 	let o, n = inst_slice(b);
 	if imp_kind < 0 || n <= 0 || s.imp < 0 { return; }
 	let im .= imps[s.imp];
-	gfx::bind(if imp_kind == 0 { pipe_imp } else if imp_kind == 1 { pipe_imp_depth } else { pipe_imp_nd });
+	gfx::bind(if imp_kind == 0 { pipe_imp } else if imp_kind == 1 { pipe_imp_depth } else if MSAA == 1 { pipe_imp_nd_soft } else { pipe_imp_nd });
 	bind_geometry();
 	let sl = if imp_kind == 0 { 7 } else { 0 };
 	gfx::bind_texture(gfx::FRAGMENT, sl, im.a, smp_linear);
@@ -3688,9 +3690,9 @@ fn ao_pass() {
 	var cut_dirty = true;
 	var cv_op = CutViewU { base: cut_opaque.base, alpha: cut_opaque.alpha, uv_sets: cut_opaque.uv_sets, xm: cut_opaque.xm, xo: cut_opaque.xo, view: view_mat };
 	bind_geometry();
-	for bi in batch.len {
+	for ph in 2 { for bi in batch.len {
 		let b .= batch[bi];
-		if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis { continue; }
+		if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis || (b.inst >= 0 && b.lod == 2) != (ph == 1) { continue; }
 		let m = bmat(b);
 		let want = if m.double_sided { 1 } else { 0 };
 		if want != current {
@@ -3718,7 +3720,7 @@ fn ao_pass() {
 			}
 		}
 		draw_prim(b);
-	}
+	} }
 	gfx::end_pass();
 	if !look.ssao { return; }
 
