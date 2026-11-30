@@ -2,6 +2,9 @@
 #define HR_SS(x) #x
 #define HR_SX(x) HR_SS(x)
 #define HR_SYM(s) HR_SX(__USER_LABEL_PREFIX__) s
+#ifdef _WIN32
+#define _CRT_RAND_S
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -32,7 +35,6 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#define _CRT_RAND_S
 #include <windows.h>
 #include <io.h>
 #include <direct.h>
