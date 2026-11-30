@@ -1,18 +1,26 @@
 namespace crypto
 use std
 use ffi
-extern "libc.so.6" {
+use os
+extern "libc.so.6?" {
 	c_ropen(p uint, f i32) i32 = "open";
 	c_rread(fd i32, b uint, n uint) int = "read";
 	c_rclose(fd i32) i32 = "close";
 }
+extern "advapi32.dll?" {
+	c_rgen(b uint, n u32) u8 = "SystemFunction036";
+}
 random_bytes(n int) byte[>..]:
-	o byte[>..] ~= []; o.resize(n, 0); path byte[>..] ~= []; path.append("/dev/urandom"); path.push(0)
-	fd := c_ropen(ffi::ptr(path[..]), 0x80000) as int
+	o byte[>..] ~= []; o.resize(n, 0); k := os_kind()
+	if k == 2:
+		if n > 0 && c_rgen(ffi::ptr(o[..]), n as u32) == 0: abort("crypto: RtlGenRandom failed")
+		return o
+	path byte[>..] ~= []; path.append("/dev/urandom"); path.push(0)
+	fd := c_ropen(ffi::ptr(path[..]), if k == 0 { 0x80000 } else { 0 }) as int
 	if fd < 0: abort("crypto: cannot open /dev/urandom")
 	i ~= 0
 	while i < n:
-		k := c_rread(fd as i32, ffi::ptr(o[i..]), (n - i) as uint)
-		if k <= 0: c_rclose(fd as i32); abort("crypto: /dev/urandom read failed")
-		i += k
+		got := c_rread(fd as i32, ffi::ptr(o[i..]), (n - i) as uint)
+		if got <= 0: c_rclose(fd as i32); abort("crypto: /dev/urandom read failed")
+		i += got
 	c_rclose(fd as i32); o

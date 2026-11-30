@@ -18,13 +18,65 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <setjmp.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#ifndef _WIN32
+#include <sys/mman.h>
 #include <sys/wait.h>
+#include <dlfcn.h>
+#endif
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #include <mach/mach.h>
+#endif
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define _CRT_RAND_S
+#include <windows.h>
+#include <io.h>
+#include <direct.h>
+#undef IN
+#undef OUT
+#undef ERROR
+#undef near
+#undef far
+#undef small
+#undef interface
+#define HR_OSK 2
+#define HR_DLN(l, m, w) w
+#define RTLD_LAZY 1
+#define RTLD_NOW 2
+#define RTLD_GLOBAL 0
+#define PROT_NONE 0
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define MAP_PRIVATE 2
+#define MAP_ANONYMOUS 0x20
+#define MAP_NORESERVE 0x4000
+#define MAP_FAILED ((void *)-1)
+#define MADV_DONTNEED 4
+#define WIFEXITED(s) 1
+#define WEXITSTATUS(s) (s)
+#define WTERMSIG(s) 0
+#define mkdir(p, m) _mkdir(p)
+#define _SC_NPROCESSORS_ONLN 0
+static char hr_dle[64];
+static void *dlopen(const char *n, int f) { (void)f; void *h = (void *)LoadLibraryA(n); snprintf(hr_dle, sizeof hr_dle, "error %lu", (unsigned long)GetLastError()); return h; }
+static void *dlsym(void *h, const char *s) { return (void *)GetProcAddress((HMODULE)h, s); }
+static char *dlerror(void) { return hr_dle; }
+static LONG CALLBACK hr_wfault(PEXCEPTION_POINTERS e) { if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH; uintptr_t a = (uintptr_t)e->ExceptionRecord->ExceptionInformation[1] & ~(uintptr_t)4095; MEMORY_BASIC_INFORMATION m; if (!VirtualQuery((void *)a, &m, sizeof m) || m.State != MEM_RESERVE) return EXCEPTION_CONTINUE_SEARCH; uintptr_t z = (uintptr_t)m.BaseAddress + m.RegionSize, n = z - a < 65536 ? z - a : 65536; return VirtualAlloc((void *)a, n, MEM_COMMIT, PAGE_READWRITE) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH; }
+static void *mmap(void *a, size_t n, int p, int f, int fd, int64_t o) { static volatile LONG up; (void)a; (void)fd; (void)o; if (!InterlockedExchange(&up, 1)) AddVectoredExceptionHandler(1, hr_wfault); void *r = VirtualAlloc(0, n, f & MAP_NORESERVE ? MEM_RESERVE : MEM_RESERVE | MEM_COMMIT, p ? PAGE_READWRITE : PAGE_NOACCESS); return r ? r : MAP_FAILED; }
+static int mprotect(void *a, size_t n, int p) { return VirtualAlloc(a, n, MEM_COMMIT, p ? PAGE_READWRITE : PAGE_NOACCESS) ? 0 : -1; }
+static int munmap(void *a, size_t n) { (void)n; return VirtualFree(a, 0, MEM_RELEASE) ? 0 : -1; }
+static int madvise(void *a, size_t n, int f) { (void)f; return VirtualFree(a, n, MEM_DECOMMIT) ? 0 : -1; }
+static long sysconf(int k) { (void)k; SYSTEM_INFO i; GetSystemInfo(&i); return (long)i.dwNumberOfProcessors; }
+#elif defined(__APPLE__)
+#define HR_OSK 1
+#define HR_DLN(l, m, w) m
+#else
+#define HR_OSK 0
+#define HR_DLN(l, m, w) l
 #endif
 typedef struct { uint8_t *p; int64_t n; } hsl;
 typedef struct { uint8_t *b; int64_t n; int64_t top; int64_t *fl; int64_t fln, flc; } hrv;
@@ -507,7 +559,7 @@ static bool hr_asset_exists(hsl p) { AAsset *a = hr_asset(p); if (a) AAsset_clos
 static bool hr_asset_read(hsl p, int64_t off, int64_t n, hrv *out) { (void)p; (void)off; (void)n; (void)out; return false; }
 static bool hr_asset_exists(hsl p) { (void)p; return false; }
 #endif
-static bool hr_os_getenv(hsl n, hrv *out) { HR_CS(c, n); char *v = getenv(c); HR_CSF(c); if (!v) return false; hr_append(out, v, (int64_t)strlen(v), 1); return true; }
+static bool hr_os_getenv(hsl n, hrv *out) { HR_CS(c, n); char *v = getenv(c); if (!v && HR_OSK == 2 && !strcmp(c, "HOME")) v = getenv("USERPROFILE"); HR_CSF(c); if (!v) return false; hr_append(out, v, (int64_t)strlen(v), 1); return true; }
 static bool hr_os_read_file(hsl path, hrv *out) {
 	HR_CS(c, path); int fd = open(c, O_RDONLY); HR_CSF(c);
 	if (fd < 0) return hr_asset_read(path, 0, -1, out);
@@ -563,12 +615,25 @@ static void hr_os_write_stdout(hsl s) { hr_ob_put(s.p, s.n); }
 static void hr_os_write_stderr(hsl s) { hr_flush(); fwrite(s.p, 1, (size_t)s.n, stderr); }
 static void hr_os_flush_stdout(void) { hr_flush(); }
 static int64_t hr_os_time_ns(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
+#ifdef _WIN32
+static int64_t hr_os_utc_offset(int64_t t) { time_t s = (time_t)t; struct tm l; if (localtime_s(&l, &s)) return 0; return (int64_t)_mkgmtime(&l) - (int64_t)s; }
+#else
 static int64_t hr_os_utc_offset(int64_t t) { time_t s = (time_t)t; struct tm l; if (!localtime_r(&s, &l)) return 0; return (int64_t)l.tm_gmtoff; }
+#endif
 static int64_t hr_os_clock_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
 static void hr_os_sleep_ms(int64_t ms) { struct timespec t = { ms / 1000, (ms % 1000) * 1000000 }; nanosleep(&t, 0); }
+#ifdef _WIN32
+static uint64_t hr_os_random_u64(void) { unsigned a = 0, b = 0; rand_s(&a); rand_s(&b); return (uint64_t)a << 32 | b; }
+#else
 static uint64_t hr_os_random_u64(void) { uint64_t v = 0; int fd = open("/dev/urandom", O_RDONLY); if (fd >= 0) { if (read(fd, &v, 8) != 8) v = (uint64_t)hr_os_time_ns(); close(fd); } return v; }
+#endif
 static bool hr_trim_memory(void) { return true; }
+static int64_t hr_os_kind(void) { return HR_OSK; }
+#ifdef _WIN32
+static bool hr_os_resource_dir(hrv *out) { char b[4096]; DWORD k = GetModuleFileNameA(0, b, sizeof b); if (!k || k >= sizeof b) return false; int64_t n = k; while (n > 1 && b[n - 1] != '\\' && b[n - 1] != '/') n--; hr_append(out, b, n - 1, 1); return true; }
+#else
 static bool hr_os_resource_dir(hrv *out) { char b[4096]; ssize_t n = readlink("/proc/self/exe", b, sizeof b); if (n <= 0) return false; while (n > 1 && b[n - 1] != '/') n--; hr_append(out, b, n - 1, 1); return true; }
+#endif
 static int64_t hr_popcount(uint64_t x) { return __builtin_popcountll(x); }
 static int64_t hr_clz(uint64_t x) { return x ? __builtin_clzll(x) : 64; }
 static int64_t hr_ctz(uint64_t x) { return x ? __builtin_ctzll(x) : 64; }
@@ -808,6 +873,8 @@ int main(int argc, char **argv) { hr_argc = argc; hr_argv = argv; pthread_attr_t
 #elif HR_ALIAS && defined(__aarch64__)
 __attribute__((naked, noinline)) static void hr_onstack(void *top, void *(*fn)(void *)) { __asm__ volatile("mov x9, sp\n\tmov sp, x0\n\tstp x9, x30, [sp, #-16]!\n\tblr x1\n\tldp x9, x30, [sp], #16\n\tmov sp, x9\n\tret"); }
 int main(int argc, char **argv) { hr_argc = argc; hr_argv = argv; size_t s = (size_t)1 << 26; uint8_t *p = mmap(NULL, s + 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) hr_bigmain(0); else { mprotect(p, 16384, PROT_NONE); hr_onstack(p + 16384 + s, hr_bigmain); } return 0; }
+#elif defined(_WIN32)
+int main(int argc, char **argv) { hr_argc = argc; hr_argv = argv; _fmode = _O_BINARY; _setmode(0, _O_BINARY); _setmode(1, _O_BINARY); _setmode(2, _O_BINARY); hr_init_globals(); hr_main(); hr_flush(); return 0; }
 #else
 int main(int argc, char **argv) { hr_argc = argc; hr_argv = argv; hr_init_globals(); hr_main(); hr_flush(); return 0; }
 #endif

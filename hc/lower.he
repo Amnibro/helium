@@ -1068,8 +1068,23 @@ recursive largs(args i32[>..<]&, c int, pt int):
 	if is_scal(pt): args.push(lx(c)); return
 	s := slot(tsz(pt), tal(pt)); d := nv(); ir(I_SLOT, 8, d, -1, -1, s); lstore_own(d, c, pt); args.push(d);
 var CCK i32[>..<]; var DYN i32[>..<]; var DBL i32[>..<]; var DBF i32[>..<]; var DBS i32[>..<]
-dl_spell(n0 const byte[:], sp byte[>..]&):
-	nmb := if n0.len > 0 && n0[n0.len - 1] == '?' { n0[..n0.len - 1] } else { n0 }; leaf ~= 0; for c, k nmb { if c == '/' { leaf = k + 1 } } dot ~= false; for c nmb[leaf..] { if c == '.' { dot = true } } sp.append(nmb[..leaf]); if !dot { sp.append("lib") } sp.append(nmb[leaf..]); if !dot: sp.append(".so");
+dl_spell(n0 const byte[:], sp byte[>..]&): dl_spell_os(n0, 0, sp)
+dl_spell_os(n0 const byte[:], os int, sp byte[>..]&):
+	nmb := if n0.len > 0 && n0[n0.len - 1] == '?' { n0[..n0.len - 1] } else { n0 }; leaf ~= 0; for c, k nmb { if c == '/' { leaf = k + 1 } } dot ~= false; for c nmb[leaf..] { if c == '.' { dot = true } }
+	if os == 0:
+		sp.append(nmb[..leaf]); if !dot { sp.append("lib") } sp.append(nmb[leaf..]); if !dot { sp.append(".so") }
+		return
+	lf := nmb[leaf..]; so ~= lf.len; for c, k lf { if so == lf.len && c == '.' && k + 2 < lf.len && lf[k + 1] == 's' && lf[k + 2] == 'o' && (k + 3 == lf.len || lf[k + 3] == '.') { so = k } }
+	if dot && so == lf.len:
+		sp.append(nmb)
+		return
+	bs := lf[..so]; nl := if bs.len > 3 && bs[..3] == "lib" { bs[3..] } else { bs }
+	if nl == "c" || nl == "m" || nl == "pthread" || nl == "dl" || nl == "rt":
+		sp.append(if os == 1 { "/usr/lib/libSystem.B.dylib" } else { "msvcrt.dll" })
+		return
+	if os == 1 { sp.append(nmb[..leaf]); sp.append("lib"); sp.append(nl); sp.append(".dylib") } else { sp.append(nl); sp.append(".dll") }
+dl_cname(nmb const byte[:], o byte[>..]&):
+	o.append("HR_DLN("); for os 3 { if os > 0 { o.append(", ") } sp byte[>..] ~= []; dl_spell_os(nmb, os, sp); o.push('"'); o.append(sp[..]); o.push('"') } o.push(')')
 dl_sym(i int) const byte[:]:
 	es := ext_str(i); if es.len > 0:
 		es
