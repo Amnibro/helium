@@ -207,7 +207,7 @@ void imp_main() {
 		ns += wi * (h.b.rgb * 2.0 - h.a.a);
 	}
 	float cq = floor(clamp(cs, 0.0, 1.0) * ms + 0.5);
-	if (ms > 1.5 ? cq < 0.5 : ws < 0.5) discard;
+	if ((ms > 1.5 ? cq : ws) < 0.5) discard;
 	imp_cov = ms > 1.5 && cq < ms ? cq / ms + 0.015625 : 1.0;
 	cs = max(cs, 1e-4);
 	vec3 hw = iv_world + wd * (ts / cs + IMP_PUSH * iv_c.w);
