@@ -388,6 +388,7 @@ var pipe_dof_pack gfx::Pipeline;
 var fx gfx::Texture;
 var tile_a gfx::Texture;
 var tile_b gfx::Texture;
+var tile_h gfx::Texture;
 var pipe_gtao_blur gfx::Pipeline;
 var pipe_bright gfx::Pipeline;
 var pipe_down gfx::Pipeline;
@@ -941,8 +942,8 @@ fn surface_desc(cull i32, blend i32, depth_write bool) gfx::PipelineDesc {
 fn drop_targets() {
 	if cloud_tex.id != 0 { gfx::release(cloud_tex); cloud_tex = none(); }
 	if depth_ms.id != 0 && depth_ms.id != nd_depth.id { gfx::release(depth_ms); }
-	for t in [color_ms, hdr, nd, nd_depth, ao_raw, ao, lin_depth, bent_raw, bent, fx, tile_a, tile_b, contact_tex, fog_tex] { gfx::release(t); }
-	color_ms = none(); depth_ms = none(); hdr = none(); nd = none(); nd_depth = none(); ao_raw = none(); ao = none(); lin_depth = none(); bent_raw = none(); bent = none(); fx = none(); tile_a = none(); tile_b = none(); contact_tex = none(); fog_tex = none();
+	for t in [color_ms, hdr, nd, nd_depth, ao_raw, ao, lin_depth, bent_raw, bent, fx, tile_a, tile_b, tile_h, contact_tex, fog_tex] { gfx::release(t); }
+	color_ms = none(); depth_ms = none(); hdr = none(); nd = none(); nd_depth = none(); ao_raw = none(); ao = none(); lin_depth = none(); bent_raw = none(); bent = none(); fx = none(); tile_a = none(); tile_b = none(); tile_h = none(); contact_tex = none(); fog_tex = none();
 	if matte_hist.len > 0 { gfx::release(matte_cur); for t in matte_hist { gfx::release(t); } matte_hist.clear(); }
 	matte_live = false;
 	ao_w = 0; ao_h = 0; fog_w = 0; fog_h = 0;
@@ -982,6 +983,7 @@ fn ensure_tiles() {
 	let tw = max((width + lens_tile_px - 1) / lens_tile_px, 1); let th = max((height + lens_tile_px - 1) / lens_tile_px, 1);
 	tile_a = gfx::render_target(tw, th, gfx::RG16F);
 	tile_b = gfx::render_target(tw, th, gfx::RG16F);
+	tile_h = gfx::render_target(tw, height, gfx::RG16F);
 }
 fn ensure_glow() {
 	if glow.len == GLOW_LEVELS { return; }
@@ -4192,12 +4194,14 @@ fn lens_tiles(src gfx::Texture, mode f32) {
 	let k = lens_tile_px;
 	let tw = max((width + k - 1) / k, 1); let th = max((height + k - 1) / k, 1);
 	let ty = linalg::f(tan((view.fov_y * 0.5) as real));
-	guard gfx::begin_pass(gfx::PassDesc { color: [tile_a, none(), none(), none()], .. }) else { return; }
-	gfx::bind(pipe_lens_tile);
-	gfx::bind_texture(gfx::FRAGMENT, 0, src, smp_point);
-	gfx::uniforms(gfx::FRAGMENT, 0, TileU { size: f4(width as f32, height as f32, k as f32, 0.0), lens: f4(dof_aperture * height as f32 / (2.0 * ty), dof_focus, dof_max_px, motion_blur), mode: f4(mode, dof_band, dof_near, 0.0) });
-	gfx::draw(3);
-	gfx::end_pass();
+	for axis in 2 {
+		guard gfx::begin_pass(gfx::PassDesc { color: [if axis == 0 { tile_h } else { tile_a }, none(), none(), none()], .. }) else { return; }
+		gfx::bind(pipe_lens_tile);
+		gfx::bind_texture(gfx::FRAGMENT, 0, if axis == 0 { src } else { tile_h }, smp_point);
+		gfx::uniforms(gfx::FRAGMENT, 0, TileU { size: f4(width as f32, height as f32, k as f32, 0.0), lens: f4(dof_aperture * height as f32 / (2.0 * ty), dof_focus, dof_max_px, motion_blur), mode: f4(mode, dof_band, dof_near, axis as f32) });
+		gfx::draw(3);
+		gfx::end_pass();
+	}
 	guard gfx::begin_pass(gfx::PassDesc { color: [tile_b, none(), none(), none()], .. }) else { return; }
 	gfx::bind(pipe_lens_near);
 	gfx::bind_texture(gfx::FRAGMENT, 0, tile_a, smp_point);
