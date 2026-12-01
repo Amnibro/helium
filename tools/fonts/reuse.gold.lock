@@ -1,0 +1,92 @@
+=== -43ff6aeda87c5b92
+fn font_spec(s const byte[:]) const byte[:], int, bool {
+	var colon = -1;
+	for c, i in s { if c == ':' { colon = i; } }
+	if colon < 0 { return s, 0, false; }
+	let n, ok = parse_int(s[colon + 1..s.len]);
+	return s[0..colon], n, ok;
+}
+=== -691c68a2c31a2bd2
+import vec;
+fn summary(f ttf::Info&) byte[>..] {
+	var out byte[>..] = [];
+	let maxp = ttf::find_table(f.d, f.fo, "maxp");
+	let glyphs = ttf::ru16(f.d, maxp + 4);
+	format(out, "glyphs ", glyphs, "\n");
+	var g = 0;
+	while g < min(glyphs, 700) {
+		let vs = ttf::shape(f, g);
+		var sx = 0;
+		var sy = 0;
+		for v in vs {
+			sx += v.x as int;
+			sy += v.y as int;
+		}
+		let hm = ttf::hmetrics(f, g);
+		format(out, g, " ", vs.len, " ", sx, " ", sy, " ", hm.x, " ", hm.y, "\n");
+		g += 7;
+	}
+	let letters = "AVTWoay.";
+	for a in letters {
+		for b in letters {
+			format(out, ttf::kern(f, ttf::glyph_index(f, a as int), ttf::glyph_index(f, b as int)), " ");
+		}
+	}
+	out
+}
+=== -29ddb4a3f3b4ed83
+import os;
+fn load_into(f ttf::Info&, path const byte[:], n int) bool {
+	f.d.clear();
+	if !read_file(path, f.d) { return false; }
+	let offset = ttf::font_offset(f.d, n);
+	if offset < 0 { return false; }
+	f.fo = offset;
+	ttf::init(f)
+}
+=== 7eeb80377fef955d
+fn base_name(path const byte[:]) const byte[:] {
+	var start = 0;
+	for c, i in path { if c == '/' { start = i + 1; } }
+	path[start..path.len]
+}
+fn main() {
+	var fresh byte[>..] = [];
+	var ends int[>..] = [];
+	var failed = false;
+	for arg in args() {
+		let path, n, named = font_spec(arg[0..arg.len]);
+		if !named { continue; }
+		var f = ttf::Info { .. };
+		if load_into(f, path, n) {
+			let text = summary(f);
+			fresh.append(text);
+		} else {
+			failed = true;
+		}
+		ends.push(fresh.len);
+	}
+	var shared = ttf::Info { .. };
+	for pass in 2 {
+		var k = 0;
+		for arg in args() {
+			let path, n, named = font_spec(arg[0..arg.len]);
+			if !named { continue; }
+			let start = if k == 0 { 0 } else { ends[k - 1] };
+			let stop = ends[k];
+			k++;
+			var same = false;
+			if load_into(shared, path, n) {
+				let text = summary(shared);
+				same = text[0..text.len] == fresh[start..stop];
+			}
+			if same {
+				print("reuse ", base_name(path), "#", n, ": ok");
+			} else {
+				failed = true;
+				print("reuse ", base_name(path), "#", n, ": differs");
+			}
+		}
+	}
+	if failed { exit(1); }
+}
