@@ -7,7 +7,7 @@ N_TPRIM := 40; N_TNAME := 41; N_TARR := 42; N_TSLICE := 43; N_TREF := 44; N_TFN 
 N_FN := 50; N_STRUCT := 51; N_ENUM := 52; N_ALIAS := 53; N_IMPORT := 54; N_FIELD := 55; N_VARIANT := 56; N_GEN := 57; N_EXT := 58
 A_FIXED := 1; A_VAR := 2; A_LIM := 3; A_GROW := 4; A_GS := 5
 F_EXTERN := 1; F_EXPORT := 2; F_SIMD := 4; F_INLINE := 8; F_REC := 16; F_THREAD := 32; F_CHECKFREE := 64; F_NESTED := 128; F_LUT := 256; F_RETS := 512; F_VOID := 1024
-V_VAR := 1; V_CONST := 2; V_BYREF := 4; V_GLOBAL := 8; V_REUSE := 16; V_REUSE_SL := 32; V_RESULTS := 64; V_PEND := 128; V_PYCOPY := 256; PYFE ~= -1
+V_VAR := 1; V_CONST := 2; V_BYREF := 4; V_GLOBAL := 8; V_REUSE := 16; V_REUSE_SL := 32; V_RESULTS := 64; V_PEND := 128; V_PYCOPY := 256; V_SHARED := 512; PYFE ~= -1
 struct Node { k u8, op u8, fl u16, t i32, a i32, b i32, c i32, d i32, e i32, s i32, l i32, n i32 }
 var ND Node[>..]
 var LS i32[>..]
@@ -717,6 +717,7 @@ pguard(b int):
 pvdecl(glob bool) int:
 	st := P
 	fl ~= if glob { V_GLOBAL } else { 0 }
+	if glob && tk() == T_IDENT && tkat(P + 1) == K_VAR && cur_text() == "shared": nx(); fl |= V_SHARED
 	if is(K_REUSABLE):
 		fl |= V_REUSE; if is(T_LB): ex(T_RB, "reusable[]"); fl |= V_REUSE_SL
 	if is(K_VAR): fl |= V_VAR
@@ -1163,7 +1164,7 @@ ptop():
 		TOP.push(pfn(false, -1, -1))
 		return
 	if k == K_RECURSIVE || k == K_FN || k == K_THREADFN || k == K_EXPORT || k == K_SIMD: TOP.push(pfn(false, -1, -1)); return
-	if k == K_REUSABLE || k == K_LET || k == K_VAR || k == K_CONST: v := pvdecl(true); semi("global declaration"); TOP.push(v); return
+	if k == K_REUSABLE || k == K_LET || k == K_VAR || k == K_CONST || (k == T_IDENT && tkat(P + 1) == K_VAR && cur_text() == "shared"): v := pvdecl(true); semi("global declaration"); TOP.push(v); return
 	m byte[>..] ~= []; format(m, "top-level declaration expected, found '", cur_text(), "'"); perr(m);
 parse_init():
 	lex_init()

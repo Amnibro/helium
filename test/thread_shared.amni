@@ -1,0 +1,38 @@
+import std;
+import os;
+struct Job { kind int, lo int, hi int }
+struct Done { s real, k int }
+shared var A real[>..];
+var B int[>..];
+var K int = 0;
+thread_fn worker() {
+	loop {
+		let j = qget<Job>();
+		guard j.kind >= 0 else { break; }
+		var s = 0.0;
+		if j.kind == 0 { for i in j.lo..j.hi { A[i] = (i * 2 + 1) as real; } B[0] = 99; } else { for i in j.lo..j.hi { s += A[i]; } }
+		qput(Done { s: s, k: if j.kind == 0 { K * 10 + (if B[0] == 99 { 1 } else { 0 }) } else { K } });
+	}
+}
+fn main() {
+	let n = 70000;
+	for i in n { A.push(0.0); }
+	B.push(5);
+	K = 3;
+	let w = 7;
+	var ids int[>..] = [];
+	for t in w { ids.push(thread_spawn(worker)); }
+	let step = n / w;
+	for t in w { qput(Job { kind: 0, lo: t * step, hi: if t == w - 1 { n } else { (t + 1) * step } }); }
+	var ks = 0;
+	for t in w { let d = qget<Done>(); ks += d.k; }
+	var s1 = 0.0;
+	for i in n { s1 += A[i]; }
+	for i in n { A[i] = A[i] * 2.0; }
+	for t in w { qput(Job { kind: 1, lo: t * step, hi: if t == w - 1 { n } else { (t + 1) * step } }); }
+	var s2 = 0.0;
+	for t in w { let d = qget<Done>(); s2 += d.s; ks += d.k; }
+	for t in w { qput(Job { kind: -1, lo: 0, hi: 0 }); }
+	for id in ids { thread_wait(id); }
+	print(str(s1 as int, " ", s2 as int, " ", B[0], " ", ks));
+}
