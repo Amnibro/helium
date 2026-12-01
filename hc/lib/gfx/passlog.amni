@@ -1,0 +1,65 @@
+import gfx;
+import os;
+namespace passlog;
+var asked bool = false;
+var enabled bool = false;
+var names byte[][>..];
+var sums real[>..];
+var frames int = 0;
+var last real = 0.0;
+fn on() bool {
+	if !asked {
+		var value byte[>..] = [];
+		enabled = env("HELIUM_GFX_PASSLOG", value);
+		asked = true;
+	}
+	enabled
+}
+fn start() {
+	if on() {
+		gfx::finish();
+		last = gfx::time();
+	}
+}
+fn mark(name const byte[:]) {
+	if on() {
+		gfx::finish();
+		let now real = gfx::time();
+		let ms = (now - last) * 1000.0;
+		var found = false;
+		for n, i in names {
+			if n == name {
+				sums[i] += ms;
+				found = true;
+				break;
+			}
+		}
+		if !found {
+			names.push(copy(name));
+			sums.push(0.0);
+			sums[sums.len - 1] += ms;
+		}
+		last = gfx::time();
+	}
+}
+fn frame_end() {
+	if on() {
+		frames++;
+		if frames == 120 {
+			var line byte[>..] = [];
+			line.append("GFXPASS");
+			var total = 0.0;
+			for n, i in names {
+				let average = sums[i] / (frames as real);
+				format(line, " ", n, "=");
+				format_flt(line, average, 2);
+				total += average;
+			}
+			line.append(" total=");
+			format_flt(line, total, 2);
+			print(line);
+			for &s in sums { s = 0.0; }
+			frames = 0;
+		}
+	}
+}

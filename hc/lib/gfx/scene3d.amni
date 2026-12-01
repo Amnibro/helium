@@ -42,6 +42,7 @@ import gfx.meshlet;
 import gfx.cloth;
 import gfx.sizecull;
 import gfx.lodgen;
+import gfx.passlog;
 import os;
 
 let CASCADES = 3;
@@ -4585,44 +4586,46 @@ fn render(target gfx::Texture) {
 }
 fn render_begin() bool {
 	if !ready { return false; }
+	passlog::start();
 	if !gfx::has_compute() { gi_on = false; ssgi_on = false; look.auto_exposure = false; }
 	ml_plain = !gfx::has_compute();
-	meshlet_prepare();
-	upload_geometry();
+	meshlet_prepare(); passlog::mark("meshlet_prepare");
+	upload_geometry(); passlog::mark("upload_geometry");
 	if probes_dirty || (probes.len > 0 && probe_gen != envmap::gen) { probe_capture(); }
 	setup_view();
-	gather();
+	gather(); passlog::mark("gather");
 	setup_cascades();
-	warm_textures();
+	warm_textures(); passlog::mark("warm_textures");
 	fill_frame();
-	gi_pass();
+	gi_pass(); passlog::mark("gi");
 	fill_frame();
 	light_upload();
 	cull_instance_shadows();
-	shadow_pass();
-	local_shadow_pass();
-	imp_auto();
-	ao_pass();
-	cloud_pass();
-	contact_pass();
-	ssr_pass();
-	ssgi_pass();
-	if fx::ready() && fx_dt > 0.0 { shelter_pass(); fx::simulate(fx_dt, nd, nd_ran, view_mat, view_proj_nj); }
-	quad_upload();
-	sss_pass();
-	color_pass();
-	sea_pass();
-	fog_pass();
+	shadow_pass(); passlog::mark("shadow");
+	local_shadow_pass(); passlog::mark("local_shadow");
+	imp_auto(); passlog::mark("imp_auto");
+	ao_pass(); passlog::mark("ao");
+	cloud_pass(); passlog::mark("cloud");
+	contact_pass(); passlog::mark("contact");
+	ssr_pass(); passlog::mark("ssr");
+	ssgi_pass(); passlog::mark("ssgi");
+	if fx::ready() && fx_dt > 0.0 { shelter_pass(); fx::simulate(fx_dt, nd, nd_ran, view_mat, view_proj_nj); } passlog::mark("shelter");
+	quad_upload(); passlog::mark("quad_upload");
+	sss_pass(); passlog::mark("sss");
+	color_pass(); passlog::mark("color");
+	sea_pass(); passlog::mark("sea");
+	fog_pass(); passlog::mark("fog");
 	true
 }
 fn render_end(target gfx::Texture) {
-	lens_pass();
-	matte_pass();
-	temporal_pass();
-	ssr_capture();
-	glow_pass();
-	exposure_pass();
-	grade_pass(target);
+	lens_pass(); passlog::mark("lens");
+	matte_pass(); passlog::mark("matte");
+	temporal_pass(); passlog::mark("temporal");
+	ssr_capture(); passlog::mark("ssr_capture");
+	glow_pass(); passlog::mark("glow");
+	exposure_pass(); passlog::mark("exposure");
+	grade_pass(target); passlog::mark("grade");
+	passlog::frame_end();
 	for i in items.len { items[i].prev_place = items[i].place; }
 	wind_prev = wind.time;
 	water_prev = world_time;
