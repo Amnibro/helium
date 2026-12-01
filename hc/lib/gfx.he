@@ -75,6 +75,7 @@ extern "libSDL3.so.0" {
 	s_quit(f u32) = "SDL_QuitSubSystem";
 	s_hint(n uint, v uint) bool = "SDL_SetHint";
 	s_rhint(n uint) bool = "SDL_ResetHint";
+	s_ghint(n uint) uint = "SDL_GetHint";
 	s_err() uint = "SDL_GetError";
 	s_mkdev(f u32, dbg bool, name uint) uint = "SDL_CreateGPUDevice";
 	s_fmts(d uint) u32 = "SDL_GetGPUShaderFormats";
@@ -190,6 +191,14 @@ var WIN uint = 0
 var VIDI = false
 var SHF u32 = 0
 var FLAGS = 0
+var MEMLOG = false
+var FLOG = false
+var TOUCHF = false
+var FL_N = 0
+var FL_SUM real = 0.0
+var FL_MAX real = 0.0
+var FL_SLOW = 0
+var FL_HITCH = 0
 var SCR = Texture{0}
 var SCRD = Texture{0}
 var SW = 0
@@ -209,6 +218,8 @@ var IXB = false
 var CRT = 0
 var CRB = 0
 var QUIT = false
+var BGF = false
+var FGF = false
 var KEYS bool[>..] = []
 var PK bool[>..] = []
 var PADX f32[>..] = []
@@ -241,6 +252,7 @@ var INJEV u32 = 0
 var CLIP byte[>..] = []
 var START uint = 0
 var LAST uint = 0
+var BREATH uint = 0
 var DELTA real = 0.0
 var FRAMES = 0
 var OPENS = 0
@@ -258,6 +270,7 @@ var PIPS PipS[>..] = []
 var CMPS CmpS[>..] = []
 var SHS Shd[>..] = []
 var CZ byte[>..] = []
+var CZ2 byte[>..] = []
 var EVB byte[>..] = []
 var EVW byte[>..] = []
 var I4 i32[>..] = [0, 0, 0, 0]
@@ -284,6 +297,11 @@ w32(b byte[>..]&, o int, v int): for k 4 { b[o + k] = ((v >> (8 * k)) & 255) as 
 w64(b byte[>..]&, o int, v uint): w32(b, o, (v & 0xFFFFFFFF) as int); w32(b, o + 4, (v >> 32) as int)
 cz(s const byte[:], cap int) uint: CZ.clear(); CZ.append(s[..min(s.len, cap - 1)]); CZ.push(0); ffi::ptr(CZ[..])
 sdlerr() byte[>..]: ffi::cstr(s_err())
+hint(name const byte[:], value const byte[:]): CZ2.clear(); CZ2.append(value[..min(value.len, 1023)]); CZ2.push(0); s_hint(cz(name, 128), ffi::ptr(CZ2[..]))
+hint_of(name const byte[:]) byte[>..]: p := s_ghint(cz(name, 128)); if p != 0 { ffi::cstr(p) } else { [] }
+loading(key const byte[:], label const byte[:]): hint("HELIUM_LOADING_LABEL", label); hint("HELIUM_LOADING", key)
+loading_busy() bool: hint_of("HELIUM_FETCHING").len > 0
+breathe(): if DEV != 0 && s_ns() - BREATH > 70000000 { s_idle(DEV); BREATH = s_ns() }
 ieq(a const byte[:], b const byte[:]) bool:
 	if a.len != b.len: return false
 	for i a.len: x := if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] }; y := if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }; if x != y { return false }
@@ -418,6 +436,7 @@ start(win0 bool, title const byte[:], width int, height int, flags int) bool:
 		s_hint(ffi::ptr("SDL_VIDEO_DRIVER\0"), ffi::ptr("offscreen\0")); ok := s_init(32); s_rhint(ffi::ptr("SDL_VIDEO_DRIVER\0"))
 		if !ok: return sdl_fail("initializing SDL video")
 	VIDI = true; s_init(0x2000); debug ~= flags & 32 != 0; dv byte[>..] ~= []
+	ml byte[>..] ~= []; MEMLOG = env("HELIUM_GFX_MEMLOG", ml); FLOG = env("HELIUM_GFX_FRAMELOG", ml); TOUCHF = env("HELIUM_GFX_TOUCH", ml); FL_N = 0; FL_SUM = 0.0; FL_MAX = 0.0; FL_SLOW = 0; FL_HITCH = 0
 	if env("HELIUM_GFX_DEBUG", dv) || env("GOOSE_GFX_DEBUG", dv): debug = atoi(dv[..]) != 0
 	DEV = s_mkdev(18, debug, 0)
 	if DEV == 0: fail(str("no GPU device: ", sdlerr())); close_raw(); return false
@@ -443,6 +462,7 @@ close_raw():
 	if VIDI: s_quit(32)
 	reset()
 close(): check(); close_raw()
+has_compute() bool: d := driver(); !(d.len >= 5 && d[..5] == "webgl")
 driver() byte[>..]:
 	if DEV == 0: return []
 	d := s_drv(DEV); n byte[>..] ~= if d != 0 { ffi::cstr(d) } else { [] }; n.resize(min(n.len, 64), 0); n
@@ -483,10 +503,12 @@ frame_raw() bool:
 	if !need("frame"): return false
 	if PASS != 0 || CPASS != 0: misuse(str("frame() inside a ", pname(), " pass: end the pass first")); return false
 	if WIN != 0 && FRAMES > 0 && (FLAGS & 64 == 0 || CMD != 0): present()
-	if WIN != 0 { submit() } else { submit_paced() } for k 512 { PK[k] = false; RK[k] = false } for k 16 { PADP[k] = false } PBTN = 0; RBTN = 0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; EVS.clear(); resized ~= false; ep := ffi::ptr(EVB[..])
+	if WIN != 0 { submit() } else { submit_paced() } for k 512 { PK[k] = false; RK[k] = false } for k 16 { PADP[k] = false } PBTN = 0; RBTN = 0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; BGF = false; FGF = false; EVS.clear(); resized ~= false; ep := ffi::ptr(EVB[..])
 	while s_poll(ep):
 		t := u32at(EVB[..], 0)
 		if t == 256 || t == 528: QUIT = true; continue
+		if t == 259 || t == 260: BGF = true; continue
+		if t == 261 || t == 262: FGF = true; continue
 		if t == 1619: s_opengp(u32at(EVB[..], 16) as u32); continue
 		if t == 1616: if FOC { a := u8at(EVB[..], 20); v ~= u16at(EVB[..], 24); if v >= 32768 { v -= 65536 } if a < 6 { PADX[a] = clamp(v as f32 / 32767.0, -1.0, 1.0) } } continue
 		if t == 1617 || t == 1618: if FOC { b := u8at(EVB[..], 20); if b < 16 { if t == 1617 && !PADB[b] { PADP[b] = true } PADB[b] = t == 1617 } } continue
@@ -522,7 +544,15 @@ frame_raw() bool:
 			if code >= 0 && code < INJ.len: if FOC { text_events(ffi::ptr(INJ[code][..])) } INJ[code].clear()
 	INJ.clear()
 	if resized && WIN != 0: s_wpsz(WIN, p4(0), p4(1)); w := I4[0] as int; h := I4[1] as int; if w > 0 && h > 0 && (w != SW || h != SH) { create_screen(w, h) }
-	now := s_ns(); DELTA = (now - LAST) as real / 1e9; LAST = now; FRAMES += 1; !QUIT
+	now := s_ns(); DELTA = (now - LAST) as real / 1e9; LAST = now; BREATH = now; FRAMES += 1
+	if FLOG: framelog(now)
+	!QUIT
+framelog(now uint):
+	ms := DELTA * 1000.0
+	if FRAMES == 1: print(str("GFXFRAME first ", ((now - START) as real / 1e6) as int, " ms after open")); return
+	if ms > 100.0: print(str("GFXHITCH frame ", FRAMES, " ", ms as int, " ms"))
+	FL_N += 1; FL_SUM += ms; FL_MAX = max(FL_MAX, ms); if ms > 33.4 { FL_SLOW += 1 } if ms > 100.0 { FL_HITCH += 1 }
+	if FL_N == 120: print(str("GFXFRAME avg ", (FL_SUM / 120.0 * 100.0) as int as real / 100.0, " ms max ", FL_MAX as int, " ms over33 ", FL_SLOW, " over100 ", FL_HITCH, " frames 120")); FL_N = 0; FL_SUM = 0.0; FL_MAX = 0.0; FL_SLOW = 0; FL_HITCH = 0
 frame() bool: running := frame_raw(); check(); running
 time() real: if DEV != 0 { (s_ns() - START) as real / 1e9 } else { 0.0 }
 delta_time() real: DELTA
@@ -597,7 +627,10 @@ events_into(out Event[:]) int:
 fingers() Finger[>..]: o Finger[>..] ~= []; o.append(FINGERS[..]); o
 events() Event[>..]: o Event[>..] ~= []; o.append(EVS[..]); o
 display_scale() f32: if WIN == 0 { 1.0 } else { k := s_dscale(WIN); if k > 0.0 { k } else { 1.0 } }
-touch_first() bool: p := ffi::cstr(s_platform()); p == "Android" || p == "iOS"
+touch_first() bool: p := ffi::cstr(s_platform()); p == "Android" || p == "iOS" || p == "WebTouch" || TOUCHF
+platform() byte[>..]: ffi::cstr(s_platform())
+backgrounded() bool: BGF
+foregrounded() bool: FGF
 text_input(on bool):
 	if !need("text_input") || WIN == 0: return
 	if on { s_tstart(WIN) } else { s_tstop(WIN) }
@@ -643,12 +676,14 @@ upload_buffer(buf uint, off int, data const byte[:], zeros int, fresh bool, cyc 
 buffer(usage int, size int, data const byte[:]) Buffer:
 	h ~= Buffer{0}
 	if !need("buffer"): return h
+	breathe()
 	sz := max(size, data.len)
 	if sz <= 0 || sz > 0x7fffffff: misuse(str("a buffer of ", sz, " bytes")); return h
 	if usage == 0 || usage & ~63 != 0: misuse(str("buffer usage ", usage, " is not a combination of the BUFFER_ flags")); return h
 	ci ~= CInfo3{usage as u32, sz as u32, 0}; b := s_mkbuf(DEV, pp(ci))
 	if b == 0: sdl_fail("creating a buffer"); return h
 	if !upload_buffer(b, 0, data, sz - data.len, true, false, "buffer"): s_rmbuf(DEV, b); return h
+	if MEMLOG: print("GFXMEM buf ", sz)
 	h.id = tadd(TBUF); put(BUFS, ix(h.id), BufS{b, sz, usage}); h
 buffer(usage int, data const byte[:]) Buffer: buffer(usage, data.len, data)
 vertex_buffer(data const byte[:]) Buffer: buffer(1, data.len, data)
@@ -689,6 +724,7 @@ nsamp(n int) int: if n == 2 { 1 } else { if n == 4 { 2 } else { if n == 8 { 3 } 
 create_texture(desc TextureDesc) Texture:
 	h ~= Texture{0}
 	if !need("texture"): return h
+	breathe()
 	fmt := texfmt(desc.format as int); kind := desc.kind as int; w := desc.width as int; ht := desc.height as int; dp ~= desc.depth as int; sm ~= desc.samples as int; mips ~= desc.mips as int
 	if fmt < 0: misuse(str("texture format ", desc.format, " is not one of gfx's formats")); return h
 	if kind < 0 || kind > 4: misuse(str("texture kind ", desc.kind, " is not one of TEXTURE_2D, _2D_ARRAY, _3D, _CUBE or _CUBE_ARRAY")); return h
@@ -706,6 +742,7 @@ create_texture(desc TextureDesc) Texture:
 	dep := isdepth(fmt)
 	if dep != (usage & 4 != 0): misuse(if dep { "a depth format needs DEPTH_TARGET usage" } else { "DEPTH_TARGET usage needs a depth format" }); return h
 	if sm > 1 && (kind != 0 || mips != 1 || usage & ~6 != 0): misuse("a multisampled texture is a 2D target with one mip, drawn into and resolved, not sampled or stored to"); return h
+	if MEMLOG: print("GFXMEM tex ", desc.format, " ", w, " ", ht, " ", dp, " ", sm, " ", mips, " ", kind)
 	blk := isblock(fmt)
 	if blk && (kind == 2 || sm > 1 || usage != 1 || w % 4 != 0 || ht % 4 != 0): misuse("a block-compressed texture is sampled only, not 3D or multisampled, with a width and height that are multiples of 4"); return h
 	if mips > 1 && usage & 1 != 0 && !dep && !blk: usage |= 2

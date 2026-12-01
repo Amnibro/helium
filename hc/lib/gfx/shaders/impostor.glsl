@@ -113,6 +113,28 @@ ImpHit imp_march(ImpView v, vec3 o, vec3 dir, float t1, float lod) {
 	r.b = imp_tex_b(x.xy, v.layer, lod);
 	return r;
 }
+ImpHit imp_flat(ImpView v, vec3 o, vec3 dir, float lod) {
+	ImpHit r;
+	r.t = -1.0;
+	r.a = vec4(0.0);
+	r.b = vec4(0.0);
+	float dd = dot(dir, v.d);
+	if (abs(dd) < 1e-5) return r;
+	float c0 = dot(iv_c.xyz - o, v.d);
+	float w2 = 2.0 * iv_c.w;
+	vec2 x0 = clamp(imp_proj(v, o + dir * (c0 / dd)).xy, vec2(0.0), vec2(1.0));
+	vec4 a0 = imp_tex_a(x0, v.layer, lod + 1.0);
+	float h0 = a0.a > 0.02 ? imp_tex_b(x0, v.layer, lod + 1.0).a / a0.a : 0.5;
+	vec3 x = imp_proj(v, o + dir * ((c0 + (0.5 - h0) * w2) / dd));
+	if (x.x < 0.0 || x.y < 0.0 || x.x > 1.0 || x.y > 1.0) return r;
+	vec4 a = imp_tex_a(x.xy, v.layer, lod);
+	if (a.a < imp_thr) return r;
+	vec4 b = imp_tex_b(x.xy, v.layer, lod);
+	r.t = max((c0 + (0.5 - b.a / a.a) * w2) / dd, 0.0);
+	r.a = a;
+	r.b = b;
+	return r;
+}
 void imp_main() {
 	vec3 wd = iv_ray.w > 0.5 ? normalize(iv_world - iv_ray.xyz) : normalize(iv_ray.xyz);
 	vec3 o = imp_obj(iv_world);
@@ -162,7 +184,10 @@ void imp_main() {
 	vec3 e0 = imp_proj(vb, o);
 	vec3 e1 = imp_proj(vb, o + od * t1);
 	float em = clamp(ceil(log2(max(length(e1.xy - e0.xy) * float(textureSize(IMP_A, 0).x), 1.0))) + 1.0, 0.0, floor(log2(float(textureSize(IMP_A, 0).x))));
-	if (textureLod(IMP_A, vec3(clamp(e0.xy, vec2(0.0), vec2(1.0)), vb.layer), em).a + textureLod(IMP_A, vec3(clamp(0.5 * (e0.xy + e1.xy), vec2(0.0), vec2(1.0)), vb.layer), em).a + textureLod(IMP_A, vec3(clamp(e1.xy, vec2(0.0), vec2(1.0)), vb.layer), em).a <= 0.0) discard;
+	bool cheap = iv_k.y < 0.5;
+	if (!cheap) {
+		if (textureLod(IMP_A, vec3(clamp(e0.xy, vec2(0.0), vec2(1.0)), vb.layer), em).a + textureLod(IMP_A, vec3(clamp(0.5 * (e0.xy + e1.xy), vec2(0.0), vec2(1.0)), vb.layer), em).a + textureLod(IMP_A, vec3(clamp(e1.xy, vec2(0.0), vec2(1.0)), vb.layer), em).a <= 0.0) discard;
+	}
 	float ws = 0.0;
 	float cs = 0.0;
 	float ts = 0.0;
@@ -172,7 +197,8 @@ void imp_main() {
 		vec3 ai = i == 0 ? a0 : (i == 1 ? a1 : a2);
 		float wi = i == 0 ? use.x : (i == 1 ? use.y : use.z);
 		if (wi < 1e-3) continue;
-		ImpHit h = imp_march(imp_view(ai.x, ai.y), o, od, t1, lod);
+		ImpHit h;
+		if (cheap) { h = imp_flat(imp_view(ai.x, ai.y), o, od, lod); } else { h = imp_march(imp_view(ai.x, ai.y), o, od, t1, lod); }
 		if (h.t < 0.0) continue;
 		ws += wi;
 		cs += wi * h.a.a;
@@ -181,7 +207,7 @@ void imp_main() {
 		ns += wi * (h.b.rgb * 2.0 - h.a.a);
 	}
 	float cq = floor(clamp(cs, 0.0, 1.0) * ms + 0.5);
-	if (ms > 1.5 ? cq < 0.5 : ws < 0.5) discard;
+	if ((ms > 1.5 ? cq : ws) < 0.5) discard;
 	imp_cov = ms > 1.5 && cq < ms ? cq / ms + 0.015625 : 1.0;
 	cs = max(cs, 1e-4);
 	vec3 hw = iv_world + wd * (ts / cs + IMP_PUSH * iv_c.w);

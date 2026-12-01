@@ -1,0 +1,387 @@
+import gfx;
+import gfx.scene3d;
+import gfx.envmap;
+import gfx.linalg;
+import os;
+import math;
+namespace tier;
+var NAMES const byte[:][>..] = ["msaa", "ext", "texlin", "texsrgb", "map", "contact", "taps", "casc", "slod", "scache", "taa", "aniso", "ssr", "ssao", "aomode", "aon", "aores", "fog", "fogres", "fogn", "sean", "ssgi", "lshadow", "atlas", "gi", "girays", "giint", "dof", "lite", "cullpx", "lodk", "lodpx", "imp", "imptile", "impn", "impmb", "impst", "impv", "ml", "mlpx", "mip", "env", "px", "scale"];
+var GRID real[>..] = [
+	1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 4.0,
+	512.0, 512.0, 512.0, 512.0, 1024.0, 1024.0, 1024.0, 1024.0,
+	512.0, 512.0, 512.0, 512.0, 0.0, 0.0, 0.0, 0.0,
+	512.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+	1024.0, 1536.0, 2048.0, 2048.0, 1024.0, 2048.0, 2048.0, 4096.0,
+	0.0, 0.0, 0.12, 0.12, 0.0, 0.12, 0.12, 0.12,
+	4.0, 4.0, 8.0, 12.0, 4.0, 8.0, 12.0, 12.0,
+	2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0,
+	1.0, 1.0, 1.0, 1.0, 99.0, 99.0, 99.0, 99.0,
+	1.0, 1.0, 1.0, 1.0, 99.0, 99.0, 99.0, 99.0,
+	1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+	4.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 8.0,
+	0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0,
+	0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0,
+	0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0,
+	4.0, 4.0, 7.0, 12.0, 8.0, 12.0, 16.0, 16.0,
+	0.5, 0.5, 0.5, 0.75, 0.5, 0.5, 0.75, 1.0,
+	0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+	0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0,
+	5.0, 7.0, 11.0, 17.0, 17.0, 20.0, 24.0, 32.0,
+	12.0, 14.0, 17.0, 20.0, 16.0, 20.0, 24.0, 24.0,
+	0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+	0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0,
+	1024.0, 1024.0, 1024.0, 1024.0, 2048.0, 2048.0, 2048.0, 2048.0,
+	0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0,
+	32.0, 32.0, 32.0, 32.0, 48.0, 48.0, 48.0, 64.0,
+	4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 2.0,
+	12.0, 16.0, 24.0, 32.0, 16.0, 24.0, 32.0, 48.0,
+	1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+	2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0,
+	0.3, 0.45, 0.7, 1.0, 1.0, 1.0, 1.0, 1.0,
+	10.0, 8.0, 5.0, 4.0, -999.0, -999.0, -999.0, -999.0,
+	90.0, 72.0, 57.0, 45.0, -999.0, -999.0, -999.0, -999.0,
+	80.0, 80.0, 104.0, 104.0, 128.0, 128.0, 128.0, 128.0,
+	7.0, 7.0, 7.0, 7.0, 9.0, 9.0, 9.0, 9.0,
+	47.0, 47.0, 70.0, 70.0, 384.0, 384.0, 384.0, 384.0,
+	0.0, 0.0, 0.0, 0.0, -1.0, -1.0, -1.0, -1.0,
+	2.0, 2.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0,
+	-999.0, -999.0, -999.0, -999.0, -999.0, -999.0, -999.0, -999.0,
+	2.4, 2.0, 1.7, 1.4, -999.0, -999.0, -999.0, -999.0,
+	0.0, 0.0, 0.0, 0.0, -999.0, -999.0, -999.0, -999.0,
+	256.0, 256.0, 256.0, 256.0, 512.0, 512.0, 512.0, 512.0,
+	480000.0, 780000.0, 1150000.0, 1550000.0, 0.0, 0.0, 0.0, 0.0,
+	0.7, 0.85, 1.0, 1.0, 0.7, 0.85, 1.0, 1.0
+];
+var USER int = 1;
+var LEVEL int = 1;
+var CAP int = 3;
+var MOB bool = false;
+var W int = 0;
+var H int = 0;
+var LAST_W int = 0;
+var LAST_H int = 0;
+var SCALE real = 0.0;
+var MS int = 0;
+var FOG_WISH bool = true;
+var AO_WISH bool = true;
+var FOG_PUT int = -1;
+var AO_PUT int = -1;
+var FIX_K int[>..];
+var FIX_V real[>..];
+var TUNED bool = false;
+var TUNE_K int[>..];
+var TUNE_V real[>..];
+var FORCED bool = false;
+var GOV int = -1;
+var T_SKIP real = -1.0;
+var HIST int[>..] = [];
+var T_N int = 0;
+var T_LEFT real = 2.0;
+var LAST_MS real = 0.0;
+var UPS int = 0;
+var SLOW int = 0;
+var RETRY bool = false;
+var CPUB int = 0;
+var DROP_FROM int = -1;
+var DROP_MS real = 0.0;
+var RAISED bool = false;
+var FROZEN real = 0.0;
+var RAISE_LOCK bool = false;
+fn index(name const byte[:]) int {
+	for n, i in NAMES {
+		if n == name { return i; }
+	}
+	-1
+}
+fn fix(name const byte[:], v real) {
+	let k = index(name);
+	if k < 0 { return; }
+	for have, i in FIX_K {
+		if have == k {
+			FIX_V[i] = v;
+			return;
+		}
+	}
+	FIX_K.push(k);
+	FIX_V.push(v);
+}
+fn tune_load() {
+	if TUNED { return; }
+	var list byte[>..] = [];
+	if env("HELIUM_GFX_TUNE", list) {
+		let parts = split(list[..], ',');
+		for p in parts {
+			var eq = -1;
+			for c, i in p {
+				if c == '=' && eq < 0 { eq = i; }
+			}
+			if eq < 0 { continue; }
+			let k = index(trim(p[..eq]));
+			let v, ok = parse_flt(trim(p[eq + 1..p.len]));
+			if k >= 0 && ok {
+				TUNE_K.push(k);
+				TUNE_V.push(v);
+			}
+		}
+	}
+	TUNED = true;
+	var forced byte[>..] = [];
+	if env("HELIUM_GFX_LEVEL", forced) {
+		if forced.len == 1 && forced[0] >= '0' && forced[0] <= '3' {
+			USER = (forced[0] - '0') as int;
+			LEVEL = USER;
+			FORCED = true;
+		}
+	}
+}
+fn value(name const byte[:], q int) real {
+	let k = index(name);
+	if k < 0 { return -999.0; }
+	var found = false;
+	var v = 0.0;
+	for have, i in TUNE_K {
+		if have == k {
+			v = TUNE_V[i];
+			found = true;
+		}
+	}
+	if found { return v; }
+	for have, i in FIX_K {
+		if have == k { return FIX_V[i]; }
+	}
+	let column = if MOB { 0 } else { 4 };
+	GRID[k * 8 + column + q]
+}
+fn set(name const byte[:], v real) {
+	if v == -999.0 { return; }
+	let n = round(v) as i32;
+	let b = v > 0.5;
+	if name == "msaa" {
+		s3d::MSAA = n;
+	} else if name == "ext" {
+		s3d::ext_size = n;
+	} else if name == "texlin" {
+		s3d::tex_max_linear = n;
+	} else if name == "texsrgb" {
+		s3d::tex_max_srgb = n;
+	} else if name == "map" {
+		s3d::sun.map_size = n;
+	} else if name == "contact" {
+		s3d::sun.contact = v as f32;
+	} else if name == "taps" {
+		s3d::shadow_taps = n;
+	} else if name == "casc" {
+		s3d::cascades = n;
+	} else if name == "slod" {
+		s3d::shadow_lod_from = n;
+	} else if name == "scache" {
+		s3d::shadow_cache_from = n;
+	} else if name == "taa" {
+		s3d::taa_native = b;
+	} else if name == "aniso" {
+		s3d::max_aniso = v as f32;
+	} else if name == "ssr" {
+		s3d::ssr_on = b;
+	} else if name == "ssao" {
+		s3d::look.ssao = b && AO_WISH;
+		AO_PUT = if s3d::look.ssao { 1 } else { 0 };
+	} else if name == "aomode" {
+		s3d::ao_mode = n;
+	} else if name == "aon" {
+		s3d::look.ao_samples = n;
+	} else if name == "aores" {
+		s3d::ao_res = v as f32;
+	} else if name == "fog" {
+		s3d::fog_on = b && FOG_WISH;
+		FOG_PUT = if s3d::fog_on { 1 } else { 0 };
+	} else if name == "fogres" {
+		s3d::fog_res = v as f32;
+	} else if name == "fogn" {
+		s3d::fog_steps = n;
+	} else if name == "sean" {
+		s3d::sea.steps = n;
+	} else if name == "ssgi" {
+		s3d::ssgi_on = b;
+	} else if name == "lshadow" {
+		for &light in s3d::lights { light.shadows = b; }
+	} else if name == "atlas" {
+		s3d::local_atlas = n;
+	} else if name == "gi" {
+		s3d::gi_on = b;
+	} else if name == "girays" {
+		s3d::gi_rays = n;
+	} else if name == "giint" {
+		s3d::gi_interval = n;
+	} else if name == "dof" {
+		s3d::dof_samples = n;
+	} else if name == "lite" {
+		s3d::set_lite(b);
+	} else if name == "cullpx" {
+		s3d::cull_px = v as f32;
+	} else if name == "lodk" {
+		s3d::lod_bias = v as f32;
+	} else if name == "lodpx" {
+		s3d::lod_px = v as f32;
+	} else if name == "imp" {
+		s3d::imp_px = v as f32;
+	} else if name == "imptile" {
+		s3d::imp_tile = n as int;
+	} else if name == "impn" {
+		s3d::imp_n = n as int;
+	} else if name == "impmb" {
+		s3d::imp_budget = (n as int) << 20;
+	} else if name == "impst" {
+		s3d::imp_steps = n as int;
+	} else if name == "impv" {
+		s3d::imp_views = n as int;
+	} else if name == "ml" {
+		s3d::meshlets = b;
+	} else if name == "mlpx" {
+		s3d::meshlet_px = v as f32;
+	} else if name == "mip" {
+		s3d::mip_bias = v as f32;
+	} else if name == "env" {
+		envmap::size = n;
+	}
+}
+fn scale_for(q int, w int, h int) real {
+	var s = value("scale", q);
+	let px = value("px", q);
+	if px > 0.0 {
+		let area = max(w * h, 1) as real;
+		s = min(s, sqrt(px / area));
+	}
+	clamp(s, 0.35, 1.0)
+}
+fn reapply() {
+	for n in NAMES {
+		if n != "px" && n != "scale" { set(n, value(n, LEVEL)); }
+	}
+	let s = scale_for(LEVEL, W, H);
+	if s != SCALE || W != LAST_W || H != LAST_H || s3d::MSAA != MS {
+		let sw = max(round(W * s) as int, 1);
+		let sh = max(round(H * s) as int, 1);
+		s3d::init(sw, sh, W, H);
+		SCALE = s;
+		LAST_W = W;
+		LAST_H = H;
+		MS = s3d::MSAA;
+	}
+}
+fn apply(q int, w int, h int) {
+	tune_load();
+	MOB = gfx::touch_first();
+	FOG_WISH = if FOG_PUT >= 0 && s3d::fog_on == (FOG_PUT == 1) { FOG_WISH } else { s3d::fog_on };
+	AO_WISH = if AO_PUT >= 0 && s3d::look.ssao == (AO_PUT == 1) { AO_WISH } else { s3d::look.ssao };
+	let u = if FORCED { USER } else { clamp(q, 0, 3) };
+	if u != USER { CAP = 3; FROZEN = 0.0; RAISE_LOCK = false; RETRY = false; CPUB = 0; }
+	USER = u;
+	LEVEL = min(USER, CAP);
+	W = w;
+	H = h;
+	reapply();
+}
+fn level() int { LEVEL }
+fn on(name const byte[:]) bool { value(name, LEVEL) > 0.5 }
+fn mobile() bool { MOB }
+fn status() byte[>..] {
+	var out byte[>..] = [];
+	out.append("tier ");
+	if MOB { out.append("mobile"); } else { out.append("desktop"); }
+	format(out, " L", LEVEL, " of ", USER, ", ");
+	format_flt(out, LAST_MS, 1);
+	out.append(" ms");
+	out
+}
+fn win_reset() {
+	T_N = 0;
+	T_LEFT = 2.0;
+	for i in HIST.len { HIST[i] = 0; }
+}
+fn step(to int, why const byte[:]) {
+	let from = LEVEL;
+	LEVEL = clamp(to, 0, USER);
+	CAP = LEVEL;
+	var line byte[>..] = [];
+	format(line, "GFXTIER ", from, " -> ", LEVEL, " ");
+	format_flt(line, LAST_MS, 1);
+	format(line, " ms ", why);
+	print(line);
+	reapply();
+	DROP_FROM = -1;
+	RAISED = false;
+	UPS = 0;
+	SLOW = 0;
+	T_SKIP = 2.0;
+	win_reset();
+}
+fn govern() {
+	if GOV < 0 {
+		var on = MOB;
+		var forced byte[>..] = [];
+		if env("HELIUM_GFX_GOV", forced) {
+			if forced == "1" { on = true; }
+			if forced == "0" { on = false; }
+		}
+		GOV = if on { 1 } else { 0 };
+	}
+	if GOV == 0 { return; }
+	let dt real = gfx::delta_time();
+	FROZEN -= dt;
+	if T_SKIP < 0.0 { T_SKIP = 7.0; }
+	if s3d::textures_pending() > 0 {
+		T_SKIP = max(T_SKIP, 1.0);
+		win_reset();
+	}
+	if T_SKIP > 0.0 {
+		T_SKIP = max(T_SKIP - dt, 0.0);
+		return;
+	}
+	if HIST.len == 0 { for i in 251 { HIST.push(0); } }
+	HIST[clamp((dt * 1000.0) as int, 0, 250)] += 1;
+	T_N += 1;
+	T_LEFT -= dt;
+	if T_LEFT > 0.0 { return; }
+	var c = 0;
+	var k = 0;
+	while c * 2 < T_N {
+		c += HIST[k];
+		k += 1;
+	}
+	LAST_MS = (k - 1) as real + 0.5;
+	win_reset();
+	if DROP_FROM >= 0 && LAST_MS >= DROP_MS * 0.9 {
+		let back = DROP_FROM;
+		step(back, "cpu bound");
+		FROZEN = 30.0 * pow(2.0, min(CPUB, 4) as real);
+		CPUB += 1;
+	} else if RAISED && LAST_MS > 33.0 {
+		step(LEVEL - 1, "too slow after raise");
+		RAISE_LOCK = true;
+	} else if LAST_MS > 40.0 && LEVEL > 0 && FROZEN <= 0.0 {
+		DROP_FROM = -1;
+		SLOW += 1;
+		if SLOW >= 2 {
+			DROP_MS = LAST_MS;
+			let before = LEVEL;
+			step(LEVEL - 1, "slow");
+			DROP_FROM = before;
+			RETRY = true;
+		}
+	} else if LEVEL < USER && !RAISE_LOCK && (LAST_MS < 20.0 || (RETRY && LAST_MS < 33.0)) {
+		DROP_FROM = -1;
+		RAISED = false;
+		SLOW = 0;
+		UPS += 1;
+		if UPS >= 3 {
+			step(LEVEL + 1, if RETRY { "retry" } else { "fast" });
+			RAISED = true;
+			RETRY = false;
+		}
+	} else {
+		DROP_FROM = -1;
+		RAISED = false;
+		UPS = 0;
+		SLOW = 0;
+	}
+}

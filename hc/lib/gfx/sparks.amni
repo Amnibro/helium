@@ -15,6 +15,8 @@ var buf gfx::Buffer;
 var sim gfx::ComputePipeline;
 var pipe gfx::Pipeline;
 var pending Spark[>..] = [];
+var cpu Spark[>..] = [];
+var live int = 0;
 var pending_slot int[>..] = [];
 var gravity float3 = float3 { 0.0, -9.8, 0.0 };
 var drag f32 = 0.6;
@@ -32,6 +34,7 @@ fn init(count int) bool {
 	sim = gfx::compute_pipeline(embed_shader("shaders/spark_sim.comp"));
 	pipe = gfx::pipeline(embed_shader("shaders/spark.vert"), embed_shader("shaders/spark.frag"),
 		gfx::PipelineDesc { depth_test: true, depth_write: false, blend: gfx::BLEND_ADD, depth_compare: gfx::COMPARE_LESS_EQUAL });
+	if !gfx::has_compute() { for k in n { cpu.push(Spark { float4 { 0.0, 0.0, 0.0, 0.0 }, float4 { 0.0, 0.0, 0.0, 0.0 }, float4 { 0.0, 0.0, 0.0, 0.0 }, float4 { 0.0, 0.0, 0.0, 0.0 } }); } }
 	capacity = n;
 	true
 }
@@ -42,6 +45,8 @@ fn clear() {
 	var zero byte[>..] = [];
 	for k in capacity * 64 { zero.push(0); }
 	gfx::update_buffer(buf, 0, zero[..]);
+	for k in cpu.len { cpu[k].pos_life.w = 0.0; }
+	live = 0;
 	pending.clear();
 	pending_slot.clear();
 	next = 0;
@@ -71,6 +76,35 @@ fn burst(pos float3, dir float3, n int, speed f32, spread f32, life f32, rgba fl
 // Uploads new particles and advances the simulation; call outside any pass.
 fn step(dt f32) {
 	if capacity == 0 { return; }
+	if cpu.len > 0 {
+		for p, k in pending { cpu[pending_slot[k]] = p; }
+		live = if pending.len > 0 { capacity } else { live };
+		pending.clear();
+		pending_slot.clear();
+		if dt <= 0.0 || live == 0 { return; }
+		let e = exp(-drag * dt);
+		var n = 0;
+		for k in capacity {
+			var s = cpu[k];
+			if s.pos_life.w <= 0.0 { continue; }
+			var vx = (s.vel_span.x + gravity.x * dt) * e;
+			var vy = (s.vel_span.y + gravity.y * dt) * e;
+			var vz = (s.vel_span.z + gravity.z * dt) * e;
+			var py = s.pos_life.y + vy * dt;
+			let hit = py < ground;
+			py = if hit { ground } else { py };
+			vy = if hit { -vy * bounce } else { vy };
+			vx = if hit { vx * 0.8 } else { vx };
+			vz = if hit { vz * 0.8 } else { vz };
+			s.pos_life = float4 { s.pos_life.x + vx * dt, py, s.pos_life.z + vz * dt, s.pos_life.w - dt };
+			s.vel_span = float4 { vx, vy, vz, s.vel_span.w };
+			cpu[k] = s;
+			n += 1;
+		}
+		gfx::update_buffer(buf, 0, bytes_of(cpu)[..capacity * 64]);
+		live = n;
+		return;
+	}
 	for p, k in pending { gfx::update_buffer(buf, pending_slot[k] * 64, bytes_of(p)); }
 	pending.clear();
 	pending_slot.clear();
