@@ -130,7 +130,7 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
   const finger = (q, e, x, y) => { const W = focusW; q.setBigUint64(16, 1n, true); q.setBigUint64(24, BigInt(e.pointerId), true); q.setFloat32(32, x / (W?.w || 1), true); q.setFloat32(36, y / (W?.h || 1), true); q.setFloat32(48, e.pressure, true); q.setUint32(52, 1, true); };
   const nextFrame = () => new Promise(r => requestAnimationFrame(r));
   const env = {
-    SDL_InitSubSystem: () => 1, SDL_QuitSubSystem: () => {}, SDL_SetHint: () => 1, SDL_ResetHint: () => 1, SDL_GetError: () => cstr(0, err), SDL_free: () => {},
+    SDL_InitSubSystem: () => 1, SDL_QuitSubSystem: () => {}, SDL_SetHint: (n, v) => { R.hint?.(cs(n), cs(v)); return 1; }, SDL_GetHint: n => { const v = R.gethint?.(cs(n)); return v == null ? 0n : cstr(7168, String(v)); }, SDL_ResetHint: () => 1, SDL_GetError: () => cstr(0, err), SDL_free: () => {},
     SDL_CreateGPUDevice: () => dev ? nh({ dev }) : fail('no WebGPU device: ' + (err || (navigator.gpu ? 'no adapter' : 'this browser has no WebGPU'))),
     SDL_GetGPUShaderFormats: () => 64, SDL_GetGPUDeviceDriver: () => cstr(1024, 'webgpu'), SDL_DestroyGPUDevice: h => del(h),
     SDL_GPUTextureSupportsFormat: (d, f, t, u) => F[f] && (!F[f][0].startsWith('bc') || u === 1 && dev.features.has('texture-compression-bc')) && (!(u & 120) || /^(rgba8(unorm|snorm|uint|sint)|(rgba16|rgba32|r32|rg32)(float|uint|sint))$/.test(F[f][0])) && (!(u & 4) || F[f][0].startsWith('depth')) ? 1 : 0,
