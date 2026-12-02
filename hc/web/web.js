@@ -8,7 +8,9 @@ export async function start(o = {}) {
   const files = o.files instanceof Map ? o.files : new Map(Object.entries(o.files || {})), fds = new Map(), fb = v => v instanceof Uint8Array ? v : new Uint8Array(v.buffer || v);
   const nh = v => { if (v == null) return 0; const k = hix.get(v); if (k) return k; const i = free.length ? free.pop() : H.length; H[i] = v; hix.set(v, i); return i; };
   const rel = i => { if (i > 4 && H[i] !== undefined) { hix.delete(H[i]); H[i] = undefined; free.push(i); } };
-  const u8 = () => new Uint8Array(mem.buffer), dv = () => new DataView(mem.buffer);
+  let u8b = null, u8v = null, dvv = null, i32v = null, u32v = null, f32v = null;
+  const sync = () => { u8b = mem.buffer; u8v = new Uint8Array(u8b); dvv = new DataView(u8b); i32v = new Int32Array(u8b); u32v = new Uint32Array(u8b); f32v = new Float32Array(u8b); };
+  const u8 = () => (u8b === mem.buffer ? u8v : (sync(), u8v)), dv = () => (u8b === mem.buffer ? dvv : (sync(), dvv)), i32 = () => (u8b === mem.buffer ? i32v : (sync(), i32v)), u32 = () => (u8b === mem.buffer ? u32v : (sync(), u32v)), f32 = () => (u8b === mem.buffer ? f32v : (sync(), f32v));
   const B = (p, n) => u8().subarray(p, p + n);
   const S = (p, n) => td.decode(B(p, n)), cz = p => { const m = u8(); let e = p; while (m[e]) e++; return td.decode(m.subarray(p, e)); };
   const wst = (p, n) => { u8().fill(0, p, p + 144); dv().setUint32(p + 24, 0o100644, true); dv().setBigInt64(p + 48, BigInt(n), true); };
@@ -149,7 +151,7 @@ export async function start(o = {}) {
   const res = await fetch(url), bytes = await res.arrayBuffer(), mod = await WebAssembly.compile(bytes);
   const meta = new Uint8Array(WebAssembly.Module.customSections(mod, 'he.mem')[0] || new ArrayBuffer(5)), pages = meta[0] | meta[1] << 8 | meta[2] << 16 | meta[3] << 24;
   mem = new WebAssembly.Memory({ initial: pages, maximum: 65536, shared: meta[4] === 1 });
-  if (WebAssembly.Module.imports(mod).some(i => i.name === 'SDL_CreateGPUDevice')) { G = sdlgpu({ u8, dv, mmap, munmap: unmap, files, canvas: () => o.canvas || document.querySelector('canvas[data-helium]'), canWait: () => jspi, saved: o.onsave, input: o.input, hint: o.onhint, gethint: o.gethint }); jspi = !!WebAssembly.Suspending && o.jspi !== false; await G.init(); for (const [k, f] of Object.entries(G.env)) env[k] = jspi && G.waiting.includes(k) ? new WebAssembly.Suspending(f) : f; }
+  if (WebAssembly.Module.imports(mod).some(i => i.name === 'SDL_CreateGPUDevice')) { G = sdlgpu({ u8, dv, i32, u32, f32, mmap, munmap: unmap, files, canvas: () => o.canvas || document.querySelector('canvas[data-helium]'), canWait: () => jspi, saved: o.onsave, input: o.input, hint: o.onhint, gethint: o.gethint, webgl: o.webgl }); jspi = !!WebAssembly.Suspending && o.jspi !== false; await G.init(); for (const [k, f] of Object.entries(G.env)) env[k] = jspi && G.waiting.includes(k) ? new WebAssembly.Suspending(f) : f; }
   const imports = { env: new Proxy({ ...env, ...(o.imports || {}), memory: mem }, { get: (t, n) => t[n] || ((...a) => { console.warn('helium: missing import', n, a); return 0; }) }) };
   ex = (await WebAssembly.instantiate(mod, imports)).exports;
   if (jspi) for (const k of ['he_start', 'he_frame', 'he_event']) if (ex[k]) px[k] = WebAssembly.promising(ex[k]);

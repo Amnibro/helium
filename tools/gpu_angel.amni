@@ -1,0 +1,604 @@
+import os;
+import ffi;
+import base64;
+import crypto.hash;
+import net.sock;
+import net.http;
+import lutgpu;
+extern "libc.so.6" { fn c_memcpy(d uint, s uint, n uint) uint = "memcpy"; }
+struct ABuf { id int = 0, uid int = 0, b uint = 0, m uint = 0, p uint = 0, size uint = 0 }
+struct APipe { id int = 0, uid int = 0, sm uint = 0, pl uint = 0, pipe uint = 0, dsls uint[>..] = [], uset int = -1, ubind int = 0, ssets int[>..] = [], sbinds int[>..] = [], wx int = 64, wy int = 1, wz int = 1 }
+struct DSet { key int[>..] = [], sets uint[>..] = [] }
+struct Client { fd int = -1, up bool = false, rx byte[>..] = [], frag byte[>..] = [], fop int = 0 }
+var READY = false;
+var BROKEN = false;
+var GPU_NAME byte[>..] = [];
+var GPU_VRAM uint = 0;
+var VK_VER = 0;
+var VK_VID = 0;
+var NEXT_UID = 1;
+var CPOOL uint = 0;
+var CBUF uint = 0;
+var DPOOL uint = 0;
+var UR = ABuf{};
+var STG = ABuf{};
+var UOFF = 0;
+var REC = false;
+var BUFS ABuf[>..] = [];
+var PIPES APipe[>..] = [];
+var DCACHE DSet[>..] = [];
+var BAR byte[>..] = [];
+fn u16le(b const byte[:], o int) int { (b[o] as int) | ((b[o + 1] as int) << 8) }
+fn u32le(b const byte[:], o int) int { u16le(b, o) | (u16le(b, o + 2) << 16) }
+fn u64le(b const byte[:], o int) uint { ((u32le(b, o) as uint) & 0xFFFFFFFF) | (((u32le(b, o + 4) as uint) & 0xFFFFFFFF) << 32) }
+fn w16le(b byte[>..]&, v int) { b.push((v & 255) as! byte); b.push(((v >> 8) & 255) as! byte); }
+fn w32le(b byte[>..]&, v int) { w16le(b, v); w16le(b, v >> 16); }
+fn w64le(b byte[>..]&, v uint) { w32le(b, (v & 0xFFFFFFFF) as! int); w32le(b, (v >> 32) as! int); }
+fn mtype(bits int, want int) int {
+	for i in lutgpu::g32(lutgpu::MEMP[..], 0) { if (bits & (1 << i)) != 0 && (lutgpu::g32(lutgpu::MEMP[..], 4 + i * 8) & want) == want { return i; } }
+	-1
+}
+fn freebuf(b ABuf&) {
+	if b.b != 0 { lutgpu::vk_db(lutgpu::DEV, b.b, 0); b.b = 0; }
+	if b.m != 0 { lutgpu::vk_fm(lutgpu::DEV, b.m, 0); b.m = 0; }
+	b.p = 0; b.size = 0; b.id = 0; b.uid = 0;
+}
+fn mkbuf(size uint, usage int, rb bool) ABuf {
+	let d = lutgpu::DEV;
+	var bci = lutgpu::zb(56); lutgpu::p32(bci, 0, 12); lutgpu::p64(bci, 24, size); lutgpu::p32(bci, 32, usage);
+	var o = lutgpu::zb(8);
+	if lutgpu::vk_cb(d, lutgpu::pt(bci[..]), 0, lutgpu::pt(o[..])) != 0 { return ABuf{}; }
+	let b = lutgpu::g64(o[..], 0);
+	var rq = lutgpu::zb(24); lutgpu::vk_bmr(d, b, lutgpu::pt(rq[..]));
+	let bits = lutgpu::g32(rq[..], 16);
+	var m uint = 0;
+	let prefs = if rb { [14, 7, 2 | 4] } else { [7, 2 | 4, 14] };
+	for want in prefs {
+		let t = mtype(bits, want);
+		if t < 0 || m != 0 { continue; }
+		var mai = lutgpu::zb(32); lutgpu::p32(mai, 0, 5); lutgpu::p64(mai, 16, lutgpu::g64(rq[..], 0)); lutgpu::p32(mai, 24, t);
+		if lutgpu::vk_am(d, lutgpu::pt(mai[..]), 0, lutgpu::pt(o[..])) == 0 { m = lutgpu::g64(o[..], 0); }
+	}
+	if m == 0 { lutgpu::vk_db(d, b, 0); return ABuf{}; }
+	var mp = lutgpu::zb(8);
+	if lutgpu::vk_bbm(d, b, m, 0) != 0 || lutgpu::vk_mm(d, m, 0, size, 0, lutgpu::pt(mp[..])) != 0 {
+		var tmp = ABuf { 0, 0, b, m, 0, 0 }; freebuf(tmp); return ABuf{};
+	}
+	let uid = NEXT_UID; NEXT_UID += 1;
+	ABuf { 0, uid, b, m, lutgpu::g64(mp[..], 0), size }
+}
+fn gpu_open() bool {
+	if READY { return !BROKEN; }
+	READY = true;
+	var hv byte[>..] = [];
+	if !env("HELIUM_GPU", hv) { lutgpu::c_setenv(lutgpu::pt("HELIUM_GPU\0"), lutgpu::pt("dgpu\0"), 0); }
+	if !lutgpu::init() { BROKEN = true; return false; }
+	var pp = lutgpu::zb(1024); lutgpu::vk_gpp(lutgpu::PHYS, lutgpu::pt(pp[..]));
+	VK_VER = lutgpu::g32(pp[..], 0); VK_VID = lutgpu::g32(pp[..], 8); GPU_NAME = ffi::cstr(lutgpu::pt(pp[..]) + 20);
+	GPU_VRAM = 0;
+	for h in lutgpu::g32(lutgpu::MEMP[..], 260) {
+		if (lutgpu::g32(lutgpu::MEMP[..], 264 + h * 16 + 8) & 1) != 0 { GPU_VRAM += lutgpu::g64(lutgpu::MEMP[..], 264 + h * 16); }
+	}
+	let d = lutgpu::DEV;
+	var o = lutgpu::zb(8);
+	var cpci = lutgpu::zb(24); lutgpu::p32(cpci, 0, 39); lutgpu::p32(cpci, 16, 2); lutgpu::p32(cpci, 20, lutgpu::QFAM);
+	if lutgpu::vk_ccpool(d, lutgpu::pt(cpci[..]), 0, lutgpu::pt(o[..])) != 0 { BROKEN = true; return false; }
+	CPOOL = lutgpu::g64(o[..], 0);
+	var cbi = lutgpu::zb(32); lutgpu::p32(cbi, 0, 40); lutgpu::p64(cbi, 16, CPOOL); lutgpu::p32(cbi, 28, 1);
+	if lutgpu::vk_acb(d, lutgpu::pt(cbi[..]), lutgpu::pt(o[..])) != 0 { BROKEN = true; return false; }
+	CBUF = lutgpu::g64(o[..], 0);
+	UR = mkbuf(2105344 as uint, 0x10, false);
+	if UR.b == 0 { BROKEN = true; return false; }
+	BAR = lutgpu::zb(24); lutgpu::p32(BAR, 0, 46); lutgpu::p32(BAR, 16, 0x40); lutgpu::p32(BAR, 20, 0x40 | 0x20);
+	true
+}
+fn cmd_begin() bool {
+	var bgi = lutgpu::zb(32); lutgpu::p32(bgi, 0, 42); lutgpu::p32(bgi, 16, 1);
+	lutgpu::vk_rcb(CBUF, 0);
+	if lutgpu::vk_bcb(CBUF, lutgpu::pt(bgi[..])) != 0 { BROKEN = true; return false; }
+	REC = true; true
+}
+fn cmd_submit() bool {
+	if !REC { return true; }
+	REC = false; UOFF = 0;
+	var cbl = lutgpu::zb(8); lutgpu::p64(cbl, 0, CBUF);
+	var si = lutgpu::zb(72); lutgpu::p32(si, 0, 4); lutgpu::p32(si, 40, 1); lutgpu::p64(si, 48, lutgpu::pt(cbl[..]));
+	let ok = lutgpu::vk_ecb(CBUF) == 0 && lutgpu::vk_qs(lutgpu::QUEUE, 1, lutgpu::pt(si[..]), 0) == 0 && lutgpu::vk_qwi(lutgpu::QUEUE) == 0;
+	if !ok { BROKEN = true; }
+	ok
+}
+fn dpool_reset() {
+	if DPOOL != 0 { lutgpu::vk_rdp(lutgpu::DEV, DPOOL, 0); }
+	DCACHE.clear();
+}
+fn find_buf(id int) int {
+	for b, i in BUFS { if b.id == id && b.b != 0 { return i; } }
+	-1
+}
+fn buf_put(id int, alloc_sz uint, off uint, data const byte[:]) bool {
+	if !gpu_open() || id <= 0 { return false; }
+	let end = off + (data.len as uint);
+	let want = if alloc_sz > end { alloc_sz } else if end > 16 { end } else { 16 as uint };
+	let idx = find_buf(id);
+	var slot = idx;
+	if idx < 0 || BUFS[idx].size < want {
+		var nb = mkbuf(want, 0x23, false);
+		if nb.b == 0 { return false; }
+		nb.id = id;
+		if idx >= 0 {
+			if BUFS[idx].size > 0 { c_memcpy(nb.p, BUFS[idx].p, BUFS[idx].size); }
+			freebuf(BUFS[idx]);
+			BUFS[idx] = nb;
+		} else {
+			var placed = false;
+			for &s, k in BUFS { if s.b == 0 && !placed { s = nb; slot = k; placed = true; } }
+			if !placed { slot = BUFS.len; BUFS.push(nb); }
+		}
+	}
+	if data.len > 0 { ffi::write(BUFS[slot].p + off, data); }
+	true
+}
+fn buf_free(id int) bool {
+	let idx = find_buf(id);
+	if idx >= 0 { freebuf(BUFS[idx]); dpool_reset(); }
+	true
+}
+fn buf_fetch(id int, off uint, n int, out byte[>..]&) bool {
+	if !gpu_open() || n < 0 { return false; }
+	if n == 0 { return true; }
+	let idx = find_buf(id);
+	if idx < 0 || off + (n as uint) > BUFS[idx].size { return false; }
+	if STG.b == 0 || STG.size < (n as uint) {
+		freebuf(STG);
+		var z uint = 65536; while z < (n as uint) { z *= 2; }
+		STG = mkbuf(z, 0x2, true);
+		if STG.b == 0 { return false; }
+	}
+	if !cmd_begin() { return false; }
+	var w = lutgpu::zb(24); lutgpu::p32(w, 0, 46); lutgpu::p32(w, 16, 0x40); lutgpu::p32(w, 20, 0x800);
+	lutgpu::vk_cpb(CBUF, 0x800, 0x1000, 0, 1, lutgpu::pt(w[..]), 0, 0, 0, 0);
+	var r = lutgpu::zb(24); lutgpu::p64(r, 0, off); lutgpu::p64(r, 16, n as uint);
+	lutgpu::vk_ccb(CBUF, BUFS[idx].b, STG.b, 1, lutgpu::pt(r[..]));
+	var h = lutgpu::zb(24); lutgpu::p32(h, 0, 46); lutgpu::p32(h, 16, 0x1000); lutgpu::p32(h, 20, 0x2000);
+	lutgpu::vk_cpb(CBUF, 0x1000, 0x4000, 0, 1, lutgpu::pt(h[..]), 0, 0, 0, 0);
+	if !cmd_submit() { return false; }
+	let o0 = out.len; out.resize(o0 + n, 0);
+	ffi::read(STG.p, out[o0..(o0 + n)]);
+	true
+}
+fn freepipe(p APipe&) {
+	let d = lutgpu::DEV;
+	if p.pipe != 0 { lutgpu::vk_dp(d, p.pipe, 0); p.pipe = 0; }
+	if p.pl != 0 { lutgpu::vk_dpl(d, p.pl, 0); p.pl = 0; }
+	for l in p.dsls { if l != 0 { lutgpu::vk_ddsl(d, l, 0); } }
+	p.dsls.clear();
+	if p.sm != 0 { lutgpu::vk_dsm(d, p.sm, 0); p.sm = 0; }
+	p.id = 0; p.uid = 0;
+}
+fn pipe_spv(id int, nb_hint int, raw const byte[:]) int {
+	if !gpu_open() || id <= 0 { return -1; }
+	var spv = raw;
+	if raw.len >= 68 && raw[..4] == "GSHD" && u16le(raw, 4) == 2 {
+		let so = u32le(raw, 32); let ss = u32le(raw, 36);
+		if so < 0 || ss <= 0 || so + ss > raw.len { return -1; }
+		spv = raw[so..(so + ss)];
+	}
+	if spv.len < 20 || (spv.len & 3) != 0 || u32le(spv, 0) != 0x07230203 { return -1; }
+	let nw = spv.len >> 2;
+	let bound = u32le(spv, 12);
+	if bound <= 0 || bound > 262144 { return -1; }
+	var dset int[>..] = []; dset.resize(bound, -1);
+	var dbind int[>..] = []; dbind.resize(bound, -1);
+	var bblk bool[>..] = []; bblk.resize(bound, false);
+	var pelem int[>..] = []; pelem.resize(bound, 0);
+	var p = APipe { id: id, uid: NEXT_UID }; NEXT_UID += 1;
+	var rkeys int[>..] = [];
+	var i = 5;
+	while i < nw {
+		let w0 = u32le(spv, i * 4);
+		let op = w0 & 0xFFFF;
+		let ln = (w0 >> 16) & 0xFFFF;
+		if ln <= 0 || i + ln > nw { break; }
+		if op == 16 && ln >= 6 && u32le(spv, (i + 2) * 4) == 17 {
+			p.wx = max(1, u32le(spv, (i + 3) * 4)); p.wy = max(1, u32le(spv, (i + 4) * 4)); p.wz = max(1, u32le(spv, (i + 5) * 4));
+		} else if op == 71 && ln >= 3 {
+			let tid = u32le(spv, (i + 1) * 4); let dc = u32le(spv, (i + 2) * 4);
+			if tid >= 0 && tid < bound {
+				if dc == 34 && ln >= 4 { dset[tid] = u32le(spv, (i + 3) * 4); }
+				if dc == 33 && ln >= 4 { dbind[tid] = u32le(spv, (i + 3) * 4); }
+				if dc == 3 { bblk[tid] = true; }
+			}
+		} else if op == 32 && ln >= 4 {
+			let pid = u32le(spv, (i + 1) * 4); let el = u32le(spv, (i + 3) * 4);
+			if pid >= 0 && pid < bound && el >= 0 && el < bound { pelem[pid] = el; }
+		} else if op == 59 && ln >= 4 {
+			let pty = u32le(spv, (i + 1) * 4); let vid = u32le(spv, (i + 2) * 4); let sc = u32le(spv, (i + 3) * 4);
+			if vid >= 0 && vid < bound && dset[vid] >= 0 && dbind[vid] >= 0 && dset[vid] < 8 && dbind[vid] < 128 {
+				let is_sb = sc == 12 || (sc == 2 && pty >= 0 && pty < bound && bblk[pelem[pty]]);
+				if is_sb { rkeys.push((dset[vid] << 16) | dbind[vid]); }
+				else if sc == 2 && p.uset < 0 { p.uset = dset[vid]; p.ubind = dbind[vid]; }
+			}
+		}
+		i += ln;
+	}
+	var has00 = false;
+	for rk in rkeys { if rk == 0 { has00 = true; } }
+	if nb_hint > rkeys.len {
+		let base = if has00 && p.uset != 0 { 0 } else { 1 };
+		if base == 1 && p.uset < 0 { p.uset = 0; p.ubind = 0; }
+		for b0 in nb_hint {
+			let wantk = base + b0;
+			var seen = false;
+			for rk in rkeys { if rk == wantk { seen = true; } }
+			if !seen { rkeys.push(wantk); }
+		}
+	}
+	sort(rkeys[..]);
+	var max_set = p.uset;
+	for rk in rkeys { let s = rk >> 16; let b0 = rk & 0xFFFF; p.ssets.push(s); p.sbinds.push(b0); if s > max_set { max_set = s; } }
+	if max_set < 0 { max_set = 0; }
+	let d = lutgpu::DEV;
+	var o = lutgpu::zb(8);
+	var sc byte[>..] = []; sc.append(spv);
+	var smi = lutgpu::zb(40); lutgpu::p32(smi, 0, 16); lutgpu::p64(smi, 24, spv.len as uint); lutgpu::p64(smi, 32, lutgpu::pt(sc[..]));
+	if lutgpu::vk_csm(d, lutgpu::pt(smi[..]), 0, lutgpu::pt(o[..])) != 0 { return -1; }
+	p.sm = lutgpu::g64(o[..], 0);
+	var sls = lutgpu::zb(8 * (max_set + 1));
+	for s in max_set + 1 {
+		var cnt = if p.uset == s { 1 } else { 0 };
+		for ss in p.ssets { if ss == s { cnt += 1; } }
+		var bd = lutgpu::zb(max(24 * cnt, 8));
+		var k = 0;
+		if p.uset == s { lutgpu::p32(bd, 0, p.ubind); lutgpu::p32(bd, 4, 8); lutgpu::p32(bd, 8, 1); lutgpu::p32(bd, 12, 0x20); k += 1; }
+		for j in p.ssets.len {
+			if p.ssets[j] == s { lutgpu::p32(bd, k * 24, p.sbinds[j]); lutgpu::p32(bd, k * 24 + 4, 7); lutgpu::p32(bd, k * 24 + 8, 1); lutgpu::p32(bd, k * 24 + 12, 0x20); k += 1; }
+		}
+		var dli = lutgpu::zb(32); lutgpu::p32(dli, 0, 32); lutgpu::p32(dli, 20, cnt);
+		if cnt > 0 { lutgpu::p64(dli, 24, lutgpu::pt(bd[..])); }
+		if lutgpu::vk_cdsl(d, lutgpu::pt(dli[..]), 0, lutgpu::pt(o[..])) != 0 { freepipe(p); return -1; }
+		let dsl = lutgpu::g64(o[..], 0);
+		p.dsls.push(dsl);
+		lutgpu::p64(sls, s * 8, dsl);
+	}
+	var pli = lutgpu::zb(48); lutgpu::p32(pli, 0, 30); lutgpu::p32(pli, 20, max_set + 1); lutgpu::p64(pli, 24, lutgpu::pt(sls[..]));
+	if lutgpu::vk_cpl(d, lutgpu::pt(pli[..]), 0, lutgpu::pt(o[..])) != 0 { freepipe(p); return -1; }
+	p.pl = lutgpu::g64(o[..], 0);
+	let en = "main\0";
+	var cpi = lutgpu::zb(96); lutgpu::p32(cpi, 0, 29); lutgpu::p32(cpi, 24, 18); lutgpu::p32(cpi, 44, 0x20); lutgpu::p64(cpi, 48, p.sm); lutgpu::p64(cpi, 56, lutgpu::pt(en)); lutgpu::p64(cpi, 72, p.pl); lutgpu::p32(cpi, 88, -1);
+	if lutgpu::vk_ccp(d, 0, 1, lutgpu::pt(cpi[..]), 0, lutgpu::pt(o[..])) != 0 { freepipe(p); return -1; }
+	p.pipe = lutgpu::g64(o[..], 0);
+	for &old, idx in PIPES { if old.id == id { freepipe(old); old = copy(p); return idx; } }
+	for &old, idx in PIPES { if old.pipe == 0 { old = copy(p); return idx; } }
+	PIPES.push(copy(p));
+	PIPES.len - 1
+}
+fn find_pipe(id int) int {
+	for &p, i in PIPES { if p.id == id && p.pipe != 0 { return i; } }
+	-1
+}
+fn get_dsets(p APipe&, bis const int[:], out uint[>..]&) bool {
+	var key int[>..] = [p.uid];
+	for bi in bis { key.push(BUFS[bi].uid); }
+	for &e in DCACHE {
+		if e.key[..] == key[..] { out.append(e.sets[..]); return true; }
+	}
+	let d = lutgpu::DEV;
+	var o = lutgpu::zb(8);
+	if DPOOL == 0 {
+		var ps = lutgpu::zb(16); lutgpu::p32(ps, 0, 8); lutgpu::p32(ps, 4, 2047); lutgpu::p32(ps, 8, 7); lutgpu::p32(ps, 12, 32777);
+		var dpi = lutgpu::zb(40); lutgpu::p32(dpi, 0, 33); lutgpu::p32(dpi, 20, 8191); lutgpu::p32(dpi, 24, 2); lutgpu::p64(dpi, 32, lutgpu::pt(ps[..]));
+		if lutgpu::vk_cdp(d, lutgpu::pt(dpi[..]), 0, lutgpu::pt(o[..])) != 0 { return false; }
+		DPOOL = lutgpu::g64(o[..], 0);
+	}
+	if DCACHE.len >= 2047 {
+		if REC && !cmd_submit() { return false; }
+		dpool_reset();
+	}
+	let ns = p.dsls.len;
+	var sl = lutgpu::zb(8 * ns);
+	for s in ns { lutgpu::p64(sl, s * 8, p.dsls[s]); }
+	var ds_raw = lutgpu::zb(8 * ns);
+	var dai = lutgpu::zb(40); lutgpu::p32(dai, 0, 34); lutgpu::p64(dai, 16, DPOOL); lutgpu::p32(dai, 24, ns); lutgpu::p64(dai, 32, lutgpu::pt(sl[..]));
+	if lutgpu::vk_ads(d, lutgpu::pt(dai[..]), lutgpu::pt(ds_raw[..])) != 0 { return false; }
+	var sets uint[>..] = [];
+	for s in ns { sets.push(lutgpu::g64(ds_raw[..], s * 8)); }
+	let nw = (if p.uset >= 0 { 1 } else { 0 }) + p.ssets.len;
+	if nw > 0 {
+		var bi_mem = lutgpu::zb(24 * nw);
+		var wr_mem = lutgpu::zb(64 * nw);
+		var w = 0;
+		if p.uset >= 0 {
+			lutgpu::p64(bi_mem, 0, UR.b); lutgpu::p64(bi_mem, 16, 8192);
+			lutgpu::p32(wr_mem, 0, 35); lutgpu::p64(wr_mem, 16, sets[p.uset]); lutgpu::p32(wr_mem, 24, p.ubind); lutgpu::p32(wr_mem, 32, 1); lutgpu::p32(wr_mem, 36, 8); lutgpu::p64(wr_mem, 48, lutgpu::pt(bi_mem[..]));
+			w += 1;
+		}
+		for j in p.ssets.len {
+			let bhandle = BUFS[bis[j]].b;
+			lutgpu::p64(bi_mem, w * 24, bhandle); lutgpu::p64(bi_mem, w * 24 + 16, 0xFFFFFFFFFFFFFFFF);
+			lutgpu::p32(wr_mem, w * 64, 35); lutgpu::p64(wr_mem, w * 64 + 16, sets[p.ssets[j]]); lutgpu::p32(wr_mem, w * 64 + 24, p.sbinds[j]); lutgpu::p32(wr_mem, w * 64 + 32, 1); lutgpu::p32(wr_mem, w * 64 + 36, 7); lutgpu::p64(wr_mem, w * 64 + 48, lutgpu::pt(bi_mem[..]) + (w * 24) as uint);
+			w += 1;
+		}
+		lutgpu::vk_uds(d, nw as u32, lutgpu::pt(wr_mem[..]), 0, 0);
+	}
+	out.append(sets[..]);
+	DCACHE.push(DSet { copy(key), copy(sets) });
+	true
+}
+fn batch_run(req const byte[:], gpu_ns uint&) bool {
+	if !gpu_open() || req.len < 12 { return false; }
+	let count = u32le(req, 8);
+	if count < 0 { return false; }
+	let t0 = clock();
+	var o = 12;
+	var ndisp = 0;
+	for _ in count {
+		if o + 20 > req.len { cmd_submit(); return false; }
+		let pid = u32le(req, o); let gx = u32le(req, o + 4); let gy = u32le(req, o + 8); let gz = u32le(req, o + 12);
+		let ulen = u16le(req, o + 16); let nbuf = u16le(req, o + 18);
+		let au = (ulen + 3) & ~3;
+		o += 20;
+		if ulen > 8192 || o + nbuf * 4 + au > req.len { cmd_submit(); return false; }
+		let pi = find_pipe(pid);
+		if pi < 0 || nbuf < PIPES[pi].ssets.len { cmd_submit(); return false; }
+		var bis int[>..] = [];
+		for k in PIPES[pi].ssets.len {
+			let bi = find_buf(u32le(req, o + k * 4));
+			if bi < 0 { cmd_submit(); return false; }
+			bis.push(bi);
+		}
+		let udata = req[(o + nbuf * 4)..(o + nbuf * 4 + ulen)];
+		o += nbuf * 4 + au;
+		if gx <= 0 || gy <= 0 || gz <= 0 { continue; }
+		let step = max(256, (ulen + 255) & ~255);
+		if UOFF + step > 2097152 && !cmd_submit() { return false; }
+		var sets uint[>..] = [];
+		if !get_dsets(PIPES[pi], bis[..], sets) { cmd_submit(); return false; }
+		if !REC {
+			if !cmd_begin() { return false; }
+			ndisp = 0;
+		} else if ndisp > 0 {
+			lutgpu::vk_cpb(CBUF, 0x800, 0x800, 0, 1, lutgpu::pt(BAR[..]), 0, 0, 0, 0);
+		}
+		let uoff = UOFF;
+		if ulen > 0 { ffi::write(UR.p + (uoff as uint), udata); }
+		UOFF += step;
+		let ns = sets.len;
+		var dl = lutgpu::zb(8 * ns);
+		for s in ns { lutgpu::p64(dl, s * 8, sets[s]); }
+		var dy = lutgpu::zb(4); lutgpu::p32(dy, 0, uoff);
+		lutgpu::vk_cbp(CBUF, 1, PIPES[pi].pipe);
+		lutgpu::vk_cbds(CBUF, 1, PIPES[pi].pl, 0, ns as u32, lutgpu::pt(dl[..]), if PIPES[pi].uset >= 0 { 1 as u32 } else { 0 as u32 }, if PIPES[pi].uset >= 0 { lutgpu::pt(dy[..]) } else { 0 as uint });
+		lutgpu::vk_cdb(CBUF, 0, 0, 0, gx as u32, gy as u32, gz as u32);
+		ndisp += 1;
+	}
+	if !cmd_submit() { return false; }
+	gpu_ns = ((clock() - t0) * 1000000000.0) as! uint;
+	true
+}
+fn tx_all(fd int, d const byte[:]) bool {
+	var o = 0;
+	while o < d.len {
+		let n = net::send(fd, d[o..]);
+		if n == net::AGAIN {
+			if net::wait_one(fd, net::WRITE, 7000) <= 0 { return false; }
+			continue;
+		}
+		if n <= 0 { return false; }
+		o += n;
+	}
+	true
+}
+fn ws_send(fd int, op int, p const byte[:]) bool {
+	var h byte[>..] = [(0x80 | op) as! byte];
+	let n = p.len;
+	if n < 126 { h.push(n as! byte); }
+	else if n < 65536 { h.push(126); h.push(((n >> 8) & 255) as! byte); h.push((n & 255) as! byte); }
+	else { h.push(127); for i in 8 { h.push(((n >> (56 - 8 * i)) & 255) as! byte); } }
+	if p.len <= 8192 { h.append(p); return tx_all(fd, h[..]); }
+	tx_all(fd, h[..]) && tx_all(fd, p)
+}
+fn origin_ok(orig const byte[:]) bool {
+	if orig.len == 0 { return true; }
+	let lo = lower(trim(orig));
+	let https = starts_with(lo[..], "https://");
+	let http = starts_with(lo[..], "http://");
+	if !https && !http { return false; }
+	let u, ok = net::url_parse(lo[..]);
+	if !ok { return false; }
+	let h = u.host[..];
+	if h == "localhost" || h == "127.0.0.1" { return true; }
+	https && (h == "amni-scient.com" || ends_with(h, ".amni-scient.com"))
+}
+fn handle_msg(fd int, msg const byte[:]) bool {
+	if msg.len < 8 { return true; }
+	let op = msg[0] as int;
+	let aux = u16le(msg, 2);
+	let req_id = u32le(msg, 4);
+	var out byte[>..] = [];
+	if op == 1 {
+		let ok = gpu_open();
+		out.push(1); out.push(if ok { 0 } else { 1 }); w16le(out, GPU_NAME.len); w32le(out, req_id);
+		w64le(out, GPU_VRAM); w32le(out, VK_VER); w32le(out, VK_VID); out.append(GPU_NAME[..]);
+		return ws_send(fd, 2, out[..]);
+	}
+	if op == 2 {
+		var ok = false;
+		if msg.len >= 32 {
+			let bid = u32le(msg, 8); let blen = u32le(msg, 12); let asz = u64le(msg, 16); let off = u64le(msg, 24);
+			if blen >= 0 && msg.len >= 32 + blen { ok = buf_put(bid, asz, off, msg[32..(32 + blen)]); }
+		}
+		out.push(2); out.push(if ok { 0 } else { 1 }); w16le(out, 0); w32le(out, req_id);
+		return ws_send(fd, 2, out[..]);
+	}
+	if op == 3 {
+		var pi = -1;
+		if msg.len >= 16 {
+			let pid = u32le(msg, 8); let clen = u32le(msg, 12);
+			if clen > 0 && msg.len >= 16 + clen { pi = pipe_spv(pid, aux, msg[16..(16 + clen)]); }
+		}
+		let ok = pi >= 0;
+		out.push(3); out.push(if ok { 0 } else { 1 }); w16le(out, if ok { PIPES[pi].ssets.len } else { 0 }); w32le(out, req_id);
+		w32le(out, if ok { PIPES[pi].wx } else { 0 }); w16le(out, if ok { PIPES[pi].wy } else { 0 }); w16le(out, if ok { PIPES[pi].wz } else { 0 });
+		return ws_send(fd, 2, out[..]);
+	}
+	if op == 4 {
+		var gns uint = 0;
+		let ok = batch_run(msg, gns);
+		out.push(4); out.push(if ok { 0 } else { 1 }); w16le(out, 0); w32le(out, req_id); w64le(out, gns);
+		return ws_send(fd, 2, out[..]);
+	}
+	if op == 5 {
+		var ok = false;
+		out.push(5); out.push(0); w16le(out, 0); w32le(out, req_id);
+		if msg.len >= 24 {
+			let bid = u32le(msg, 8); let blen = u32le(msg, 12); let off = u64le(msg, 16);
+			ok = buf_fetch(bid, off, blen, out);
+		}
+		if !ok { out.resize(8, 0); out[1] = 1; }
+		return ws_send(fd, 2, out[..]);
+	}
+	if op == 7 {
+		let ok = msg.len >= 12 && buf_free(u32le(msg, 8));
+		out.push(7); out.push(if ok { 0 } else { 1 }); w16le(out, 0); w32le(out, req_id);
+		return ws_send(fd, 2, out[..]);
+	}
+	out.push(op as! byte); out.push(1); w16le(out, 0); w32le(out, req_id);
+	ws_send(fd, 2, out[..])
+}
+fn pump_client(c Client&) bool {
+	loop {
+		let r = net::recv(c.fd, c.rx, 65536);
+		if r == net::AGAIN { break; }
+		if r <= 0 { return false; }
+	}
+	if !c.up {
+		let e = find(c.rx[..], "\r\n\r\n");
+		if e < 0 { return c.rx.len <= 16384; }
+		var head byte[>..] = []; head.append(c.rx[..e]);
+		c.rx = copy(c.rx[(e + 4)..]);
+		let orig = net::http_header(head[..], "origin");
+		if !origin_ok(orig[..]) {
+			tx_all(c.fd, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+			return false;
+		}
+		let sl = split(head[..], "\r\n")[0];
+		if starts_with(sl, "OPTIONS ") {
+			var pre byte[>..] = [];
+			pre.append("HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\n");
+			if orig.len > 0 { format(pre, "Access-Control-Allow-Origin: ", orig[..], "\r\n"); }
+			pre.append("Connection: close\r\n\r\n");
+			tx_all(c.fd, pre[..]);
+			return false;
+		}
+		let upg = lower(net::http_header(head[..], "upgrade"));
+		let key = net::http_header(head[..], "sec-websocket-key");
+		if upg[..] != "websocket" || key.len == 0 {
+			let ok = gpu_open();
+			var body byte[>..] = [];
+			format(body, "{\"angel\":\"helium\",\"ok\":", ok, ",\"gpu\":\"", GPU_NAME[..], "\",\"vram\":", GPU_VRAM, "}");
+			var resp byte[>..] = [];
+			format(resp, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Private-Network: true\r\n");
+			if orig.len > 0 { format(resp, "Access-Control-Allow-Origin: ", orig[..], "\r\n"); }
+			format(resp, "Content-Length: ", body.len, "\r\nConnection: close\r\n\r\n", body[..]);
+			tx_all(c.fd, resp[..]);
+			return false;
+		}
+		var cat byte[>..] = []; cat.append(key[..]); cat.append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+		var acc byte[>..] = []; base64::encode(acc, crypto::sha1(cat[..])[..]);
+		var hs byte[>..] = [];
+		format(hs, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", acc[..], "\r\n\r\n");
+		if !tx_all(c.fd, hs[..]) { return false; }
+		c.up = true;
+	}
+	while c.rx.len >= 2 {
+		let b0 = c.rx[0] as int; let b1 = c.rx[1] as int;
+		let fin = (b0 & 128) != 0; let op = b0 & 15;
+		let msk = (b1 & 128) != 0; var n = b1 & 127; var o = 2;
+		if !msk || (b0 & 0x70) != 0 { return false; }
+		if n == 126 {
+			if c.rx.len < 4 { break; }
+			n = ((c.rx[2] as int) << 8) | (c.rx[3] as int); o = 4;
+		} else if n == 127 {
+			if c.rx.len < 10 { break; }
+			n = 0; for k in 8 { n = (n << 8) | (c.rx[2 + k] as int); }
+			o = 10;
+			if n < 0 || n > 277777777 { return false; }
+		}
+		if c.rx.len < o + 4 + n { break; }
+		let m0 = c.rx[o]; let m1 = c.rx[o + 1]; let m2 = c.rx[o + 2]; let m3 = c.rx[o + 3];
+		let p0 = o + 4;
+		var pay byte[>..] = []; pay.resize(n, 0);
+		var k = 0;
+		while k + 4 <= n {
+			pay[k] = c.rx[p0 + k] ^ m0; pay[k + 1] = c.rx[p0 + k + 1] ^ m1; pay[k + 2] = c.rx[p0 + k + 2] ^ m2; pay[k + 3] = c.rx[p0 + k + 3] ^ m3;
+			k += 4;
+		}
+		while k < n { pay[k] = c.rx[p0 + k] ^ c.rx[o + (k & 3)]; k += 1; }
+		c.rx = copy(c.rx[(p0 + n)..]);
+		if op == 8 { ws_send(c.fd, 8, []); return false; }
+		if op == 9 { if !ws_send(c.fd, 10, pay[..]) { return false; } continue; }
+		if op == 10 { continue; }
+		if op != 0 && op != 1 && op != 2 { return false; }
+		if (op == 0 && c.fop == 0) || (op != 0 && c.fop != 0) { return false; }
+		if op != 0 { c.fop = op; }
+		if fin && c.frag.len == 0 {
+			c.fop = 0;
+			if !handle_msg(c.fd, pay[..]) { return false; }
+		} else {
+			c.frag.append(pay[..]);
+			if c.frag.len > 277777777 { return false; }
+			if fin {
+				c.fop = 0;
+				let ok = handle_msg(c.fd, c.frag[..]);
+				c.frag.clear();
+				if !ok { return false; }
+			}
+		}
+	}
+	true
+}
+fn main() {
+	var port = 17777;
+	var pv byte[>..] = [];
+	if env("HELIUM_ANGEL_PORT", pv) { let v, ok = parse_int(trim(pv[..])); if ok && v > 0 && v <= 65535 { port = v; } }
+	let av = args();
+	var ai = 1;
+	while ai < av.len {
+		if av[ai][..] == "--port" && ai + 1 < av.len { let v, ok = parse_int(av[ai + 1][..]); if ok && v > 0 && v <= 65535 { port = v; } ai += 2; continue; }
+		if av[ai][..] == "--check-gpu" { exit(if gpu_open() { print("gpu_angel ok: ", GPU_NAME[..], " vram=", GPU_VRAM); 0 } else { print("gpu_angel: no Vulkan device"); 1 }); }
+		ai += 1;
+	}
+	gpu_open();
+	let lfd = net::listen(net::Addr { ip: net::LOOPBACK, port: port }, 37);
+	if lfd < 0 { print("gpu_angel: cannot bind 127.0.0.1:", port, " (", net::error_name(lfd), ")"); exit(1); }
+	print("gpu_angel listening on 127.0.0.1:", port, " (", if GPU_NAME.len > 0 { GPU_NAME[..] } else { "no-gpu" }, ", ", GPU_VRAM >> 20, " MB)");
+	var cs Client[>..] = [];
+	var p = net::Poll { .. };
+	loop {
+		net::clear(p);
+		net::add(p, lfd, net::READ, -1);
+		for &c, idx in cs { if c.fd >= 0 { net::add(p, c.fd, net::READ, idx); } }
+		let nr = net::wait(p, 257);
+		if nr <= 0 { continue; }
+		for k in nr {
+			let tag = net::tag(p, k);
+			if tag < 0 {
+				loop {
+					let cfd = net::accept(lfd);
+					if cfd < 0 { break; }
+					net::nodelay(cfd, true);
+					var placed = false;
+					for &s in cs { if s.fd < 0 && !placed { s = Client { fd: cfd }; placed = true; } }
+					if !placed {
+						if cs.len < 37 { cs.push(Client { fd: cfd }); }
+						else { net::close(cfd); }
+					}
+				}
+			} else if tag >= 0 && tag < cs.len && cs[tag].fd >= 0 {
+				let ev = net::events(p, k);
+				if (ev & (net::ERR | net::HUP)) != 0 && !pump_client(cs[tag]) { net::close(cs[tag].fd); cs[tag] = Client{}; }
+				else if (ev & net::READ) != 0 && !pump_client(cs[tag]) { net::close(cs[tag].fd); cs[tag] = Client{}; }
+			}
+		}
+	}
+}
