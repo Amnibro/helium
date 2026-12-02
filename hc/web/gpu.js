@@ -38,10 +38,11 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
   const view = (t, dim, mip = 0, nm = t.mips, lay = 0, nl = dim === '2d-array' || dim === 'cube-array' ? t.layers : dim === 'cube' ? 6 : 1) => { const k = `${dim} ${mip} ${nm} ${lay} ${nl}`; let v = t.views.get(k); if (!v) t.views.set(k, v = t.g.createView({ dimension: dim, baseMipLevel: mip, mipLevelCount: nm, baseArrayLayer: dim === '3d' ? 0 : lay, arrayLayerCount: dim === '3d' ? 1 : nl, aspect: t.f.startsWith('depth') ? 'depth-only' : 'all' })); return v; };
   const att = (t, mip, lay) => t.d3 ? view(t, '3d', mip, 1) : view(t, '2d', mip, 1, lay, 1);
   const chunk = () => ring.pop() || { g: dev.createBuffer({ size: RING, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), cpu: new Uint8Array(RING), id: nid++, used: 0 };
-  let swInflight = 0; const cmd = () => ({ enc: dev.createCommandEncoder(), ub: [], cur: null, off: 0, push: [[], [], []], st: [], downs: [], sw: 0 });
+  let swInflight = 0; const cmd = () => ({ id: nid++, enc: dev.createCommandEncoder(), ub: [], cur: null, off: 0, push: [[], [], []], st: [], downs: [], sw: 0 });
   const stage = (c, n) => { const b = dev.createBuffer({ size: al(Math.max(n, 4), 4), usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST, mappedAtCreation: true }); c.st.push(b); return [b, new Uint8Array(b.getMappedRange())]; };
   const submit = (c, wf) => {
     if (!dev || !c) return Promise.resolve();
+    if (c.drop && !wf && !c.downs.length && !c.st.length) { ring.push(...c.ub); if (--live <= 0) { live = 0; for (const b of dead.splice(0)) b.destroy(); } return null; }
     for (const k of c.ub) dev.queue.writeBuffer(k.g, 0, k.cpu, 0, al(k.used, 4));
     dev.queue.submit([c.enc.finish()]); ring.push(...c.ub); for (const b of c.st) b.destroy(); if (--live <= 0) { live = 0; for (const b of dead.splice(0)) b.destroy(); }
     if (!wf && !c.downs.length && !c.sw) return null;
@@ -78,18 +79,31 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
   const bind = pa => {
     const pl = pa.pipe; if (!pl) return false;
     for (let i = 0; i < pl.gs.length; i++) {
-      const G = pl.gs[i], ents = [], dyn = []; let key = G.id + '', ok = true;
+      const G = pl.gs[i]; let h1 = Math.imul(G.id, 0x9e3779b1), h2 = Math.imul(G.id ^ G.ents.length, 0x85ebca6b), ok = true, nd = 0;
+      const mix = v => { h1 = Math.imul(h1 ^ v, 0x9e3779b1); h2 = Math.imul(h2 ^ (v + 0x517cc1b7), 0x85ebca6b); };
       for (const b of G.ents) {
-        const S = pa.st[b.st], c = pa.c; let r;
-        if (b.src === 'u') { const u = c.push[b.st][b.slot]; if (!u) { ok = false; break; } r = { buffer: u.k.g, offset: 0, size: b.size }; dyn.push(u.off); key += ' u' + u.k.id; }
-        else if (b.src === 'smp') { const s = S.smp[b.slot]; if (!s) { ok = false; break; } r = b.kind <= 6 ? view(s.t, b.dim) : s.s.g; key += ' ' + s.t.id + ':' + s.s.id; }
-        else if (b.src === 'stx' || b.src === 'rwt') { const t = S[b.src][b.slot]; if (!t) { ok = false; break; } r = t.v ? t.v(b.dim) : view(t, b.dim, 0, 1); key += ' t' + t.id; }
-        else { const s = S[b.src][b.slot]; if (!s) { ok = false; break; } r = { buffer: s.g }; key += ' b' + s.id; }
-        ents.push({ binding: b.binding, resource: r });
+        const S = pa.st[b.st], c = pa.c;
+        if (b.src === 'u') { const u = c.push[b.st][b.slot]; if (!u) { ok = false; break; } pa.dyn[nd++] = u.off; mix(u.k.id); }
+        else if (b.src === 'smp') { const s = S.smp[b.slot]; if (!s) { ok = false; break; } mix(b.kind <= 6 ? s.t.id : s.s.id); }
+        else if (b.src === 'stx' || b.src === 'rwt') { const t = S[b.src][b.slot]; if (!t) { ok = false; break; } mix(t.id); }
+        else { const s = S[b.src][b.slot]; if (!s) { ok = false; break; } s.cid = c.id; mix(s.id); }
       }
       if (!ok) return !!fail('a draw or dispatch reads a resource that is not bound', 0);
-      let bg = bgc.get(key); if (!bg) bgc.set(key, bg = dev.createBindGroup({ layout: G.lay, entries: ents }));
-      if (pa.bk[i] !== key || dyn.length) { pa.e.setBindGroup(i, bg, dyn); pa.bk[i] = key; }
+      const key = (h1 & 0x1fffff) * 4294967296 + (h2 >>> 0);
+      let bg = bgc.get(key);
+      if (!bg) {
+        const ents = [];
+        for (const b of G.ents) {
+          const S = pa.st[b.st], c = pa.c; let r;
+          if (b.src === 'u') r = { buffer: c.push[b.st][b.slot].k.g, offset: 0, size: b.size };
+          else if (b.src === 'smp') { const s = S.smp[b.slot]; r = b.kind <= 6 ? view(s.t, b.dim) : s.s.g; }
+          else if (b.src === 'stx' || b.src === 'rwt') { const t = S[b.src][b.slot]; r = t.v ? t.v(b.dim) : view(t, b.dim, 0, 1); }
+          else r = { buffer: S[b.src][b.slot].g };
+          ents.push({ binding: b.binding, resource: r });
+        }
+        bgc.set(key, bg = dev.createBindGroup({ layout: G.lay, entries: ents }));
+      }
+      if (pa.bk[i] !== key || nd) { pa.e.setBindGroup(i, bg, pa.dyn, 0, nd); pa.bk[i] = key; }
     }
     return true;
   };
@@ -143,21 +157,21 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
     SDL_ReleaseGPUTexture: (d, h) => { const t = g(h); if (t && !t.sw) { dead.push(t.g); del(h); } },
     SDL_CreateGPUSampler: (d, p) => { const fl = ['nearest', 'linear'], A = ['repeat', 'mirror-repeat', 'clamp-to-edge'], mi = s32(p, 0), ma = s32(p, 4), mm = s32(p, 8), an = u8()[N(p) + 44] && mi && ma && mm ? Math.min(16, Math.max(1, Math.floor(rf(p, 28)))) : 1; return nh({ g: dev.createSampler({ minFilter: fl[mi], magFilter: fl[ma], mipmapFilter: fl[mm], addressModeU: A[s32(p, 12)], addressModeV: A[s32(p, 16)], addressModeW: A[s32(p, 20)], lodMinClamp: rf(p, 36), lodMaxClamp: rf(p, 40), compare: u8()[N(p) + 45] ? CMP[s32(p, 32)] : undefined, maxAnisotropy: an }), id: nid++ }); },
     SDL_ReleaseGPUSampler: (d, h) => del(h),
-    SDL_CreateGPUBuffer: (d, p) => { const u = r32(p, 0), B = GPUBufferUsage; return nh({ g: dev.createBuffer({ size: al(r32(p, 4), 4), usage: (u & 1 ? B.VERTEX : 0) | (u & 2 ? B.INDEX : 0) | (u & 4 ? B.INDIRECT : 0) | (u & 56 ? B.STORAGE : 0) | B.COPY_SRC | B.COPY_DST }), id: nid++ }); },
+    SDL_CreateGPUBuffer: (d, p) => { const u = r32(p, 0), sz = r32(p, 4), B = GPUBufferUsage; return nh({ g: dev.createBuffer({ size: al(sz, 4), usage: (u & 1 ? B.VERTEX : 0) | (u & 2 ? B.INDEX : 0) | (u & 4 ? B.INDIRECT : 0) | (u & 56 ? B.STORAGE : 0) | B.COPY_SRC | B.COPY_DST }), u, sz, ph: null, ld: -1, lt: -1, id: nid++ }); },
     SDL_ReleaseGPUBuffer: (d, h) => { const t = g(h); if (t) dead.push(t.g); del(h); },
     SDL_CreateGPUTransferBuffer: (d, p) => { const n = r32(p, 4), a = R.mmap(n); return a < 0 ? fail('out of memory for a transfer buffer') : nh({ up: r32(p, 0) === 0, n, ptr: a, downs: [] }); },
     SDL_ReleaseGPUTransferBuffer: (d, h) => { const t = g(h); if (!t) return; R.munmap(t.ptr, t.n); for (const x of t.downs) x.buf.destroy(); O.delete(N(h)); },
     SDL_MapGPUTransferBuffer: (d, h) => { const t = g(h); if (!t) return 0n; t.downs = t.downs.filter(x => { if (x.ok !== 1) return true; const m = new Uint8Array(x.buf.getMappedRange()), o = u8(); for (let r = 0; r < x.rows; r++) o.set(m.subarray(r * x.ar, r * x.ar + x.row), t.ptr + x.off + r * x.prow); x.buf.unmap(); x.buf.destroy(); return false; }); return BigInt(t.ptr); },
     SDL_UnmapGPUTransferBuffer: () => {},
     SDL_AcquireGPUCommandBuffer: () => { if (!dev) return fail('gfx: no device'); live++; return nh(cmd()); },
-    SDL_SubmitGPUCommandBuffer: c => { const C = g(c); O.delete(N(c)); const w = R.canWait() && C?.sw && swInflight >= 2 && waits.length ? Promise.race(waits) : null; submit(C, false); return w ? w.then(() => 1) : 1; },
-    SDL_SubmitGPUCommandBufferAndAcquireFence: c => { const f = { done: false }; f.p = submit(g(c), true).then(() => { f.done = true; }); O.delete(N(c)); return nh(f); },
+    SDL_SubmitGPUCommandBuffer: c => { const C = g(c); O.delete(N(c)); submit(C, false); return 1; },
+    SDL_SubmitGPUCommandBufferAndAcquireFence: c => { const C = g(c); O.delete(N(c)); if (C && !C.downs.length) { submit(C, false); return nh({ done: true }); } const f = { done: false }; f.p = submit(C, true).then(() => { f.done = true; }); return nh(f); },
     SDL_CancelGPUCommandBuffer: c => { const C = g(c); if (C) { for (const b of C.st) b.destroy(); ring.push(...C.ub); live = Math.max(0, live - 1); } O.delete(N(c)); return 1; },
     SDL_WaitForGPUFences: (d, all, p, n) => { if (!dev) return 1; const fs = []; for (let i = 0; i < n; i++) { const f = g(r64(p, 8 * i)); if (f && !f.done) fs.push(f.p); } return fs.length && R.canWait() ? (all ? Promise.all(fs) : Promise.race(fs)).then(() => 1) : 1; },
     SDL_ReleaseGPUFence: (d, f) => { O.delete(N(f)); }, SDL_WaitForGPUIdle: () => R.canWait() && dev ? Promise.all([dev.queue.onSubmittedWorkDone(), ...waits]).then(() => 1) : 1,
     SDL_BeginGPUCopyPass: c => nh({ c: g(c) }), SDL_EndGPUCopyPass: p => { O.delete(N(p)); },
-    SDL_UploadToGPUBuffer: (cp, s, d) => { const c = g(cp).c, t = g(r64(s, 0)), b = g(r64(d, 0)), n = r32(d, 12), [sb, m] = stage(c, n); m.set(u8().subarray(t.ptr + r32(s, 8), t.ptr + r32(s, 8) + n)); sb.unmap(); c.enc.copyBufferToBuffer(sb, 0, b.g, r32(d, 8), al(n, 4)); },
-    SDL_DownloadFromGPUBuffer: (cp, s, d) => { const c = g(cp).c, b = g(r64(s, 0)), t = g(r64(d, 0)), n = r32(s, 12), rb = dev.createBuffer({ size: al(n, 4), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }); c.enc.copyBufferToBuffer(b.g, r32(s, 8), rb, 0, al(n, 4)); const x = { buf: rb, off: r32(d, 8), row: n, ar: 0, rows: 1, prow: 0 }; t.downs.push(x); c.downs.push(x); },
+    SDL_UploadToGPUBuffer: (cp, s, d) => { const c = g(cp).c, t = g(r64(s, 0)), b = g(r64(d, 0)), tr = trimUp(b, t.ptr + r32(s, 8), r32(d, 8), r32(d, 12)); if (!tr) return; const [src, dst, n] = tr; if (b.cid !== c.id && !(dst & 3) && !(n & 3)) { dev.queue.writeBuffer(b.g, dst, u8(), src, n); return; } const [sb, m] = stage(c, n); m.set(u8().subarray(src, src + n)); sb.unmap(); c.enc.copyBufferToBuffer(sb, 0, b.g, dst, al(n, 4)); },
+    SDL_DownloadFromGPUBuffer: (cp, s, d) => { const c = g(cp).c, b = g(r64(s, 0)), t = g(r64(d, 0)), n = r32(s, 12), rb = dev.createBuffer({ size: al(n, 4), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }); b.cid = c.id; c.enc.copyBufferToBuffer(b.g, r32(s, 8), rb, 0, al(n, 4)); const x = { buf: rb, off: r32(d, 8), row: n, ar: 0, rows: 1, prow: 0 }; t.downs.push(x); c.downs.push(x); },
     SDL_UploadToGPUTexture: (cp, s, d) => { const c = g(cp).c, t = g(r64(s, 0)), x = g(r64(d, 0)), k = x.f.startsWith('bc') ? 4 : 1, w = Math.ceil(r32(d, 28) / k), h = Math.ceil(r32(d, 32) / k), dp = r32(d, 36), row = w * x.bs, ar = al(row, 256), prow = (k > 1 ? w : r32(s, 12) || w) * x.bs, rows = h * dp, src = t.ptr + r32(s, 8), [sb, m] = stage(c, ar * rows), o = u8(); for (let r = 0; r < rows; r++) m.set(o.subarray(src + r * prow, src + r * prow + row), r * ar); sb.unmap(); c.enc.copyBufferToTexture({ buffer: sb, bytesPerRow: ar, rowsPerImage: h }, { texture: x.g, mipLevel: r32(d, 8), origin: [r32(d, 16), r32(d, 20), x.d3 ? r32(d, 24) : r32(d, 12)] }, [w * k, h * k, dp]); },
     SDL_DownloadFromGPUTexture: (cp, s, d) => { const c = g(cp).c, x = g(r64(s, 0)), t = g(r64(d, 0)), w = r32(s, 28), h = r32(s, 32), dp = r32(s, 36), row = w * x.bs, ar = al(row, 256), rb = dev.createBuffer({ size: ar * h * dp, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }); c.enc.copyTextureToBuffer({ texture: x.g, mipLevel: r32(s, 8), origin: [r32(s, 16), r32(s, 20), x.d3 ? r32(s, 24) : r32(s, 12)] }, { buffer: rb, bytesPerRow: ar, rowsPerImage: h }, [w, h, dp]); const q = { buf: rb, off: r32(d, 8), row, ar, rows: h * dp, prow: (r32(d, 12) || w) * x.bs }; t.downs.push(q); c.downs.push(q); },
     SDL_CreateGPUShader: (d, p) => { if (r32(p, 24) !== 64) return fail('gfx on the web takes WGSL shaders (format 64)'); const s = blob(r64(p, 8), r64(p, 0)); if (!s) return fail('not a version 2 shader blob'); if (!s.wgsl) return fail('this shader has no WGSL (hc --wgsl on it names the reason)'); s.mod = dev.createShaderModule({ code: cw(s.wgsl) }); return nh(s); },
@@ -178,23 +192,23 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
       const C = g(c), ca = [], rs = []; let w = 0, h = 0, ds;
       for (let i = 0; i < n; i++) { const p = N(ct) + 64 * i, t = g(r64(p, 0)), mip = r32(p, 8), lay = r32(p, 12), ld = s32(p, 32), so = s32(p, 36), rt = r64(p, 40); w = Math.max(1, t.w >> mip); h = Math.max(1, t.h >> mip); const sr = rt && t.g.sampleCount === 1; if (sr) rs.push([t, mip, lay, g(rt), r32(p, 48), r32(p, 52)]); ca.push({ view: att(t, mip, lay), depthSlice: t.d3 ? lay : undefined, loadOp: ld === 0 ? 'load' : 'clear', clearValue: [rf(p, 16), rf(p, 20), rf(p, 24), rf(p, 28)], storeOp: !sr && (so === 1 || so === 2) ? 'discard' : 'store', resolveTarget: rt && !sr ? att(g(rt), r32(p, 48), r32(p, 52)) : undefined }); }
       if (dt) { const p = N(dt), t = g(r64(p, 0)), m = u8(), mip = m[p + 30]; w = Math.max(1, t.w >> mip); h = Math.max(1, t.h >> mip); ds = { view: att(t, mip, m[p + 31]), depthClearValue: rf(p, 8), depthLoadOp: s32(p, 12) === 0 ? 'load' : 'clear', depthStoreOp: s32(p, 16) === 1 ? 'discard' : 'store', ...(t.f.includes('stencil') ? { stencilLoadOp: s32(p, 20) === 0 ? 'load' : 'clear', stencilStoreOp: s32(p, 24) === 1 ? 'discard' : 'store', stencilClearValue: m[p + 29] } : {}) }; }
-      return nh({ c: C, e: C.enc.beginRenderPass({ colorAttachments: ca, depthStencilAttachment: ds }), rs, w, h, bk: [], st: [0, 1, 2].map(() => ({ smp: [], stx: [], sbuf: [], rwt: [], rwb: [] })) });
+      return nh({ c: C, e: C.enc.beginRenderPass({ colorAttachments: ca, depthStencilAttachment: ds }), rs, w, h, bk: [], dyn: new Uint32Array(16), st: [0, 1, 2].map(() => ({ smp: [], stx: [], sbuf: [], rwt: [], rwb: [] })) });
     },
     SDL_EndGPURenderPass: p => { const P = g(p); P?.e.end(); for (const [a, am, al, b, bm, bl] of P?.rs || []) P.c.enc.copyTextureToTexture({ texture: a.g, mipLevel: am, origin: [0, 0, al] }, { texture: b.g, mipLevel: bm, origin: [0, 0, bl] }, [Math.max(1, a.w >> am), Math.max(1, a.h >> am), 1]); O.delete(N(p)); },
-    SDL_BeginGPUComputePass: (c, tp, nt, bp, nb) => { const C = g(c), S = { smp: [], stx: [], sbuf: [], rwt: [], rwb: [] }; for (let i = 0; i < nt; i++) { const q = N(tp) + 24 * i, t = g(r64(q, 0)), mip = r32(q, 8), lay = r32(q, 12); S.rwt[i] = { id: `${t.id}.${mip}.${lay}`, v: dim => view(t, dim, mip, 1, dim === '2d' ? lay : 0) }; } for (let i = 0; i < nb; i++) S.rwb[i] = g(r64(bp, 16 * i)); return nh({ c: C, e: C.enc.beginComputePass(), bk: [], st: [S, S, S] }); },
+    SDL_BeginGPUComputePass: (c, tp, nt, bp, nb) => { const C = g(c), S = { smp: [], stx: [], sbuf: [], rwt: [], rwb: [] }; for (let i = 0; i < nt; i++) { const q = N(tp) + 24 * i, t = g(r64(q, 0)), mip = r32(q, 8), lay = r32(q, 12); S.rwt[i] = { id: ((t.id * 37 + mip) * 2053 + lay) | 0, v: dim => view(t, dim, mip, 1, dim === '2d' ? lay : 0) }; } for (let i = 0; i < nb; i++) { const b0 = g(r64(bp, 16 * i)); if (b0) b0.cid = C.id; S.rwb[i] = b0; } return nh({ c: C, e: C.enc.beginComputePass(), bk: [], dyn: new Uint32Array(16), st: [S, S, S] }); },
     SDL_EndGPUComputePass: p => { g(p)?.e.end(); O.delete(N(p)); },
     SDL_BindGPUGraphicsPipeline: (p, h) => { const pa = g(p); pa.pipe = g(h); pa.e.setPipeline(pa.pipe.g); pa.bk = []; },
     SDL_BindGPUComputePipeline: (p, h) => { const pa = g(p); pa.pipe = g(h); pa.e.setPipeline(pa.pipe.g); pa.bk = []; },
     SDL_SetGPUViewport: (p, v) => { const pa = g(p); pa.e.setViewport(rf(v, 0), rf(v, 4), rf(v, 8), rf(v, 12), rf(v, 16), rf(v, 20)); },
     SDL_SetGPUScissor: (p, r) => { const pa = g(p), x = Math.min(Math.max(s32(r, 0), 0), pa.w), y = Math.min(Math.max(s32(r, 4), 0), pa.h); pa.e.setScissorRect(x, y, Math.max(0, Math.min(s32(r, 8) + Math.min(s32(r, 0), 0), pa.w - x)), Math.max(0, Math.min(s32(r, 12) + Math.min(s32(r, 4), 0), pa.h - y))); },
-    SDL_BindGPUVertexBuffers: (p, s, b, n) => { const pa = g(p); for (let i = 0; i < n; i++) pa.e.setVertexBuffer(s + i, g(r64(b, 16 * i)).g, r32(b, 16 * i + 8)); },
-    SDL_BindGPUIndexBuffer: (p, b, sz) => { g(p).e.setIndexBuffer(g(r64(b, 0)).g, sz ? 'uint32' : 'uint16', r32(b, 8)); },
+    SDL_BindGPUVertexBuffers: (p, s, b, n) => { const pa = g(p); for (let i = 0; i < n; i++) { const B = g(r64(b, 16 * i)); B.cid = pa.c.id; pa.e.setVertexBuffer(s + i, B.g, r32(b, 16 * i + 8)); } },
+    SDL_BindGPUIndexBuffer: (p, b, sz) => { const pa = g(p), B = g(r64(b, 0)); B.cid = pa.c.id; pa.e.setIndexBuffer(B.g, sz ? 'uint32' : 'uint16', r32(b, 8)); },
     SDL_BindGPUVertexSamplers: (p, s, b, n) => bset(p, 0, 'smp', s, b, n), SDL_BindGPUFragmentSamplers: (p, s, b, n) => bset(p, 1, 'smp', s, b, n), SDL_BindGPUComputeSamplers: (p, s, b, n) => bset(p, 2, 'smp', s, b, n),
     SDL_BindGPUVertexStorageTextures: (p, s, b, n) => bset(p, 0, 'stx', s, b, n), SDL_BindGPUFragmentStorageTextures: (p, s, b, n) => bset(p, 1, 'stx', s, b, n), SDL_BindGPUComputeStorageTextures: (p, s, b, n) => bset(p, 2, 'stx', s, b, n),
     SDL_BindGPUVertexStorageBuffers: (p, s, b, n) => bset(p, 0, 'sbuf', s, b, n), SDL_BindGPUFragmentStorageBuffers: (p, s, b, n) => bset(p, 1, 'sbuf', s, b, n), SDL_BindGPUComputeStorageBuffers: (p, s, b, n) => bset(p, 2, 'sbuf', s, b, n),
     SDL_DrawGPUPrimitives: (p, nv, ni, fv, fi) => { const pa = g(p); if (bind(pa)) pa.e.draw(nv, ni, fv, fi); },
     SDL_DrawGPUIndexedPrimitives: (p, nx, ni, fx, vo, fi) => { const pa = g(p); if (bind(pa)) pa.e.drawIndexed(nx, ni, fx, vo, fi); },
-    SDL_DrawGPUIndexedPrimitivesIndirect: (p, b, o, n) => { const pa = g(p), t = g(b); if (t && bind(pa)) for (let i = 0; i < n; i++) pa.e.drawIndexedIndirect(t.g, o + i * 20); },
+    SDL_DrawGPUIndexedPrimitivesIndirect: (p, b, o, n) => { const pa = g(p), t = g(b); if (t && bind(pa)) { t.cid = pa.c.id; for (let i = 0; i < n; i++) pa.e.drawIndexedIndirect(t.g, o + i * 20); } },
     SDL_DispatchGPUCompute: (p, x, y, z) => { const pa = g(p); if (bind(pa)) pa.e.dispatchWorkgroups(x, y, z); },
     SDL_PushGPUVertexUniformData: (c, s, p, n) => upush(c, 0, s, p, n), SDL_PushGPUFragmentUniformData: (c, s, p, n) => upush(c, 1, s, p, n), SDL_PushGPUComputeUniformData: (c, s, p, n) => upush(c, 2, s, p, n),
     SDL_SubmitGPUTape: (p, ptr, words) => {
@@ -204,8 +218,8 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
         const w0 = T[i], op = w0 & 255;
         switch (op) {
           case 1: case 2: pa.pipe = O.get(T[i + 1]); pa.e.setPipeline(pa.pipe.g); pa.bk = []; i += 2; break;
-          case 3: pa.e.setVertexBuffer((w0 >>> 8) & 255, O.get(T[i + 1]).g, T[i + 2]); i += 3; break;
-          case 4: pa.e.setIndexBuffer(O.get(T[i + 1]).g, (w0 >>> 8) & 1 ? 'uint32' : 'uint16', T[i + 2]); i += 3; break;
+          case 3: { const B = O.get(T[i + 1]); B.cid = C.id; pa.e.setVertexBuffer((w0 >>> 8) & 255, B.g, T[i + 2]); i += 3; break; }
+          case 4: { const B = O.get(T[i + 1]); B.cid = C.id; pa.e.setIndexBuffer(B.g, (w0 >>> 8) & 1 ? 'uint32' : 'uint16', T[i + 2]); i += 3; break; }
           case 5: pa.st[(w0 >>> 8) & 255].smp[(w0 >>> 16) & 255] = { t: O.get(T[i + 1]), s: O.get(T[i + 2]) }; i += 3; break;
           case 7: pa.st[(w0 >>> 8) & 255].stx[(w0 >>> 16) & 255] = O.get(T[i + 1]); i += 2; break;
           case 8: pa.st[(w0 >>> 8) & 255].sbuf[(w0 >>> 16) & 255] = O.get(T[i + 1]); i += 2; break;
@@ -214,7 +228,7 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
           case 11: { const rx = TI[i + 1], ry = TI[i + 2], rw = TI[i + 3], rh = TI[i + 4], x = Math.min(Math.max(rx, 0), pa.w), y = Math.min(Math.max(ry, 0), pa.h); pa.e.setScissorRect(x, y, Math.max(0, Math.min(rw + Math.min(rx, 0), pa.w - x)), Math.max(0, Math.min(rh + Math.min(ry, 0), pa.h - y))); i += 5; break; }
           case 12: if (bind(pa)) pa.e.draw(T[i + 1], T[i + 2], T[i + 3], T[i + 4]); i += 5; break;
           case 13: if (bind(pa)) pa.e.drawIndexed(T[i + 1], T[i + 2], T[i + 3], TI[i + 4], T[i + 5]); i += 6; break;
-          case 14: { const B = O.get(T[i + 1]), o = T[i + 2], n = (w0 >>> 8) || 1; if (B && bind(pa)) for (let k = 0; k < n; k++) pa.e.drawIndexedIndirect(B.g, o + k * 20); i += 3; break; }
+          case 14: { const B = O.get(T[i + 1]), o = T[i + 2], n = (w0 >>> 8) || 1; if (B && bind(pa)) { B.cid = C.id; for (let k = 0; k < n; k++) pa.e.drawIndexedIndirect(B.g, o + k * 20); } i += 3; break; }
           case 15: if (bind(pa)) pa.e.dispatchWorkgroups(T[i + 1], T[i + 2], T[i + 3]); i += 4; break;
           default: return 0;
         }
@@ -228,7 +242,7 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
     SDL_ClaimWindowForGPUDevice: (d, h) => { const W = win(h); if (!W || !dev) return fail('no canvas or no device', 0); W.ctx = W.cv.getContext('webgpu'); W.fmt = navigator.gpu.getPreferredCanvasFormat(); W.ctx.configure({ device: dev, format: W.fmt, alphaMode: W.cv.dataset?.alpha === 'premultiplied' ? 'premultiplied' : 'opaque' }); W.tex = { sw: 1, views: new Map(), mips: 1, layers: 1, f: W.fmt, bs: 4, id: nid++ }; W.th = nh(W.tex); return 1; },
     SDL_ReleaseWindowFromGPUDevice: (d, h) => { win(h)?.ctx?.unconfigure(); },
     SDL_WindowSupportsGPUPresentMode: (d, w, m) => m === 0 ? 1 : 0, SDL_SetGPUSwapchainParameters: (d, w, c, m) => m === 0 && c === 0 ? 1 : 0,
-    SDL_WaitAndAcquireGPUSwapchainTexture: (c, h, tp, wp, hp) => { const W = win(h), C = g(c), go = () => { if (!dev || !W?.ctx) return 0; fit(W); const T = W.tex; T.g = W.ctx.getCurrentTexture(); T.views.clear(); T.w = W.cv.width; T.h = W.cv.height; if (C) C.sw = 1; globalThis.heFrames = (globalThis.heFrames || 0) + 1; w64(tp, 0, W.th); w32(wp, 0, T.w); w32(hp, 0, T.h); return 1; }; if (!dev || !W?.ctx) return 0; return raf || !R.canWait() ? go() : nextFrame().then(go); },
+    SDL_WaitAndAcquireGPUSwapchainTexture: (c, h, tp, wp, hp) => { const W = win(h), C = g(c), go = () => { if (!dev || !W?.ctx) return 0; fit(W); const T = W.tex; T.g = W.ctx.getCurrentTexture(); T.views.clear(); T.w = W.cv.width; T.h = W.cv.height; if (C) C.sw = 1; globalThis.heFrames = (globalThis.heFrames || 0) + 1; w64(tp, 0, W.th); w32(wp, 0, T.w); w32(hp, 0, T.h); return 1; }; if (!dev || !W?.ctx) return 0; if (!R.canWait()) return swInflight >= 2 ? (C && (C.drop = 1), w64(tp, 0, 0), 1) : go(); const w = !raf ? nextFrame() : swInflight >= 2 && waits.length ? Promise.race(waits) : null; return w ? w.then(() => swInflight >= 2 && waits.length ? Promise.race(waits).then(go) : go()) : go(); },
     SDL_GetWindowSize: (h, a, b) => { const W = win(h); if (!W) return 0; w32(a, 0, W.w); w32(b, 0, W.h); return 1; },
     SDL_GetWindowSizeInPixels: (h, a, b) => { const W = win(h); if (!W) return 0; const D = W.cv.dataset?.size === "host" ? W.cv.dataset : {}; w32(a, 0, +D.rw || W.cv.width); w32(b, 0, +D.rh || W.cv.height); return 1; },
     SDL_GetWindowSafeArea: (h, r) => { const W = win(h); if (!W) return 0; w32(r, 0, 0); w32(r, 4, 0); w32(r, 8, W.w); w32(r, 12, W.h); return 1; },
@@ -256,9 +270,11 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
   return {
     env,
     waiting: ['SDL_WaitForGPUFences', 'SDL_WaitForGPUIdle', 'SDL_WaitAndAcquireGPUSwapchainTexture', 'SDL_SubmitGPUCommandBuffer', 'SDL_UploadToGPUBuffer', 'SDL_UploadToGPUTexture'],
-    init: async () => { try { const tryHe = async ms => { if (R.angel === false || typeof HeliumAngel === 'undefined' || typeof sdlhe === 'undefined') return false; const cl = await HeliumAngel.connect(globalThis.HELIUM_ANGEL_URL, ms).catch(() => null); if (!cl) return false; HE = sdlhe({ R, nh, g, O, dropH, N, r32, s32, rf, r64, w32, w64, u8, i32, u32, f32, fail, F, VF, win, fit, nextFrame, al, blob, cstr, env, raf: () => raf, cl }); globalThis.heAngel = true; globalThis.heWebGL = false; return true; }; if ((R.angel === true || globalThis.HELIUM_ANGEL || /[?&]angel\b/.test(globalThis.location?.search || '')) && await tryHe(1700)) return; const hp = { powerPreference: 'high-performance' }; let ad = await navigator.gpu?.requestAdapter(hp), fb = !ad; if (fb) ad = await navigator.gpu?.requestAdapter({ ...hp, featureLevel: 'compatibility' }).catch(() => null); if (!ad) { if (await tryHe(177)) return; GL = R.webgl !== false && sdlgl({ R, nh, g, O, dropH, N, r32, s32, rf, r64, w32, w64, u8, i32, u32, f32, fail, F, VF, win, fit, nextFrame, al, blob, cstr, env, raf: () => raf }) || null; globalThis.heWebGL = !!GL; globalThis.heAngel = false; return; } globalThis.heAngel = false; CM = fb && !ad.features.has('core-features-and-limits'); globalThis.heCompat = CM; if (CM && !ad.features.has('float32-filterable')) { F[30] = ['r16float', 2]; F[31] = ['rg16float', 4]; F[32] = ['rgba16float', 8]; } const L = {}; for (const k in ad.limits) if (typeof ad.limits[k] === 'number') L[k] = ad.limits[k]; dev = await ad.requestDevice({ requiredFeatures: ['core-features-and-limits', 'texture-compression-bc', 'float32-filterable', 'float32-blendable', 'rg11b10ufloat-renderable', 'depth32float-stencil8'].filter(f => ad.features.has(f)), requiredLimits: L }); info = ad.info; dev.onuncapturederror = e => { nfail++; if (nfail <= 7) console.error('webgpu:', e.error.message); }; } catch (e) { err = String(e && e.message || e); } },
+    init: async () => { try { const tryHe = async ms => { if (R.angel === false || typeof HeliumAngel === 'undefined' || typeof sdlhe === 'undefined') return false; const cl = await HeliumAngel.connect(globalThis.HELIUM_ANGEL_URL, ms).catch(() => null); if (!cl) return false; HE = sdlhe({ R, nh, g, O, dropH, N, r32, s32, rf, r64, w32, w64, u8, i32, u32, f32, fail, F, VF, win, fit, nextFrame, al, blob, cstr, env, trimUp, raf: () => raf, cl }); globalThis.heAngel = true; globalThis.heWebGL = false; return true; }; if ((R.angel === true || globalThis.HELIUM_ANGEL || /[?&]angel\b/.test(globalThis.location?.search || '')) && await tryHe(1700)) return; const hp = { powerPreference: 'high-performance' }; let ad = await navigator.gpu?.requestAdapter(hp), fb = !ad; if (fb) ad = await navigator.gpu?.requestAdapter({ ...hp, featureLevel: 'compatibility' }).catch(() => null); if (!ad) { if (await tryHe(177)) return; GL = R.webgl !== false && sdlgl({ R, nh, g, O, dropH, N, r32, s32, rf, r64, w32, w64, u8, i32, u32, f32, fail, F, VF, win, fit, nextFrame, al, blob, cstr, env, raf: () => raf }) || null; globalThis.heWebGL = !!GL; globalThis.heAngel = false; return; } globalThis.heAngel = false; CM = fb && !ad.features.has('core-features-and-limits'); globalThis.heCompat = CM; if (CM && !ad.features.has('float32-filterable')) { F[30] = ['r16float', 2]; F[31] = ['rg16float', 4]; F[32] = ['rgba16float', 8]; } const L = {}; for (const k in ad.limits) if (typeof ad.limits[k] === 'number') L[k] = ad.limits[k]; dev = await ad.requestDevice({ requiredFeatures: ['core-features-and-limits', 'texture-compression-bc', 'float32-filterable', 'float32-blendable', 'rg11b10ufloat-renderable', 'depth32float-stencil8'].filter(f => ad.features.has(f)), requiredLimits: L }); info = ad.info; dev.onuncapturederror = e => { nfail++; if (nfail <= 7) console.error('webgpu:', e.error.message); }; } catch (e) { err = String(e && e.message || e); } },
     raf: on => { raf = on; }, close: () => { for (const o of O.values()) { o?.off?.(); try { o?.ctx?.unconfigure?.(); } catch {} } const d0 = dev, w0 = waits.splice(0); dev = null; if (d0) Promise.allSettled([d0.queue.onSubmittedWorkDone(), ...w0]).then(() => { try { d0.destroy(); } catch {} }); GL?.close(); HE?.close(); }, stats: () => HE ? HE.stats() : GL ? GL.stats() : ({ errors: nfail, gpu: info ? `${info.vendor} ${info.architecture} ${info.description}`.trim() : '' }), idle: () => HE ? HE.idle() : dev ? Promise.all([dev.queue.onSubmittedWorkDone(), ...waits]) : Promise.resolve()
   };
+  function hspan(W, w, e) { let h1 = 0x811c9dc5, h2 = 0x27d4eb2d; for (; w + 3 < e; w += 4) { h1 = Math.imul(h1 ^ W[w], 0x01000193); h2 = Math.imul(h2 ^ W[w + 1], 0x9e3779b1); h1 = Math.imul(h1 ^ W[w + 2], 0x01000193); h2 = Math.imul(h2 ^ W[w + 3], 0x9e3779b1); } for (; w < e; w++) { h1 = Math.imul(h1 ^ W[w], 0x01000193); h2 = Math.imul(h2 ^ W[w], 0x9e3779b1); } return [(h1 >>> 0) || 1, h2 >>> 0]; }
+  function trimUp(b, src, dst, n) { if (!b || !n || b.u & 32 || src & 3 || dst & 3 || n & 3) return n ? [src, dst, n] : null; if (n < 8192) { if (b.ph) { const p0 = dst >>> 12, p1 = (dst + n - 1) >>> 12; for (let p = p0; p <= p1; p++) b.ph[p * 2] = 0; b.ld = b.lt = -1; } return [src, dst, n]; } const ph = b.ph || (b.ph = new Uint32Array(Math.ceil(b.sz / 4096) * 2)), a0 = Math.min(dst + n, (dst + 4095) & ~4095), a1 = Math.max(a0, (dst + n) & ~4095), W = u32(); let lo = -1, hi = 0; if (dst < a0) { ph[(dst >>> 12) * 2] = 0; const [h1, h2] = hspan(W, src >>> 2, (src + a0 - dst) >>> 2); if (b.ld !== dst || b.la !== a0 || b.lh1 !== h1 || b.lh2 !== h2) { b.ld = dst; b.la = a0; b.lh1 = h1; b.lh2 = h2; lo = dst; hi = a0; } } for (let off = a0; off < a1; off += 4096) { const [h1, h2] = hspan(W, (src + off - dst) >>> 2, (src + off - dst + 4096) >>> 2), pi = (off >>> 12) * 2; if (ph[pi] !== h1 || ph[pi + 1] !== h2) { ph[pi] = h1; ph[pi + 1] = h2; if (b.ld >= 0 && off === (b.ld & ~4095)) b.ld = -1; if (b.lt >= 0 && off === (b.lt & ~4095)) b.lt = -1; if (lo < 0) lo = off; hi = off + 4096; } } if (a1 < dst + n) { ph[(a1 >>> 12) * 2] = 0; const [h1, h2] = hspan(W, (src + a1 - dst) >>> 2, (src + n) >>> 2); if (b.lt !== a1 || b.le !== dst + n || b.th1 !== h1 || b.th2 !== h2) { b.lt = a1; b.le = dst + n; b.th1 = h1; b.th2 = h2; if (lo < 0) lo = a1; hi = dst + n; } } return lo < 0 ? null : [src + lo - dst, lo, hi - lo]; }
   function bset(p, st, k, s, b, n) { const S = g(p).st[st]; for (let i = 0; i < n; i++) S[k][s + i] = k === 'smp' ? { t: g(r64(b, 16 * i)), s: g(r64(b, 16 * i + 8)) } : g(r64(b, 8 * i)); }
   function upush(c, st, slot, p, n, raw) { const C = raw ? c : g(c); if (!C.cur || C.off + n > RING) { C.cur = chunk(); C.cur.used = 0; C.ub.push(C.cur); C.off = 0; } C.cur.cpu.set(u8().subarray(N(p), N(p) + n), C.off); C.push[st][slot] = { k: C.cur, off: C.off }; C.cur.used = C.off + n; C.off = al(C.off + n, 256); }
 }

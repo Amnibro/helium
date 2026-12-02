@@ -22,7 +22,7 @@ export async function start(o = {}) {
   const fire = (tag, kind, c) => { q.push(['he_event', [tag, kind], c]); drain(); };
   const evc = () => cur || {};
   const ev = () => evc().e || {};
-  const loop = t => { raf = 0; if (!frames || dead) return; if (!busy) { G?.raf(1); run('he_frame', [t]); G?.raf(0); drain(); } if (frames) raf = (o.raf || requestAnimationFrame)(loop); };
+  const loop = t => { raf = 0; if (!frames || dead) return; if (!busy) { G?.raf(1); const r = run('he_frame', [t]); drain(); if (r instanceof Promise) { r.finally(() => { G?.raf(0); if (frames && !raf && !dead) raf = (o.raf || requestAnimationFrame)(loop); }); return; } G?.raf(0); } if (frames && !raf) raf = (o.raf || requestAnimationFrame)(loop); };
   const now = () => performance.now();
   const unmap = (p, l) => { l = Math.ceil(l / 65536) * 65536; if (p % 65536 === 0 && l > 0) holes.push([p, l]); };
   const mmap = len => { len = Math.ceil(len / 65536) * 65536; const k = holes.findIndex(h => h[1] >= len); if (k >= 0) { const [a, l] = holes[k]; if (l === len) holes.splice(k, 1); else holes[k] = [a + len, l - len]; u8().fill(0, a, a + len); return a; } try { return mem.grow(len / 65536) * 65536; } catch { return -12; } };
@@ -160,5 +160,5 @@ export async function start(o = {}) {
   pw(argv.length); strs.forEach((b, i) => { if (i === argv.length) pw(0); u8().set(b, sq); pw(sq); sq += b.length; }); if (!envs.length) pw(0); pw(0);
   const done = Promise.resolve(run('he_start', [BigInt(base)]));
   drain();
-  return { exports: ex, handle: nh, get: i => H[i], fire, call: (f, ...a) => { if (busy) return; if (f === 'he_frame') G?.raf(1); const r = run(f, a); if (f === 'he_frame') G?.raf(0); drain(); return r; }, files, done, mem: () => mem, gpu: () => G?.stats(), idle: () => G ? G.idle() : Promise.resolve(), alive: () => !dead, close: () => { closed = dead = true; frames = false; raf = 0; G?.close(); } };
+  return { exports: ex, handle: nh, get: i => H[i], fire, call: (f, ...a) => { if (busy) return; if (f === 'he_frame') G?.raf(1); const r = run(f, a); if (f === 'he_frame') { if (r instanceof Promise) r.finally(() => G?.raf(0)); else G?.raf(0); } drain(); return r; }, files, done, mem: () => mem, gpu: () => G?.stats(), idle: () => G ? G.idle() : Promise.resolve(), alive: () => !dead, close: () => { closed = dead = true; frames = false; raf = 0; G?.close(); } };
 }

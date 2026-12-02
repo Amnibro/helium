@@ -653,8 +653,8 @@ var uploaded_indices int = -1;
 var uploaded_morphs int = -1;
 var vbuf_cap = 0;
 var ibuf_cap = 0;
-var verts_dirty_lo = -1;
-var verts_dirty_hi = 0;
+var verts_dirty_lo int[>..] = [];
+var verts_dirty_hi int[>..] = [];
 var joints gfx::mat4[>..] = [];
 var frame_u FrameU;
 var view_mat gfx::mat4;
@@ -1240,20 +1240,27 @@ fn pool_upload(buf gfx::Buffer&, cap int&, have int, bytes const byte[:], usage 
 	true
 }
 fn touch_verts(first int, count int) {
-	verts_dirty_lo = if verts_dirty_lo < 0 { first } else { min(verts_dirty_lo, first) };
-	verts_dirty_hi = max(verts_dirty_hi, first + count);
+	if count <= 0 { return; }
+	let hi = first + count;
+	for i in verts_dirty_lo.len {
+		if first <= verts_dirty_hi[i] + 77 && hi + 77 >= verts_dirty_lo[i] { verts_dirty_lo[i] = min(verts_dirty_lo[i], first); verts_dirty_hi[i] = max(verts_dirty_hi[i], hi); return; }
+	}
+	if verts_dirty_lo.len < 27 { verts_dirty_lo.push(first); verts_dirty_hi.push(hi); }
+	else { verts_dirty_lo[0] = min(verts_dirty_lo[0], first); verts_dirty_hi[0] = max(verts_dirty_hi[0], hi); }
 }
 fn upload_geometry() {
-	if gltf::verts.len != uploaded_verts || verts_dirty_lo >= 0 {
+	if gltf::verts.len != uploaded_verts || verts_dirty_lo.len > 0 {
 		let bytes = bytes_of(gltf::verts);
 		let old = uploaded_verts;
 		let full = pool_upload(vbuf, vbuf_cap, if old >= 0 { old * 4 } else { old }, bytes[..], gfx::BUFFER_VERTEX);
-		if !full && verts_dirty_lo >= 0 {
-			let a = verts_dirty_lo * gltf::VERTEX_FLOATS * 4;
-			let b = min(verts_dirty_hi * gltf::VERTEX_FLOATS, old) * 4;
-			if b > a { gfx::update_buffer(vbuf, a, bytes[a..b]); }
+		if !full {
+			for i in verts_dirty_lo.len {
+				let a = max(0, verts_dirty_lo[i]) * gltf::VERTEX_FLOATS * 4;
+				let b = min(verts_dirty_hi[i] * gltf::VERTEX_FLOATS, old) * 4;
+				if b > a { gfx::update_buffer(vbuf, a, bytes[a..b]); }
+			}
 		}
-		verts_dirty_lo = -1; verts_dirty_hi = 0;
+		verts_dirty_lo.clear(); verts_dirty_hi.clear();
 		uploaded_verts = gltf::verts.len;
 	}
 	if gltf::indices.len != uploaded_indices {

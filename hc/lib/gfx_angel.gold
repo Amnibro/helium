@@ -65,11 +65,16 @@ extern "libSDL3.so.0?" {
 	s_drawii(p uint, b uint, o u32, n u32) = "SDL_DrawGPUIndexedPrimitivesIndirect";
 	s_disp(p uint, x u32, y u32, z u32) = "SDL_DispatchGPUCompute";
 }
-struct GClient { fd int = -1, tex uint[>..] = [], buf uint[>..] = [], smp uint[>..] = [], shd uint[>..] = [], gp uint[>..] = [], cp uint[>..] = [], sw_tb0 uint = 0, sw_tb1 uint = 0, sw_f0 uint = 0, sw_f1 uint = 0, sw_sz0 int = 0, sw_sz1 int = 0, sw_cur int = 0, sw_ns int = 0, sw_run int = 0 }
+extern "libc.so.6" {
+	c_memcpy(d uint, s uint, n uint) uint = "memcpy";
+}
+struct GClient { fd int = -1, tex uint[>..] = [], buf uint[>..] = [], smp uint[>..] = [], shd uint[>..] = [], gp uint[>..] = [], cp uint[>..] = [], sw_tb0 uint = 0, sw_tb1 uint = 0, sw_f0 uint = 0, sw_f1 uint = 0, sw_sz0 int = 0, sw_sz1 int = 0, sw_cur int = 0, sw_ns int = 0, sw_run int = 0, up_tb uint = 0, up_sz int = 0, sw_prev uint[>..] = [], sw_full int = 0 }
 struct DlItem { id int, tb uint, sz int }
 var GDEV uint = 0
 var GST = 0
 var GCS GClient[>..] = []
+var CUR64 uint[>..] = []
+var DIRTY int[>..] = []
 zb(n int) byte[>..]: b byte[>..] ~= []; b.resize(n, 0); b
 pt(b const byte[:]) uint: ffi::ptr(b)
 u16at(b const byte[:], o int) int: (b[o] as int) | ((b[o + 1] as int) << 8)
@@ -110,10 +115,67 @@ drop_client(fd int):
 			for x c.tex { if x != 0 { s_rmtex(GDEV, x) } }
 			if c.sw_tb0 != 0 { s_rmtb(GDEV, c.sw_tb0) }
 			if c.sw_tb1 != 0 { s_rmtb(GDEV, c.sw_tb1) }
+			if c.up_tb != 0 { s_rmtb(GDEV, c.up_tb) }
 			c = GClient{}
 mktb(usage int, sz int) uint:
 	ci := zb(12); p32(ci, 0, usage); p32(ci, 4, max(sz, 16))
 	s_mktb(GDEV, pt(ci[..]))
+up_stage(ci int, nb int) uint:
+	if GCS[ci].up_sz < nb:
+		if GCS[ci].up_tb != 0 { s_rmtb(GDEV, GCS[ci].up_tb) }
+		sz := max(nb, 4194304); GCS[ci].up_tb = mktb(0, sz); GCS[ci].up_sz = if GCS[ci].up_tb != 0 { sz } else { 0 }
+	GCS[ci].up_tb
+unmap_tb(tb uint):
+	if tb != 0 && GDEV != 0 { s_unmap(GDEV, tb) }
+delta_sw(ci int, mp uint, sz int, out byte[>..]&) bool:
+	if (sz & 7) != 0 || sz <= 0 || sz > 33554432: return false
+	if GCS[ci].sw_full > 0 { GCS[ci].sw_full -= 1; return false }
+	nw := sz >> 3; nb := (nw + 63) >> 6
+	if GCS[ci].sw_prev.len != nw:
+		GCS[ci].sw_prev.resize(nw, 0)
+		c_memcpy(pt(bytes_of(GCS[ci].sw_prev[..])), mp, sz as uint)
+		return false
+	if nw >= 64:
+		hits ~= 0; step := nw >> 5; w64 uint[1] ~= [0]
+		for s 32:
+			idx := s * step; c_memcpy(pt(bytes_of(w64[..])), mp + ((idx * 8) as uint), 8)
+			if w64[0] != GCS[ci].sw_prev[idx] { hits += 1 }
+		if hits >= 25 { GCS[ci].sw_prev.clear(); GCS[ci].sw_full = 7; return false }
+	if CUR64.len < nw: CUR64.resize(nw, 0)
+	c_memcpy(pt(bytes_of(CUR64[..])), mp, sz as uint)
+	DIRTY.clear(); lim := (nb * 3) >> 2
+	for b nb:
+		base := b << 6; end := min(base + 64, nw); chg ~= false
+		for k base..end:
+			if CUR64[k] != GCS[ci].sw_prev[k] { chg = true; break }
+		if chg:
+			DIRTY.push(b)
+			if DIRTY.len > lim:
+				GCS[ci].sw_prev.clear(); GCS[ci].sw_full = 7
+				return false
+	psz ~= 0
+	for b DIRTY: psz += 2 + min(512, sz - (b << 9))
+	w32(out, -1); w32(out, psz)
+	cb := bytes_of(CUR64[..])
+	for b DIRTY:
+		base := b << 6; end := min(base + 64, nw)
+		for k base..end { GCS[ci].sw_prev[k] = CUR64[k] }
+		bo := b << 9; ln := min(512, sz - bo)
+		w16(out, b); out.append(cb[bo..bo + ln])
+	true
+var RGB_BUF byte[>..] = []
+send_full_sw(mp uint, sz int, rgb bool, out byte[>..]&, sw_mp uint&, sw_len int&):
+	nw0 := (sz + 7) >> 3; if CUR64.len < nw0 { CUR64.resize(nw0, 0) }
+	bp := pt(bytes_of(CUR64[..])); c_memcpy(bp, mp, sz as uint)
+	if rgb && (sz & 7) == 0 && sz > 0:
+		sz3 := (sz >> 2) * 3; if RGB_BUF.len < sz3 { RGB_BUF.resize(sz3, 0) }
+		for i nw0:
+			v := CUR64[i]; o := i * 6
+			RGB_BUF[o] = (v & 255) as! byte; RGB_BUF[o + 1] = ((v >> 8) & 255) as! byte; RGB_BUF[o + 2] = ((v >> 16) & 255) as! byte
+			RGB_BUF[o + 3] = ((v >> 32) & 255) as! byte; RGB_BUF[o + 4] = ((v >> 40) & 255) as! byte; RGB_BUF[o + 5] = ((v >> 48) & 255) as! byte
+		w32(out, -2); w32(out, sz3); sw_mp = pt(RGB_BUF[..]); sw_len = sz3
+	else:
+		w32(out, 0); w32(out, sz); sw_mp = bp; sw_len = sz
 run_tape(cl const GClient&, cmd uint, pass uint, is_comp bool, tb const byte[:]) bool:
 	nw := tb.len >> 2; i ~= 0
 	while i < nw:
@@ -196,14 +258,15 @@ fmt_fix(f int) int:
 	if f == 59 && !s_texok(GDEV, 59, 0, 4): return 60
 	if f == 61 && !s_texok(GDEV, 61, 0, 4): return 62
 	f
-exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
+exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&, sw_mp uint&, sw_tb uint&, sw_len int&) bool:
+	sw_mp = 0; sw_tb = 0; sw_len = 0
 	if !open_dev(): return false
 	ci := client_idx(fd)
 	cmd := s_acq(GDEV)
 	if cmd == 0: return false
-	dead_tex uint[>..] ~= []; dead_buf uint[>..] ~= []; dead_smp uint[>..] ~= []; dead_shd uint[>..] ~= []; dead_gp uint[>..] ~= []; dead_cp uint[>..] ~= []; dead_tb uint[>..] ~= []
+	dead_tex uint[>..] ~= []; dead_buf uint[>..] ~= []; dead_smp uint[>..] ~= []; dead_shd uint[>..] ~= []; dead_gp uint[>..] ~= []; dead_cp uint[>..] ~= []
 	dls DlItem[>..] ~= []
-	sw_dl ~= false; sw_sz ~= 0
+	sw_dl ~= false; sw_rgb ~= false; sw_sz ~= 0
 	o ~= 8; ok ~= true
 	while o < msg.len && ok:
 		tag := msg[o] as int; o += 1
@@ -278,12 +341,12 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 			if nb < 0 || o + nb > msg.len { ok = false; break }
 			bf := get_h(GCS[ci].buf[..], bid)
 			if bf != 0 && nb > 0:
-				tb := mktb(0, nb)
+				tb := up_stage(ci, nb)
 				if tb != 0:
-					mp := s_map(GDEV, tb, false)
+					mp := s_map(GDEV, tb, true)
 					if mp != 0 { ffi::write(mp, msg[o..o + nb]); s_unmap(GDEV, tb) }
 					cp := s_bcopy(cmd); src := zb(16); p64(src, 0, tb); dst := zb(16); p64(dst, 0, bf); p32(dst, 8, doff); p32(dst, 12, nb)
-					s_upb(cp, pt(src[..]), pt(dst[..]), cyc); s_ecopy(cp); dead_tb.push(tb)
+					s_upb(cp, pt(src[..]), pt(dst[..]), cyc); s_ecopy(cp)
 			o += nb
 		else if tag == 14:
 			if o + 57 > msg.len { ok = false; break }
@@ -292,12 +355,12 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 			if nb < 0 || o + nb > msg.len { ok = false; break }
 			tx := get_h(GCS[ci].tex[..], tid)
 			if tx != 0 && nb > 0:
-				tb := mktb(0, nb)
+				tb := up_stage(ci, nb)
 				if tb != 0:
-					mp := s_map(GDEV, tb, false)
+					mp := s_map(GDEV, tb, true)
 					if mp != 0 { ffi::write(mp, msg[o..o + nb]); s_unmap(GDEV, tb) }
 					p64(reg, 0, tx); src := zb(24); p64(src, 0, tb); p32(src, 12, ppr); p32(src, 16, rpl)
-					cp := s_bcopy(cmd); s_upt(cp, pt(src[..]), pt(reg[..]), cyc); s_ecopy(cp); dead_tb.push(tb)
+					cp := s_bcopy(cmd); s_upt(cp, pt(src[..]), pt(reg[..]), cyc); s_ecopy(cp)
 			o += nb
 		else if tag == 15:
 			if o + 6 > msg.len { ok = false; break }
@@ -365,7 +428,8 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 			tx := get_h(GCS[ci].tex[..], u32at(reg, 0))
 			if tx != 0 && sz > 0:
 				tb uint ~= 0
-				if dlid == 0:
+				is_sw := dlid == 0 || dlid == 0xFFFFFFFE
+				if is_sw:
 					cur := GCS[ci].sw_cur
 					if cur == 0:
 						wait_f(GCS[ci].sw_f0); GCS[ci].sw_f0 = 0
@@ -379,7 +443,7 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 				if tb != 0:
 					p64(reg, 0, tx); dst := zb(24); p64(dst, 0, tb); p32(dst, 12, ppr); p32(dst, 16, rpl)
 					cp := s_bcopy(cmd); s_dnt(cp, pt(reg[..]), pt(dst[..])); s_ecopy(cp)
-					if dlid == 0 { sw_dl = true; sw_sz = sz } else { dls.push(DlItem{dlid, tb, sz}) }
+					if is_sw { sw_dl = true; sw_rgb = dlid == 0xFFFFFFFE; sw_sz = sz } else { dls.push(DlItem{dlid, tb, sz}) }
 		else:
 			ok = false; break
 	if sw_dl:
@@ -399,9 +463,13 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 				GCS[ci].sw_cur = prev
 				if fp != 0 && szp == sw_sz:
 					wait_f(fp); if prev == 0 { GCS[ci].sw_f0 = 0 } else { GCS[ci].sw_f1 = 0 }
-					out.push(8); out.push(0); w16(out, 1); w32(out, req_id); w32(out, 0); w32(out, szp)
-					at := out.len; out.resize(at + szp, 0); mp := s_map(GDEV, tbp, false)
-					if mp != 0 { ffi::read(mp, out[at..at + szp]); s_unmap(GDEV, tbp) }
+					mp := s_map(GDEV, tbp, false)
+					if mp != 0:
+						out.push(8); out.push(0); w16(out, 1); w32(out, req_id)
+						if delta_sw(ci, mp, szp, out): s_unmap(GDEV, tbp)
+						else: send_full_sw(mp, szp, sw_rgb, out, sw_mp, sw_len); s_unmap(GDEV, tbp)
+					else:
+						out.push(8); out.push(0); w16(out, 0); w32(out, req_id)
 				else:
 					out.push(8); out.push(0); w16(out, 0); w32(out, req_id)
 		else:
@@ -411,8 +479,14 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 			nc := dls.len + (if ok { 1 } else { 0 })
 			out.push(8); out.push(if ok { 0 } else { 1 }); w16(out, if ok { nc } else { 0 }); w32(out, req_id)
 			if ok:
-				w32(out, 0); w32(out, sw_sz); at := out.len; out.resize(at + sw_sz, 0); mp := s_map(GDEV, tbc, false)
-				if mp != 0 { ffi::read(mp, out[at..at + sw_sz]); s_unmap(GDEV, tbc) }
+				mp := s_map(GDEV, tbc, false)
+				if dls.len == 0 && mp != 0:
+					if delta_sw(ci, mp, sw_sz, out): s_unmap(GDEV, tbc)
+					else: send_full_sw(mp, sw_sz, sw_rgb, out, sw_mp, sw_len); s_unmap(GDEV, tbc)
+				else:
+					if (sw_sz & 7) == 0 && sw_sz > 0 && mp != 0 { nw := sw_sz >> 3; GCS[ci].sw_prev.resize(nw, 0); c_memcpy(pt(bytes_of(GCS[ci].sw_prev[..])), mp, sw_sz as uint) }
+					w32(out, 0); w32(out, sw_sz); at := out.len; out.resize(at + sw_sz, 0)
+					if mp != 0 { ffi::read(mp, out[at..at + sw_sz]); s_unmap(GDEV, tbc) }
 			for d dls:
 				if ok:
 					mp := s_map(GDEV, d.tb, false); w32(out, d.id); w32(out, d.sz); at := out.len; out.resize(at + d.sz, 0)
@@ -427,7 +501,6 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 				mp := s_map(GDEV, d.tb, false); w32(out, d.id); w32(out, d.sz); at := out.len; out.resize(at + d.sz, 0)
 				if mp != 0 { ffi::read(mp, out[at..at + d.sz]); s_unmap(GDEV, d.tb) }
 			s_rmtb(GDEV, d.tb)
-	for x dead_tb { s_rmtb(GDEV, x) }
 	for x dead_gp { s_rmgp(GDEV, x) }
 	for x dead_cp { s_rmcp(GDEV, x) }
 	for x dead_shd { s_rmsh(GDEV, x) }

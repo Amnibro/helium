@@ -6,11 +6,11 @@ import crypto.hash;
 import net.sock;
 import net.http;
 import lutgpu;
-extern "libc.so.6" { fn c_memcpy(d uint, s uint, n uint) uint = "memcpy"; }
+extern "libc.so.6" { fn c_memcpy(d uint, s uint, n uint) uint = "memcpy"; fn c_send(fd i32, b uint, n uint, fl i32) int = "send"; fn c_errno() uint = "__errno_location"; }
 struct ABuf { id int = 0, uid int = 0, b uint = 0, m uint = 0, p uint = 0, size uint = 0 }
 struct APipe { id int = 0, uid int = 0, sm uint = 0, pl uint = 0, pipe uint = 0, dsls uint[>..] = [], uset int = -1, ubind int = 0, ssets int[>..] = [], sbinds int[>..] = [], wx int = 64, wy int = 1, wz int = 1 }
 struct DSet { key int[>..] = [], sets uint[>..] = [] }
-struct Client { fd int = -1, up bool = false, rx byte[>..] = [], frag byte[>..] = [], fop int = 0 }
+struct Client { fd int = -1, up bool = false, rx byte[>..] = [], ro int = 0, frag byte[>..] = [], fop int = 0 }
 var READY = false;
 var BROKEN = false;
 var GPU_NAME byte[>..] = [];
@@ -29,6 +29,8 @@ var BUFS ABuf[>..] = [];
 var PIPES APipe[>..] = [];
 var DCACHE DSet[>..] = [];
 var BAR byte[>..] = [];
+var OUT byte[>..] = [];
+var PAY64 uint[>..] = [];
 fn u16le(b const byte[:], o int) int { (b[o] as int) | ((b[o + 1] as int) << 8) }
 fn u32le(b const byte[:], o int) int { u16le(b, o) | (u16le(b, o + 2) << 16) }
 fn u64le(b const byte[:], o int) uint { ((u32le(b, o) as uint) & 0xFFFFFFFF) | (((u32le(b, o + 4) as uint) & 0xFFFFFFFF) << 32) }
@@ -389,6 +391,21 @@ fn tx_all(fd int, d const byte[:]) bool {
 	}
 	true
 }
+fn tx_ptr(fd int, p uint, len int) bool {
+	var o = 0;
+	while o < len {
+		let n = c_send(fd as i32, p + (o as uint), (len - o) as uint, 0x4000);
+		if n < 0 {
+			var eb byte[4] = [0; 4]; ffi::read(c_errno(), eb[..]); let e = u32le(eb[..], 0);
+			if e == 4 { continue; }
+			if e == 11 && net::wait_one(fd, net::WRITE, 37000) > 0 { continue; }
+			return false;
+		}
+		if n == 0 { return false; }
+		o += n;
+	}
+	true
+}
 fn ws_send(fd int, op int, p const byte[:]) bool {
 	var h byte[>..] = [(0x80 | op) as! byte];
 	let n = p.len;
@@ -397,6 +414,15 @@ fn ws_send(fd int, op int, p const byte[:]) bool {
 	else { h.push(127); for i in 8 { h.push(((n >> (56 - 8 * i)) & 255) as! byte); } }
 	if p.len <= 8192 { h.append(p); return tx_all(fd, h[..]); }
 	tx_all(fd, h[..]) && tx_all(fd, p)
+}
+fn ws_send2(fd int, op int, p1 const byte[:], p2 uint, n2 int) bool {
+	var h byte[>..] = [(0x80 | op) as! byte];
+	let n = p1.len + n2;
+	if n < 126 { h.push(n as! byte); }
+	else if n < 65536 { h.push(126); h.push(((n >> 8) & 255) as! byte); h.push((n & 255) as! byte); }
+	else { h.push(127); for i in 8 { h.push(((n >> (56 - 8 * i)) & 255) as! byte); } }
+	h.append(p1);
+	tx_all(fd, h[..]) && (n2 <= 0 || tx_ptr(fd, p2, n2))
 }
 fn origin_ok(orig const byte[:]) bool {
 	if orig.len == 0 { return true; }
@@ -415,12 +441,12 @@ fn handle_msg(fd int, msg const byte[:]) bool {
 	let op = msg[0] as int;
 	let aux = u16le(msg, 2);
 	let req_id = u32le(msg, 4);
-	var out byte[>..] = [];
+	OUT.clear();
 	if op == 1 {
 		let ok = gpu_open();
-		out.push(1); out.push(if ok { 0 } else { 1 }); w16le(out, GPU_NAME.len); w32le(out, req_id);
-		w64le(out, GPU_VRAM); w32le(out, VK_VER); w32le(out, VK_VID); out.append(GPU_NAME[..]);
-		return ws_send(fd, 2, out[..]);
+		OUT.push(1); OUT.push(if ok { 0 } else { 1 }); w16le(OUT, GPU_NAME.len); w32le(OUT, req_id);
+		w64le(OUT, GPU_VRAM); w32le(OUT, VK_VER); w32le(OUT, VK_VID); OUT.append(GPU_NAME[..]);
+		return ws_send(fd, 2, OUT[..]);
 	}
 	if op == 2 {
 		var ok = false;
@@ -428,8 +454,8 @@ fn handle_msg(fd int, msg const byte[:]) bool {
 			let bid = u32le(msg, 8); let blen = u32le(msg, 12); let asz = u64le(msg, 16); let off = u64le(msg, 24);
 			if blen >= 0 && msg.len >= 32 + blen { ok = buf_put(bid, asz, off, msg[32..(32 + blen)]); }
 		}
-		out.push(2); out.push(if ok { 0 } else { 1 }); w16le(out, 0); w32le(out, req_id);
-		return ws_send(fd, 2, out[..]);
+		OUT.push(2); OUT.push(if ok { 0 } else { 1 }); w16le(OUT, 0); w32le(OUT, req_id);
+		return ws_send(fd, 2, OUT[..]);
 	}
 	if op == 3 {
 		var pi = -1;
@@ -438,41 +464,47 @@ fn handle_msg(fd int, msg const byte[:]) bool {
 			if clen > 0 && msg.len >= 16 + clen { pi = pipe_spv(pid, aux, msg[16..(16 + clen)]); }
 		}
 		let ok = pi >= 0;
-		out.push(3); out.push(if ok { 0 } else { 1 }); w16le(out, if ok { PIPES[pi].ssets.len } else { 0 }); w32le(out, req_id);
-		w32le(out, if ok { PIPES[pi].wx } else { 0 }); w16le(out, if ok { PIPES[pi].wy } else { 0 }); w16le(out, if ok { PIPES[pi].wz } else { 0 });
-		return ws_send(fd, 2, out[..]);
+		OUT.push(3); OUT.push(if ok { 0 } else { 1 }); w16le(OUT, if ok { PIPES[pi].ssets.len } else { 0 }); w32le(OUT, req_id);
+		w32le(OUT, if ok { PIPES[pi].wx } else { 0 }); w16le(OUT, if ok { PIPES[pi].wy } else { 0 }); w16le(OUT, if ok { PIPES[pi].wz } else { 0 });
+		return ws_send(fd, 2, OUT[..]);
 	}
 	if op == 4 {
 		var gns uint = 0;
 		let ok = batch_run(msg, gns);
-		out.push(4); out.push(if ok { 0 } else { 1 }); w16le(out, 0); w32le(out, req_id); w64le(out, gns);
-		return ws_send(fd, 2, out[..]);
+		OUT.push(4); OUT.push(if ok { 0 } else { 1 }); w16le(OUT, 0); w32le(OUT, req_id); w64le(OUT, gns);
+		return ws_send(fd, 2, OUT[..]);
 	}
 	if op == 5 {
 		var ok = false;
-		out.push(5); out.push(0); w16le(out, 0); w32le(out, req_id);
+		OUT.push(5); OUT.push(0); w16le(OUT, 0); w32le(OUT, req_id);
 		if msg.len >= 24 {
 			let bid = u32le(msg, 8); let blen = u32le(msg, 12); let off = u64le(msg, 16);
-			ok = buf_fetch(bid, off, blen, out);
+			ok = buf_fetch(bid, off, blen, OUT);
 		}
-		if !ok { out.resize(8, 0); out[1] = 1; }
-		return ws_send(fd, 2, out[..]);
+		if !ok { OUT.resize(8, 0); OUT[1] = 1; }
+		return ws_send(fd, 2, OUT[..]);
 	}
 	if op == 7 {
 		let ok = msg.len >= 12 && buf_free(u32le(msg, 8));
-		out.push(7); out.push(if ok { 0 } else { 1 }); w16le(out, 0); w32le(out, req_id);
-		return ws_send(fd, 2, out[..]);
+		OUT.push(7); OUT.push(if ok { 0 } else { 1 }); w16le(OUT, 0); w32le(OUT, req_id);
+		return ws_send(fd, 2, OUT[..]);
 	}
 	if op == 8 {
-		gfx_angel::exec_stream(fd, msg, req_id, out);
-		return ws_send(fd, 2, out[..]);
+		var sw_mp uint = 0; var sw_tb uint = 0; var sw_len = 0;
+		gfx_angel::exec_stream(fd, msg, req_id, OUT, sw_mp, sw_tb, sw_len);
+		if sw_len > 0 && sw_mp != 0 {
+			let ok = ws_send2(fd, 2, OUT[..], sw_mp, sw_len);
+			gfx_angel::unmap_tb(sw_tb);
+			return ok;
+		}
+		return ws_send(fd, 2, OUT[..]);
 	}
-	out.push(op as! byte); out.push(1); w16le(out, 0); w32le(out, req_id);
-	ws_send(fd, 2, out[..])
+	OUT.push(op as! byte); OUT.push(1); w16le(OUT, 0); w32le(OUT, req_id);
+	ws_send(fd, 2, OUT[..])
 }
 fn pump_client(c Client&) bool {
 	loop {
-		let r = net::recv(c.fd, c.rx, 65536);
+		let r = net::recv(c.fd, c.rx, 262144);
 		if r == net::AGAIN { break; }
 		if r <= 0 { return false; }
 	}
@@ -515,42 +547,46 @@ fn pump_client(c Client&) bool {
 		if !tx_all(c.fd, hs[..]) { return false; }
 		c.up = true;
 	}
-	while c.rx.len >= 2 {
-		let b0 = c.rx[0] as int; let b1 = c.rx[1] as int;
+	while c.rx.len - c.ro >= 2 {
+		let rx = c.rx[c.ro..];
+		let b0 = rx[0] as int; let b1 = rx[1] as int;
 		let fin = (b0 & 128) != 0; let op = b0 & 15;
 		let msk = (b1 & 128) != 0; var n = b1 & 127; var o = 2;
 		if !msk || (b0 & 0x70) != 0 { return false; }
 		if n == 126 {
-			if c.rx.len < 4 { break; }
-			n = ((c.rx[2] as int) << 8) | (c.rx[3] as int); o = 4;
+			if rx.len < 4 { break; }
+			n = ((rx[2] as int) << 8) | (rx[3] as int); o = 4;
 		} else if n == 127 {
-			if c.rx.len < 10 { break; }
-			n = 0; for k in 8 { n = (n << 8) | (c.rx[2 + k] as int); }
+			if rx.len < 10 { break; }
+			n = 0; for k in 8 { n = (n << 8) | (rx[2 + k] as int); }
 			o = 10;
 			if n < 0 || n > 277777777 { return false; }
 		}
-		if c.rx.len < o + 4 + n { break; }
-		let m0 = c.rx[o]; let m1 = c.rx[o + 1]; let m2 = c.rx[o + 2]; let m3 = c.rx[o + 3];
+		if rx.len < o + 4 + n { break; }
+		let m32 = ((rx[o] as uint) & 255) | (((rx[o + 1] as uint) & 255) << 8) | (((rx[o + 2] as uint) & 255) << 16) | (((rx[o + 3] as uint) & 255) << 24);
+		let m64 = m32 | (m32 << 32);
 		let p0 = o + 4;
-		var pay byte[>..] = []; pay.resize(n, 0);
-		var k = 0;
-		while k + 4 <= n {
-			pay[k] = c.rx[p0 + k] ^ m0; pay[k + 1] = c.rx[p0 + k + 1] ^ m1; pay[k + 2] = c.rx[p0 + k + 2] ^ m2; pay[k + 3] = c.rx[p0 + k + 3] ^ m3;
-			k += 4;
+		let nw = (n + 7) >> 3;
+		if PAY64.len < nw { PAY64.resize(nw, 0); }
+		if n > 0 {
+			PAY64[nw - 1] = 0;
+			c_memcpy(ffi::ptr(bytes_of(PAY64[..])), ffi::ptr(rx) + (p0 as uint), n as uint);
+			for k in nw { PAY64[k] = PAY64[k] ^ m64; }
 		}
-		while k < n { pay[k] = c.rx[p0 + k] ^ c.rx[o + (k & 3)]; k += 1; }
-		c.rx = copy(c.rx[(p0 + n)..]);
+		c.ro += p0 + n;
+		if c.ro == c.rx.len { c.rx.clear(); c.ro = 0; }
+		let pay = bytes_of(PAY64[..])[..n];
 		if op == 8 { ws_send(c.fd, 8, []); return false; }
-		if op == 9 { if !ws_send(c.fd, 10, pay[..]) { return false; } continue; }
+		if op == 9 { if !ws_send(c.fd, 10, pay) { return false; } continue; }
 		if op == 10 { continue; }
 		if op != 0 && op != 1 && op != 2 { return false; }
 		if (op == 0 && c.fop == 0) || (op != 0 && c.fop != 0) { return false; }
 		if op != 0 { c.fop = op; }
 		if fin && c.frag.len == 0 {
 			c.fop = 0;
-			if !handle_msg(c.fd, pay[..]) { return false; }
+			if !handle_msg(c.fd, pay) { return false; }
 		} else {
-			c.frag.append(pay[..]);
+			c.frag.append(pay);
 			if c.frag.len > 277777777 { return false; }
 			if fin {
 				c.fop = 0;
@@ -560,6 +596,7 @@ fn pump_client(c Client&) bool {
 			}
 		}
 	}
+	if c.ro > 1048576 { c.rx = copy(c.rx[c.ro..]); c.ro = 0; }
 	true
 }
 fn main() {
