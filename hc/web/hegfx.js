@@ -114,6 +114,7 @@ function sdlhe(H) {
     SDL_ReleaseWindowFromGPUDevice: (d, h) => { const W = win(h); if (W?.tex?.w) { wu8(2); wu32(W.tex.id); W.tex.w = W.tex.h = 0; } },
     SDL_WaitAndAcquireGPUSwapchainTexture: (c, h, tp, wp, hp) => {
       const W = win(h), C = g(c), go = () => {
+        if (closed || !W?.he) return 0;
         fit(W); const T0 = W.tex, w = Math.max(1, W.cv.width), hh = Math.max(1, W.cv.height);
         if (T0.w !== w || T0.h !== hh) {
           tmp36.fill(0); tdv36.setInt32(0, 0, true); tdv36.setInt32(4, 4, true); tdv36.setUint32(8, 3, true); tdv36.setUint32(12, w, true); tdv36.setUint32(16, hh, true); tdv36.setUint32(20, 1, true); tdv36.setUint32(24, 1, true); tdv36.setInt32(28, 0, true);
