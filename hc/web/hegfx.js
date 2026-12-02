@@ -11,7 +11,7 @@ function sdlhe(H) {
   const pushUni = (c, st, sl, p0, n) => { if (curPass) { const nw = (n + 3) >>> 2, tmp = new Uint8Array(nw * 4); tmp.set(u8().subarray(p0, p0 + n)); const w = new Uint32Array(tmp.buffer); tpPush(curPass, 9 | (st << 8) | (sl << 16), n); for (let i = 0; i < nw; i++) curPass.tape.push(w[i]); } else { const C = g(c); if (C) { C.uni[st][sl] = u8().slice(p0, p0 + n); C.ugen = 0; } } };
   const flush = (C, wantFence) => {
     if (closed) return null;
-    if (C?.sw) {
+    if (C?.sw && waits.length < 2) {
       const W = C.sw, T = W.tex, sz = T.w * T.h * 4;
       tmp40.fill(0); tdv40.setUint32(0, T.id, true); tdv40.setUint32(28, T.w, true); tdv40.setUint32(32, T.h, true); tdv40.setUint32(36, 1, true);
       wu8(21); wu32(0); wbytes(tmp40); wu32(T.w); wu32(T.h); wu32(sz);
