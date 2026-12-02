@@ -1,12 +1,12 @@
 const [HeliumAngel, hgpu] = (() => {
-  const td = new TextDecoder(), OP = { HELLO: 1, BUF_PUT: 2, PIPE_SPV: 3, BATCH_RUN: 4, BUF_FETCH: 5, BUF_FREE: 7 }, DEF_URL = 'ws://127.0.0.1:17777', CHUNK = 33554432, LIM32 = 0x7fffffff;
+  const td = new TextDecoder(), OP = { HELLO: 1, BUF_PUT: 2, PIPE_SPV: 3, BATCH_RUN: 4, BUF_FETCH: 5, BUF_FREE: 7, GFX_STREAM: 8 }, DEF_URL = 'ws://127.0.0.1:17777', CHUNK = 33554432, LIM32 = 0x7fffffff;
   const u8Of = v => { if (!v) return new Uint8Array(0); if (typeof v === 'string') { const b = atob(v), o = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) o[i] = b.charCodeAt(i); return o; } return v instanceof Uint8Array ? v : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(v); };
   const hdr = (b, op, fl, aux, id) => { const q = new DataView(b.buffer, b.byteOffset, b.byteLength); b[0] = op; b[1] = fl; q.setUint16(2, aux, true); q.setUint32(4, id, true); return q; };
   function connect(url = globalThis.HELIUM_ANGEL_URL || DEF_URL, timeoutMs = 1700) {
     return new Promise((res, rej) => {
       const WS = globalThis.WebSocket; if (!WS) { rej(new Error('WebSocket unavailable')); return; }
       let ws, done = false, nextReq = 1, nextBuf = 1, nextPipe = 1; const pend = new Map(), kmap = new WeakMap();
-      const failAll = e => { for (const [, p] of pend) p.rej(e); pend.clear(); };
+      const failAll = e => { for (const [, p] of pend) p.no(e); pend.clear(); };
       const timer = setTimeout(() => { if (!done) { done = true; try { ws?.close(); } catch {} rej(new Error('HeliumAngel connect timeout')); } }, timeoutMs);
       try { ws = new WS(url); ws.binaryType = 'arraybuffer'; } catch (e) { clearTimeout(timer); rej(e); return; }
       const rpc = (buf, op, fl = 0, aux = 0) => new Promise(( ok, no ) => { if (ws.readyState !== 1) { no(new Error('HeliumAngel socket closed')); return; } const id = nextReq++; hdr(buf, op, fl, aux, id); pend.set(id, { ok, no }); ws.send(buf); });
@@ -24,6 +24,7 @@ const [HeliumAngel, hgpu] = (() => {
         run: (pipe, groups, ubo, bufs) => cl.batch([{ pipe, groups, ubo, bufs }]),
         fetch: async (id, byteLen, offset = 0, Type = Uint8Array) => { const bid = typeof id === 'number' ? id : id.angelBuf, b = new Uint8Array(24), q = new DataView(b.buffer); q.setUint32(8, bid, true); q.setUint32(12, byteLen, true); q.setBigUint64(16, BigInt(offset), true); const { ab } = await rpc(b, OP.BUF_FETCH), slice = ab.slice(8, 8 + byteLen); return Type === ArrayBuffer ? slice : new Type(slice); },
         free: async id => { const bid = typeof id === 'number' ? id : id?.angelBuf; if (!bid) return; const b = new Uint8Array(12); new DataView(b.buffer).setUint32(8, bid, true); await rpc(b, OP.BUF_FREE); },
+        gfxStream: pay => rpc(pay, OP.GFX_STREAM),
         close: () => { try { ws.close(); } catch {} }
       };
       ws.onopen = () => { cl.hello().then(() => { if (!done) { done = true; clearTimeout(timer); res(cl); } }, e => { if (!done) { done = true; clearTimeout(timer); rej(e); } }); };

@@ -1,0 +1,387 @@
+into gfx_angel.he
+lang he
+```he
+namespace gfx_angel
+use std
+use os
+use ffi
+extern "libSDL3.so.0?" {
+	s_init(f u32) bool = "SDL_InitSubSystem";
+	s_hint(n uint, v uint) bool = "SDL_SetHint";
+	s_mkdev(f u32, dbg bool, name uint) uint = "SDL_CreateGPUDevice";
+	s_texok(d uint, f i32, t i32, u u32) bool = "SDL_GPUTextureSupportsFormat";
+	s_acq(d uint) uint = "SDL_AcquireGPUCommandBuffer";
+	s_submitf(c uint) uint = "SDL_SubmitGPUCommandBufferAndAcquireFence";
+	s_waitf(d uint, all bool, f uint, n u32) bool = "SDL_WaitForGPUFences";
+	s_relf(d uint, f uint) = "SDL_ReleaseGPUFence";
+	s_mktex(d uint, ci uint) uint = "SDL_CreateGPUTexture";
+	s_rmtex(d uint, t uint) = "SDL_ReleaseGPUTexture";
+	s_mksmp(d uint, ci uint) uint = "SDL_CreateGPUSampler";
+	s_rmsmp(d uint, s uint) = "SDL_ReleaseGPUSampler";
+	s_mkbuf(d uint, ci uint) uint = "SDL_CreateGPUBuffer";
+	s_rmbuf(d uint, b uint) = "SDL_ReleaseGPUBuffer";
+	s_mksh(d uint, ci uint) uint = "SDL_CreateGPUShader";
+	s_rmsh(d uint, s uint) = "SDL_ReleaseGPUShader";
+	s_mkgp(d uint, ci uint) uint = "SDL_CreateGPUGraphicsPipeline";
+	s_rmgp(d uint, p uint) = "SDL_ReleaseGPUGraphicsPipeline";
+	s_mkcp(d uint, ci uint) uint = "SDL_CreateGPUComputePipeline";
+	s_rmcp(d uint, p uint) = "SDL_ReleaseGPUComputePipeline";
+	s_mktb(d uint, ci uint) uint = "SDL_CreateGPUTransferBuffer";
+	s_rmtb(d uint, t uint) = "SDL_ReleaseGPUTransferBuffer";
+	s_map(d uint, t uint, cyc bool) uint = "SDL_MapGPUTransferBuffer";
+	s_unmap(d uint, t uint) = "SDL_UnmapGPUTransferBuffer";
+	s_bcopy(c uint) uint = "SDL_BeginGPUCopyPass";
+	s_ecopy(p uint) = "SDL_EndGPUCopyPass";
+	s_upb(p uint, src uint, dst uint, cyc bool) = "SDL_UploadToGPUBuffer";
+	s_dnb(p uint, src uint, dst uint) = "SDL_DownloadFromGPUBuffer";
+	s_upt(p uint, src uint, dst uint, cyc bool) = "SDL_UploadToGPUTexture";
+	s_dnt(p uint, src uint, dst uint) = "SDL_DownloadFromGPUTexture";
+	s_bpass(c uint, ct uint, n u32, dt uint) uint = "SDL_BeginGPURenderPass";
+	s_epass(p uint) = "SDL_EndGPURenderPass";
+	s_bcomp(c uint, t uint, nt u32, b uint, nb u32) uint = "SDL_BeginGPUComputePass";
+	s_ecomp(p uint) = "SDL_EndGPUComputePass";
+	s_blit(c uint, bi uint) = "SDL_BlitGPUTexture";
+	s_mips(c uint, t uint) = "SDL_GenerateMipmapsForGPUTexture";
+	s_bgp(p uint, g uint) = "SDL_BindGPUGraphicsPipeline";
+	s_bcp(p uint, cp uint) = "SDL_BindGPUComputePipeline";
+	s_vp(p uint, v uint) = "SDL_SetGPUViewport";
+	s_sc(p uint, r uint) = "SDL_SetGPUScissor";
+	s_bvb(p uint, s u32, b uint, n u32) = "SDL_BindGPUVertexBuffers";
+	s_bib(p uint, b uint, sz i32) = "SDL_BindGPUIndexBuffer";
+	s_bvs(p uint, s u32, b uint, n u32) = "SDL_BindGPUVertexSamplers";
+	s_bfs(p uint, s u32, b uint, n u32) = "SDL_BindGPUFragmentSamplers";
+	s_bcs(p uint, s u32, b uint, n u32) = "SDL_BindGPUComputeSamplers";
+	s_bvst(p uint, s u32, b uint, n u32) = "SDL_BindGPUVertexStorageTextures";
+	s_bfst(p uint, s u32, b uint, n u32) = "SDL_BindGPUFragmentStorageTextures";
+	s_bcst(p uint, s u32, b uint, n u32) = "SDL_BindGPUComputeStorageTextures";
+	s_bvsb(p uint, s u32, b uint, n u32) = "SDL_BindGPUVertexStorageBuffers";
+	s_bfsb(p uint, s u32, b uint, n u32) = "SDL_BindGPUFragmentStorageBuffers";
+	s_bcsb(p uint, s u32, b uint, n u32) = "SDL_BindGPUComputeStorageBuffers";
+	s_vu(c uint, s u32, d uint, n u32) = "SDL_PushGPUVertexUniformData";
+	s_fu(c uint, s u32, d uint, n u32) = "SDL_PushGPUFragmentUniformData";
+	s_cu(c uint, s u32, d uint, n u32) = "SDL_PushGPUComputeUniformData";
+	s_draw(p uint, nv u32, ni u32, fv u32, fi u32) = "SDL_DrawGPUPrimitives";
+	s_drawi(p uint, nx u32, ni u32, fx u32, vo i32, fi u32) = "SDL_DrawGPUIndexedPrimitives";
+	s_drawii(p uint, b uint, o u32, n u32) = "SDL_DrawGPUIndexedPrimitivesIndirect";
+	s_disp(p uint, x u32, y u32, z u32) = "SDL_DispatchGPUCompute";
+}
+struct GClient { fd int = -1, tex uint[>..] = [], buf uint[>..] = [], smp uint[>..] = [], shd uint[>..] = [], gp uint[>..] = [], cp uint[>..] = [] }
+struct DlItem { id int, tb uint, sz int }
+var GDEV uint = 0
+var GST = 0
+var GCS GClient[>..] = []
+zb(n int) byte[>..]: b byte[>..] ~= []; b.resize(n, 0); b
+pt(b const byte[:]) uint: ffi::ptr(b)
+u16at(b const byte[:], o int) int: (b[o] as int) | ((b[o + 1] as int) << 8)
+u32at(b const byte[:], o int) int: u16at(b, o) | (u16at(b, o + 2) << 16)
+p16(b byte[>..]&, o int, v int): b[o] = (v & 255) as! byte; b[o + 1] = ((v >> 8) & 255) as! byte
+p32(b byte[>..]&, o int, v int): p16(b, o, v); p16(b, o + 2, v >> 16)
+p64(b byte[>..]&, o int, v uint): p32(b, o, (v & 0xFFFFFFFF) as! int); p32(b, o + 4, (v >> 32) as! int)
+w16(b byte[>..]&, v int): b.push((v & 255) as! byte); b.push(((v >> 8) & 255) as! byte)
+w32(b byte[>..]&, v int): w16(b, v); w16(b, v >> 16)
+put_h(a uint[>..]&, id int, v uint):
+	if id >= a.len: a.resize(id + 17, 0)
+	a[id] = v
+get_h(a const uint[:], id int) uint: if id >= 0 && id < a.len { a[id] } else { 0 }
+open_dev() bool:
+	if GST != 0: return GST == 1
+	GST = 2
+	s_hint(pt("SDL_VIDEO_DRIVER\0"), pt("offscreen\0"))
+	s_init(32)
+	GDEV = s_mkdev(2, false, 0)
+	if GDEV == 0: return false
+	GST = 1; true
+client_idx(fd int) int:
+	for c, i GCS: if c.fd == fd { return i }
+	for &c, i GCS: if c.fd < 0 { c = GClient{fd: fd}; return i }
+	GCS.push(GClient{fd: fd}); GCS.len - 1
+drop_client(fd int):
+	if GDEV == 0: return
+	for &c GCS:
+		if c.fd == fd:
+			for x c.gp { if x != 0 { s_rmgp(GDEV, x) } }
+			for x c.cp { if x != 0 { s_rmcp(GDEV, x) } }
+			for x c.shd { if x != 0 { s_rmsh(GDEV, x) } }
+			for x c.smp { if x != 0 { s_rmsmp(GDEV, x) } }
+			for x c.buf { if x != 0 { s_rmbuf(GDEV, x) } }
+			for x c.tex { if x != 0 { s_rmtex(GDEV, x) } }
+			c = GClient{}
+mktb(usage int, sz int) uint:
+	ci := zb(12); p32(ci, 0, usage); p32(ci, 4, max(sz, 16))
+	s_mktb(GDEV, pt(ci[..]))
+run_tape(cl const GClient&, cmd uint, pass uint, is_comp bool, tb const byte[:]) bool:
+	nw := tb.len >> 2; i ~= 0
+	while i < nw:
+		w0 := u32at(tb, i * 4); op := w0 & 255
+		if op == 1:
+			if i + 2 > nw: return false
+			p := get_h(cl.gp[..], u32at(tb, (i + 1) * 4)); if p != 0 { s_bgp(pass, p) }
+			i += 2
+		else if op == 2:
+			if i + 2 > nw: return false
+			p := get_h(cl.cp[..], u32at(tb, (i + 1) * 4)); if p != 0 { s_bcp(pass, p) }
+			i += 2
+		else if op == 3:
+			if i + 3 > nw: return false
+			b := get_h(cl.buf[..], u32at(tb, (i + 1) * 4)); off := u32at(tb, (i + 2) * 4)
+			if b != 0 { bb := zb(16); p64(bb, 0, b); p32(bb, 8, off); s_bvb(pass, ((w0 >> 8) & 255) as u32, pt(bb[..]), 1) }
+			i += 3
+		else if op == 4:
+			if i + 3 > nw: return false
+			b := get_h(cl.buf[..], u32at(tb, (i + 1) * 4)); off := u32at(tb, (i + 2) * 4)
+			if b != 0 { bb := zb(16); p64(bb, 0, b); p32(bb, 8, off); s_bib(pass, pt(bb[..]), ((w0 >> 8) & 1) as i32) }
+			i += 3
+		else if op == 5:
+			if i + 3 > nw: return false
+			st := (w0 >> 8) & 255; sl := ((w0 >> 16) & 255) as u32
+			tx := get_h(cl.tex[..], u32at(tb, (i + 1) * 4)); sm := get_h(cl.smp[..], u32at(tb, (i + 2) * 4))
+			if tx != 0 && sm != 0:
+				ts := zb(16); p64(ts, 0, tx); p64(ts, 8, sm); q := pt(ts[..])
+				if st == 0 { s_bvs(pass, sl, q, 1) } else if st == 1 { s_bfs(pass, sl, q, 1) } else { s_bcs(pass, sl, q, 1) }
+			i += 3
+		else if op == 7:
+			if i + 2 > nw: return false
+			st := (w0 >> 8) & 255; sl := ((w0 >> 16) & 255) as u32; tx := get_h(cl.tex[..], u32at(tb, (i + 1) * 4))
+			if tx != 0:
+				u := zb(8); p64(u, 0, tx); q := pt(u[..])
+				if st == 0 { s_bvst(pass, sl, q, 1) } else if st == 1 { s_bfst(pass, sl, q, 1) } else { s_bcst(pass, sl, q, 1) }
+			i += 2
+		else if op == 8:
+			if i + 2 > nw: return false
+			st := (w0 >> 8) & 255; sl := ((w0 >> 16) & 255) as u32; bf := get_h(cl.buf[..], u32at(tb, (i + 1) * 4))
+			if bf != 0:
+				u := zb(8); p64(u, 0, bf); q := pt(u[..])
+				if st == 0 { s_bvsb(pass, sl, q, 1) } else if st == 1 { s_bfsb(pass, sl, q, 1) } else { s_bcsb(pass, sl, q, 1) }
+			i += 2
+		else if op == 9:
+			if i + 2 > nw: return false
+			st := (w0 >> 8) & 255; sl := ((w0 >> 16) & 255) as u32; nb := u32at(tb, (i + 1) * 4); uw := (nb + 3) >> 2
+			if nb < 0 || i + 2 + uw > nw: return false
+			q := pt(tb) + ((i + 2) * 4) as uint
+			if st == 0 { s_vu(cmd, sl, q, nb as u32) } else if st == 1 { s_fu(cmd, sl, q, nb as u32) } else { s_cu(cmd, sl, q, nb as u32) }
+			i += 2 + uw
+		else if op == 10:
+			if i + 5 > nw: return false
+			vp := zb(24); ffi::write(pt(vp[..]), tb[(i + 1) * 4..(i + 5) * 4]); p32(vp, 20, 0x3F800000); s_vp(pass, pt(vp[..]))
+			i += 5
+		else if op == 11:
+			if i + 5 > nw: return false
+			s_sc(pass, pt(tb[(i + 1) * 4..(i + 5) * 4]))
+			i += 5
+		else if op == 12:
+			if i + 5 > nw: return false
+			s_draw(pass, u32at(tb, (i + 1) * 4) as! u32, u32at(tb, (i + 2) * 4) as! u32, u32at(tb, (i + 3) * 4) as! u32, u32at(tb, (i + 4) * 4) as! u32)
+			i += 5
+		else if op == 13:
+			if i + 6 > nw: return false
+			s_drawi(pass, u32at(tb, (i + 1) * 4) as! u32, u32at(tb, (i + 2) * 4) as! u32, u32at(tb, (i + 3) * 4) as! u32, (u32at(tb, (i + 4) * 4) as! u32) as! i32, u32at(tb, (i + 5) * 4) as! u32)
+			i += 6
+		else if op == 14:
+			if i + 3 > nw: return false
+			bf := get_h(cl.buf[..], u32at(tb, (i + 1) * 4)); cnt := ((w0 >> 8) & 0xFFFFFF); n := if cnt > 0 { cnt } else { 1 }
+			if bf != 0 { s_drawii(pass, bf, u32at(tb, (i + 2) * 4) as u32, n as u32) }
+			i += 3
+		else if op == 15:
+			if i + 4 > nw: return false
+			if is_comp { s_disp(pass, u32at(tb, (i + 1) * 4) as u32, u32at(tb, (i + 2) * 4) as u32, u32at(tb, (i + 3) * 4) as u32) }
+			i += 4
+		else: return false
+	true
+fmt_fix(f int) int:
+	if f == 59 && !s_texok(GDEV, 59, 0, 4): return 60
+	if f == 61 && !s_texok(GDEV, 61, 0, 4): return 62
+	f
+exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
+	if !open_dev(): return false
+	ci := client_idx(fd)
+	cmd := s_acq(GDEV)
+	if cmd == 0: return false
+	dead_tex uint[>..] ~= []; dead_buf uint[>..] ~= []; dead_smp uint[>..] ~= []; dead_shd uint[>..] ~= []; dead_gp uint[>..] ~= []; dead_cp uint[>..] ~= []; dead_tb uint[>..] ~= []
+	dls DlItem[>..] ~= []
+	o ~= 8; ok ~= true
+	while o < msg.len && ok:
+		tag := msg[o] as int; o += 1
+		if tag == 1:
+			if o + 40 > msg.len { ok = false; break }
+			id := u32at(msg, o); ctex := zb(36); ffi::write(pt(ctex[..]), msg[o + 4..o + 40]); o += 40
+			p32(ctex, 4, fmt_fix(u32at(ctex, 4)))
+			old := get_h(GCS[ci].tex[..], id); if old != 0 { dead_tex.push(old) }
+			put_h(GCS[ci].tex, id, s_mktex(GDEV, pt(ctex[..])))
+		else if tag == 2:
+			if o + 4 > msg.len { ok = false; break }
+			id := u32at(msg, o); o += 4; h := get_h(GCS[ci].tex[..], id); if h != 0 { dead_tex.push(h); put_h(GCS[ci].tex, id, 0) }
+		else if tag == 3:
+			if o + 56 > msg.len { ok = false; break }
+			id := u32at(msg, o); csmp := zb(52); ffi::write(pt(csmp[..]), msg[o + 4..o + 56]); o += 56
+			old := get_h(GCS[ci].smp[..], id); if old != 0 { dead_smp.push(old) }
+			put_h(GCS[ci].smp, id, s_mksmp(GDEV, pt(csmp[..])))
+		else if tag == 4:
+			if o + 4 > msg.len { ok = false; break }
+			id := u32at(msg, o); o += 4; h := get_h(GCS[ci].smp[..], id); if h != 0 { dead_smp.push(h); put_h(GCS[ci].smp, id, 0) }
+		else if tag == 5:
+			if o + 16 > msg.len { ok = false; break }
+			id := u32at(msg, o); cb := zb(12); ffi::write(pt(cb[..]), msg[o + 4..o + 16]); o += 16
+			old := get_h(GCS[ci].buf[..], id); if old != 0 { dead_buf.push(old) }
+			put_h(GCS[ci].buf, id, s_mkbuf(GDEV, pt(cb[..])))
+		else if tag == 6:
+			if o + 4 > msg.len { ok = false; break }
+			id := u32at(msg, o); o += 4; h := get_h(GCS[ci].buf[..], id); if h != 0 { dead_buf.push(h); put_h(GCS[ci].buf, id, 0) }
+		else if tag == 7:
+			if o + 28 > msg.len { ok = false; break }
+			id := u32at(msg, o); stg := u32at(msg, o + 4); nsmp := u32at(msg, o + 8); nst := u32at(msg, o + 12); nsb := u32at(msg, o + 16); nub := u32at(msg, o + 20); slen := u32at(msg, o + 24); o += 28
+			if slen <= 0 || o + slen > msg.len { ok = false; break }
+			spv := msg[o..o + slen]; o += slen; en := "main\0"
+			csh := zb(56); p64(csh, 0, slen as uint); p64(csh, 8, pt(spv)); p64(csh, 16, pt(en)); p32(csh, 24, 2); p32(csh, 28, stg); p32(csh, 32, nsmp); p32(csh, 36, nst); p32(csh, 40, nsb); p32(csh, 44, nub)
+			old := get_h(GCS[ci].shd[..], id); if old != 0 { dead_shd.push(old) }
+			put_h(GCS[ci].shd, id, s_mksh(GDEV, pt(csh[..])))
+		else if tag == 8:
+			if o + 4 > msg.len { ok = false; break }
+			id := u32at(msg, o); o += 4; h := get_h(GCS[ci].shd[..], id); if h != 0 { dead_shd.push(h); put_h(GCS[ci].shd, id, 0) }
+		else if tag == 9:
+			if o + 24 + 168 > msg.len { ok = false; break }
+			id := u32at(msg, o); vs := get_h(GCS[ci].shd[..], u32at(msg, o + 4)); fs := get_h(GCS[ci].shd[..], u32at(msg, o + 8))
+			nvb := u32at(msg, o + 12); nva := u32at(msg, o + 16); nct := u32at(msg, o + 20); o += 24
+			need := 168 + 16 * nvb + 16 * nva + 36 * nct
+			if nvb < 0 || nva < 0 || nct < 0 || o + need > msg.len { ok = false; break }
+			cgp := zb(168); ffi::write(pt(cgp[..]), msg[o..o + 168]); o += 168
+			vb := msg[o..o + 16 * nvb]; o += 16 * nvb; va := msg[o..o + 16 * nva]; o += 16 * nva; ct := msg[o..o + 36 * nct]; o += 36 * nct
+			p64(cgp, 0, vs); p64(cgp, 8, fs)
+			p64(cgp, 16, if nvb > 0 { pt(vb) } else { 0 }); p32(cgp, 24, nvb)
+			p64(cgp, 32, if nva > 0 { pt(va) } else { 0 }); p32(cgp, 40, nva)
+			p64(cgp, 136, if nct > 0 { pt(ct) } else { 0 }); p32(cgp, 144, nct)
+			if cgp[152] != 0 { p32(cgp, 148, fmt_fix(u32at(cgp, 148))) }
+			old := get_h(GCS[ci].gp[..], id); if old != 0 { dead_gp.push(old) }
+			put_h(GCS[ci].gp, id, if vs != 0 && fs != 0 { s_mkgp(GDEV, pt(cgp[..])) } else { 0 })
+		else if tag == 10:
+			if o + 4 > msg.len { ok = false; break }
+			id := u32at(msg, o); o += 4; h := get_h(GCS[ci].gp[..], id); if h != 0 { dead_gp.push(h); put_h(GCS[ci].gp, id, 0) }
+		else if tag == 11:
+			if o + 80 > msg.len { ok = false; break }
+			id := u32at(msg, o); ccp := zb(72); ffi::write(pt(ccp[..]), msg[o + 4..o + 76]); slen := u32at(msg, o + 76); o += 80
+			if slen <= 0 || o + slen > msg.len { ok = false; break }
+			spv := msg[o..o + slen]; o += slen; en := "main\0"
+			p64(ccp, 0, slen as uint); p64(ccp, 8, pt(spv)); p64(ccp, 16, pt(en)); p32(ccp, 24, 2)
+			old := get_h(GCS[ci].cp[..], id); if old != 0 { dead_cp.push(old) }
+			put_h(GCS[ci].cp, id, s_mkcp(GDEV, pt(ccp[..])))
+		else if tag == 12:
+			if o + 4 > msg.len { ok = false; break }
+			id := u32at(msg, o); o += 4; h := get_h(GCS[ci].cp[..], id); if h != 0 { dead_cp.push(h); put_h(GCS[ci].cp, id, 0) }
+		else if tag == 13:
+			if o + 13 > msg.len { ok = false; break }
+			bid := u32at(msg, o); doff := u32at(msg, o + 4); nb := u32at(msg, o + 8); cyc := msg[o + 12] != 0; o += 13
+			if nb < 0 || o + nb > msg.len { ok = false; break }
+			bf := get_h(GCS[ci].buf[..], bid)
+			if bf != 0 && nb > 0:
+				tb := mktb(0, nb)
+				if tb != 0:
+					mp := s_map(GDEV, tb, false)
+					if mp != 0 { ffi::write(mp, msg[o..o + nb]); s_unmap(GDEV, tb) }
+					cp := s_bcopy(cmd); src := zb(16); p64(src, 0, tb); dst := zb(16); p64(dst, 0, bf); p32(dst, 8, doff); p32(dst, 12, nb)
+					s_upb(cp, pt(src[..]), pt(dst[..]), cyc); s_ecopy(cp); dead_tb.push(tb)
+			o += nb
+		else if tag == 14:
+			if o + 57 > msg.len { ok = false; break }
+			tid := u32at(msg, o); ppr := u32at(msg, o + 4); rpl := u32at(msg, o + 8); cyc := msg[o + 12] != 0
+			reg := zb(40); ffi::write(pt(reg[..]), msg[o + 13..o + 53]); nb := u32at(msg, o + 53); o += 57
+			if nb < 0 || o + nb > msg.len { ok = false; break }
+			tx := get_h(GCS[ci].tex[..], tid)
+			if tx != 0 && nb > 0:
+				tb := mktb(0, nb)
+				if tb != 0:
+					mp := s_map(GDEV, tb, false)
+					if mp != 0 { ffi::write(mp, msg[o..o + nb]); s_unmap(GDEV, tb) }
+					p64(reg, 0, tx); src := zb(24); p64(src, 0, tb); p32(src, 12, ppr); p32(src, 16, rpl)
+					cp := s_bcopy(cmd); s_upt(cp, pt(src[..]), pt(reg[..]), cyc); s_ecopy(cp); dead_tb.push(tb)
+			o += nb
+		else if tag == 15:
+			if o + 6 > msg.len { ok = false; break }
+			st := msg[o] as int; sl := msg[o + 1] as u32; nb := u32at(msg, o + 2); o += 6
+			if nb < 0 || o + nb > msg.len { ok = false; break }
+			if nb > 0:
+				q := pt(msg[o..o + nb])
+				if st == 0 { s_vu(cmd, sl, q, nb as u32) } else if st == 1 { s_fu(cmd, sl, q, nb as u32) } else { s_cu(cmd, sl, q, nb as u32) }
+			o += nb
+		else if tag == 16:
+			if o + 2 > msg.len { ok = false; break }
+			nc := msg[o] as int; hd := msg[o + 1] as int; o += 2
+			need := 64 * nc + (if hd != 0 { 32 } else { 0 }) + 4
+			if nc < 0 || nc > 4 || o + need > msg.len { ok = false; break }
+			cc := zb(max(64 * nc, 8)); if nc > 0 { ffi::write(pt(cc[..]), msg[o..o + 64 * nc]) } o += 64 * nc
+			for i nc:
+				tid := u32at(cc, i * 64); rid := u32at(cc, i * 64 + 40)
+				p64(cc, i * 64, get_h(GCS[ci].tex[..], tid)); p64(cc, i * 64 + 40, if rid != 0 { get_h(GCS[ci].tex[..], rid) } else { 0 })
+			cd := zb(32)
+			if hd != 0 { ffi::write(pt(cd[..]), msg[o..o + 32]); o += 32; p64(cd, 0, get_h(GCS[ci].tex[..], u32at(cd, 0))) }
+			nw := u32at(msg, o); o += 4
+			if nw < 0 || o + nw * 4 > msg.len { ok = false; break }
+			pass := s_bpass(cmd, if nc > 0 { pt(cc[..]) } else { 0 }, nc as u32, if hd != 0 { pt(cd[..]) } else { 0 })
+			if pass != 0:
+				if nw > 0 { ok = run_tape(GCS[ci], cmd, pass, false, msg[o..o + nw * 4]) }
+				s_epass(pass)
+			o += nw * 4
+		else if tag == 17:
+			if o + 2 > msg.len { ok = false; break }
+			nt := msg[o] as int; nb := msg[o + 1] as int; o += 2
+			need := 24 * nt + 16 * nb + 4
+			if nt < 0 || nt > 8 || nb < 0 || nb > 8 || o + need > msg.len { ok = false; break }
+			ct := zb(max(24 * nt, 8)); if nt > 0 { ffi::write(pt(ct[..]), msg[o..o + 24 * nt]) } o += 24 * nt
+			for i nt: p64(ct, i * 24, get_h(GCS[ci].tex[..], u32at(ct, i * 24)))
+			cb := zb(max(16 * nb, 8)); if nb > 0 { ffi::write(pt(cb[..]), msg[o..o + 16 * nb]) } o += 16 * nb
+			for i nb: p64(cb, i * 16, get_h(GCS[ci].buf[..], u32at(cb, i * 16)))
+			nw := u32at(msg, o); o += 4
+			if nw < 0 || o + nw * 4 > msg.len { ok = false; break }
+			cpass := s_bcomp(cmd, if nt > 0 { pt(ct[..]) } else { 0 }, nt as u32, if nb > 0 { pt(cb[..]) } else { 0 }, nb as u32)
+			if cpass != 0:
+				if nw > 0 { ok = run_tape(GCS[ci], cmd, cpass, true, msg[o..o + nw * 4]) }
+				s_ecomp(cpass)
+			o += nw * 4
+		else if tag == 18:
+			if o + 96 > msg.len { ok = false; break }
+			bl := zb(96); ffi::write(pt(bl[..]), msg[o..o + 96]); o += 96
+			st := get_h(GCS[ci].tex[..], u32at(bl, 0)); dt := get_h(GCS[ci].tex[..], u32at(bl, 32))
+			if st != 0 && dt != 0 { p64(bl, 0, st); p64(bl, 32, dt); s_blit(cmd, pt(bl[..])) }
+		else if tag == 19:
+			if o + 4 > msg.len { ok = false; break }
+			tx := get_h(GCS[ci].tex[..], u32at(msg, o)); o += 4
+			if tx != 0 { s_mips(cmd, tx) }
+		else if tag == 20:
+			if o + 16 > msg.len { ok = false; break }
+			dlid := u32at(msg, o); bid := u32at(msg, o + 4); soff := u32at(msg, o + 8); sz := u32at(msg, o + 12); o += 16
+			bf := get_h(GCS[ci].buf[..], bid)
+			if bf != 0 && sz > 0:
+				tb := mktb(1, sz)
+				if tb != 0:
+					cp := s_bcopy(cmd); src := zb(16); p64(src, 0, bf); p32(src, 8, soff); p32(src, 12, sz); dst := zb(16); p64(dst, 0, tb)
+					s_dnb(cp, pt(src[..]), pt(dst[..])); s_ecopy(cp); dls.push(DlItem{dlid, tb, sz})
+		else if tag == 21:
+			if o + 56 > msg.len { ok = false; break }
+			dlid := u32at(msg, o); reg := zb(40); ffi::write(pt(reg[..]), msg[o + 4..o + 44]); ppr := u32at(msg, o + 44); rpl := u32at(msg, o + 48); sz := u32at(msg, o + 52); o += 56
+			tx := get_h(GCS[ci].tex[..], u32at(reg, 0))
+			if tx != 0 && sz > 0:
+				tb := mktb(1, sz)
+				if tb != 0:
+					p64(reg, 0, tx); dst := zb(24); p64(dst, 0, tb); p32(dst, 12, ppr); p32(dst, 16, rpl)
+					cp := s_bcopy(cmd); s_dnt(cp, pt(reg[..]), pt(dst[..])); s_ecopy(cp); dls.push(DlItem{dlid, tb, sz})
+		else:
+			ok = false; break
+	f := s_submitf(cmd)
+	if f != 0:
+		fl := zb(8); p64(fl, 0, f); s_waitf(GDEV, true, pt(fl[..]), 1); s_relf(GDEV, f)
+	else: ok = false
+	out.push(8); out.push(if ok { 0 } else { 1 }); w16(out, if ok { dls.len } else { 0 }); w32(out, req_id)
+	for d dls:
+		if ok:
+			mp := s_map(GDEV, d.tb, false)
+			w32(out, d.id); w32(out, d.sz)
+			at := out.len; out.resize(at + d.sz, 0)
+			if mp != 0 { ffi::read(mp, out[at..at + d.sz]); s_unmap(GDEV, d.tb) }
+		s_rmtb(GDEV, d.tb)
+	for x dead_tb { s_rmtb(GDEV, x) }
+	for x dead_gp { s_rmgp(GDEV, x) }
+	for x dead_cp { s_rmcp(GDEV, x) }
+	for x dead_shd { s_rmsh(GDEV, x) }
+	for x dead_smp { s_rmsmp(GDEV, x) }
+	for x dead_buf { s_rmbuf(GDEV, x) }
+	for x dead_tex { s_rmtex(GDEV, x) }
+	ok
+```

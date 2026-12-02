@@ -1,3 +1,4 @@
+import gfx_angel;
 import os;
 import ffi;
 import base64;
@@ -462,6 +463,10 @@ fn handle_msg(fd int, msg const byte[:]) bool {
 		out.push(7); out.push(if ok { 0 } else { 1 }); w16le(out, 0); w32le(out, req_id);
 		return ws_send(fd, 2, out[..]);
 	}
+	if op == 8 {
+		gfx_angel::exec_stream(fd, msg, req_id, out);
+		return ws_send(fd, 2, out[..]);
+	}
 	out.push(op as! byte); out.push(1); w16le(out, 0); w32le(out, req_id);
 	ws_send(fd, 2, out[..])
 }
@@ -596,8 +601,8 @@ fn main() {
 				}
 			} else if tag >= 0 && tag < cs.len && cs[tag].fd >= 0 {
 				let ev = net::events(p, k);
-				if (ev & (net::ERR | net::HUP)) != 0 && !pump_client(cs[tag]) { net::close(cs[tag].fd); cs[tag] = Client{}; }
-				else if (ev & net::READ) != 0 && !pump_client(cs[tag]) { net::close(cs[tag].fd); cs[tag] = Client{}; }
+				if (ev & (net::ERR | net::HUP)) != 0 && !pump_client(cs[tag]) { gfx_angel::drop_client(cs[tag].fd); net::close(cs[tag].fd); cs[tag] = Client{}; }
+				else if (ev & net::READ) != 0 && !pump_client(cs[tag]) { gfx_angel::drop_client(cs[tag].fd); net::close(cs[tag].fd); cs[tag] = Client{}; }
 			}
 		}
 	}

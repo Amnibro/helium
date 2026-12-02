@@ -1,0 +1,130 @@
+function sdlhe(H) {
+  const { R, nh, g, O, dropH, N, r32, s32, rf, r64, w32, w64, u8, i32, u32, f32, fail, F, win, fit, nextFrame, cstr, env, cl } = H;
+  let sb = new Uint8Array(1048576), sdv = new DataView(sb.buffer), sp = 8, nextDl = 1, nfail = 0, fgen = 1, closed = false, curPass = null;
+  const dls = new Map(), waits = [], tmp40 = new Uint8Array(40), tdv40 = new DataView(tmp40.buffer), tmp36 = new Uint8Array(36), tdv36 = new DataView(tmp36.buffer);
+  const need = n => { if (sp + n <= sb.length) return; const nb = new Uint8Array(Math.max(sb.length * 2, sp + n + 77777)); nb.set(sb.subarray(0, sp)); sb = nb; sdv = new DataView(sb.buffer); };
+  const wu8 = v => { need(1); sb[sp++] = v & 255; }, wu32 = v => { need(4); sdv.setUint32(sp, v >>> 0, true); sp += 4; }, wi32 = v => { need(4); sdv.setInt32(sp, v | 0, true); sp += 4; };
+  const wbytes = b => { need(b.byteLength); sb.set(b, sp); sp += b.byteLength; };
+  const isBc = f => F[f]?.[0]?.startsWith('bc') || false;
+  const tpPush = (pa, ...ws) => { for (const w of ws) pa.tape.push(w >>> 0); };
+  const emitUni = C => { if (!C || C.ugen === fgen) return; C.ugen = fgen; for (let st = 0; st < 3; st++) for (let sl = 0; sl < 4; sl++) { const b = C.uni[st][sl]; if (b) { wu8(15); wu8(st); wu8(sl); wu32(b.byteLength); wbytes(b); } } };
+  const pushUni = (c, st, sl, p0, n) => { if (curPass) { const nw = (n + 3) >>> 2, tmp = new Uint8Array(nw * 4); tmp.set(u8().subarray(p0, p0 + n)); const w = new Uint32Array(tmp.buffer); tpPush(curPass, 9 | (st << 8) | (sl << 16), n); for (let i = 0; i < nw; i++) curPass.tape.push(w[i]); } else { const C = g(c); if (C) { C.uni[st][sl] = u8().slice(p0, p0 + n); C.ugen = 0; } } };
+  const flush = (C, wantFence) => {
+    if (closed) return null;
+    if (C?.sw) {
+      const W = C.sw, T = W.tex, sz = T.w * T.h * 4;
+      tmp40.fill(0); tdv40.setUint32(0, T.id, true); tdv40.setUint32(28, T.w, true); tdv40.setUint32(32, T.h, true); tdv40.setUint32(36, 1, true);
+      wu8(21); wu32(0); wbytes(tmp40); wu32(T.w); wu32(T.h); wu32(sz);
+    }
+    if (sp <= 8) return wantFence ? Promise.resolve() : null;
+    const pay = sb.slice(0, sp), swW = C?.sw || null;
+    sp = 8; fgen++;
+    const p = cl.gfxStream(pay).then(({ ab, q, aux }) => {
+      let o = 8;
+      for (let k = 0; k < aux && o + 8 <= ab.byteLength; k++) {
+        const dlid = q.getUint32(o, true), sz = q.getUint32(o + 4, true); o += 8;
+        if (o + sz > ab.byteLength) break;
+        if (dlid === 0 && swW) {
+          const pm = swW.cv.dataset?.alpha === 'premultiplied', c2 = swW.c2 || (swW.c2 = swW.cv.getContext('2d', { alpha: pm })), tw = swW.tex.w, th = swW.tex.h;
+          if (c2 && tw * th * 4 === sz) {
+            const px = new Uint8ClampedArray(ab.slice(o, o + sz));
+            if (pm) {
+              for (let j = 0; j < px.length; j += 4) { const a = px[j + 3]; if (a > 0 && a < 255) { const f = 255 / a; px[j] = Math.min(255, (px[j] * f + 0.5) | 0); px[j + 1] = Math.min(255, (px[j + 1] * f + 0.5) | 0); px[j + 2] = Math.min(255, (px[j + 2] * f + 0.5) | 0); } }
+            } else {
+              for (let j = 3; j < px.length; j += 4) px[j] = 255;
+            }
+            c2.putImageData(new ImageData(px, tw, th), 0, 0);
+          }
+        } else {
+          const d = dls.get(dlid);
+          if (d) { dls.delete(dlid); d.data = new Uint8Array(ab.slice(o, o + sz)); d.ok = 1; }
+        }
+        o += sz;
+      }
+    }, e => { if (closed) return; nfail++; if (nfail <= 7) console.error('helium-angel:', e.message || e); });
+    waits.push(p);
+    p.finally(() => { const i = waits.indexOf(p); if (i >= 0) waits.splice(i, 1); });
+    return p;
+  };
+  Object.assign(env, {
+    SDL_CreateGPUDevice: () => nh({ angel: 1 }),
+    SDL_GetGPUShaderFormats: () => 2,
+    SDL_GetGPUDeviceDriver: () => cstr(1024, 'helium-vulkan'),
+    SDL_DestroyGPUDevice: h => { flush(null, false); dropH(h); },
+    SDL_GPUTextureSupportsFormat: (d, f, t, u) => F[f] && (!(u & 120) || !F[f][0].startsWith('bc') && !F[f][0].startsWith('depth')) && (!(u & 4) || F[f][0].startsWith('depth')) ? 1 : 0,
+    SDL_CreateGPUTexture: (d, p) => { const p0 = N(p), fmt = s32(p, 4), ty = s32(p, 0), w = r32(p, 12), h = r32(p, 16), l = r32(p, 20), mips = r32(p, 24), bs = F[fmt]?.[1] || 4, bc = isBc(fmt), h0 = nh({ fmt, bs, bc, w, h, layers: ty === 2 ? 1 : ty === 3 ? 6 : l, depth: ty === 2 ? l : 1, mips, d3: ty === 2 }), id = N(h0); wu8(1); wu32(id); wbytes(u8().subarray(p0, p0 + 36)); return h0; },
+    SDL_ReleaseGPUTexture: (d, h) => { const t = g(h); if (t && !t.sw) { wu8(2); wu32(N(h)); dropH(h); } },
+    SDL_CreateGPUSampler: (d, p) => { const p0 = N(p), h0 = nh({ smp: 1 }); wu8(3); wu32(N(h0)); wbytes(u8().subarray(p0, p0 + 52)); return h0; },
+    SDL_ReleaseGPUSampler: (d, h) => { if (g(h)) { wu8(4); wu32(N(h)); dropH(h); } },
+    SDL_CreateGPUBuffer: (d, p) => { const p0 = N(p), h0 = nh({ sz: r32(p, 4) }); wu8(5); wu32(N(h0)); wbytes(u8().subarray(p0, p0 + 12)); return h0; },
+    SDL_ReleaseGPUBuffer: (d, h) => { if (g(h)) { wu8(6); wu32(N(h)); dropH(h); } },
+    SDL_CreateGPUTransferBuffer: (d, p) => { const n = r32(p, 4), a = R.mmap(n); return a < 0 ? fail('out of memory for a transfer buffer') : nh({ up: r32(p, 0) === 0, n, ptr: a, downs: [] }); },
+    SDL_ReleaseGPUTransferBuffer: (d, h) => { const t = g(h); if (!t) return; R.munmap(t.ptr, t.n); dropH(h); },
+    SDL_MapGPUTransferBuffer: (d, h) => { const t = g(h); if (!t) return 0n; t.downs = t.downs.filter(x => { if (x.ok !== 1) return true; const o = u8(); if (x.rows <= 1 || x.row === x.prow) o.set(x.data.subarray(0, x.total), t.ptr + x.off); else for (let r = 0; r < x.rows; r++) o.set(x.data.subarray(r * x.row, (r + 1) * x.row), t.ptr + x.off + r * x.prow); return false; }); return BigInt(t.ptr); },
+    SDL_UnmapGPUTransferBuffer: () => {},
+    SDL_AcquireGPUCommandBuffer: () => nh({ sw: null, uni: [[], [], []], ugen: 0 }),
+    SDL_SubmitGPUCommandBuffer: c => { flush(g(c), false); dropH(c); return 1; },
+    SDL_SubmitGPUCommandBufferAndAcquireFence: c => { const f = { done: false }, p = flush(g(c), true); if (p) f.p = p.then(() => { f.done = true; }); else f.done = true; dropH(c); return nh(f); },
+    SDL_CancelGPUCommandBuffer: c => { dropH(c); return 1; },
+    SDL_WaitForGPUFences: (d, all, p, n) => { const fs = []; for (let i = 0; i < n; i++) { const f = g(r64(p, 8 * i)); if (f && !f.done && f.p) fs.push(f.p); } return fs.length && R.canWait() ? (all ? Promise.all(fs) : Promise.race(fs)).then(() => 1) : 1; },
+    SDL_ReleaseGPUFence: (d, f) => { dropH(f); },
+    SDL_WaitForGPUIdle: () => { const p = flush(null, true); const ws = p ? [...waits, p] : [...waits]; return ws.length && R.canWait() ? Promise.all(ws).then(() => 1) : 1; },
+    SDL_BeginGPUCopyPass: c => nh({ c: g(c) }),
+    SDL_EndGPUCopyPass: p => { dropH(p); },
+    SDL_UploadToGPUBuffer: (cp, s, d) => { const t = g(r64(s, 0)), bid = r64(d, 0), src = t.ptr + r32(s, 8), dst = r32(d, 8), n = r32(d, 12); wu8(13); wu32(bid); wu32(dst); wu32(n); wu8(0); wbytes(u8().subarray(src, src + n)); },
+    SDL_DownloadFromGPUBuffer: (cp, s, d) => { const bid = r64(s, 0), t = g(r64(d, 0)), soff = r32(s, 8), n = r32(s, 12), dlid = nextDl++, q = { dlid, off: r32(d, 8), row: n, prow: n, rows: 1, total: n, ok: 0, data: null }; dls.set(dlid, q); t.downs.push(q); wu8(20); wu32(dlid); wu32(bid); wu32(soff); wu32(n); },
+    SDL_UploadToGPUTexture: (cp, s, d) => { const t = g(r64(s, 0)), tid = r64(d, 0), x = g(tid), d0 = N(d), w = r32(d, 28), hh = r32(d, 32), dp = r32(d, 36), ppr = r32(s, 12), rpl = r32(s, 16), src = t.ptr + r32(s, 8), nb = x.bc ? x.bs * Math.ceil(w / 4) * Math.ceil(hh / 4) * dp : x.bs * (ppr || w) * (rpl || hh) * dp; wu8(14); wu32(tid); wu32(ppr); wu32(rpl); wu8(0); wbytes(u8().subarray(d0, d0 + 40)); wu32(nb); wbytes(u8().subarray(src, src + nb)); },
+    SDL_DownloadFromGPUTexture: (cp, s, d) => { const tid = r64(s, 0), x = g(tid), t = g(r64(d, 0)), s0 = N(s), w = r32(s, 28), hh = r32(s, 32), dp = r32(s, 36), ppr = r32(d, 12) || w, rpl = r32(d, 16) || hh, row = w * x.bs, prow = ppr * x.bs, sz = row * hh * dp, dlid = nextDl++, q = { dlid, off: r32(d, 8), row, prow, rows: hh * dp, total: sz, ok: 0, data: null }; dls.set(dlid, q); t.downs.push(q); wu8(21); wu32(dlid); wbytes(u8().subarray(s0, s0 + 40)); wu32(w); wu32(hh); wu32(sz); },
+    SDL_CreateGPUShader: (d, p) => { const sz = r64(p, 0), cp0 = r64(p, 8), stg = s32(p, 28), nsmp = r32(p, 32), nst = r32(p, 36), nsb = r32(p, 40), nub = r32(p, 44), h0 = nh({ shd: 1 }); wu8(7); wu32(N(h0)); wi32(stg); wu32(nsmp); wu32(nst); wu32(nsb); wu32(nub); wu32(sz); wbytes(u8().subarray(cp0, cp0 + sz)); return h0; },
+    SDL_ReleaseGPUShader: (d, h) => { if (g(h)) { wu8(8); wu32(N(h)); dropH(h); } },
+    SDL_CreateGPUGraphicsPipeline: (d, p) => { const p0 = N(p), vs = r64(p, 0), fs = r64(p, 8), vbd = r64(p, 16), nvb = r32(p, 24), va = r64(p, 32), nva = r32(p, 40), ctd = r64(p, 136), nct = r32(p, 144), h0 = nh({ gp: 1 }), m = u8(); wu8(9); wu32(N(h0)); wu32(vs); wu32(fs); wu32(nvb); wu32(nva); wu32(nct); wbytes(m.subarray(p0, p0 + 168)); if (nvb > 0) wbytes(m.subarray(vbd, vbd + 16 * nvb)); if (nva > 0) wbytes(m.subarray(va, va + 16 * nva)); if (nct > 0) wbytes(m.subarray(ctd, ctd + 36 * nct)); return h0; },
+    SDL_ReleaseGPUGraphicsPipeline: (d, h) => { if (g(h)) { wu8(10); wu32(N(h)); dropH(h); } },
+    SDL_CreateGPUComputePipeline: (d, p) => { const p0 = N(p), sz = r64(p, 0), cp0 = r64(p, 8), h0 = nh({ cp: 1 }), m = u8(); wu8(11); wu32(N(h0)); wbytes(m.subarray(p0, p0 + 72)); wu32(sz); wbytes(m.subarray(cp0, cp0 + sz)); return h0; },
+    SDL_ReleaseGPUComputePipeline: (d, h) => { if (g(h)) { wu8(12); wu32(N(h)); dropH(h); } },
+    SDL_BeginGPURenderPass: (c, ct, n, dt) => { const m = u8(), c0 = N(ct), d0 = N(dt), pa = { c: g(c), kind: 0, nc: n, hd: d0 ? 1 : 0, cc: n > 0 ? m.slice(c0, c0 + 64 * n) : new Uint8Array(0), cd: d0 ? m.slice(d0, d0 + 32) : new Uint8Array(0), tape: [] }; curPass = pa; return nh(pa); },
+    SDL_EndGPURenderPass: p => { const pa = g(p); if (curPass === pa) curPass = null; if (!pa) return; emitUni(pa.c); wu8(16); wu8(pa.nc); wu8(pa.hd); if (pa.nc > 0) wbytes(pa.cc); if (pa.hd) wbytes(pa.cd); wu32(pa.tape.length); if (pa.tape.length) wbytes(new Uint8Array(new Uint32Array(pa.tape).buffer)); dropH(p); },
+    SDL_BeginGPUComputePass: (c, tp, nt, bp, nb) => { const m = u8(), t0 = N(tp), b0 = N(bp), pa = { c: g(c), kind: 1, nt, nb, ct: nt > 0 ? m.slice(t0, t0 + 24 * nt) : new Uint8Array(0), cb: nb > 0 ? m.slice(b0, b0 + 16 * nb) : new Uint8Array(0), tape: [] }; curPass = pa; return nh(pa); },
+    SDL_EndGPUComputePass: p => { const pa = g(p); if (curPass === pa) curPass = null; if (!pa) return; emitUni(pa.c); wu8(17); wu8(pa.nt); wu8(pa.nb); if (pa.nt > 0) wbytes(pa.ct); if (pa.nb > 0) wbytes(pa.cb); wu32(pa.tape.length); if (pa.tape.length) wbytes(new Uint8Array(new Uint32Array(pa.tape).buffer)); dropH(p); },
+    SDL_BindGPUGraphicsPipeline: (p, h) => { const pa = g(p); if (pa) tpPush(pa, 1, N(h)); },
+    SDL_BindGPUComputePipeline: (p, h) => { const pa = g(p); if (pa) tpPush(pa, 2, N(h)); },
+    SDL_SetGPUViewport: (p, v) => { const pa = g(p), q = N(v) >>> 2, T = u32(); if (pa) tpPush(pa, 10, T[q], T[q + 1], T[q + 2], T[q + 3]); },
+    SDL_SetGPUScissor: (p, r) => { const pa = g(p), q = N(r) >>> 2, T = u32(); if (pa) tpPush(pa, 11, T[q], T[q + 1], T[q + 2], T[q + 3]); },
+    SDL_BindGPUVertexBuffers: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 3 | ((s + i) << 8), r64(b, 16 * i), r32(b, 16 * i + 8)); },
+    SDL_BindGPUIndexBuffer: (p, b, sz) => { const pa = g(p); if (pa) tpPush(pa, 4 | ((sz ? 1 : 0) << 8), r64(b, 0), r32(b, 8)); },
+    SDL_BindGPUVertexSamplers: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 5 | (0 << 8) | ((s + i) << 16), r64(b, 16 * i), r64(b, 16 * i + 8)); },
+    SDL_BindGPUFragmentSamplers: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 5 | (1 << 8) | ((s + i) << 16), r64(b, 16 * i), r64(b, 16 * i + 8)); },
+    SDL_BindGPUComputeSamplers: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 5 | (2 << 8) | ((s + i) << 16), r64(b, 16 * i), r64(b, 16 * i + 8)); },
+    SDL_BindGPUVertexStorageTextures: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 7 | (0 << 8) | ((s + i) << 16), r64(b, 8 * i)); },
+    SDL_BindGPUFragmentStorageTextures: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 7 | (1 << 8) | ((s + i) << 16), r64(b, 8 * i)); },
+    SDL_BindGPUComputeStorageTextures: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 7 | (2 << 8) | ((s + i) << 16), r64(b, 8 * i)); },
+    SDL_BindGPUVertexStorageBuffers: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 8 | (0 << 8) | ((s + i) << 16), r64(b, 8 * i)); },
+    SDL_BindGPUFragmentStorageBuffers: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 8 | (1 << 8) | ((s + i) << 16), r64(b, 8 * i)); },
+    SDL_BindGPUComputeStorageBuffers: (p, s, b, n) => { const pa = g(p); if (pa) for (let i = 0; i < n; i++) tpPush(pa, 8 | (2 << 8) | ((s + i) << 16), r64(b, 8 * i)); },
+    SDL_PushGPUVertexUniformData: (c, s, p, n) => pushUni(c, 0, s, N(p), n),
+    SDL_PushGPUFragmentUniformData: (c, s, p, n) => pushUni(c, 1, s, N(p), n),
+    SDL_PushGPUComputeUniformData: (c, s, p, n) => pushUni(c, 2, s, N(p), n),
+    SDL_DrawGPUPrimitives: (p, nv, ni, fv, fi) => { const pa = g(p); if (pa) tpPush(pa, 12, nv, ni, fv, fi); },
+    SDL_DrawGPUIndexedPrimitives: (p, nx, ni, fx, vo, fi) => { const pa = g(p); if (pa) tpPush(pa, 13, nx, ni, fx, vo >>> 0, fi); },
+    SDL_DrawGPUIndexedPrimitivesIndirect: (p, b, o, n) => { const pa = g(p); if (pa) tpPush(pa, 14 | ((n & 0xFFFFFF) << 8), N(b), o); },
+    SDL_DispatchGPUCompute: (p, x, y, z) => { const pa = g(p); if (pa) tpPush(pa, 15, x, y, z); },
+    SDL_SubmitGPUTape: (p, ptr, words) => { const nw = N(words); if (!N(p)) return 1; const pa = g(p); if (!pa || nw <= 0) return 1; const T = u32(), i0 = N(ptr) >>> 2; for (let i = 0; i < nw; i++) pa.tape.push(T[i0 + i]); return 1; },
+    SDL_BlitGPUTexture: (c, b) => { const b0 = N(b); wu8(18); wbytes(u8().subarray(b0, b0 + 96)); },
+    SDL_GenerateMipmapsForGPUTexture: (c, h) => { wu8(19); wu32(N(h)); },
+    SDL_ClaimWindowForGPUDevice: (d, h) => { const W = win(h); if (!W) return fail('no canvas', 0); W.he = 1; W.c2 = W.cv.getContext('2d', { alpha: W.cv.dataset?.alpha === 'premultiplied' }); W.tex = { sw: 1, fmt: 4, bs: 4, bc: false, mips: 1, layers: 1, w: 0, h: 0, id: 0 }; W.th = nh(W.tex); W.tex.id = N(W.th); return 1; },
+    SDL_ReleaseWindowFromGPUDevice: (d, h) => { const W = win(h); if (W?.tex?.w) { wu8(2); wu32(W.tex.id); W.tex.w = W.tex.h = 0; } },
+    SDL_WaitAndAcquireGPUSwapchainTexture: (c, h, tp, wp, hp) => {
+      const W = win(h), C = g(c), go = () => {
+        fit(W); const T0 = W.tex, w = Math.max(1, W.cv.width), hh = Math.max(1, W.cv.height);
+        if (T0.w !== w || T0.h !== hh) {
+          tmp36.fill(0); tdv36.setInt32(0, 0, true); tdv36.setInt32(4, 4, true); tdv36.setUint32(8, 3, true); tdv36.setUint32(12, w, true); tdv36.setUint32(16, hh, true); tdv36.setUint32(20, 1, true); tdv36.setUint32(24, 1, true); tdv36.setInt32(28, 0, true);
+          wu8(1); wu32(T0.id); wbytes(tmp36); T0.w = w; T0.h = hh;
+        }
+        if (C) C.sw = W;
+        w64(tp, 0, W.th); w32(wp, 0, w); w32(hp, 0, hh); return 1;
+      };
+      if (!W?.he) return 0;
+      return H.raf() || !R.canWait() ? go() : nextFrame().then(go);
+    }
+  });
+  return { stats: () => ({ errors: nfail, gpu: 'helium-vulkan ' + (cl.info?.name || '') }), close: () => { closed = true; cl.close(); }, idle: () => Promise.all(waits) };
+}

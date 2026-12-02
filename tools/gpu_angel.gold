@@ -2,6 +2,7 @@ into gpu_angel.amni
 lang amni
 use os, ffi, base64, crypto.hash, net.sock, net.http, lutgpu
 ```amni
+import gfx_angel;
 extern "libc.so.6" { fn c_memcpy(d uint, s uint, n uint) uint = "memcpy"; }
 struct ABuf { id int = 0, uid int = 0, b uint = 0, m uint = 0, p uint = 0, size uint = 0 }
 struct APipe { id int = 0, uid int = 0, sm uint = 0, pl uint = 0, pipe uint = 0, dsls uint[>..] = [], uset int = -1, ubind int = 0, ssets int[>..] = [], sbinds int[>..] = [], wx int = 64, wy int = 1, wz int = 1 }
@@ -459,6 +460,10 @@ fn handle_msg(fd int, msg const byte[:]) bool {
 		out.push(7); out.push(if ok { 0 } else { 1 }); w16le(out, 0); w32le(out, req_id);
 		return ws_send(fd, 2, out[..]);
 	}
+	if op == 8 {
+		gfx_angel::exec_stream(fd, msg, req_id, out);
+		return ws_send(fd, 2, out[..]);
+	}
 	out.push(op as! byte); out.push(1); w16le(out, 0); w32le(out, req_id);
 	ws_send(fd, 2, out[..])
 }
@@ -593,8 +598,8 @@ fn main() {
 				}
 			} else if tag >= 0 && tag < cs.len && cs[tag].fd >= 0 {
 				let ev = net::events(p, k);
-				if (ev & (net::ERR | net::HUP)) != 0 && !pump_client(cs[tag]) { net::close(cs[tag].fd); cs[tag] = Client{}; }
-				else if (ev & net::READ) != 0 && !pump_client(cs[tag]) { net::close(cs[tag].fd); cs[tag] = Client{}; }
+				if (ev & (net::ERR | net::HUP)) != 0 && !pump_client(cs[tag]) { gfx_angel::drop_client(cs[tag].fd); net::close(cs[tag].fd); cs[tag] = Client{}; }
+				else if (ev & net::READ) != 0 && !pump_client(cs[tag]) { gfx_angel::drop_client(cs[tag].fd); net::close(cs[tag].fd); cs[tag] = Client{}; }
 			}
 		}
 	}
