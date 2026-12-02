@@ -65,7 +65,7 @@ extern "libSDL3.so.0?" {
 	s_drawii(p uint, b uint, o u32, n u32) = "SDL_DrawGPUIndexedPrimitivesIndirect";
 	s_disp(p uint, x u32, y u32, z u32) = "SDL_DispatchGPUCompute";
 }
-struct GClient { fd int = -1, tex uint[>..] = [], buf uint[>..] = [], smp uint[>..] = [], shd uint[>..] = [], gp uint[>..] = [], cp uint[>..] = [] }
+struct GClient { fd int = -1, tex uint[>..] = [], buf uint[>..] = [], smp uint[>..] = [], shd uint[>..] = [], gp uint[>..] = [], cp uint[>..] = [], sw_tb uint = 0, sw_sz int = 0 }
 struct DlItem { id int, tb uint, sz int }
 var GDEV uint = 0
 var GST = 0
@@ -105,6 +105,7 @@ drop_client(fd int):
 			for x c.smp { if x != 0 { s_rmsmp(GDEV, x) } }
 			for x c.buf { if x != 0 { s_rmbuf(GDEV, x) } }
 			for x c.tex { if x != 0 { s_rmtex(GDEV, x) } }
+			if c.sw_tb != 0 { s_rmtb(GDEV, c.sw_tb) }
 			c = GClient{}
 mktb(usage int, sz int) uint:
 	ci := zb(12); p32(ci, 0, usage); p32(ci, 4, max(sz, 16))
@@ -358,7 +359,11 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 			dlid := u32at(msg, o); reg := zb(40); ffi::write(pt(reg[..]), msg[o + 4..o + 44]); ppr := u32at(msg, o + 44); rpl := u32at(msg, o + 48); sz := u32at(msg, o + 52); o += 56
 			tx := get_h(GCS[ci].tex[..], u32at(reg, 0))
 			if tx != 0 && sz > 0:
-				tb := mktb(1, sz)
+				tb uint ~= 0
+				if dlid == 0:
+					if GCS[ci].sw_sz < sz { if GCS[ci].sw_tb != 0 { s_rmtb(GDEV, GCS[ci].sw_tb) } GCS[ci].sw_tb = mktb(1, sz); GCS[ci].sw_sz = if GCS[ci].sw_tb != 0 { sz } else { 0 } }
+					tb = GCS[ci].sw_tb
+				else: tb = mktb(1, sz)
 				if tb != 0:
 					p64(reg, 0, tx); dst := zb(24); p64(dst, 0, tb); p32(dst, 12, ppr); p32(dst, 16, rpl)
 					cp := s_bcopy(cmd); s_dnt(cp, pt(reg[..]), pt(dst[..])); s_ecopy(cp); dls.push(DlItem{dlid, tb, sz})
@@ -375,7 +380,7 @@ exec_stream(fd int, msg const byte[:], req_id int, out byte[>..]&) bool:
 			w32(out, d.id); w32(out, d.sz)
 			at := out.len; out.resize(at + d.sz, 0)
 			if mp != 0 { ffi::read(mp, out[at..at + d.sz]); s_unmap(GDEV, d.tb) }
-		s_rmtb(GDEV, d.tb)
+		if d.id != 0 { s_rmtb(GDEV, d.tb) }
 	for x dead_tb { s_rmtb(GDEV, x) }
 	for x dead_gp { s_rmgp(GDEV, x) }
 	for x dead_cp { s_rmcp(GDEV, x) }
