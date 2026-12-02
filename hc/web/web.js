@@ -160,5 +160,5 @@ export async function start(o = {}) {
   pw(argv.length); strs.forEach((b, i) => { if (i === argv.length) pw(0); u8().set(b, sq); pw(sq); sq += b.length; }); if (!envs.length) pw(0); pw(0);
   const done = Promise.resolve(run('he_start', [BigInt(base)]));
   drain();
-  return { exports: ex, handle: nh, get: i => H[i], fire, call: (f, ...a) => { const r = busy ? undefined : run(f, a); drain(); return r; }, files, done, mem: () => mem, gpu: () => G?.stats(), idle: () => G ? G.idle() : Promise.resolve(), alive: () => !dead, close: () => { closed = dead = true; frames = false; raf = 0; G?.close(); } };
+  return { exports: ex, handle: nh, get: i => H[i], fire, call: (f, ...a) => { if (busy) return; if (f === 'he_frame') G?.raf(1); const r = run(f, a); if (f === 'he_frame') G?.raf(0); drain(); return r; }, files, done, mem: () => mem, gpu: () => G?.stats(), idle: () => G ? G.idle() : Promise.resolve(), alive: () => !dead, close: () => { closed = dead = true; frames = false; raf = 0; G?.close(); } };
 }

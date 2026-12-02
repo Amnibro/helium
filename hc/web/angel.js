@@ -14,7 +14,7 @@ const [HeliumAngel, hgpu] = (() => {
       ws.onerror = () => { const e = new Error('HeliumAngel WebSocket error'); if (!done) { done = true; clearTimeout(timer); rej(e); } failAll(e); };
       ws.onclose = () => { const e = new Error('HeliumAngel disconnected'); if (!done) { done = true; clearTimeout(timer); rej(e); } failAll(e); };
       const cl = {
-        url, OP, info: null, kmap,
+        url, OP, info: null, kmap, ws,
         reserveBuf: () => nextBuf++, reservePipe: () => nextPipe++,
         hello: async () => { const { ab, q, aux } = await rpc(new Uint8Array(8), OP.HELLO), vram = Number(q.getBigUint64(8, true)), vk = q.getUint32(16, true), vendorId = q.getUint32(20, true), name = td.decode(new Uint8Array(ab, 24, aux)); return (cl.info = { name, vram, vkVersion: vk, vkString: `${vk >>> 22}.${(vk >>> 12) & 1023}.${vk & 4095}`, vendorId }); },
         alloc: async (size, id = nextBuf++) => { const b = new Uint8Array(32), q = new DataView(b.buffer); q.setUint32(8, id, true); q.setBigUint64(16, BigInt(size), true); await rpc(b, OP.BUF_PUT); return id; },
