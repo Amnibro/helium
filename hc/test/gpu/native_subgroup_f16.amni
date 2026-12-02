@@ -1,0 +1,61 @@
+import gpu;
+gpu(128) fn f16_pop(n u32, count u32, a const f32[:], b const f32[:], out f32[:], pc u32[:]) {
+	if n >= count { return; }
+	let pk = pack_f16x2(a[n], b[n]);
+	out[n] = f16_lo(pk) + f16_hi(pk) * 2.0;
+	pc[n] = popcnt(pk ^ (n * 0x9E3779B9));
+}
+gpu(256) fn sg_red(n u32, x const f32[:], y f32[:]) {
+	var wg_s f32[16] = [0.0; 16];
+	var wg_m f32[16] = [0.0; 16];
+	let l = wg_lane(n);
+	let g = wg_group(n);
+	let v = x[g * 256 + l];
+	let xv = wg_shfl_xor(v, 1);
+	let ws = wg_sum(v + xv * 0.5);
+	let wm = wg_max(v);
+	let sgsz = wg_sum(1.0) as u32;
+	if l % sgsz == 0 { wg_s[l / sgsz] = ws; wg_m[l / sgsz] = wm; }
+	wg_barrier();
+	if l == 0 {
+		let nsg = 256 / sgsz;
+		var ts f32 = 0.0;
+		var tm f32 = -1000000000000000000000000000000.0;
+		for q in nsg { ts += wg_s[q]; tm = max(tm, wg_m[q]); }
+		y[g * 2] = ts;
+		y[g * 2 + 1] = tm;
+	}
+}
+fn ref_sg(groups u32, x const f32[:], y f32[:]) {
+	for g in groups {
+		var ts f32 = 0.0;
+		var tm f32 = -1000000000000000000000000000000.0;
+		for l in 256 {
+			let v = x[g * 256 + l];
+			let xv = x[g * 256 + (l ^ 1)];
+			ts += v + xv * 0.5;
+			tm = max(tm, v);
+		}
+		y[g * 2] = ts;
+		y[g * 2 + 1] = tm;
+	}
+}
+fn main() {
+	let count u32 = 512;
+	var a = []; var b = []; var out = []; var pc = [];
+	for i in count * 2 { a.push(((i * 37) % 101) as f32 * 0.125 - 5.0); b.push(((i * 19) % 73) as f32 * 0.25 - 7.0); }
+	for i in count { out.push(0.0 as f32); pc.push(0 as u32); }
+	gpu::keep(bytes_of(a)); gpu::keep(bytes_of(b)); gpu::keep(bytes_of(out)); gpu::keep(bytes_of(pc));
+	gpu::batch(true);
+	f16_pop_run(count, count, a[count..count * 2], b[count..count * 2], out, pc);
+	gpu::batch(false);
+	gpu::fetch(bytes_of(out)); gpu::fetch(bytes_of(pc));
+	gpu::drop(bytes_of(a)); gpu::drop(bytes_of(b));
+	var x = []; var y = [];
+	let groups u32 = 4;
+	for i in groups * 256 { x.push(((i * 53 + 7) % 127) as f32 * 0.0625 - 3.5); }
+	for i in groups * 2 { y.push(0.0 as f32); }
+	if gpu::available() { sg_red_run(groups * 256, x, y); } else { ref_sg(groups, x, y); }
+	print(out); print(pc); print(y);
+	print("gpu runs ", gpu::RUNS);
+}

@@ -1,0 +1,23 @@
+gpu fn saxpy(n u32, count u32, a f32, x const f32[:], y f32[:]) {
+	if n >= count { return; }
+	y[n] = a * x[n] + y[n];
+}
+gpu fn shift(n u32, count u32, off u32, x const f32[:], y f32[:]) {
+	if n >= count { return; }
+	y[n] = x[(n + off) % count] + 0.25;
+}
+fn main() {
+	let count u32 = 5000;
+	var x = []; var y = []; var z = []; var w = [];
+	for i in count { x.push((i % 17) as f32 * 0.25 - 2.0); y.push(i as f32 * 0.5); z.push(0.0 as f32); w.push(1.0 as f32); }
+	gpu::keep(bytes_of(x)); gpu::keep(bytes_of(y)); gpu::keep(bytes_of(z));
+	gpu::batch(true);
+	for r in 40 { saxpy_run(count, count, 1.5, x, y); shift_run(count, count, (r * 37) as u32, y, z); saxpy_run(count, count, -0.5, z, y); }
+	saxpy_run(count, count, 2.0, y, w);
+	for r in 7 { shift_run(count, count, 11, y, z); saxpy_run(count, count, 0.25, z, y); }
+	gpu::batch(false);
+	gpu::fetch(bytes_of(y)); gpu::fetch(bytes_of(z));
+	var s f64 = 0.0; var h u64 = 0;
+	for i in count { s += y[i] as f64 + z[i] as f64 * 3.0 + w[i] as f64 * 7.0; h = h * 31 + (y[i] * 4.0) as! i64 as! u64; }
+	print(y[0], " ", y[4999], " ", z[17], " ", w[123], " ", s, " ", h);
+}

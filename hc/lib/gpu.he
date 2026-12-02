@@ -1,0 +1,215 @@
+namespace gpu
+use std
+use os
+use ffi
+use lutgpu
+extern "libc.so.6" {
+	c_memcpy(d uint, s uint, n uint) uint = "memcpy";
+}
+struct Kern { id int, sm uint, dsl uint, pl uint, pipe uint, dp uint, ds uint, nb int }
+struct Buf { b uint, m uint, p uint, size int }
+var KS Kern[>..]
+var BUFS Buf[>..]
+var CUR = -1
+var NARG = 0
+var BROKEN = false
+var APTR uint[16]
+var ALEN int[16]
+var ARW bool[16]
+var CPOOL uint = 0
+var CBUF uint = 0
+var RUNS = 0
+struct Keep { p uint, n int, b Buf }
+var KEEP Keep[>..]
+var AK int[16]
+var AOFF int[16]
+var DEFER = false
+var REC = false
+var UR = Buf { 0, 0, 0, 0 }
+var STG = Buf { 0, 0, 0, 0 }
+var UOFF = 0
+var NREC = 0
+var DPOOL uint = 0
+var DSK int[>..]
+var DSV uint[>..]
+var BAR byte[>..]
+kept(p uint, n int) int:
+	for k, i KEEP: if k.b.b != 0 && k.p == p && k.n == n { return i }
+	-1
+within(p uint, n int) int:
+	for k, i KEEP: if k.b.b != 0 && p >= k.p && p + n as uint <= k.p + k.n as uint { return i }
+	-1
+keep(s const byte[:]) bool:
+	if s.len == 0 || BROKEN || !lutgpu::init(): return false
+	p := ffi::ptr(s); if kept(p, s.len) >= 0: return true
+	b := mkbuf(s.len, 0x23, false); if b.b == 0: return false
+	c_memcpy(b.p, p, s.len as uint)
+	for k, i KEEP: if k.b.b == 0 { KEEP[i] = Keep { p, s.len, b }; return true }
+	KEEP.push(Keep { p, s.len, b }); true
+drop(s const byte[:]) bool:
+	if s.len == 0 || !flush(): return false
+	p := ffi::ptr(s); idx := kept(p, s.len); if idx < 0: return false
+	freebuf(KEEP[idx].b); KEEP[idx] = Keep { 0, 0, Buf { 0, 0, 0, 0 } }
+	for e DSV.len:
+		o := e * 49
+		for a 16: if DSK[o + 1 + a * 3] == idx { DSK[o] = -1 }
+	true
+move(s const byte[:], up bool) bool:
+	p := ffi::ptr(s); i := within(p, s.len); if i < 0 || s.len == 0 || !flush() || BROKEN: return false
+	g := KEEP[i].b.p + (p - KEEP[i].p); if up { c_memcpy(g, p, s.len as uint); return true }
+	if s.len >= 65536 && stage(KEEP[i].b.b, (p - KEEP[i].p) as int, s.len) { c_memcpy(p, STG.p, s.len as uint) } else { c_memcpy(p, g, s.len as uint) } true
+stage(src uint, off int, n int) bool:
+	if STG.b == 0 || STG.size < n: freebuf(STG); z ~= 65536; while z < n { z *= 2 } STG = mkbuf(z, 0x2, true); if STG.b == 0: return false
+	if !open(): return false
+	w := lutgpu::zb(24); lutgpu::p32(w, 0, 46); lutgpu::p32(w, 16, 0x40); lutgpu::p32(w, 20, 0x800); lutgpu::vk_cpb(CBUF, 0x800, 0x1000, 0, 1, lutgpu::pt(w[..]), 0, 0, 0, 0)
+	r := lutgpu::zb(24); lutgpu::p64(r, 0, off as uint); lutgpu::p64(r, 16, n as uint); lutgpu::vk_ccb(CBUF, src, STG.b, 1, lutgpu::pt(r[..]))
+	h := lutgpu::zb(24); lutgpu::p32(h, 0, 46); lutgpu::p32(h, 16, 0x1000); lutgpu::p32(h, 20, 0x2000); lutgpu::vk_cpb(CBUF, 0x1000, 0x4000, 0, 1, lutgpu::pt(h[..]), 0, 0, 0, 0)
+	submit()
+put(s const byte[:]) bool: move(s, true)
+fetch(s const byte[:]) bool: move(s, false)
+batch(on bool): DEFER = on; if !on: flush()
+submit() bool:
+	q := clock(); cbl := lutgpu::zb(8); lutgpu::p64(cbl, 0, CBUF); si := lutgpu::zb(72); lutgpu::p32(si, 0, 4); lutgpu::p32(si, 40, 1); lutgpu::p64(si, 48, lutgpu::pt(cbl[..]))
+	ok := lutgpu::vk_ecb(CBUF) == 0 && lutgpu::vk_qs(lutgpu::QUEUE, 1, lutgpu::pt(si[..]), 0) == 0 && lutgpu::vk_qwi(lutgpu::QUEUE) == 0
+	if lutgpu::LOG && NREC > 0: write_stderr(str("gpu batch ", NREC, " dispatches: ", ((clock() - q) * 1000000.0) as! int, " us\n"))
+	if !ok: BROKEN = true; write_stderr("gpu: submit failed (device lost), later kernels run on the CPU\n")
+	ok
+flush() bool:
+	if !REC: return true
+	REC = false; ok := submit(); UOFF = 0; NREC = 0; ok
+open() bool:
+	if !cmdbuf(): BROKEN = true; return false
+	bgi := lutgpu::zb(32); lutgpu::p32(bgi, 0, 42); lutgpu::p32(bgi, 16, 1); lutgpu::vk_rcb(CBUF, 0)
+	if lutgpu::vk_bcb(CBUF, lutgpu::pt(bgi[..])) != 0: BROKEN = true; return false
+	true
+mtype(bits int, want int) int:
+	for i lutgpu::g32(lutgpu::MEMP[..], 0): if bits & (1 << i) != 0 && lutgpu::g32(lutgpu::MEMP[..], 4 + i * 8) & want == want { return i }
+	-1
+freebuf(b Buf):
+	if b.b != 0: lutgpu::vk_db(lutgpu::DEV, b.b, 0)
+	if b.m != 0: lutgpu::vk_fm(lutgpu::DEV, b.m, 0)
+mkbuf(size int, usage int, rb bool) Buf:
+	d := lutgpu::DEV; bci := lutgpu::zb(56); lutgpu::p32(bci, 0, 12); lutgpu::p64(bci, 24, size as uint); lutgpu::p32(bci, 32, usage); o := lutgpu::zb(8)
+	if lutgpu::vk_cb(d, lutgpu::pt(bci[..]), 0, lutgpu::pt(o[..])) != 0: return Buf { 0, 0, 0, 0 }
+	b := lutgpu::g64(o[..], 0); rq := lutgpu::zb(24); lutgpu::vk_bmr(d, b, lutgpu::pt(rq[..])); bits := lutgpu::g32(rq[..], 16); m uint ~= 0
+	for want if rb { [14, 6, 7] } else { [7, 6, 6] }:
+		t := mtype(bits, want); if t < 0 || m != 0: continue
+		mai := lutgpu::zb(32); lutgpu::p32(mai, 0, 5); lutgpu::p64(mai, 16, lutgpu::g64(rq[..], 0)); lutgpu::p32(mai, 24, t)
+		if lutgpu::vk_am(d, lutgpu::pt(mai[..]), 0, lutgpu::pt(o[..])) == 0 { m = lutgpu::g64(o[..], 0) }
+	if m == 0: lutgpu::vk_db(d, b, 0); return Buf { 0, 0, 0, 0 }
+	mp := lutgpu::zb(8)
+	if lutgpu::vk_bbm(d, b, m, 0) != 0 || lutgpu::vk_mm(d, m, 0, size as uint, 0, lutgpu::pt(mp[..])) != 0: freebuf(Buf { b, m, 0, 0 }); return Buf { 0, 0, 0, 0 }
+	Buf { b, m, lutgpu::g64(mp[..], 0), size }
+mkkern(spv const byte[:], id int, nb int) bool:
+	d := lutgpu::DEV; o := lutgpu::zb(8); k ~= Kern { id, 0, 0, 0, 0, 0, 0, nb }
+	sc byte[>..] ~= []; sc.append(spv); smi := lutgpu::zb(40); lutgpu::p32(smi, 0, 16); lutgpu::p64(smi, 24, spv.len as uint); lutgpu::p64(smi, 32, lutgpu::pt(sc[..]))
+	if lutgpu::vk_csm(d, lutgpu::pt(smi[..]), 0, lutgpu::pt(o[..])) != 0: return false
+	k.sm = lutgpu::g64(o[..], 0); bd := lutgpu::zb(24 * (nb + 1))
+	for i nb + 1: lutgpu::p32(bd, i * 24, i); lutgpu::p32(bd, i * 24 + 4, if i == 0 { 8 } else { 7 }); lutgpu::p32(bd, i * 24 + 8, 1); lutgpu::p32(bd, i * 24 + 12, 0x20)
+	dli := lutgpu::zb(32); lutgpu::p32(dli, 0, 32); lutgpu::p32(dli, 20, nb + 1); lutgpu::p64(dli, 24, lutgpu::pt(bd[..]))
+	if lutgpu::vk_cdsl(d, lutgpu::pt(dli[..]), 0, lutgpu::pt(o[..])) != 0: return false
+	k.dsl = lutgpu::g64(o[..], 0); sls := lutgpu::zb(8); lutgpu::p64(sls, 0, k.dsl); pli := lutgpu::zb(48); lutgpu::p32(pli, 0, 30); lutgpu::p32(pli, 20, 1); lutgpu::p64(pli, 24, lutgpu::pt(sls[..]))
+	if lutgpu::vk_cpl(d, lutgpu::pt(pli[..]), 0, lutgpu::pt(o[..])) != 0: return false
+	k.pl = lutgpu::g64(o[..], 0); en := "main\0"; cpi := lutgpu::zb(96); lutgpu::p32(cpi, 0, 29); lutgpu::p32(cpi, 24, 18); lutgpu::p32(cpi, 44, 0x20); lutgpu::p64(cpi, 48, k.sm); lutgpu::p64(cpi, 56, lutgpu::pt(en)); lutgpu::p64(cpi, 72, k.pl); lutgpu::p32(cpi, 88, -1)
+	if lutgpu::vk_ccp(d, 0, 1, lutgpu::pt(cpi[..]), 0, lutgpu::pt(o[..])) != 0: return false
+	k.pipe = lutgpu::g64(o[..], 0); ps := lutgpu::zb(16); lutgpu::p32(ps, 0, 8); lutgpu::p32(ps, 4, 1); lutgpu::p32(ps, 8, 7); lutgpu::p32(ps, 12, nb)
+	dpi := lutgpu::zb(40); lutgpu::p32(dpi, 0, 33); lutgpu::p32(dpi, 20, 1); lutgpu::p32(dpi, 24, if nb > 0 { 2 } else { 1 }); lutgpu::p64(dpi, 32, lutgpu::pt(ps[..]))
+	if lutgpu::vk_cdp(d, lutgpu::pt(dpi[..]), 0, lutgpu::pt(o[..])) != 0: return false
+	k.dp = lutgpu::g64(o[..], 0); sl := lutgpu::zb(8); lutgpu::p64(sl, 0, k.dsl); dai := lutgpu::zb(40); lutgpu::p32(dai, 0, 34); lutgpu::p64(dai, 16, k.dp); lutgpu::p32(dai, 24, 1); lutgpu::p64(dai, 32, lutgpu::pt(sl[..]))
+	if lutgpu::vk_ads(d, lutgpu::pt(dai[..]), lutgpu::pt(o[..])) != 0: return false
+	k.ds = lutgpu::g64(o[..], 0); KS.push(k); BUFS.resize(KS.len * 17, Buf { 0, 0, 0, 0 }); true
+cmdbuf() bool:
+	if CBUF != 0: return true
+	d := lutgpu::DEV; o := lutgpu::zb(8); cpci := lutgpu::zb(24); lutgpu::p32(cpci, 0, 39); lutgpu::p32(cpci, 16, 2); lutgpu::p32(cpci, 20, lutgpu::QFAM)
+	if lutgpu::vk_ccpool(d, lutgpu::pt(cpci[..]), 0, lutgpu::pt(o[..])) != 0: return false
+	CPOOL = lutgpu::g64(o[..], 0); cbi := lutgpu::zb(32); lutgpu::p32(cbi, 0, 40); lutgpu::p64(cbi, 16, CPOOL); lutgpu::p32(cbi, 28, 1)
+	if lutgpu::vk_acb(d, lutgpu::pt(cbi[..]), lutgpu::pt(o[..])) != 0: return false
+	CBUF = lutgpu::g64(o[..], 0); true
+available() bool: !BROKEN && lutgpu::init()
+begin(spv const byte[:], id int, nb int) bool:
+	NARG = 0; CUR = -1
+	if BROKEN || !lutgpu::init(): return false
+	for k, i KS: if k.id == id { CUR = i }
+	if CUR < 0:
+		if !cmdbuf() || !mkkern(spv, id, nb): BROKEN = true; return false
+		CUR = KS.len - 1
+	true
+arg(s const byte[:], rw bool):
+	if NARG < 16: APTR[NARG] = ffi::ptr(s); ALEN[NARG] = s.len; ARW[NARG] = rw
+	NARG++
+fit(slot int, size int, usage int, rb bool) bool:
+	b := BUFS[slot]; if b.b != 0 && b.size >= size: return true
+	freebuf(b); n ~= 256; while n < size { n *= 2 } nb := mkbuf(n, usage, rb); BUFS[slot] = nb; nb.b != 0
+wset(ds uint, ub uint, ur uint, base int):
+	bi := lutgpu::zb(24 * (NARG + 1)); w := lutgpu::zb(64 * (NARG + 1))
+	for i NARG + 1:
+		lutgpu::p64(bi, i * 24, if i == 0 { ub } else if AK[i - 1] >= 0 { KEEP[AK[i - 1]].b.b } else { BUFS[base + i].b })
+		lutgpu::p64(bi, i * 24 + 8, if i == 0 { 0 as uint } else if AK[i - 1] >= 0 { AOFF[i - 1] as uint } else { 0 as uint })
+		lutgpu::p64(bi, i * 24 + 16, if i == 0 { ur } else if AK[i - 1] >= 0 { ALEN[i - 1] as uint } else { 0xFFFFFFFFFFFFFFFF })
+		lutgpu::p32(w, i * 64, 35); lutgpu::p64(w, i * 64 + 16, ds); lutgpu::p32(w, i * 64 + 24, i); lutgpu::p32(w, i * 64 + 32, 1); lutgpu::p32(w, i * 64 + 36, if i == 0 { 8 } else { 7 }); lutgpu::p64(w, i * 64 + 48, lutgpu::pt(bi[..]) + (i * 24) as uint)
+	lutgpu::vk_uds(lutgpu::DEV, (NARG + 1) as u32, lutgpu::pt(w[..]), 0, 0)
+dispatch(k Kern, ds uint, off int, count u32, wg int):
+	dl := lutgpu::zb(8); lutgpu::p64(dl, 0, ds); dy := lutgpu::zb(4); lutgpu::p32(dy, 0, off); g := (count as int + wg - 1) / wg; gx := min(g, 65535); gy := (g + 65534) / 65535
+	lutgpu::vk_cbp(CBUF, 1, k.pipe); lutgpu::vk_cbds(CBUF, 1, k.pl, 0, 1, lutgpu::pt(dl[..]), 1, lutgpu::pt(dy[..]))
+	if g > 0: lutgpu::vk_cdb(CBUF, 0, 0, 0, gx as u32, max(gy, 1) as u32, 1)
+dset(k Kern) uint:
+	for e DSV.len:
+		o := e * 49; hit ~= DSK[o] == CUR
+		for a NARG: if hit && (DSK[o + 1 + a * 3] != AK[a] || DSK[o + 2 + a * 3] != AOFF[a] || DSK[o + 3 + a * 3] != ALEN[a]) { hit = false }
+		if hit: return DSV[e]
+	d := lutgpu::DEV; o := lutgpu::zb(8)
+	if DPOOL == 0:
+		ps := lutgpu::zb(16); lutgpu::p32(ps, 0, 8); lutgpu::p32(ps, 4, 8192); lutgpu::p32(ps, 8, 7); lutgpu::p32(ps, 12, 131072)
+		dpi := lutgpu::zb(40); lutgpu::p32(dpi, 0, 33); lutgpu::p32(dpi, 20, 8192); lutgpu::p32(dpi, 24, 2); lutgpu::p64(dpi, 32, lutgpu::pt(ps[..]))
+		if lutgpu::vk_cdp(d, lutgpu::pt(dpi[..]), 0, lutgpu::pt(o[..])) != 0: return 0
+		DPOOL = lutgpu::g64(o[..], 0)
+	sl := lutgpu::zb(8); lutgpu::p64(sl, 0, k.dsl); dai := lutgpu::zb(40); lutgpu::p32(dai, 0, 34); lutgpu::p64(dai, 16, DPOOL); lutgpu::p32(dai, 24, 1); lutgpu::p64(dai, 32, lutgpu::pt(sl[..]))
+	if lutgpu::vk_ads(d, lutgpu::pt(dai[..]), lutgpu::pt(o[..])) != 0:
+		if REC && !flush(): return 0
+		if lutgpu::vk_rdp(d, DPOOL, 0) != 0: return 0
+		DSK.clear(); DSV.clear()
+		if lutgpu::vk_ads(d, lutgpu::pt(dai[..]), lutgpu::pt(o[..])) != 0: return 0
+	ds := lutgpu::g64(o[..], 0); wset(ds, UR.b, 256, 0); DSK.push(CUR); for a 16 { DSK.push(if a < NARG { AK[a] } else { -1 }); DSK.push(if a < NARG { AOFF[a] } else { 0 }); DSK.push(if a < NARG { ALEN[a] } else { 0 }) } DSV.push(ds); ds
+rec(k Kern, count u32, u const byte[:], wg int) bool:
+	if u.len > 256: return false
+	for a NARG: if AK[a] < 0 { return false }
+	if count == 0: return true
+	if UR.b == 0: UR = mkbuf(1 << 20, 0x10, false); if UR.b == 0: return false
+	if (UOFF + 256 > UR.size || NREC >= 517) && !flush(): return false
+	ds := dset(k); if ds == 0: return false
+	if REC { lutgpu::vk_cpb(CBUF, 0x800, 0x800, 0, 1, lutgpu::pt(BAR[..]), 0, 0, 0, 0) } else { if !open() { return false } REC = true }
+	ffi::write(UR.p + UOFF as uint, u); dispatch(k, ds, UOFF, count, wg); UOFF += 256; NREC++; true
+go(count u32, u byte[>..]&, wg int = 64) bool:
+	if CUR < 0: return false
+	k := KS[CUR]; base := CUR * 17
+	if NARG != k.nb: return false
+	if BAR.len == 0: BAR = lutgpu::zb(24); lutgpu::p32(BAR, 0, 46); lutgpu::p32(BAR, 16, 0x40); lutgpu::p32(BAR, 20, 0x60)
+	while u.len < 16 || u.len % 16 != 0 { u.push(0) }
+	for a NARG:
+		ki := if ALEN[a] > 0 { within(APTR[a], ALEN[a]) } else { -1 }
+		off := if ki >= 0 { (APTR[a] - KEEP[ki].p) as int } else { 0 }
+		AK[a] = if ki >= 0 && off % lutgpu::SALIGN == 0 { ki } else { -1 }
+		AOFF[a] = if AK[a] >= 0 { off } else { 0 }
+	if DEFER && rec(k, count, u[..], wg): RUNS++; return true
+	if !flush(): return false
+	q0 := clock()
+	if !fit(base, u.len, 0x10, false): BROKEN = true; return false
+	ffi::write(BUFS[base].p, u[..])
+	for a NARG:
+		if AK[a] >= 0: continue
+		if !fit(base + 1 + a, max(ALEN[a], 16), 0x20, ARW[a]): BROKEN = true; return false
+		ki := if ALEN[a] > 0 { within(APTR[a], ALEN[a]) } else { -1 }
+		src := if ki >= 0 { KEEP[ki].b.p + (APTR[a] - KEEP[ki].p) } else { APTR[a] }
+		if ALEN[a] > 0 { c_memcpy(BUFS[base + 1 + a].p, src, ALEN[a] as uint) }
+	q1 := clock(); wset(k.ds, BUFS[base].b, BUFS[base].size as uint, base)
+	if !open(): return false
+	dispatch(k, k.ds, 0, count, wg)
+	if !submit(): return false
+	q2 := clock()
+	for a NARG:
+		if ARW[a] && ALEN[a] > 0 && AK[a] < 0:
+			ki := within(APTR[a], ALEN[a])
+			if ki >= 0 { c_memcpy(KEEP[ki].b.p + (APTR[a] - KEEP[ki].p), BUFS[base + 1 + a].p, ALEN[a] as uint) }
+			c_memcpy(APTR[a], BUFS[base + 1 + a].p, ALEN[a] as uint)
+	if lutgpu::LOG: write_stderr(str("gpu run ", count, ": upload ", ((q1 - q0) * 1000000.0) as! int, " us, kernel ", ((q2 - q1) * 1000000.0) as! int, " us, download ", ((clock() - q2) * 1000000.0) as! int, " us, at ", (q0 * 1000000.0) as! int, "\n"))
+	RUNS++; true

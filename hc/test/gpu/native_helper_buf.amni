@@ -1,0 +1,25 @@
+fn lab(s const u32[:], c u32) u32 { (s[c / 4] >> (8 * (c % 4))) & 255 }
+fn near(s const u32[:], c u32, n u32) u32 { var k u32 = 0; if c > 0 { k += lab(s, c - 1); } if c + 1 < n { k += lab(s[..], c + 1); } k }
+fn bump(o f32[:], c u32, v f32) { o[c] = o[c] + v; }
+fn total(xs const f32[:]) f32 { var t f32 = 0.0; for i in xs.len { t += xs[i]; } t }
+gpu fn tag(n u32, count u32, sol const u32[:], w const f32[:], out f32[:], hits u32[:]) {
+	if n >= count { return; }
+	let l = lab(sol, n);
+	hits[n] = l + near(sol, n, count);
+	bump(out, n, w[n] * l as f32);
+	bump(out, n, total(w) * 0.001);
+}
+gpu fn tag2(n u32, count u32, a const u32[:], b const u32[:], out u32[:]) {
+	if n >= count { return; }
+	out[n] = lab(a, n) * 256 + lab(b, n);
+}
+fn main() {
+	let count u32 = 1000;
+	var sol = []; var sol2 = []; var w = []; var out = []; var hits = []; var o2 = [];
+	for i in count / 4 { let a = (i * 37 + 11) % 7; let b = (i * 53 + 7) % 5; sol.push(a | (b << 8) | ((a + b) << 16) | ((i % 3) << 24)); sol2.push(b | (a << 8) | ((i % 4) << 16) | (((a * b) % 9) << 24)); }
+	for i in count { w.push((i % 13) as f32 * 0.125 + 0.5); out.push(1.0 as f32); hits.push(0 as u32); o2.push(0 as u32); }
+	tag_run(count, count, sol, w, out, hits);
+	tag2_run(count, count, sol, sol2, o2);
+	print(out); print(hits); print(o2);
+	print("gpu runs ", gpu::RUNS);
+}

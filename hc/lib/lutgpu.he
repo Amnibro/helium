@@ -28,6 +28,7 @@ extern "libvulkan.so.1?" {
 	vk_dp(d uint, p uint, a uint) = "vkDestroyPipeline";
 	vk_cdp(d uint, ci uint, a uint, o uint) i32 = "vkCreateDescriptorPool";
 	vk_ddp(d uint, p uint, a uint) = "vkDestroyDescriptorPool";
+	vk_rdp(d uint, p uint, f u32) i32 = "vkResetDescriptorPool";
 	vk_ads(d uint, ci uint, o uint) i32 = "vkAllocateDescriptorSets";
 	vk_uds(d uint, n u32, w uint, c u32, cp uint) = "vkUpdateDescriptorSets";
 	vk_ccpool(d uint, ci uint, a uint, o uint) i32 = "vkCreateCommandPool";
@@ -39,6 +40,8 @@ extern "libvulkan.so.1?" {
 	vk_cbp(c uint, bp u32, p uint) = "vkCmdBindPipeline";
 	vk_cbds(c uint, bp u32, l uint, first u32, n u32, s uint, dn u32, d uint) = "vkCmdBindDescriptorSets";
 	vk_cdb(c uint, bx u32, by u32, bz u32, x u32, y u32, z u32) = "vkCmdDispatchBase";
+	vk_cpb(c uint, s u32, d u32, f u32, nm u32, m uint, nb u32, b uint, ni u32, i uint) = "vkCmdPipelineBarrier";
+	vk_ccb(c uint, s uint, d uint, n u32, r uint) = "vkCmdCopyBuffer";
 	vk_qs(q uint, n u32, s uint, f uint) i32 = "vkQueueSubmit";
 	vk_qwi(q uint) i32 = "vkQueueWaitIdle";
 }
@@ -51,6 +54,7 @@ var PHYS uint = 0
 var DEV uint = 0
 var QUEUE uint = 0
 var QFAM = 0
+var SALIGN = 16
 var MEMP byte[>..]
 var LOG = false
 p32(b byte[>..]&, o int, v int): for k 4 { b[o + k] = ((v >> (k * 8)) & 255) as! byte }
@@ -70,17 +74,18 @@ init() bool:
 	pref := if want[..] == "discrete" || want[..] == "dgpu" { 2 } else { 1 }; pick ~= -1; pty ~= -1
 	for i g32(nd[..], 0):
 		pd := g64(ds[..], i * 8); pp := zb(1024); ff := zb(256); vk_gpp(pd, pt(pp[..])); vk_gpf(pd, pt(ff[..])); ty := g32(pp[..], 16)
-		if g32(ff[..], 160) == 0 || g32(ff[..], 0) == 0 || ty == 4: continue
+		if g32(ff[..], 160) == 0 || g32(ff[..], 0) == 0 || (ty == 4 && want[..] != "cpu"): continue
 		if pick < 0 || ty == pref && pty != pref: pick = i; pty = ty
 	if pick < 0: return false
-	PHYS = g64(ds[..], pick * 8); nq := zb(8); p32(nq, 0, 16); qf := zb(24 * 16); vk_gqf(PHYS, pt(nq[..]), pt(qf[..])); QFAM = -1
+	PHYS = g64(ds[..], pick * 8); dp := zb(1024); vk_gpp(PHYS, pt(dp[..])); SALIGN = max(g64(dp[..], 624) as int, 4)
+	nq := zb(8); p32(nq, 0, 16); qf := zb(24 * 16); vk_gqf(PHYS, pt(nq[..]), pt(qf[..])); QFAM = -1
 	for i g32(nq[..], 0): if QFAM < 0 && g32(qf[..], i * 24) & 2 != 0 { QFAM = i }
 	if QFAM < 0: return false
 	pr := zb(4); p32(pr, 0, 0x3F800000); qci := zb(40); p32(qci, 0, 2); p32(qci, 20, QFAM); p32(qci, 24, 1); p64(qci, 32, pt(pr[..]))
 	en := zb(224); p32(en, 0, 1); p32(en, 160, 1); dci := zb(72); p32(dci, 0, 3); p32(dci, 20, 1); p64(dci, 24, pt(qci[..])); p64(dci, 64, pt(en[..]))
 	if vk_cd(PHYS, pt(dci[..]), 0, pt(o[..])) != 0: return false
 	DEV = g64(o[..], 0); MEMP = zb(520); vk_gmp(PHYS, pt(MEMP[..])); vk_gdq(DEV, QFAM as u32, 0, pt(o[..])); QUEUE = g64(o[..], 0)
-	if LOG: pp := zb(1024); vk_gpp(PHYS, pt(pp[..])); write_stderr(str("lut gpu device: ", ffi::cstr(pt(pp[..]) + 20), "\n"))
+	if LOG: write_stderr(str("lut gpu device: ", ffi::cstr(pt(dp[..]) + 20), "\n"))
 	STATE = 1; true
 env_set(n const byte[:]) bool: v byte[>..] ~= []; env(n, v) && v.len > 0
 buffer(size int, b byte[>..]&, m byte[>..]&, mp byte[>..]&) bool:

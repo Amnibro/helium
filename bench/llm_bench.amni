@@ -1,0 +1,341 @@
+import os;
+import math;
+import gpu;
+import llm;
+fn cpu_dequant_q8_0(w const u32[:], idx int) f32 {
+	let blk = (idx >> 5) as u32;
+	let in_b = (idx & 31) as u32;
+	let odd = (blk & 1) != 0;
+	let wi = (blk >> 1) * 17 + (if odd { 8 as u32 } else { 0 as u32 });
+	let d = if odd { f16_hi(w[wi]) } else { f16_lo(w[wi]) };
+	let k = in_b >> 2;
+	let pk = if odd { w[wi + 1 + k] } else { (w[wi + k] >> 16) | (w[wi + k + 1] << 16) };
+	d * llm::i8_at(pk, in_b & 3)
+}
+fn cpu_dequant_q4_k(w const u32[:], idx int) f32 {
+	let sb = (idx >> 8) as u32;
+	let in_sb = (idx & 255) as u32;
+	let base = sb * 36;
+	let dm = w[base];
+	let d = f16_lo(dm);
+	let dmin = f16_hi(dm);
+	let j = in_sb >> 5;
+	let l = in_sb & 31;
+	let sc = llm::q4k_sc(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+	let mn = llm::q4k_mn(w[base + 1], w[base + 2], w[base + 3], j) as f32;
+	let qw = w[base + 4 + (j >> 1) * 8 + (l >> 2)];
+	let sh = (j & 1) * 4 + (l & 3) * 8;
+	let q = ((qw >> sh) & 15) as f32;
+	d * sc * q - dmin * mn
+}
+fn cpu_dequant_gf17(w const u32[:], idx int) f32 {
+	let blk = (idx >> 5) as u32;
+	let in_b = (idx & 31) as u32;
+	let base = blk * 5;
+	let d = f16_hi(w[base + 4]);
+	let bit = (in_b >> 2) * 17;
+	let wi = bit >> 5;
+	let sh = bit & 31;
+	let v = (if sh <= 15 { w[base + wi] >> sh } else { (w[base + wi] >> sh) | (w[base + wi + 1] << (32 - sh)) }) & 0x1FFFF;
+	let sub = in_b & 3;
+	let q1 = v / 17;
+	let q2 = q1 / 17;
+	let q3 = q2 / 17;
+	let dig = if sub == 0 { v - q1 * 17 } else if sub == 1 { q1 - q2 * 17 } else if sub == 2 { q2 - q3 * 17 } else { q3 };
+	d * ((dig as i32 - 8) as f32)
+}
+fn max_abs_diff(a const f32[:], b const f32[:]) f32 {
+	var m f32 = 0.0;
+	for i in a.len { m = max(m, abs(a[i] - b[i])); }
+	m
+}
+fn main() {
+	let rows = 128;
+	let cols = 512;
+	var w f32[>..] = [];
+	var x f32[>..] = [];
+	for i in rows * cols { w.push((((i * 73 + 19) % 257) as f32 - 128.0) * 0.0125); }
+	for j in cols { x.push((((j * 37 + 11) % 113) as f32 - 56.0) * 0.03125); }
+	var ref_fp32 f32[>..] = [];
+	ref_fp32.resize(rows, 0.0);
+	for r in rows {
+		var s f32 = 0.0;
+		for c in cols { s += w[r * cols + c] * x[c]; }
+		ref_fp32[r] = s;
+	}
+	var w_q8 u32[>..] = [];
+	var w_q4k u32[>..] = [];
+	var w_gf17 u32[>..] = [];
+	var w_sb u32[>..] = [];
+	var sb_rs u32[>..] = [];
+	var sb_cs u32[>..] = [];
+	llm::quant_q8_0(w[..], w_q8);
+	llm::quant_q4_k(w[..], w_q4k);
+	llm::quant_gf17(w[..], w_gf17);
+	llm::quant_subbit(w[..], rows, cols, w_sb, sb_rs, sb_cs);
+	var ref_q8 f32[>..] = [];
+	var ref_q4k f32[>..] = [];
+	var ref_gf17 f32[>..] = [];
+	ref_q8.resize(rows, 0.0);
+	ref_q4k.resize(rows, 0.0);
+	ref_gf17.resize(rows, 0.0);
+	for r in rows {
+		var s8 f32 = 0.0;
+		var s4 f32 = 0.0;
+		var sg f32 = 0.0;
+		for c in cols {
+			let idx = r * cols + c;
+			let xv = x[c];
+			s8 += cpu_dequant_q8_0(w_q8[..], idx) * xv;
+			s4 += cpu_dequant_q4_k(w_q4k[..], idx) * xv;
+			sg += cpu_dequant_gf17(w_gf17[..], idx) * xv;
+		}
+		ref_q8[r] = s8;
+		ref_q4k[r] = s4;
+		ref_gf17[r] = sg;
+	}
+	var y_fp32 f32[>..] = [];
+	var y_q8 f32[>..] = [];
+	var y_q4k f32[>..] = [];
+	var y_gf17 f32[>..] = [];
+	var y_sb f32[>..] = [];
+	var x_bits u32[>..] = [];
+	var x_alpha f32[>..] = [];
+	y_fp32.resize(rows, 0.0);
+	y_q8.resize(rows, 0.0);
+	y_q4k.resize(rows, 0.0);
+	y_gf17.resize(rows, 0.0);
+	y_sb.resize(rows, 0.0);
+	x_bits.resize(4 * (cols / 32), 0);
+	x_alpha.resize(4, 0.0);
+	let nth = llm::gemv_threads(rows as u32);
+	llm::fp32_gemv_run(nth, rows as u32, cols as u32, 0, 0, 0, 0, w[..], x[..], y_fp32[..]);
+	llm::q8_0_gemv_run(nth, rows as u32, cols as u32, 0, 0, 0, 0, w_q8[..], x[..], y_q8[..]);
+	llm::q4_k_gemv_run(nth, rows as u32, cols as u32, 0, 0, 0, 0, w_q4k[..], x[..], y_q4k[..]);
+	llm::gf17_gemv_run(nth, rows as u32, cols as u32, 0, 0, 0, 0, w_gf17[..], x[..], y_gf17[..]);
+	llm::subbit_pack_x_run(256, cols as u32, 0, 0, x[..], sb_cs[..], x_bits[..], x_alpha[..]);
+	llm::subbit_gemv_run(nth, rows as u32, cols as u32, 0, 0, 0, 0, w_sb[..], sb_rs[..], x_bits[..], x_alpha[..], y_sb[..]);
+	let err_fp32 = max_abs_diff(y_fp32[..], ref_fp32[..]);
+	let err_q8 = max_abs_diff(y_q8[..], ref_q8[..]);
+	let err_q4k = max_abs_diff(y_q4k[..], ref_q4k[..]);
+	let err_gf17 = max_abs_diff(y_gf17[..], ref_gf17[..]);
+	var dot_sb f32 = 0.0;
+	var nrm_sb f32 = 0.0;
+	var nrm_rf f32 = 0.0;
+	for r in rows { dot_sb += y_sb[r] * ref_fp32[r]; nrm_sb += y_sb[r] * y_sb[r]; nrm_rf += ref_fp32[r] * ref_fp32[r]; }
+	let cos_sb = dot_sb / ((sqrt(nrm_sb) * sqrt(nrm_rf)) as f32);
+	var nw_rm f32[>..] = [];
+	var y_rm f32[>..] = [];
+	var ref_rm f32[>..] = [];
+	for c in cols { nw_rm.push(1.0 + (c as f32) * 0.001); }
+	y_rm.resize(cols, 0.0);
+	ref_rm.resize(cols, 0.0);
+	var ss f32 = 0.0;
+	for c in cols { ss += x[c] * x[c]; }
+	let rinv = 1.0 / (sqrt(ss / (cols as f32) + 0.00001) as f32);
+	for c in cols { ref_rm[c] = x[c] * rinv * nw_rm[c]; }
+	llm::rmsnorm_run(256, cols as u32, 0.00001, 0, 0, 0, x[..], nw_rm[..], y_rm[..]);
+	let err_rm = max_abs_diff(y_rm[..], ref_rm[..]);
+	let nh = 8;
+	let nkv = 2;
+	let hd = 64;
+	let seq = 37;
+	let n_pages = 4;
+	var bt i32[>..] = [2 as i32, 0 as i32, 3 as i32, 1 as i32];
+	var kc u32[>..] = [];
+	var vc u32[>..] = [];
+	kc.resize(n_pages * nkv * 16 * (hd / 2), 0);
+	vc.resize(n_pages * nkv * 16 * (hd / 2), 0);
+	var qv f32[>..] = [];
+	var kv_in f32[>..] = [];
+	var vv_in f32[>..] = [];
+	qv.resize(nh * hd, 0.0);
+	kv_in.resize(nkv * hd, 0.0);
+	vv_in.resize(nkv * hd, 0.0);
+	var k_hist f32[>..] = [];
+	var v_hist f32[>..] = [];
+	k_hist.resize(seq * nkv * hd, 0.0);
+	v_hist.resize(seq * nkv * hd, 0.0);
+	for t in seq {
+		for i in nh * hd { qv[i] = (((t * 17 + i * 13) % 97) as f32 - 48.0) * 0.02; }
+		for i in nkv * hd { kv_in[i] = (((t * 23 + i * 7) % 89) as f32 - 44.0) * 0.02; vv_in[i] = (((t * 31 + i * 5) % 83) as f32 - 41.0) * 0.02; }
+		llm::rope_paged_kv_run(((nh + nkv) * (hd / 2)) as u32, nh as u32, nkv as u32, hd as u32, t as u32, 10000.0, 0, 0, qv[..], kv_in[..], vv_in[..], bt[..], kc[..], vc[..]);
+		for kh in nkv {
+			for d in hd / 2 {
+				let ang = (t as f32) * (exp((0.0 - 2.0 * (d as f32) / (hd as f32)) * (log(10000.0) as f32)) as f32);
+				let cs = cos(ang) as f32;
+				let sn = sin(ang) as f32;
+				let k0 = kv_in[kh * hd + 2 * d];
+				let k1 = kv_in[kh * hd + 2 * d + 1];
+				let pk = pack_f16x2(k0 * cs - k1 * sn, k0 * sn + k1 * cs);
+				let pv = pack_f16x2(vv_in[kh * hd + 2 * d], vv_in[kh * hd + 2 * d + 1]);
+				k_hist[(t * nkv + kh) * hd + 2 * d] = f16_lo(pk);
+				k_hist[(t * nkv + kh) * hd + 2 * d + 1] = f16_hi(pk);
+				v_hist[(t * nkv + kh) * hd + 2 * d] = f16_lo(pv);
+				v_hist[(t * nkv + kh) * hd + 2 * d + 1] = f16_hi(pv);
+			}
+		}
+	}
+	let n_splits = 4;
+	var attn_part f32[>..] = [];
+	var attn_out f32[>..] = [];
+	var attn_ref f32[>..] = [];
+	attn_part.resize(n_splits * nh * (hd + 2), 0.0);
+	attn_out.resize(nh * hd, 0.0);
+	attn_ref.resize(nh * hd, 0.0);
+	let sc_attn = 1.0 / (sqrt(hd as f32) as f32);
+	llm::paged_flash_decode_run((n_splits * nh * 64) as u32, nh as u32, nkv as u32, hd as u32, seq as u32, sc_attn, n_splits as u32, 0, 0, qv[..], bt[..], kc[..], vc[..], attn_out[..], attn_part[..]);
+	llm::paged_flash_reduce_run((nh * 64) as u32, nh as u32, hd as u32, n_splits as u32, attn_part[..], attn_out[..]);
+	for h in nh {
+		let kh = h / (nh / nkv);
+		var m_c f32 = -1000000000.0;
+		var l_c f32 = 0.0;
+		var acc f32[64] = [0.0; 64];
+		for t in seq {
+			var dot f32 = 0.0;
+			for d in hd { dot += qv[h * hd + d] * k_hist[(t * nkv + kh) * hd + d]; }
+			let s = dot * sc_attn;
+			let mn = max(m_c, s);
+			let a = exp(m_c - mn) as f32;
+			let b = exp(s - mn) as f32;
+			l_c = l_c * a + b;
+			for d in hd { acc[d] = acc[d] * a + b * v_hist[(t * nkv + kh) * hd + d]; }
+			m_c = mn;
+		}
+		for d in hd { attn_ref[h * hd + d] = acc[d] / l_c; }
+	}
+	let err_attn = max_abs_diff(attn_out[..], attn_ref[..]);
+	let vocab = 32768;
+	var logits f32[>..] = [];
+	for v in vocab { logits.push(if v == 17777 { 14.5 as f32 } else { (((v * 19) % 101) as f32 - 50.0) * 0.05 }); }
+	var tok_out u32[>..] = [0];
+	llm::sample_gumbel_max_run(256, vocab as u32, 0.0, 77, logits[..], tok_out[..]);
+	print("verify err_fp32=", err_fp32, " err_q8_0=", err_q8, " err_q4_k=", err_q4k, " err_gf17=", err_gf17, " cos_subbit=", cos_sb, " err_rmsnorm=", err_rm, " err_paged_attn=", err_attn, " argmax_tok=", tok_out[0]);
+	if err_fp32 > 0.001 || err_q8 > 0.001 || err_q4k > 0.002 || err_gf17 > 0.001 || cos_sb < 0.85 || err_rm > 0.001 || err_attn > 0.002 || tok_out[0] != 17777 {
+		write_stderr("FAIL: numerical verification threshold exceeded\n");
+		exit(1);
+	}
+	let bm = 4096;
+	let bk = 4096;
+	var bw_fp32 f32[>..] = [];
+	var bx f32[>..] = [];
+	var by f32[>..] = [];
+	bw_fp32.resize(bm * bk, 0.01);
+	bx.resize(bk, 0.02);
+	by.resize(bm, 0.0);
+	for i in 4096 { bw_fp32[i] = (((i * 29) % 127) as f32 - 63.0) * 0.01; bx[i] = (((i * 13) % 97) as f32 - 48.0) * 0.02; }
+	var bw_q8 u32[>..] = [];
+	var bw_q4k u32[>..] = [];
+	var bw_gf17 u32[>..] = [];
+	var bw_sb u32[>..] = [];
+	var bsb_rs u32[>..] = [];
+	var bsb_cs u32[>..] = [];
+	var bx_bits u32[>..] = [];
+	var bx_alpha f32[>..] = [];
+	bw_q8.resize(((bm * bk) / 64) * 17, 0x3C003C00);
+	bw_q4k.resize(((bm * bk) / 256) * 36, 0x38003800);
+	bw_gf17.resize(((bm * bk) / 32) * 5, 0x38008888);
+	bw_sb.resize((bm * bk) / 32, 0xAAAAAAAA);
+	bsb_rs.resize(bm / 2, 0x3C003C00);
+	bsb_cs.resize(bk / 2, 0x3C003C00);
+	bx_bits.resize(4 * (bk / 32), 0x55555555);
+	bx_alpha.resize(4, 0.125);
+	gpu::keep(bytes_of(bw_fp32));
+	gpu::keep(bytes_of(bw_q8));
+	gpu::keep(bytes_of(bw_q4k));
+	gpu::keep(bytes_of(bw_gf17));
+	gpu::keep(bytes_of(bw_sb));
+	gpu::keep(bytes_of(bsb_rs));
+	gpu::keep(bytes_of(bsb_cs));
+	gpu::keep(bytes_of(bx_bits));
+	gpu::keep(bytes_of(bx_alpha));
+	gpu::keep(bytes_of(bx));
+	gpu::keep(bytes_of(by));
+	let bth = llm::gemv_threads(bm as u32);
+	llm::fp32_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_fp32[..], bx[..], by[..]);
+	llm::q8_0_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_q8[..], bx[..], by[..]);
+	llm::q4_k_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_q4k[..], bx[..], by[..]);
+	llm::gf17_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_gf17[..], bx[..], by[..]);
+	llm::subbit_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_sb[..], bsb_rs[..], bx_bits[..], bx_alpha[..], by[..]);
+	let iters = 77;
+	let t0 = clock_ns();
+	gpu::batch(true);
+	for i in iters { llm::fp32_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_fp32[..], bx[..], by[..]); }
+	gpu::batch(false);
+	let fp32_us = ((clock_ns() - t0) as real) / ((iters as real) * 1000.0);
+	let t1 = clock_ns();
+	gpu::batch(true);
+	for i in iters { llm::q8_0_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_q8[..], bx[..], by[..]); }
+	gpu::batch(false);
+	let q8_us = ((clock_ns() - t1) as real) / ((iters as real) * 1000.0);
+	let t2 = clock_ns();
+	gpu::batch(true);
+	for i in iters { llm::q4_k_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_q4k[..], bx[..], by[..]); }
+	gpu::batch(false);
+	let q4k_us = ((clock_ns() - t2) as real) / ((iters as real) * 1000.0);
+	let t3 = clock_ns();
+	gpu::batch(true);
+	for i in iters { llm::gf17_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_gf17[..], bx[..], by[..]); }
+	gpu::batch(false);
+	let gf17_us = ((clock_ns() - t3) as real) / ((iters as real) * 1000.0);
+	let t4 = clock_ns();
+	gpu::batch(true);
+	for i in iters { llm::subbit_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_sb[..], bsb_rs[..], bx_bits[..], bx_alpha[..], by[..]); }
+	gpu::batch(false);
+	let sb_us = ((clock_ns() - t4) as real) / ((iters as real) * 1000.0);
+	let fp32_bytes = (bw_fp32.len * 4) as real;
+	let q8_bytes = (bw_q8.len * 4) as real;
+	let q4k_bytes = (bw_q4k.len * 4) as real;
+	let gf17_bytes = (bw_gf17.len * 4) as real;
+	let sb_bytes = ((bw_sb.len + bsb_rs.len + bsb_cs.len) * 4) as real;
+	print("gemv_4096x4096 fp32_us=", fp32_us, " (", (fp32_bytes / (fp32_us * 1000.0)), " GB/s, 67.1 MB)");
+	print("gemv_4096x4096 q8_0_us=", q8_us, " (", (q8_bytes / (q8_us * 1000.0)), " GB/s, 17.8 MB, ", fp32_us / q8_us, "x vs fp32)");
+	print("gemv_4096x4096 q4_k_us=", q4k_us, " (", (q4k_bytes / (q4k_us * 1000.0)), " GB/s, 9.4 MB, ", fp32_us / q4k_us, "x vs fp32)");
+	print("gemv_4096x4096 gf17_us=", gf17_us, " (", (gf17_bytes / (gf17_us * 1000.0)), " GB/s, 10.5 MB, ", fp32_us / gf17_us, "x vs fp32)");
+	print("gemv_4096x4096 subbit_us=", sb_us, " (", (sb_bytes / (sb_us * 1000.0)), " GB/s, 2.1 MB, ", fp32_us / sb_us, "x vs fp32)");
+	var b_norm_w f32[>..] = [];
+	var b_gate f32[>..] = [];
+	var b_up f32[>..] = [];
+	var b_logits f32[>..] = [];
+	var b_tok u32[>..] = [0];
+	b_norm_w.resize(bk, 1.0);
+	b_gate.resize(bk, 0.5);
+	b_up.resize(bk, 0.5);
+	b_logits.resize(32768, 0.1);
+	b_logits[7777] = 12.0;
+	gpu::keep(bytes_of(b_norm_w));
+	gpu::keep(bytes_of(b_gate));
+	gpu::keep(bytes_of(b_up));
+	gpu::keep(bytes_of(b_logits));
+	gpu::keep(bytes_of(b_tok));
+	gpu::keep(bytes_of(qv));
+	gpu::keep(bytes_of(bt));
+	gpu::keep(bytes_of(kc));
+	gpu::keep(bytes_of(vc));
+	gpu::keep(bytes_of(attn_out));
+	gpu::keep(bytes_of(attn_part));
+	let t_step = clock_ns();
+	gpu::batch(true);
+	for layer in 32 {
+		llm::rmsnorm_run(256, bk as u32, 0.00001, 0, 0, 0, bx[..], b_norm_w[..], by[..]);
+		llm::q4_k_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_q4k[..], by[..], bx[..]);
+		llm::paged_flash_decode_run((nh * 64) as u32, nh as u32, nkv as u32, hd as u32, seq as u32, sc_attn, 1, 0, 0, qv[..], bt[..], kc[..], vc[..], attn_out[..], attn_part[..]);
+		llm::q4_k_gemv_run(bth, bm as u32, bk as u32, 1, 0, 0, 0, bw_q4k[..], by[..], bx[..]);
+		llm::rmsnorm_run(256, bk as u32, 0.00001, 0, 0, 0, bx[..], b_norm_w[..], by[..]);
+		llm::q4_k_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_q4k[..], by[..], b_gate[..]);
+		llm::q4_k_gemv_run(bth, bm as u32, bk as u32, 0, 0, 0, 0, bw_q4k[..], by[..], b_up[..]);
+		llm::swiglu_run(bk as u32, bk as u32, b_gate[..], b_up[..], by[..]);
+		llm::q4_k_gemv_run(bth, bm as u32, bk as u32, 1, 0, 0, 0, bw_q4k[..], by[..], bx[..]);
+	}
+	llm::sample_gumbel_max_run(256, 32768, 0.0, 77, b_logits[..], b_tok[..]);
+	gpu::batch(false);
+	gpu::fetch(bytes_of(b_tok));
+	let step_ms = ((clock_ns() - t_step) as real) / 1000000.0;
+	gpu::drop(bytes_of(bw_fp32));
+	gpu::drop(bytes_of(bw_q8));
+	gpu::drop(bytes_of(bw_q4k));
+	gpu::drop(bytes_of(bw_gf17));
+	gpu::drop(bytes_of(bw_sb));
+	print("single_submit_32layer_decode dispatches=289 step_ms=", step_ms, " tok_per_s=", 1000.0 / step_ms, " sampled_tok=", b_tok[0]);
+	print("LLM_BENCH_PASS");
+}

@@ -227,6 +227,23 @@ fn main() { print(fast_steps(27), " ", fast_steps(27)); }
 - `lut fn` works in `.amni` files.
 - A table of 10 to 20 bits whose body is integer code (ints, bools, `if`, loops, calls, `min`/`max`/`abs`/`clamp`) can fill on the GPU. On its first run the program times 64 sample entries; when a whole CPU fill would take over 30 ms, the GPU computes every entry at once. An entry the GPU cannot finish (division by zero, a very long loop) stays unset and is computed on the CPU when first used, so results never change. `HELIUM_GPU=off` keeps everything on the CPU, `HELIUM_GPU=discrete` prefers the discrete GPU over the integrated one, `HELIUM_GPU_MIN_MS` sets the 30 ms bar, and `HELIUM_GPU_LOG=1` reports what ran where (`=2` also writes each table's compute shader to `<name>.comp`).
 
+## GPU kernels
+
+`gpu fn` (or `gpu(256) fn` / `gpu(128) fn` / `gpu(64) fn` for an explicit power-of-two workgroup size, default `64`) marks a kernel. It compiles as an ordinary function on the CPU, and `hc --wgsl kernels.amni kernels.js` turns every `gpu fn` in the file into WebGPU code:
+
+```amni
+gpu fn saxpy(n u32, count u32, a f32, x const f32[:], y f32[:]) {
+	if n >= count { return; }
+	y[n] = a * x[n] + y[n];
+}
+fn main() { var x = [1.0 as f32, 2.0]; var y = [0.5 as f32, 0.5]; for i in 2 { saxpy(i as u32, 2, 3.0, x, y); } print(y); }
+```
+
+- The first parameter is the invocation index (`u32` or `i32`). Scalars (`i32 u32 f32 bool`) form one uniform struct at binding 0, in parameter order. Slices of `i32 u32 f32` are storage buffers at bindings 1, 2, ... (`const` slices are read-only).
+- Bodies use locals, fixed local arrays (`var t f32[3] = [0.0; 3];`), workgroup shared arrays (`var wg_s f32[64] = [0.0; 64];`), `wg_barrier()`, `wg_lane(n)`, `wg_group(n)`, subgroup ops (`wg_sum(x)`, `wg_max(x)`, `wg_shfl_xor(x, mask)`), half-float and bit intrinsics (`f16_lo(u)`, `f16_hi(u)`, `pack_f16x2(a, b)`, `popcnt(u)`), `if while for loop guard`, `if` expressions, casts, `min max clamp abs` and `math` functions (cast their `real` results with `as f32` for the CPU), and calls to plain helper functions with scalar or slice parameters (specialized per buffer). `%` stays Euclidean.
+- In a native build each `gpu fn k` also gets `k_gpu(n u32, ...) bool`, which runs `n` invocations on the GPU through Vulkan (slices are copied in, writable ones copied back; `gpu::keep`, `gpu::put`, `gpu::fetch`, `gpu::drop` and `gpu::batch` manage resident buffers, aligned sub-slices and batched command submissions), and `k_run(n u32, ...)`, which uses the GPU or else loops on the CPU. `HELIUM_GPU=off` forces the CPU, `HELIUM_GPU=discrete` prefers the discrete GPU, `HELIUM_GPU=cpu` allows CPU Vulkan devices, `HELIUM_GPU_LOG=1` times each run.
+- The module exports one object per kernel: `{wg, uniform, buffers, wgsl}`. `hc/web/hgpu.js` builds the pipeline, packs the uniforms and dispatches: `await run(await device(), K.saxpy, count, {count, a}, {x, y})`.
+
 ## Program, modules, threads
 
 - One root file; `import a.b;` loads `a/b.amni` relative to the root, then the standard library. `namespace geo;` scopes a file: `geo::Pt`. `fn main()` in the root is the entry.

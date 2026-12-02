@@ -6,6 +6,7 @@ use lsp
 use wasm
 use prov
 use waste
+use gpuwgsl
 USAGE := "usage: hc <command> file [options] [-- program args...]\n       hc file [options] [-- program args...]\n\ncommands:\n  run        compile natively into the cache and run the program (hc file does too)\n  build      build an executable: -o out (native), or -o out.c for C\n  check      parse and typecheck only (--all: also every typed function nothing calls)\n  fetch      clone the git packages the program declares (--update re-fetches tags and branches)\n  version    print the version\n  help       print this\n\noptions:\n  -o path    output for build (default: the file's name without its extension)\n  --debug    overflow, range and tag checks naming the source line\n  -DNAME=V   a runtime define\n  --offline  fetch no packages: one not in the cache is an error\n  --include file.h   C the program's extern functions come from, built with cc into a shared library\n  --c        build C instead of a native executable\n  --v3       target x86-64-v3 (Haswell and later): AVX2 vector code only, three-operand scalar floats\n  --v4       target x86-64-v4 (AVX-512 F/BW/CD/DQ/VL): --v3 plus AVX-512 integer-lane vector code\n  --vhost    pick --v4, --v3 or neither from the CPU flags of this machine (/proc/cpuinfo), like -march=native\n\nenvironment: HC_LIB (library directory; default: lib beside hc, then hc/lib)"
 VERSION := "hc 0.7 (Helium)"
 setlib():
@@ -22,7 +23,7 @@ hostv():
 	v4 ~= v3; for w ["avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"] { if !cpf(l, w) { v4 = false } }
 	if v3 { V3 = true } if v4 { V4 = true }
 compile(a const byte[:], o const byte[:], native bool, chk bool) bool:
-	LG_ON = !WEB
+	LG_ON = !WEB; GW_NATIVE = !WEB
 	if !load_program(a): print(DERR); return false
 	if native:
 		rf := load_import(intern("rt"), 0, -1); if rf < 0 { print(DERR); return false } for d, i DC:
@@ -60,6 +61,8 @@ main():
 	if a[..] == "--to-he": t byte[>..] ~= []; arg(3, t); parse_init(); exit(if to_he(o[..], t[..]) { 0 } else { 1 })
 	if a[..] == "lsp": if o[..] == "--probe" { print("hc lsp 0.7"); exit(0) } setlib(); exit(lsp_main(argv0()[..]))
 	if a[..] == "--query": t byte[>..] ~= []; arg(3, t); setlib(); exit(qmain(o[..], t[..]))
+	if a[..] == "--glsl": t byte[>..] ~= []; arg(3, t); exit(if gpu_glsl(o[..], t[..]) { 0 } else { 1 })
+	if a[..] == "--wgsl" && shc::shstage(o[..]) < 0: t byte[>..] ~= []; arg(3, t); exit(if gpu_wgsl(o[..], t[..]) { 0 } else { 1 })
 	if a[..] == "--tokens": parse_init(); exit(if dump_tokens(o[..]) { 0 } else { 1 })
 	if a[..] == "--blob" || a[..] == "--wgsl" || a[..] == "--gles": src byte[>..] ~= []; e byte[>..] ~= []; b byte[>..] ~= []; q byte[>..] ~= []; arg(3, q); st := shc::shstage(o[..]); if st < 0 || !read_file(o[..], src) { print(o, ": the shader file must exist and end in .vert, .frag or .comp"); exit(1) } if !(if a[..] == "--blob" { shc::compile_blob(st, o[..], src[..], b, e) } else { shc::wgsl_file(st, o[..], src[..], b, e, a[..] == "--gles") }) { print(e); exit(1) } exit(if write_file(q[..], b[..]) { 0 } else { 1 })
 	if a[..] == "--spv": src byte[>..] ~= []; read_file(o[..], src); w u32[>..] ~= []; if !shc::cspv(src[..], 2, w) { print(shc::ERRM); exit(1) } b byte[>..] ~= []; for x w { for k 4 { b.push(((x >> (k * 8) as u32) & 255) as! byte) } } q byte[>..] ~= []; arg(3, q); write_file(q[..], b[..]); exit(0)

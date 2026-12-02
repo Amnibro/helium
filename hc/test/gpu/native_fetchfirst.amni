@@ -1,0 +1,16 @@
+gpu fn twice(n u32, count u32, x const f32[:], y f32[:]) {
+	if n >= count { return; }
+	y[n] = x[n] * 2.0 + 0.5;
+}
+fn main() {
+	let count u32 = 20000;
+	var x = []; var y = [];
+	for i in count { x.push((i % 23) as f32 * 0.25 - 1.0); y.push(0.0 as f32); }
+	gpu::keep(bytes_of(x)); gpu::keep(bytes_of(y));
+	gpu::fetch(bytes_of(x));
+	twice_run(count, count, x, y);
+	gpu::fetch(bytes_of(y));
+	var s = []; for k in 7 { var a f32 = 0.0; var i = k; while i < count { a += y[i]; i += 7; } s.push(a); }
+	print(s);
+	print("gpu runs ", gpu::RUNS);
+}

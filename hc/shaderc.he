@@ -111,7 +111,11 @@ SOP_BITWISEOR := 197
 SOP_BITWISEXOR := 198
 SOP_BITWISEAND := 199
 SOP_NOT := 200
+SOP_BITCOUNT := 205
 SOP_DPDX := 207
+SOP_SGSXOR := 346
+SOP_SGFADD := 350
+SOP_SGFMAX := 358
 SOP_DPDY := 208
 SOP_FWIDTH := 209
 SOP_CONTROLBARRIER := 224
@@ -731,6 +735,8 @@ var LAIDE = dictionary<int, int>{..}
 var SAMPIMG = dictionary<int, int>{..}
 var NEEDIQ = false
 var NEEDEF = false
+var NEEDSGA = false
+var NEEDSGS = false
 var SCD = dictionary<u64, int>{..}
 var SCN int[>..]
 var SCM int[>..]
@@ -1202,6 +1208,8 @@ I_BARRIER := 17
 I_ATOMIC := 18
 I_IMAGE := 19
 I_RQ := 20
+I_BITCNT := 21
+I_SG := 22
 PK_V4U := 0
 PK_V2U := 1
 PK_UV4 := 2
@@ -1237,6 +1245,7 @@ initins():
 	addin("atomicAnd", I_ATOMIC, SOP_ATOMICAND, 0, 0, 2, 0); addin("atomicOr", I_ATOMIC, SOP_ATOMICOR, 0, 0, 2, 0); addin("atomicXor", I_ATOMIC, SOP_ATOMICXOR, 0, 0, 2, 0); addin("atomicExchange", I_ATOMIC, SOP_ATOMICEXCHANGE, 0, 0, 2, 0); addin("atomicCompSwap", I_ATOMIC, SOP_ATOMICCOMPAREEXCHANGE, 0, 0, 3, 1)
 	for n, i ["rayQueryInitializeEXT", "rayQueryProceedEXT", "rayQueryTerminateEXT", "rayQueryConfirmIntersectionEXT", "rayQueryGetRayTMinEXT", "rayQueryGetRayFlagsEXT", "rayQueryGetWorldRayDirectionEXT", "rayQueryGetWorldRayOriginEXT", "rayQueryGetIntersectionTypeEXT", "rayQueryGetIntersectionTEXT", "rayQueryGetIntersectionInstanceCustomIndexEXT", "rayQueryGetIntersectionInstanceIdEXT", "rayQueryGetIntersectionGeometryIndexEXT", "rayQueryGetIntersectionPrimitiveIndexEXT", "rayQueryGetIntersectionBarycentricsEXT", "rayQueryGetIntersectionFrontFaceEXT", "rayQueryGenerateIntersectionEXT"]: addin(n, I_RQ, [4473, 4477, 4474, 4476, 6016, 6017, 6029, 6030, 4479, 6018, 6019, 6020, 6022, 6023, 6024, 6025, 4475][i], 0, 0, if i == 0 { 8 } else if i < 8 { 1 } else { 2 }, 0)
 	addin("imageLoad", I_IMAGE, 0, 0, 0, 2, 0); addin("imageStore", I_IMAGE, 1, 0, 0, 3, 0); addin("imageSize", I_IMAGE, 2, 0, 0, 1, 0)
+	addin("bitCount", I_BITCNT, SOP_BITCOUNT, 0, 0, 1, 0); addin("subgroupAdd", I_SG, SOP_SGFADD, 0, 0, 1, 0); addin("subgroupMax", I_SG, SOP_SGFMAX, 0, 0, 1, 0); addin("subgroupShuffleXor", I_SG, SOP_SGSXOR, 0, 0, 2, 0)
 extinst(rt int, inst int, args const int[:]) int:
 	r := nid(); w int[>..] ~= [tyid(rt)]; w.push(r); w.push(GLSLEXT); w.push(inst); w.append(args); emitw(SBODY, SOP_EXTINST, w[..]); r
 genintrin(e int, ii int) Val:
@@ -1346,6 +1355,15 @@ genintrin(e int, ii int) Val:
 		v, at := rvalue(a[0])
 		if TY[elty(at)].k != T_FLOAT: serr(line, str("'", fnn, "' requires float operands"))
 		rt := vecty(TBOOL, ncomp(at)); r := nid(); t := tyid(rt); emit3(SBODY, f.op, t, r, v); return rv(rt, r)
+	if k == I_BITCNT:
+		v, at := rvalue(a[0]); ek := TY[elty(at)].k
+		if ek != T_INT && ek != T_UINT: serr(line, "'bitCount' requires integer operands")
+		rt := vecty(TINT, ncomp(at)); r := nid(); t := tyid(rt); emit3(SBODY, f.op, t, r, v); return rv(rt, r)
+	if k == I_SG:
+		if STAGE != ST_COMP: serr(line, str("'", fnn, "' requires a compute shader"))
+		v := rvalas(a[0], TFLOAT); r := nid(); sc := cuint(3); ft := tyid(TFLOAT)
+		if f.op == SOP_SGSXOR { NEEDSGS = true; mk := rvalas(a[1], TUINT); emit5(SBODY, f.op, ft, r, sc, v, mk) } else { NEEDSGA = true; emit5(SBODY, f.op, ft, r, sc, 0, v) }
+		return rv(TFLOAT, r)
 	ids int[>..] ~= []; tys int[>..] ~= []
 	for i argc: v, t := rvalue(a[i]); ids.push(v); tys.push(t)
 	if k == I_EXT && f.op == G_FMIX && argc == 3 && TY[elty(tys[2])].k == T_BOOL:
@@ -1964,6 +1982,8 @@ assemble() u32[>..]:
 	if NEEDEF: emit1(m, SOP_CAPABILITY, 49)
 	if NEEDCA: emit1(m, SOP_CAPABILITY, 45)
 	if NEEDI64: emit1(m, SOP_CAPABILITY, 11)
+	if NEEDSGA: emit1(m, SOP_CAPABILITY, 63)
+	if NEEDSGS: emit1(m, SOP_CAPABILITY, 65)
 	if NEEDRQ: emit1(m, SOP_CAPABILITY, 4472); emitstr(m, 10, [], "SPV_KHR_ray_query")
 	emitstr(m, SOP_EXTINSTIMPORT, [GLSLEXT], "GLSL.std.450"); emit2(m, SOP_MEMORYMODEL, 0, 1)
 	w u32[>..] ~= [(if STAGE == ST_FRAG { 4 } else if STAGE == ST_COMP { 5 } else { 0 }) as! u32, ENTRYF as! u32]; pushstr(w, "main"); w.append(SIFACE[..])
@@ -1977,7 +1997,7 @@ reset():
 	LAIDS = dictionary<int, int>{..}; LAIDA = dictionary<int, int>{..}; LAIDE = dictionary<int, int>{..}; SAMPIMG = dictionary<int, int>{..}; SCD = dictionary<u64, int>{..}; FNS = dictionary<int, int>{..}
 	SNAMES.clear(); SDECOS.clear(); SGLOB.clear(); SFUNCS.clear(); SBODY.clear(); SLOCALS.clear(); SIFACE.clear(); SCN.clear(); SCM.clear(); SFILES.clear(); AHEAD.clear()
 	RSAMP.clear(); RIMG.clear(); RBUF.clear(); RBLK.clear(); RMEM.clear(); RINP.clear(); ERRM.clear(); MSLO.clear(); HLSLO.clear(); WGSLO.clear(); WGERR.clear(); GLESO.clear(); GLERR.clear(); WB.clear(); TPW = false; TPG = false
-	NEXTID = 1; GLSLEXT = 0; NEEDIQ = false; NEEDEF = false; NEEDCA = false; NEEDRQ = false; NEEDFD = false; CURRT = -1; FHASRET = false; BTERM = false; BRKT = 0; CONTT = 0; ENTRYF = 0; PVVAR = 0; LSIZE[0] = 0; LSIZE[1] = 0; LSIZE[2] = 0; FIDX = 0; LP = 0; LLINE = 1
+	NEXTID = 1; GLSLEXT = 0; NEEDIQ = false; NEEDEF = false; NEEDSGA = false; NEEDSGS = false; NEEDCA = false; NEEDRQ = false; NEEDFD = false; CURRT = -1; FHASRET = false; BTERM = false; BRKT = 0; CONTT = 0; ENTRYF = 0; PVVAR = 0; LSIZE[0] = 0; LSIZE[1] = 0; LSIZE[2] = 0; FIDX = 0; LP = 0; LLINE = 1
 cspv(src const byte[:], stage int, spv u32[>..]&) bool:
 	reset(); STAGE = stage; initins(); ok ~= true
 	body():
@@ -1994,7 +2014,8 @@ cspv(src const byte[:], stage int, spv u32[>..]&) bool:
 		if ENTRYF == 0: serr(0, "no 'void main()' entry point defined")
 		if stage == ST_COMP && LSIZE[0] == 0: serr(0, "compute shaders must declare layout(local_size_x = ..., ...) in;")
 		HLSLO.clear(); MSLO.clear()
-		if !NEEDRQ: emithlsl(); HLSLO.append(TPO[..]); emitmsl(); MSLO.append(TPO[..]); wgslout(); glout()
+		if !NEEDRQ && !NEEDSGA && !NEEDSGS: emithlsl(); HLSLO.append(TPO[..]); emitmsl(); MSLO.append(TPO[..])
+		if !NEEDRQ: wgslout(); glout()
 		spv.append(assemble()[..])
 	exception::try<int>(body) { e => ok = false }
 	ok
@@ -2288,8 +2309,8 @@ tpflt(v real):
 	TPO.append(t[..]); if !mk { TPO.append(".0") }
 hlslimgel(f int) const byte[:]: if f == 1 || f == 2 { "float4" } else if f == 3 || f == 9 { "float" } else if f == 4 { "unorm float4" } else if f == 6 || f == 7 { "float2" } else if f == 32 { "uint4" } else if f == 33 { "uint" } else { "float4" }
 hlslren(n const byte[:]) const byte[:]:
-	fr := ["mix", "fract", "inversesqrt", "dFdx", "dFdy", "mod", "floatBitsToInt", "floatBitsToUint", "intBitsToFloat", "uintBitsToFloat", "packUnorm4x8", "packSnorm4x8", "packUnorm2x16", "packSnorm2x16", "packHalf2x16", "unpackUnorm4x8", "unpackSnorm4x8", "unpackUnorm2x16", "unpackSnorm2x16", "unpackHalf2x16"]
-	to := ["lerp", "frac", "rsqrt", "ddx", "ddy", "cf_mod", "asint", "asuint", "asfloat", "asfloat", "cf_packUnorm4x8", "cf_packSnorm4x8", "cf_packUnorm2x16", "cf_packSnorm2x16", "cf_packHalf2x16", "cf_unpackUnorm4x8", "cf_unpackSnorm4x8", "cf_unpackUnorm2x16", "cf_unpackSnorm2x16", "cf_unpackHalf2x16"]
+	fr := ["mix", "fract", "inversesqrt", "dFdx", "dFdy", "mod", "bitCount", "floatBitsToInt", "floatBitsToUint", "intBitsToFloat", "uintBitsToFloat", "packUnorm4x8", "packSnorm4x8", "packUnorm2x16", "packSnorm2x16", "packHalf2x16", "unpackUnorm4x8", "unpackSnorm4x8", "unpackUnorm2x16", "unpackSnorm2x16", "unpackHalf2x16"]
+	to := ["lerp", "frac", "rsqrt", "ddx", "ddy", "cf_mod", "countbits", "asint", "asuint", "asfloat", "asfloat", "cf_packUnorm4x8", "cf_packSnorm4x8", "cf_packUnorm2x16", "cf_packSnorm2x16", "cf_packHalf2x16", "cf_unpackUnorm4x8", "cf_unpackSnorm4x8", "cf_unpackUnorm2x16", "cf_unpackSnorm2x16", "cf_unpackHalf2x16"]
 	for f, i fr: if f == n { return to[i] }
 	""
 hlslrel(n const byte[:]) const byte[:]: if n == "lessThan" { "<" } else if n == "lessThanEqual" { "<=" } else if n == "greaterThan" { ">" } else if n == "greaterThanEqual" { ">=" } else if n == "equal" { "==" } else if n == "notEqual" { "!=" } else { "" }
@@ -2418,7 +2439,7 @@ hlslfunc(d int):
 		if y.pq[i] == 1 { TPO.append("out ") } else if y.pq[i] == 2 { TPO.append("inout ") }
 		tpvar(t, pn); SHD.push(y.pnm[i])
 	TPO.append(")\n"); tpblock(y.body); tppop()
-HLSL_PRE := "// Generated by cute_spirv.h (HLSL SM 5.1 transpiler backend).\nfloat cf_mod(float x, float y) { return x - y * floor(x / y); }\nfloat2 cf_mod(float2 x, float2 y) { return x - y * floor(x / y); }\nfloat3 cf_mod(float3 x, float3 y) { return x - y * floor(x / y); }\nfloat4 cf_mod(float4 x, float4 y) { return x - y * floor(x / y); }\nfloat2 cf_mod(float2 x, float y) { return x - y * floor(x / y); }\nfloat3 cf_mod(float3 x, float y) { return x - y * floor(x / y); }\nfloat4 cf_mod(float4 x, float y) { return x - y * floor(x / y); }\nint2 cf_texsize(Texture2D<float4> t, int lod) { uint w, h, l; t.GetDimensions((uint)lod, w, h, l); return int2(w, h); }\nint2 cf_texsize(Texture2D<uint4> t, int lod) { uint w, h, l; t.GetDimensions((uint)lod, w, h, l); return int2(w, h); }\nint2 cf_texsize(TextureCube<float4> t, int lod) { uint w, h, l; t.GetDimensions((uint)lod, w, h, l); return int2(w, h); }\nint3 cf_texsize(Texture2DArray<float4> t, int lod) { uint w, h, e, l; t.GetDimensions((uint)lod, w, h, e, l); return int3(w, h, e); }\nint3 cf_texsize(Texture3D<float4> t, int lod) { uint w, h, d, l; t.GetDimensions((uint)lod, w, h, d, l); return int3(w, h, d); }\nfloat2x2 cf_diag2(float s) { return float2x2(s, 0, 0, s); }\nfloat3x3 cf_diag3(float s) { return float3x3(s, 0, 0, 0, s, 0, 0, 0, s); }\nfloat4x4 cf_diag4(float s) { return float4x4(s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, s); }\nuint cf_packHalf2x16(float2 v) { return f32tof16(v.x) | (f32tof16(v.y) << 16); }\nfloat2 cf_unpackHalf2x16(uint u) { return float2(f16tof32(u & 0xFFFFu), f16tof32(u >> 16)); }\nuint cf_packUnorm4x8(float4 v) { uint4 p = (uint4)round(saturate(v) * 255.0); return p.x | (p.y << 8) | (p.z << 16) | (p.w << 24); }\nfloat4 cf_unpackUnorm4x8(uint u) { return float4(u & 0xFFu, (u >> 8) & 0xFFu, (u >> 16) & 0xFFu, u >> 24) / 255.0; }\nuint cf_packSnorm4x8(float4 v) { int4 p = (int4)round(clamp(v, -1.0, 1.0) * 127.0); return (uint)(p.x & 0xFF) | ((uint)(p.y & 0xFF) << 8) | ((uint)(p.z & 0xFF) << 16) | ((uint)(p.w & 0xFF) << 24); }\nfloat4 cf_unpackSnorm4x8(uint u) { int4 p = int4(u << 24, u << 16, u << 8, u) >> 24; return clamp((float4)p / 127.0, -1.0, 1.0); }\nuint cf_packUnorm2x16(float2 v) { uint2 p = (uint2)round(saturate(v) * 65535.0); return p.x | (p.y << 16); }\nfloat2 cf_unpackUnorm2x16(uint u) { return float2(u & 0xFFFFu, u >> 16) / 65535.0; }\nuint cf_packSnorm2x16(float2 v) { int2 p = (int2)round(clamp(v, -1.0, 1.0) * 32767.0); return (uint)(p.x & 0xFFFF) | ((uint)(p.y & 0xFFFF) << 16); }\nfloat2 cf_unpackSnorm2x16(uint u) { int2 p = int2(u << 16, u) >> 16; return clamp((float2)p / 32767.0, -1.0, 1.0); }\nstatic uint cf_atomic_scratch_u; static int cf_atomic_scratch_i;\n"
+HLSL_PRE := "// Generated by cute_spirv.h (HLSL SM 5.1 transpiler backend).\nfloat cf_mod(float x, float y) { return x - y * floor(x / y); }\nfloat2 cf_mod(float2 x, float2 y) { return x - y * floor(x / y); }\nfloat3 cf_mod(float3 x, float2 y) { return x - y * floor(x / y); }\nfloat4 cf_mod(float4 x, float4 y) { return x - y * floor(x / y); }\nfloat2 cf_mod(float2 x, float y) { return x - y * floor(x / y); }\nfloat3 cf_mod(float3 x, float y) { return x - y * floor(x / y); }\nfloat4 cf_mod(float4 x, float y) { return x - y * floor(x / y); }\nint2 cf_texsize(Texture2D<float4> t, int lod) { uint w, h, l; t.GetDimensions((uint)lod, w, h, l); return int2(w, h); }\nint2 cf_texsize(Texture2D<uint4> t, int lod) { uint w, h, l; t.GetDimensions((uint)lod, w, h, l); return int2(w, h); }\nint2 cf_texsize(TextureCube<float4> t, int lod) { uint w, h, l; t.GetDimensions((uint)lod, w, h, l); return int2(w, h); }\nint3 cf_texsize(Texture2DArray<float4> t, int lod) { uint w, h, e, l; t.GetDimensions((uint)lod, w, h, e, l); return int3(w, h, e); }\nint3 cf_texsize(Texture3D<float4> t, int lod) { uint w, h, d, l; t.GetDimensions((uint)lod, w, h, d, l); return int3(w, h, d); }\nfloat2x2 cf_diag2(float s) { return float2x2(s, 0, 0, s); }\nfloat3x3 cf_diag3(float s) { return float3x3(s, 0, 0, 0, s, 0, 0, 0, s); }\nfloat4x4 cf_diag4(float s) { return float4x4(s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, 0, 0, 0, s); }\nuint cf_packHalf2x16(float2 v) { return f32tof16(v.x) | (f32tof16(v.y) << 16); }\nfloat2 cf_unpackHalf2x16(uint u) { return float2(f16tof32(u & 0xFFFFu), f16tof32(u >> 16)); }\nuint cf_packUnorm4x8(float4 v) { uint4 p = (uint4)round(saturate(v) * 255.0); return p.x | (p.y << 8) | (p.z << 16) | (p.w << 24); }\nfloat4 cf_unpackUnorm4x8(uint u) { return float4(u & 0xFFu, (u >> 8) & 0xFFu, (u >> 16) & 0xFFu, u >> 24) / 255.0; }\nuint cf_packSnorm4x8(float4 v) { int4 p = (int4)round(clamp(v, -1.0, 1.0) * 127.0); return (uint)(p.x & 0xFF) | ((uint)(p.y & 0xFF) << 8) | ((uint)(p.z & 0xFF) << 16) | ((uint)(p.w & 0xFF) << 24); }\nfloat4 cf_unpackSnorm4x8(uint u) { int4 p = int4(u << 24, u << 16, u << 8, u) >> 16; return clamp((float4)p / 127.0, -1.0, 1.0); }\nuint cf_packUnorm2x16(float2 v) { uint2 p = (uint2)round(saturate(v) * 65535.0); return p.x | (p.y << 16); }\nfloat2 cf_unpackUnorm2x16(uint u) { return float2(u & 0xFFFFu, u >> 16) / 65535.0; }\nuint cf_packSnorm2x16(float2 v) { int2 p = (int2)round(clamp(v, -1.0, 1.0) * 32767.0); return (uint)(p.x & 0xFFFF) | ((uint)(p.y & 0xFFFF) << 16); }\nfloat2 cf_unpackSnorm2x16(uint u) { int2 p = int2(u << 16, u) >> 16; return clamp((float2)p / 32767.0, -1.0, 1.0); }\nstatic uint cf_atomic_scratch_u; static int cf_atomic_scratch_i;\n"
 tpclear(): TPO.clear(); RNF.clear(); RNT.clear(); SHD.clear(); SHM.clear(); TPI = 0
 ioloop(isin bool, pre const byte[:], suf const byte[:], fl bool):
 	for d DECLS: y := DC[d]; if y.k == D_INOUT && y.isin == isin { TPO.push('\t'); if TPW { format(TPO, "@location(", y.loc, ") ", if fl && y.flat { "@interpolate(flat) " } else { "" }) } else if fl && y.flat { TPO.append("nointerpolation ") } tpvar(y.ty, wid(y.name)); if TPW { TPO.append(",\n") } else { format(TPO, pre, y.loc, suf) } }
@@ -2581,6 +2602,7 @@ mslcall(e int):
 		at := tprt(a[0]); c := if at >= 0 { ncomp(at) } else { 1 }
 		if c > 1 { format(TPO, "as_type<", bt, c, ">(") } else { format(TPO, "as_type<", bt, ">(") }
 		tpexpr(a[0], 0); TPO.push(')'); return
+	if n == "bitCount": at := tprt(a[0]); c := if at >= 0 { ncomp(at) } else { 1 }; format(TPO, if c > 1 { str("int", c) } else { "int" }, "(popcount("); tpexpr(a[0], 0); TPO.append("))"); return
 	if n == "packHalf2x16": TPO.append("as_type<uint>(half2("); tpexpr(a[0], 0); TPO.append("))"); return
 	if n == "unpackHalf2x16": TPO.append("float2(as_type<half2>("); tpexpr(a[0], 0); TPO.append("))"); return
 	pk := if n == "packUnorm4x8" { "pack_float_to_unorm4x8" } else if n == "packSnorm4x8" { "pack_float_to_snorm4x8" } else if n == "packUnorm2x16" { "pack_float_to_unorm2x16" } else if n == "packSnorm2x16" { "pack_float_to_snorm2x16" } else if n == "unpackUnorm4x8" { "unpack_unorm4x8_to_float" } else if n == "unpackSnorm4x8" { "unpack_snorm4x8_to_float" } else if n == "unpackUnorm2x16" { "unpack_unorm2x16_to_float" } else if n == "unpackSnorm2x16" { "unpack_snorm2x16_to_float" } else { "" }
@@ -2808,6 +2830,7 @@ wgslcall(e int):
 		format(TPO, "((bitcast<", u, ">("); tpexpr(a[0], 0); format(TPO, ") & ", u, "(2147483647u)) ", if n == "isnan" { ">" } else { "==" }, " ", u, "(2139095040u))"); return
 	bt := if n == "floatBitsToInt" { TINT } else if n == "floatBitsToUint" { TUINT } else if n == "intBitsToFloat" || n == "uintBitsToFloat" { TFLOAT } else { -1 }
 	if bt >= 0: format(TPO, "bitcast<", wgslty(vecty(bt, ncomp(tprt(a[0])))), ">("); tpexpr(a[0], 0); TPO.push(')'); return
+	if n == "bitCount": c := ncomp(tprt(a[0])); format(TPO, wgslty(vecty(TINT, c)), "(countOneBits("); tpexpr(a[0], 0); TPO.append("))"); return
 	if n == "inverse": serr(x.line, "inverse() is not supported in WGSL output")
 	if n == "mix" && argc == 3 && TY[elty(tprt(a[2]))].k == T_BOOL: TPO.append("select("); tpargs(a, 0); TPO.push(')'); return
 	fr := ["inversesqrt", "dFdx", "dFdy", "packUnorm4x8", "packSnorm4x8", "packUnorm2x16", "packSnorm2x16", "packHalf2x16", "unpackUnorm4x8", "unpackSnorm4x8", "unpackUnorm2x16", "unpackSnorm2x16", "unpackHalf2x16"]
@@ -2901,7 +2924,7 @@ emitwgsl():
 		if y.k == D_FUNC: hvstmt(y.body); for q DECLS { if q < d && DC[q].k == D_FUNC && DC[q].name == y.name { serr(y.line, str("overloaded functions are not supported in WGSL output ('", snm(y.name), "')")) } }
 		if y.k == D_BLOCK && !y.isbuf: for t y.mty { m := if TY[t].k == T_ARR { TY[t].el } else { t }; if TY[m].k == T_MAT && TY[m].cols == 2 { serr(y.line, "mat2 in a uniform block is not supported in WGSL output") } }
 		if y.k == D_INOUT && (TY[y.ty].k == T_MAT || TY[elty(y.ty)].k == T_BOOL): serr(y.line, str("'", snm(y.name), "': matrix and bool stage inputs and outputs are not supported in WGSL output"))
-	tpclear(); TPH = false; TPM = false; TPW = true; TPO.append(WGSL_PRE)
+	tpclear(); TPH = false; TPM = false; TPW = true; if NEEDSGA || NEEDSGS { TPO.append("enable subgroups;\n") } TPO.append(WGSL_PRE)
 	for d DECLS: y := DC[d]; if y.k == D_BLOCK && !y.isbuf && y.inst < 0 { for m y.mnm { r byte[>..] ~= []; format(r, wid(y.name), ".", wid(m)); tprename(m, sid(r[..])) } }
 	TPO.append(if STAGE == ST_VERT { "var<private> gl_Position: vec4<f32>;\nvar<private> gl_VertexIndex: i32;\nvar<private> gl_InstanceIndex: i32;\n" } else if STAGE == ST_FRAG { "var<private> gl_FragCoord: vec4<f32>;\nvar<private> gl_FrontFacing: bool;\n" } else { "var<private> gl_GlobalInvocationID: vec3<u32>;\nvar<private> gl_LocalInvocationID: vec3<u32>;\nvar<private> gl_WorkGroupID: vec3<u32>;\nvar<private> gl_NumWorkGroups: vec3<u32>;\nvar<private> gl_LocalInvocationIndex: u32;\n" })
 	if NEEDFD: TPO.append("var<private> gl_FragDepth: f32;\n")
