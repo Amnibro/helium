@@ -104,11 +104,11 @@ function sdlgl(H) {
         switch (op) {
           case 1: env.SDL_BindGPUGraphicsPipeline(p, T0[i + 1]); i += 2; break;
           case 2: i += 2; break;
-          case 3: P.vb[(w0 >>> 8) & 255] = [O[T0[i + 1]], T0[i + 2]]; i += 3; break;
-          case 4: P.ib = [O[T0[i + 1]], T0[i + 2], (w0 >>> 8) & 1 ? 4 : 2]; i += 3; break;
-          case 5: { const S = P.st[(w0 >>> 8) & 255], sl = (w0 >>> 16) & 255, e = S.smp[sl] ||= { t: null, s: null }; e.t = O[T0[i + 1]]; e.s = O[T0[i + 2]]; i += 3; break; }
-          case 7: P.st[(w0 >>> 8) & 255].stx[(w0 >>> 16) & 255] = O[T0[i + 1]]; i += 2; break;
-          case 8: P.st[(w0 >>> 8) & 255].sbuf[(w0 >>> 16) & 255] = O[T0[i + 1]]; i += 2; break;
+          case 3: P.vb[(w0 >>> 8) & 255] = [g(T0[i + 1]), T0[i + 2]]; i += 3; break;
+          case 4: P.ib = [g(T0[i + 1]), T0[i + 2], (w0 >>> 8) & 1 ? 4 : 2]; i += 3; break;
+          case 5: { const S = P.st[(w0 >>> 8) & 255], sl = (w0 >>> 16) & 255, e = S.smp[sl] ||= { t: null, s: null }; e.t = g(T0[i + 1]); e.s = g(T0[i + 2]); i += 3; break; }
+          case 7: P.st[(w0 >>> 8) & 255].stx[(w0 >>> 16) & 255] = g(T0[i + 1]); i += 2; break;
+          case 8: P.st[(w0 >>> 8) & 255].sbuf[(w0 >>> 16) & 255] = g(T0[i + 1]); i += 2; break;
           case 9: { const st = (w0 >>> 8) & 255, n = T0[i + 1]; if (st < 2) upush(st, (w0 >>> 16) & 255, (i + 2) << 2, n); i += 2 + ((n + 3) >>> 2); break; }
           case 10: gl.viewport(TF[i + 1], TF[i + 2], TF[i + 3], TF[i + 4]); gl.depthRange(0, 1); i += 5; break;
           case 11: gl.enable(gl.SCISSOR_TEST); gl.scissor(TI[i + 1], TI[i + 2], Math.max(0, TI[i + 3]), Math.max(0, TI[i + 4])); i += 5; break;
