@@ -27,13 +27,12 @@ function sdlhe(H) {
         if (dlid === 0 && swW) {
           const pm = swW.cv.dataset?.alpha === 'premultiplied', c2 = swW.c2 || (swW.c2 = swW.cv.getContext('2d', { alpha: pm })), tw = swW.tex.w, th = swW.tex.h;
           if (c2 && tw * th * 4 === sz) {
-            const px = new Uint8ClampedArray(ab.slice(o, o + sz));
+            const px = new Uint8ClampedArray(ab, o, sz);
             if (pm) {
               for (let j = 0; j < px.length; j += 4) { const a = px[j + 3]; if (a > 0 && a < 255) { const f = 255 / a; px[j] = Math.min(255, (px[j] * f + 0.5) | 0); px[j + 1] = Math.min(255, (px[j + 1] * f + 0.5) | 0); px[j + 2] = Math.min(255, (px[j + 2] * f + 0.5) | 0); } }
-            } else {
-              for (let j = 3; j < px.length; j += 4) px[j] = 255;
             }
             c2.putImageData(new ImageData(px, tw, th), 0, 0);
+            globalThis.heFrames = (globalThis.heFrames || 0) + 1;
           }
         } else {
           const d = dls.get(dlid);
