@@ -186,6 +186,11 @@ extern "libSDL3.so.0" {
 	s_conv(s uint, f u32) uint = "SDL_ConvertSurface";
 	s_rmsurf(s uint) = "SDL_DestroySurface";
 }
+extern "libSDL3.so.0?" {
+	s_tape(p uint, ptr uint, words int) int = "SDL_SubmitGPUTape";
+}
+var TAPE_ON = false
+var TAPE u32[>..] = []
 var DEV uint = 0
 var WIN uint = 0
 var VIDI = false
@@ -345,7 +350,7 @@ reset():
 	MX = 0.0; MY = 0.0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; MIN = false; FOC = false; MREL = false; CURV = false; WW = 0; WH = 0; WPW = 0; WPH = 0
 	EVS.clear(); INJ.clear(); INJEV = 0; CLIP.clear(); START = 0; LAST = 0; DELTA = 0.0; FRAMES = 0
 	tclear(TBUF, "buffer"); tclear(TTEX, "texture"); tclear(TSMP, "sampler"); tclear(TPIP, "pipeline"); tclear(TCMP, "compute pipeline")
-	BUFS.clear(); TEXS.clear(); SMPS.clear(); PIPS.clear(); CMPS.clear(); SHS.clear(); EVB.clear(); EVB.resize(128, 0); EVW.clear(); EVW.resize(128, 0)
+	BUFS.clear(); TEXS.clear(); SMPS.clear(); PIPS.clear(); CMPS.clear(); SHS.clear(); EVB.clear(); EVB.resize(128, 0); EVW.clear(); EVW.resize(128, 0); TAPE_ON = false; TAPE.clear()
 cmd() uint:
 	if CMD == 0:
 		CMD = s_acq(DEV)
@@ -440,7 +445,7 @@ start(win0 bool, title const byte[:], width int, height int, flags int) bool:
 	if env("HELIUM_GFX_DEBUG", dv) || env("GOOSE_GFX_DEBUG", dv): debug = atoi(dv[..]) != 0
 	DEV = s_mkdev(18, debug, 0)
 	if DEV == 0: fail(str("no GPU device: ", sdlerr())); close_raw(); return false
-	have := s_fmts(DEV); SHF = if have & 2 != 0 { 2 } else { if have & 4 != 0 { 4 } else { if have & 64 != 0 { 64 } else { 16 } } }
+	have := s_fmts(DEV); SHF = if have & 2 != 0 { 2 } else { if have & 4 != 0 { 4 } else { if have & 64 != 0 { 64 } else { 16 } } }; nt byte[>..] ~= []; TAPE_ON = !env("HELIUM_GFX_NOTAPE", nt) && s_tape(0, 0, 0) > 0
 	pw ~= width; ph ~= height; WW = 1; WH = 1; WPW = 1; WPH = 1
 	if windowed:
 		wf := 8192 | (if flags & 1 != 0 { 32 } else { 0 }) | (if flags & 2 != 0 { 8 } else { 0 }) | (if flags & 4 != 0 { 1 } else { 0 })
@@ -456,7 +461,7 @@ open(title const byte[:], width int, height int, flags int = 0) bool: start(true
 open_headless(width int, height int, flags int = 0) bool: start(false, "", width, height, flags)
 close_raw():
 	if DEV != 0:
-		if PASS != 0 { s_epass(PASS) } if CPASS != 0 { s_ecomp(CPASS) } PASS = 0; CPASS = 0; submit(); s_idle(DEV); fence_wait(HF0); fence_wait(HF1); HF0 = 0; HF1 = 0; release_pipelines(); release_resources()
+		if PASS != 0 { if TAPE_ON { tflush(PASS) } s_epass(PASS) } if CPASS != 0 { if TAPE_ON { tflush(CPASS) } s_ecomp(CPASS) } PASS = 0; CPASS = 0; submit(); s_idle(DEV); fence_wait(HF0); fence_wait(HF1); HF0 = 0; HF1 = 0; release_pipelines(); release_resources()
 		if WIN != 0 { s_unclaim(DEV, WIN) } s_rmdev(DEV)
 	if WIN != 0: s_relm(WIN, false); s_showc(); s_rmwin(WIN)
 	if VIDI: s_quit(32)
@@ -993,10 +998,15 @@ release_resources():
 	for i TSMP.live.len: if TSMP.live[i] { s_rmsmp(DEV, SMPS[i]) }
 	tclear(TBUF, "buffer"); tclear(TTEX, "texture"); tclear(TSMP, "sampler"); BUFS.clear(); TEXS.clear(); SMPS.clear()
 reset_bindings(): for k 3 { SB[k] = 0; TB[k] = 0; BB[k] = 0 } VBB = 0; IXB = false
-# Whether a cleared target is cycled (a fresh backing image if the GPU may still use
-# the old one). Cycling discards the whole texture, so the automatic rule (cycle 0) only
-# cycles single-layer, single-mip targets; 1 forces it (use it on the first of several
-# passes that together rewrite every layer), 2 never cycles. Loaded targets never cycle.
+tflush(p uint):
+	if TAPE.len > 0:
+		if s_tape(p, ffi::ptr(bytes_of(TAPE[..])), TAPE.len) == 0: sdl_fail("submitting GPU command tape")
+		TAPE.clear()
+troom(): if TAPE.len >= 131072 { tflush(if PASS != 0 { PASS } else { CPASS }) }
+t2(a u32, b u32): troom(); TAPE.push(a); TAPE.push(b)
+t3(a u32, b u32, c u32): troom(); TAPE.push(a); TAPE.push(b); TAPE.push(c)
+t4(a u32, b u32, c u32, d u32): troom(); TAPE.push(a); TAPE.push(b); TAPE.push(c); TAPE.push(d)
+t5(a u32, b u32, c u32, d u32, e u32): troom(); TAPE.push(a); TAPE.push(b); TAPE.push(c); TAPE.push(d); TAPE.push(e)
 cycles(mode i32, clear bool, whole bool) bool:
 	if !clear: return false
 	if mode == 1: return true
@@ -1042,13 +1052,13 @@ begin_pass_desc(d const PassDesc&) bool:
 	if c == 0: return false
 	PASS = s_bpass(c, if cts.len > 0 { ffi::ptr(bytes_of(cts[..])) } else { 0 }, t.nc as u32, if t.hd { pp(dt) } else { 0 })
 	if PASS == 0: return sdl_fail("beginning a render pass")
-	TG = t; PIPE = -1; reset_bindings(); vp ~= CVP{0.0, 0.0, w as f32, h as f32, 0.0, 1.0}; s_vp(PASS, pp(vp)); r ~= CRect{0, 0, w as i32, h as i32}; s_sc(PASS, pp(r)); true
+	TG = t; PIPE = -1; reset_bindings(); TAPE.clear(); viewport(0.0, 0.0, w as f32, h as f32); scissor(0, 0, w, h); true
 begin_pass(desc PassDesc) bool: begin_pass_desc(desc)
 begin_pass(target Texture, depth Texture, clear float4) bool: d ~= PassDesc{depth: depth, color_value: clear}; d.color[0] = target; begin_pass_desc(d)
 begin_screen(clear float4) bool: begin_pass(screen(), screen_depth(), clear)
 end_pass():
 	if PASS == 0: misuse("end_pass with no render pass begun"); return
-	s_epass(PASS); PASS = 0; PIPE = -1
+	if TAPE_ON { tflush(PASS) } s_epass(PASS); PASS = 0; PIPE = -1
 bind(p Pipeline):
 	if PASS == 0: misuse("bind_pipeline outside a render pass"); return
 	i := tget(TPIP, p.id)
@@ -1056,14 +1066,14 @@ bind(p Pipeline):
 	if (PIPS[i].desc.depth_test || PIPS[i].desc.depth_write) && !TG.hd: misuse("bind_pipeline: the pipeline tests or writes depth, and the pass has no depth target"); return
 	gp := pipeline_for(i)
 	if gp == 0: return
-	s_bgp(PASS, gp); PIPE = i
+	if TAPE_ON { t2(1, gp as u32) } else { s_bgp(PASS, gp) } PIPE = i
 bind_vertex_buffer(slot int, b Buffer, offset int):
 	if PASS == 0: misuse("bind_vertex_buffer outside a render pass"); return
 	k := bslot(b)
 	if k < 0: return
 	s := BUFS[k]
 	if slot < 0 || slot > 1 || offset < 0 || offset >= s.size || s.usage & 1 == 0: misuse(str("bind_vertex_buffer: slot ", slot, " (0, or 1 for instances), offset ", offset, ", of a BUFFER_VERTEX buffer")); return
-	bb ~= CBB{s.buf, offset as u32}; s_bvb(PASS, slot as u32, pp(bb), 1); VBB |= 1 << slot
+	if TAPE_ON { t3((3 | (slot << 8)) as u32, s.buf as u32, offset as u32) } else { bb ~= CBB{s.buf, offset as u32}; s_bvb(PASS, slot as u32, pp(bb), 1) } VBB |= 1 << slot
 bind_vertex_buffer(b Buffer): bind_vertex_buffer(0, b, 0)
 bind_index_buffer(b Buffer, index_size int, offset int):
 	if PASS == 0: misuse("bind_index_buffer outside a render pass"); return
@@ -1071,7 +1081,7 @@ bind_index_buffer(b Buffer, index_size int, offset int):
 	if k < 0: return
 	s := BUFS[k]
 	if index_size != 2 && index_size != 4 || offset < 0 || offset >= s.size || s.usage & 2 == 0: misuse(str("bind_index_buffer: indices of 2 or 4 bytes, not ", index_size, ", from a BUFFER_INDEX buffer")); return
-	bb ~= CBB{s.buf, offset as u32}; s_bib(PASS, pp(bb), if index_size == 2 { 0 } else { 1 }); IXB = true
+	iz := if index_size == 2 { 0 } else { 1 }; if TAPE_ON { t3((4 | (iz << 8)) as u32, s.buf as u32, offset as u32) } else { bb ~= CBB{s.buf, offset as u32}; s_bib(PASS, pp(bb), iz as i32) } IXB = true
 bind_index_buffer(b Buffer, index_size int): bind_index_buffer(b, index_size, 0)
 stage_pass(stage int, slot int, what const byte[:]) bool:
 	if stage < 0 || stage > 2: return misuse(str(what, ": stage ", stage, " is not VERTEX, FRAGMENT or COMPUTE"))
@@ -1083,24 +1093,21 @@ bind_texture(stage int, slot int, t Texture, s Sampler):
 	k := tslot(t); q := tget(TSMP, s.id)
 	if k < 0 || q < 0: return
 	if TEXS[k].usage & 1 == 0: misuse("bind_texture: the texture was not created SAMPLED"); return
-	b ~= CTSB{TEXS[k].tex, SMPS[q]}; p := pp(b)
-	if stage == 0 { s_bvs(PASS, slot as u32, p, 1) } else { if stage == 1 { s_bfs(PASS, slot as u32, p, 1) } else { s_bcs(CPASS, slot as u32, p, 1) } }
+	if TAPE_ON { t3((5 | (stage << 8) | (slot << 16)) as u32, TEXS[k].tex as u32, SMPS[q] as u32) } else { b ~= CTSB{TEXS[k].tex, SMPS[q]}; p := pp(b); if stage == 0 { s_bvs(PASS, slot as u32, p, 1) } else { if stage == 1 { s_bfs(PASS, slot as u32, p, 1) } else { s_bcs(CPASS, slot as u32, p, 1) } } }
 	SB[stage] |= 1 << slot
 bind_storage_texture(stage int, slot int, t Texture):
 	if !stage_pass(stage, slot, "bind_storage_texture"): return
 	k := tslot(t)
 	if k < 0: return
 	if TEXS[k].usage & (if stage == 2 { 16 } else { 8 }) == 0: misuse(str("bind_storage_texture: the texture was not created ", if stage == 2 { "COMPUTE_READ" } else { "STORAGE_READ" })); return
-	U8S[2] = TEXS[k].tex; p := pu(2)
-	if stage == 0 { s_bvst(PASS, slot as u32, p, 1) } else { if stage == 1 { s_bfst(PASS, slot as u32, p, 1) } else { s_bcst(CPASS, slot as u32, p, 1) } }
+	if TAPE_ON { t2((7 | (stage << 8) | (slot << 16)) as u32, TEXS[k].tex as u32) } else { U8S[2] = TEXS[k].tex; p := pu(2); if stage == 0 { s_bvst(PASS, slot as u32, p, 1) } else { if stage == 1 { s_bfst(PASS, slot as u32, p, 1) } else { s_bcst(CPASS, slot as u32, p, 1) } } }
 	TB[stage] |= 1 << slot
 bind_storage_buffer(stage int, slot int, b Buffer):
 	if !stage_pass(stage, slot, "bind_storage_buffer"): return
 	k := bslot(b)
 	if k < 0: return
 	if BUFS[k].usage & (if stage == 2 { 16 } else { 8 }) == 0: misuse(str("bind_storage_buffer: the buffer was not created ", if stage == 2 { "BUFFER_COMPUTE_READ" } else { "BUFFER_STORAGE" })); return
-	U8S[2] = BUFS[k].buf; p := pu(2)
-	if stage == 0 { s_bvsb(PASS, slot as u32, p, 1) } else { if stage == 1 { s_bfsb(PASS, slot as u32, p, 1) } else { s_bcsb(CPASS, slot as u32, p, 1) } }
+	if TAPE_ON { t2((8 | (stage << 8) | (slot << 16)) as u32, BUFS[k].buf as u32) } else { U8S[2] = BUFS[k].buf; p := pu(2); if stage == 0 { s_bvsb(PASS, slot as u32, p, 1) } else { if stage == 1 { s_bfsb(PASS, slot as u32, p, 1) } else { s_bcsb(CPASS, slot as u32, p, 1) } } }
 	BB[stage] |= 1 << slot
 bound_info(stage int, o Info&) bool:
 	if stage == 2: if COMP < 0 { return false } o = CMPS[COMP].info; return true
@@ -1114,16 +1121,21 @@ push_uniforms(stage int, slot int, data const byte[:]):
 	if bound_info(stage, o) && slot < o.nub && o.usz[slot] != data.len: misuse(str("push_uniforms: the ", stage_name(stage), " shader's uniform block ", slot, " is ", o.usz[slot], " bytes by std140, and ", data.len, " were pushed")); return
 	c := cmd()
 	if c == 0: return
-	p := ffi::ptr(data); n := data.len as u32
-	if stage == 0 { s_vu(c, slot as u32, p, n) } else { if stage == 1 { s_fu(c, slot as u32, p, n) } else { s_cu(c, slot as u32, p, n) } }
+	if TAPE_ON && (PASS != 0 || CPASS != 0):
+		nw := (data.len + 3) >> 2
+		if TAPE.len + 2 + nw >= 131072: tflush(if PASS != 0 { PASS } else { CPASS })
+		at := TAPE.len; TAPE.resize(at + 2 + nw, 0); TAPE[at] = (9 | (stage << 8) | (slot << 16)) as u32; TAPE[at + 1] = data.len as u32; ffi::write(ffi::ptr(bytes_of(TAPE[..])) + ((at + 2) * 4) as uint, data)
+	else:
+		p := ffi::ptr(data); n := data.len as u32
+		if stage == 0 { s_vu(c, slot as u32, p, n) } else { if stage == 1 { s_fu(c, slot as u32, p, n) } else { s_cu(c, slot as u32, p, n) } }
 	UP[stage] |= 1 << slot
 uniforms<T>(stage int, slot int, u T): push_uniforms(stage, slot, bytes_of(u))
 viewport(x f32, y f32, w f32, h f32):
 	if PASS == 0: misuse("viewport outside a render pass"); return
-	vp ~= CVP{x, y, w, h, 0.0, 1.0}; s_vp(PASS, pp(vp))
+	if TAPE_ON { t5(10, f32b(x), f32b(y), f32b(w), f32b(h)) } else { vp ~= CVP{x, y, w, h, 0.0, 1.0}; s_vp(PASS, pp(vp)) }
 scissor(x int, y int, w int, h int):
 	if PASS == 0: misuse("scissor outside a render pass"); return
-	r ~= CRect{x as i32, y as i32, w as i32, h as i32}; s_sc(PASS, pp(r))
+	if TAPE_ON { t5(11, (x as i32) as u32, (y as i32) as u32, (w as i32) as u32, (h as i32) as u32) } else { r ~= CRect{x as i32, y as i32, w as i32, h as i32}; s_sc(PASS, pp(r)) }
 sr(what const byte[:], stage int, count int, bound int, kind const byte[:], how const byte[:]) bool:
 	for slot count: if bound & (1 << slot) == 0 { return misuse(str(what, ": the ", stage_name(stage), " shader reads ", kind, " ", slot, ", which no ", how, " gave it")) }
 	true
@@ -1137,14 +1149,14 @@ ready_to_draw(what const byte[:]) bool:
 draw(vertices int, instances int, first_vertex int, first_instance int):
 	if !ready_to_draw("draw"): return
 	if vertices < 0 || instances < 0 || first_vertex < 0 || first_instance < 0: misuse("draw: a negative count"); return
-	s_draw(PASS, vertices as u32, instances as u32, first_vertex as u32, first_instance as u32)
+	if TAPE_ON { t5(12, vertices as u32, instances as u32, first_vertex as u32, first_instance as u32) } else { s_draw(PASS, vertices as u32, instances as u32, first_vertex as u32, first_instance as u32) }
 draw(vertices int): draw(vertices, 1, 0, 0)
 draw_instanced(vertices int, instances int): draw(vertices, instances, 0, 0)
 draw_indexed(indices int, instances int, first_index int, vertex_offset int, first_instance int):
 	if !ready_to_draw("draw_indexed"): return
 	if !IXB: misuse("draw_indexed with no index buffer bound"); return
 	if indices < 0 || instances < 0 || first_index < 0 || first_instance < 0: misuse("draw_indexed: a negative count"); return
-	s_drawi(PASS, indices as u32, instances as u32, first_index as u32, vertex_offset as i32, first_instance as u32)
+	if TAPE_ON { troom(); TAPE.push(13); TAPE.push(indices as u32); TAPE.push(instances as u32); TAPE.push(first_index as u32); TAPE.push((vertex_offset as i32) as u32); TAPE.push(first_instance as u32) } else { s_drawi(PASS, indices as u32, instances as u32, first_index as u32, vertex_offset as i32, first_instance as u32) }
 draw_indexed(indices int): draw_indexed(indices, 1, 0, 0, 0)
 draw_indexed_indirect(args Buffer, offset int):
 	if !ready_to_draw("draw_indexed_indirect"): return
@@ -1152,7 +1164,7 @@ draw_indexed_indirect(args Buffer, offset int):
 	k := bslot(args)
 	if k < 0: return
 	if BUFS[k].usage & 4 == 0 || offset < 0 || offset % 4 != 0 || offset + 20 > BUFS[k].size: misuse("draw_indexed_indirect: five u32 at a multiple of 4 bytes inside a BUFFER_INDIRECT buffer"); return
-	s_drawii(PASS, BUFS[k].buf, offset as u32, 1)
+	if TAPE_ON { t3((14 | (1 << 8)) as u32, BUFS[k].buf as u32, offset as u32) } else { s_drawii(PASS, BUFS[k].buf, offset as u32, 1) }
 draw_indexed_instanced(indices int, instances int): draw_indexed(indices, instances, 0, 0, 0)
 begin_compute(rwb const Buffer[:], rwt const Texture[:]) bool:
 	if !need("begin_compute"): return false
@@ -1173,24 +1185,24 @@ begin_compute(rwb const Buffer[:], rwt const Texture[:]) bool:
 	if c == 0: return false
 	CPASS = s_bcomp(c, if tb.len > 0 { ffi::ptr(bytes_of(tb[..])) } else { 0 }, tb.len as u32, if bb.len > 0 { ffi::ptr(bytes_of(bb[..])) } else { 0 }, bb.len as u32)
 	if CPASS == 0: return sdl_fail("beginning a compute pass")
-	COMP = -1; CRB = rwb.len; CRT = rwt.len; SB[2] = 0; TB[2] = 0; BB[2] = 0; true
+	COMP = -1; CRB = rwb.len; CRT = rwt.len; SB[2] = 0; TB[2] = 0; BB[2] = 0; TAPE.clear(); true
 begin_compute(rwb const Buffer[:]) bool: none Texture[>..] ~= []; begin_compute(rwb, none[..])
 end_compute():
 	if CPASS == 0: misuse("end_compute with no compute pass begun"); return
-	s_ecomp(CPASS); CPASS = 0; COMP = -1
+	if TAPE_ON { tflush(CPASS) } s_ecomp(CPASS); CPASS = 0; COMP = -1
 bind(p ComputePipeline):
 	if CPASS == 0: misuse("bind_compute_pipeline outside a compute pass"); return
 	i := tget(TCMP, p.id)
 	if i < 0: return
 	o := CMPS[i].info
 	if o.nsbrw != CRB || o.nstrw != CRT: misuse(str("bind_compute_pipeline: the shader writes ", o.nsbrw, " buffer(s) and ", o.nstrw, " texture(s), and begin_compute was given ", CRB, " and ", CRT)); return
-	s_bcp(CPASS, CMPS[i].p); COMP = i
+	if TAPE_ON { t2(2, CMPS[i].p as u32) } else { s_bcp(CPASS, CMPS[i].p) } COMP = i
 dispatch(x int, y int, z int):
 	if CPASS == 0: misuse("dispatch outside a compute pass"); return
 	if COMP < 0: misuse("dispatch with no compute pipeline bound"); return
 	if x < 0 || y < 0 || z < 0: misuse("dispatch: a negative group count"); return
 	if !stage_ready(2, CMPS[COMP].info, "dispatch"): return
-	s_disp(CPASS, x as u32, y as u32, z as u32)
+	if TAPE_ON { t4(15, x as u32, y as u32, z as u32) } else { s_disp(CPASS, x as u32, y as u32, z as u32) }
 row(m mat4, i int) float4:
 	if i == 0: return float4{m.c0.x, m.c1.x, m.c2.x, m.c3.x}
 	if i == 1: return float4{m.c0.y, m.c1.y, m.c2.y, m.c3.y}

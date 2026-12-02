@@ -1,5 +1,5 @@
 function sdlgl(H) {
-  const { R, nh, g, O, N, r32, s32, rf, r64, w32, w64, u8, fail, F, VF, win, fit, nextFrame, al, blob, cstr, env } = H;
+  const { R, nh, g, O, dropH, N, r32, s32, rf, r64, w32, w64, u8, i32, u32, f32, fail, F, VF, win, fit, nextFrame, al, blob, cstr, env } = H;
   const cv = R.canvas() || document.createElement('canvas'), gl = cv.getContext('webgl2', { antialias: false, depth: false, stencil: false, alpha: cv.dataset?.alpha === "premultiplied", preserveDrawingBuffer: cv.dataset?.preserve === "1", powerPreference: 'high-performance' });
   if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
   const X = n => gl.getExtension(n), FL = X('OES_texture_float_linear'), CC = X('EXT_clip_control'), DI = X('OES_draw_buffers_indexed'), AN = X('EXT_texture_filter_anisotropic'); X('EXT_float_blend');
@@ -44,16 +44,16 @@ function sdlgl(H) {
   const BK = [0, 0, 0, 1], present = C => { const W = C?.sw; if (!W?.tex.t || !PV) return; const P = C.pb; C.pb = null; if (PC === C) PC = null; if (P) { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo([P[0]], null)); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null); gl.disable(gl.SCISSOR_TEST); LP = null; gl.colorMask(true, true, true, true); gl.clearBufferfv(gl.COLOR, 0, P[3] || BK); gl.blitFramebuffer(...P[1], 0, W.tex.h, W.tex.w, 0, gl.COLOR_BUFFER_BIT, P[2] ? gl.LINEAR : gl.NEAREST); gl.bindFramebuffer(gl.FRAMEBUFFER, null); } else { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W.tex.w, W.tex.h); for (const k of [gl.SCISSOR_TEST, gl.DEPTH_TEST, gl.BLEND, gl.CULL_FACE, gl.POLYGON_OFFSET_FILL]) gl.disable(k); LP = null; gl.colorMask(true, true, true, true); useP(PV.P); tex(0, gl.TEXTURE_2D, W.tex.t, null); gl.bindVertexArray(CV = PVAO); gl.drawArrays(gl.TRIANGLES, 0, 3); } globalThis.heFrames = (globalThis.heFrames || 0) + 1; if (W.c2) W.c2.drawImage(gl.canvas, 0, 0); };
   const draw = (P, mode, a) => { const u = P.pipe.pr.u; if (u.bv && u.cbv !== a[0]) gl.uniform1i(u.bv, u.cbv = a[0]); if (u.bi && u.cbi !== a[1]) gl.uniform1i(u.bi, u.cbi = a[1]); attrs(P, a[0], a[1]); mode(); };
   Object.assign(env, {
-    SDL_CreateGPUDevice: () => nh({ gl }), SDL_GetGPUDeviceDriver: () => cstr(1024, 'webgl2'), SDL_DestroyGPUDevice: h => { O.delete(N(h)); },
+    SDL_CreateGPUDevice: () => nh({ gl }), SDL_GetGPUDeviceDriver: () => cstr(1024, 'webgl2'), SDL_DestroyGPUDevice: h => { dropH(h); },
     SDL_GPUTextureSupportsFormat: (d, f, t, u) => T[f] && (!(u & 2) || f < 21 || f > 23) && (!(u & 4) || T[f][3] === 3) && (!(u & 120) || /^(rgba8(unorm|snorm|uint|sint)|(rgba16|rgba32|r32|rg32)(float|uint|sint))$/.test(F[f][0])) ? 1 : 0,
     SDL_CreateGPUTexture: (d, p) => { const u = r32(p, 8), f = s32(p, 4), ty = s32(p, 0), w = r32(p, 12), h = r32(p, 16), l = r32(p, 20), m = r32(p, 24), q = T[f], sc = r32(p, 28); if (!q) return fail(`texture format ${f} has no WebGL2 match`); if (sc > 0) { const rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, Math.min(1 << sc, MSN[q[0]] ??= gl.getInternalformatParameter(gl.RENDERBUFFER, q[0], gl.SAMPLES)?.[0] || 1), q[0], w, h); return nh({ rb, t: null, tg: gl.TEXTURE_2D, q, f, u, bs: F[f][1], w, h, layers: 1, mips: 1, id: id++ }); } const t = gl.createTexture(), tg = ty === 2 ? gl.TEXTURE_3D : ty === 3 || ty === 4 ? gl.TEXTURE_CUBE_MAP : ty === 1 ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D; tb(tg, t); tg === gl.TEXTURE_3D || tg === gl.TEXTURE_2D_ARRAY ? gl.texStorage3D(tg, m, q[0], w, h, l) : gl.texStorage2D(tg, m, q[0], w, h); return nh({ t, tg, q, f, u, bs: F[f][1], w, h, layers: ty === 2 ? 1 : ty === 3 || ty === 4 ? 6 : l, mips: m, d3: ty === 2, id: id++ }); },
-    SDL_ReleaseGPUTexture: (d, h) => { const t = g(h); if (t && !t.sw) { drop(t); t.rb ? gl.deleteRenderbuffer(t.rb) : gl.deleteTexture(t.t); O.delete(N(h)); } },
+    SDL_ReleaseGPUTexture: (d, h) => { const t = g(h); if (t && !t.sw) { drop(t); t.rb ? gl.deleteRenderbuffer(t.rb) : gl.deleteTexture(t.t); dropH(h); } },
     SDL_CreateGPUSampler: (d, p) => nh({ d: [s32(p, 0), s32(p, 4), s32(p, 8), s32(p, 12), s32(p, 16), s32(p, 20), rf(p, 36), rf(p, 40), u8()[N(p) + 45] ? s32(p, 32) : 0, u8()[N(p) + 44] ? rf(p, 28) : 1], v: [] }),
-    SDL_ReleaseGPUSampler: (d, h) => { g(h)?.v.forEach(x => x && gl.deleteSampler(x)); O.delete(N(h)); },
+    SDL_ReleaseGPUSampler: (d, h) => { g(h)?.v.forEach(x => x && gl.deleteSampler(x)); dropH(h); },
     SDL_CreateGPUBuffer: (d, p) => { const u = r32(p, 0), n = r32(p, 4), B = { n, u, cpu: u & 60 ? new Uint8Array(al(n, 16)) : null, ver: 0, dv: 0, lo: 1e18, hi: 0, tx: {}, id: id++ }; if (u & 3) { B.b = gl.createBuffer(); B.tg = u & 2 ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER; if (u & 2) gl.bindVertexArray(CV = null); gl.bindBuffer(B.tg, B.b); gl.bufferData(B.tg, al(n, 4), gl.DYNAMIC_DRAW); } return nh(B); },
-    SDL_ReleaseGPUBuffer: (d, h) => { const b = g(h); if (b) { if (b.vg === VG) for (const k of b.vk) { const V = VC.get(k); if (V) { gl.deleteVertexArray(V); VC.delete(k); if (CV === V) CV = null; } } if (b.b) gl.deleteBuffer(b.b); Object.values(b.tx).forEach(x => gl.deleteTexture(x.t)); } O.delete(N(h)); },
-    SDL_AcquireGPUCommandBuffer: () => nh({ sw: null }), SDL_SubmitGPUCommandBuffer: c => { present(g(c)); UB.forEach(q => q.i = 0); O.delete(N(c)); return 1; }, SDL_SubmitGPUCommandBufferAndAcquireFence: c => { present(g(c)); UB.forEach(q => q.i = 0); O.delete(N(c)); return nh({ done: true }); }, SDL_CancelGPUCommandBuffer: c => { O.delete(N(c)); return 1; },
-    SDL_WaitForGPUFences: () => 1, SDL_ReleaseGPUFence: (d, f) => { O.delete(N(f)); }, SDL_WaitForGPUIdle: () => R.canWait() ? new Promise(r => setTimeout(r, 0, 1)) : 1,
+    SDL_ReleaseGPUBuffer: (d, h) => { const b = g(h); if (b) { if (b.vg === VG) for (const k of b.vk) { const V = VC.get(k); if (V) { gl.deleteVertexArray(V); VC.delete(k); if (CV === V) CV = null; } } if (b.b) gl.deleteBuffer(b.b); Object.values(b.tx).forEach(x => gl.deleteTexture(x.t)); } dropH(h); },
+    SDL_AcquireGPUCommandBuffer: () => nh({ sw: null }), SDL_SubmitGPUCommandBuffer: c => { present(g(c)); UB.forEach(q => q.i = 0); dropH(c); return 1; }, SDL_SubmitGPUCommandBufferAndAcquireFence: c => { present(g(c)); UB.forEach(q => q.i = 0); dropH(c); return nh({ done: true }); }, SDL_CancelGPUCommandBuffer: c => { dropH(c); return 1; },
+    SDL_WaitForGPUFences: () => 1, SDL_ReleaseGPUFence: (d, f) => { dropH(f); }, SDL_WaitForGPUIdle: () => R.canWait() ? new Promise(r => setTimeout(r, 0, 1)) : 1,
     SDL_UploadToGPUBuffer: (cp, s, d) => { const t = g(r64(s, 0)), b = g(r64(d, 0)), o = r32(d, 8), n = r32(d, 12), a = t.ptr + r32(s, 8), src = u8().subarray(a, a + n); if (b.cpu) { b.cpu.set(src, o); b.ver++; b.lo = Math.min(b.lo, o); b.hi = Math.max(b.hi, o + n); } if (b.b) { gl.bindBuffer(gl.COPY_WRITE_BUFFER, b.b); gl.bufferSubData(gl.COPY_WRITE_BUFFER, o, src); } },
     SDL_DownloadFromGPUBuffer: (cp, s, d) => { const b = g(r64(s, 0)), t = g(r64(d, 0)), o = r32(s, 8), n = r32(s, 12), a = t.ptr + r32(d, 8), dst = u8().subarray(a, a + n); if (b.cpu) dst.set(b.cpu.subarray(o, o + n)); else if (b.b) { gl.bindBuffer(gl.COPY_READ_BUFFER, b.b); gl.getBufferSubData(gl.COPY_READ_BUFFER, o, dst); } },
     SDL_UploadToGPUTexture: (cp, s, d) => { pf(); const t = g(r64(s, 0)), x = g(r64(d, 0)), w = r32(d, 28), h = r32(d, 32), dp = r32(d, 36), ppr = r32(s, 12) || w, rpl = r32(s, 16) || h, mip = r32(d, 8), lay = r32(d, 12), a = t.ptr + r32(s, 8), fs = ppr * rpl * x.bs; gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, PB); gl.bufferData(gl.PIXEL_UNPACK_BUFFER, u8().subarray(a, a + fs * (dp - 1) + ppr * x.bs * (h - 1) + w * x.bs), gl.STREAM_DRAW); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.UNPACK_ROW_LENGTH, ppr); gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, rpl); tb(x.tg, x.t); if (x.tg === gl.TEXTURE_3D || x.tg === gl.TEXTURE_2D_ARRAY) gl.texSubImage3D(x.tg, mip, r32(d, 16), r32(d, 20), x.d3 ? r32(d, 24) : lay, w, h, dp, x.q[1], x.q[2], 0); else for (let k = 0; k < dp; k++) gl.texSubImage2D(x.tg === gl.TEXTURE_CUBE_MAP ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + lay + k : x.tg, mip, r32(d, 16), r32(d, 20), w, h, x.q[1], x.q[2], k * fs); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null); gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0); gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0); },
@@ -67,8 +67,8 @@ function sdlgl(H) {
       const has = m[q + 152], te = m[q + 130], tw = m[q + 131];
       return nh({ pr, vs, fs, bufs, at, tg, id: id++, sl: [...new Set(at.map(a => a[1]))], prim: s32(p, 48), cull: s32(p, 56), ff: s32(p, 60), db: m[q + 76] ? [rf(p, 64), rf(p, 72)] : null, dt: has && (te || tw) ? [te ? 0x1ff + s32(p, 92) : gl.ALWAYS, !!tw] : null });
     },
-    SDL_ReleaseGPUGraphicsPipeline: (d, h) => { const p = g(h); if (p?.pr) { if (CP === p.pr.P) CP = null; gl.deleteProgram(p.pr.P); } O.delete(N(h)); },
-    SDL_CreateGPUComputePipeline: () => nh({ dummy: 1 }), SDL_ReleaseGPUComputePipeline: (d, h) => { O.delete(N(h)); },
+    SDL_ReleaseGPUGraphicsPipeline: (d, h) => { const p = g(h); if (p?.pr) { if (CP === p.pr.P) CP = null; gl.deleteProgram(p.pr.P); } dropH(h); },
+    SDL_CreateGPUComputePipeline: () => nh({ dummy: 1 }), SDL_ReleaseGPUComputePipeline: (d, h) => { dropH(h); },
     SDL_BeginGPURenderPass: (c, ct, n, dt) => { pf();
       const cs = [], rs = [], cl = []; let w = 0, h = 0, ds = null, dc = null;
       for (let i = 0; i < n; i++) { const p = N(ct) + 64 * i, t = g(r64(p, 0)), mip = r32(p, 8), lay = r32(p, 12), rt = r64(p, 40); w = Math.max(1, t.w >> mip); h = Math.max(1, t.h >> mip); cs.push([t, mip, lay]); if (rt) rs.push([i, g(rt), r32(p, 48), r32(p, 52)]); if (s32(p, 32) !== 0) cl.push([i, t.q[3], [rf(p, 16), rf(p, 20), rf(p, 24), rf(p, 28)]]); }
@@ -79,8 +79,8 @@ function sdlgl(H) {
       gl.viewport(0, 0, w, h); gl.depthRange(0, 1);
       return nh({ rs, cs, w, h, vb: [], ib: null, st: [0, 1, 2].map(() => ({ smp: [], stx: [], sbuf: [], rwt: [], rwb: [] })) });
     },
-    SDL_EndGPURenderPass: p => { const P = g(p); for (const [i, b, bm, bl] of P?.rs || []) { const [t, mm, l] = P.cs[i]; copy([t, mm, l], [b, bm, bl], Math.max(1, t.w >> mm), Math.max(1, t.h >> mm)); } O.delete(N(p)); },
-    SDL_BeginGPUComputePass: () => nh({ st: [0, 1, 2].map(() => ({ smp: [], stx: [], sbuf: [], rwt: [], rwb: [] })) }), SDL_EndGPUComputePass: p => { O.delete(N(p)); }, SDL_BindGPUComputePipeline: () => {}, SDL_DispatchGPUCompute: () => {}, SDL_PushGPUComputeUniformData: () => {},
+    SDL_EndGPURenderPass: p => { const P = g(p); for (const [i, b, bm, bl] of P?.rs || []) { const [t, mm, l] = P.cs[i]; copy([t, mm, l], [b, bm, bl], Math.max(1, t.w >> mm), Math.max(1, t.h >> mm)); } dropH(p); },
+    SDL_BeginGPUComputePass: () => nh({ st: [0, 1, 2].map(() => ({ smp: [], stx: [], sbuf: [], rwt: [], rwb: [] })) }), SDL_EndGPUComputePass: p => { dropH(p); }, SDL_BindGPUComputePipeline: () => {}, SDL_DispatchGPUCompute: () => {}, SDL_PushGPUComputeUniformData: () => {},
     SDL_BindGPUGraphicsPipeline: (p, h) => {
       const P = g(p), pi = P.pipe = g(h); if (!pi?.pr) return; useP(pi.pr.P); if (LP === pi) return; LP = pi;
       if (pi.cull) { gl.enable(gl.CULL_FACE); gl.cullFace(pi.cull === 1 ? gl.FRONT : gl.BACK); } else gl.disable(gl.CULL_FACE); gl.frontFace(pi.ff ? gl.CCW : gl.CW);
@@ -96,6 +96,31 @@ function sdlgl(H) {
     SDL_DrawGPUIndexedPrimitives: (p, nx, ni, fx, vo, fi) => { const P = g(p), I = P.ib; if (I?.[0]?.b && bind(P)) draw(P, () => { gl.drawElementsInstanced(MODE[P.pipe.prim], nx, I[2] === 4 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, I[1] + fx * I[2], ni); }, [vo, fi]); },
     SDL_DrawGPUIndexedPrimitivesIndirect: (p, b, o, n) => { const B = g(b); if (!B?.cpu) return; const q = new DataView(B.cpu.buffer); for (let i = 0; i < n; i++) { const k = o + i * 20, c = q.getUint32(k, true), ni = q.getUint32(k + 4, true); if (c && ni) env.SDL_DrawGPUIndexedPrimitives(p, c, ni, q.getUint32(k + 8, true), q.getInt32(k + 12, true), q.getUint32(k + 16, true)); } },
     SDL_PushGPUVertexUniformData: (c, s, p, n) => upush(0, s, p, n), SDL_PushGPUFragmentUniformData: (c, s, p, n) => upush(1, s, p, n),
+    SDL_SubmitGPUTape: (p, ptr, words) => {
+      const nw = N(words); if (!N(p)) return 1; const P = g(p); if (!P || nw <= 0) return 1;
+      const T0 = u32(), TI = i32(), TF = f32(); let i = N(ptr) >>> 2; const end = i + nw;
+      while (i < end) {
+        const w0 = T0[i], op = w0 & 255;
+        switch (op) {
+          case 1: env.SDL_BindGPUGraphicsPipeline(p, T0[i + 1]); i += 2; break;
+          case 2: i += 2; break;
+          case 3: P.vb[(w0 >>> 8) & 255] = [O[T0[i + 1]], T0[i + 2]]; i += 3; break;
+          case 4: P.ib = [O[T0[i + 1]], T0[i + 2], (w0 >>> 8) & 1 ? 4 : 2]; i += 3; break;
+          case 5: { const S = P.st[(w0 >>> 8) & 255], sl = (w0 >>> 16) & 255, e = S.smp[sl] ||= { t: null, s: null }; e.t = O[T0[i + 1]]; e.s = O[T0[i + 2]]; i += 3; break; }
+          case 7: P.st[(w0 >>> 8) & 255].stx[(w0 >>> 16) & 255] = O[T0[i + 1]]; i += 2; break;
+          case 8: P.st[(w0 >>> 8) & 255].sbuf[(w0 >>> 16) & 255] = O[T0[i + 1]]; i += 2; break;
+          case 9: { const st = (w0 >>> 8) & 255, n = T0[i + 1]; if (st < 2) upush(st, (w0 >>> 16) & 255, (i + 2) << 2, n); i += 2 + ((n + 3) >>> 2); break; }
+          case 10: gl.viewport(TF[i + 1], TF[i + 2], TF[i + 3], TF[i + 4]); gl.depthRange(0, 1); i += 5; break;
+          case 11: gl.enable(gl.SCISSOR_TEST); gl.scissor(TI[i + 1], TI[i + 2], Math.max(0, TI[i + 3]), Math.max(0, TI[i + 4])); i += 5; break;
+          case 12: env.SDL_DrawGPUPrimitives(p, T0[i + 1], T0[i + 2], T0[i + 3], T0[i + 4]); i += 5; break;
+          case 13: env.SDL_DrawGPUIndexedPrimitives(p, T0[i + 1], T0[i + 2], T0[i + 3], TI[i + 4], T0[i + 5]); i += 6; break;
+          case 14: env.SDL_DrawGPUIndexedPrimitivesIndirect(p, T0[i + 1], T0[i + 2], (w0 >>> 8) || 1); i += 3; break;
+          case 15: i += 4; break;
+          default: return 0;
+        }
+      }
+      return 1;
+    },
     SDL_BlitGPUTexture: (c, b) => { const C = g(c), s = g(r64(b, 0)), d = g(r64(b, 32)), sx = r32(b, 16), sy = r32(b, 20), sw = r32(b, 24), sh0 = r32(b, 28), dx = r32(b, 48), dy = r32(b, 52), fl = s32(b, 84), a = [[s, r32(b, 8), r32(b, 12)], [fl & 1 ? sx + sw : sx, fl & 2 ? sy + sh0 : sy, fl & 1 ? sx : sx + sw, fl & 2 ? sy : sy + sh0], s32(b, 88) === 1 && !s.q[3], s32(b, 64) === 1 ? [rf(b, 68), rf(b, 72), rf(b, 76), rf(b, 80)] : null]; pf(); if (C?.sw && d === C.sw.tex && !dx && !dy && r32(b, 56) === d.w && r32(b, 60) === d.h && s.t && s.q === d.q) { C.pb = a; PC = C; return; } copy(a[0], [d, r32(b, 40), r32(b, 44)], 0, 0, a[1], [dx, dy, dx + r32(b, 56), dy + r32(b, 60)], a[2], a[3]); },
     SDL_GenerateMipmapsForGPUTexture: (c, h) => { pf(); const t = g(h); if (!t || t.q[3] || t.mips < 2 || t.f >= 21 && t.f <= 23) return; tb(t.tg, t.t); gl.generateMipmap(t.tg); },
     SDL_ClaimWindowForGPUDevice: (d, h) => { const W = win(h); if (!W) return fail('no canvas', 0); W.gl = 1; W.tex = { sw: 1, q: T[4], f: 4, bs: 4, mips: 1, layers: 1, tg: gl.TEXTURE_2D, id: id++, w: 0, h: 0 }; W.th = nh(W.tex); if (W.cv !== gl.canvas) W.c2 = W.cv.getContext('2d'); return 1; },
