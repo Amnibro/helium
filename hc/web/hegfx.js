@@ -1,6 +1,6 @@
 function sdlhe(H) {
   const { R, nh, g, O, dropH, N, r32, s32, rf, r64, w32, w64, u8, i32, u32, f32, fail, F, win, fit, nextFrame, cstr, env, cl } = H;
-  let sb = new Uint8Array(1048576), sdv = new DataView(sb.buffer), sp = 8, nextDl = 1, nfail = 0, fgen = 1, closed = false, curPass = null;
+  let sb = new Uint8Array(1048576), sdv = new DataView(sb.buffer), sp = 8, nextDl = 1, nfail = 0, fgen = 1, closed = false, curPass = null, swPending = 0;
   const dls = new Map(), waits = [], tmp40 = new Uint8Array(40), tdv40 = new DataView(tmp40.buffer), tmp36 = new Uint8Array(36), tdv36 = new DataView(tmp36.buffer);
   const need = n => { if (sp + n <= sb.length) return; const nb = new Uint8Array(Math.max(sb.length * 2, sp + n + 77777)); nb.set(sb.subarray(0, sp)); sb = nb; sdv = new DataView(sb.buffer); };
   const wu8 = v => { need(1); sb[sp++] = v & 255; }, wu32 = v => { need(4); sdv.setUint32(sp, v >>> 0, true); sp += 4; }, wi32 = v => { need(4); sdv.setInt32(sp, v | 0, true); sp += 4; };
@@ -11,13 +11,15 @@ function sdlhe(H) {
   const pushUni = (c, st, sl, p0, n) => { if (curPass) { const nw = (n + 3) >>> 2, tmp = new Uint8Array(nw * 4); tmp.set(u8().subarray(p0, p0 + n)); const w = new Uint32Array(tmp.buffer); tpPush(curPass, 9 | (st << 8) | (sl << 16), n); for (let i = 0; i < nw; i++) curPass.tape.push(w[i]); } else { const C = g(c); if (C) { C.uni[st][sl] = u8().slice(p0, p0 + n); C.ugen = 0; } } };
   const flush = (C, wantFence) => {
     if (closed) return null;
-    if (C?.sw && waits.length < 2) {
+    const doSw = !!(C?.sw && swPending < 2);
+    if (doSw) {
       const W = C.sw, T = W.tex, sz = T.w * T.h * 4;
       tmp40.fill(0); tdv40.setUint32(0, T.id, true); tdv40.setUint32(28, T.w, true); tdv40.setUint32(32, T.h, true); tdv40.setUint32(36, 1, true);
       wu8(21); wu32(0); wbytes(tmp40); wu32(T.w); wu32(T.h); wu32(sz);
+      swPending++;
     }
     if (sp <= 8) return wantFence ? Promise.resolve() : null;
-    const pay = sb.slice(0, sp), swW = C?.sw || null;
+    const pay = sb.slice(0, sp), swW = doSw ? C.sw : null;
     sp = 8; fgen++;
     const p = cl.gfxStream(pay).then(({ ab, q, aux }) => {
       let o = 8;
@@ -40,9 +42,8 @@ function sdlhe(H) {
         }
         o += sz;
       }
-    }, e => { if (closed) return; nfail++; if (nfail <= 7) console.error('helium-angel:', e.message || e); });
+    }, e => { if (closed) return; nfail++; if (nfail <= 7) console.error('helium-angel:', e.message || e); }).finally(() => { if (doSw) swPending = Math.max(0, swPending - 1); const i = waits.indexOf(p); if (i >= 0) waits.splice(i, 1); });
     waits.push(p);
-    p.finally(() => { const i = waits.indexOf(p); if (i >= 0) waits.splice(i, 1); });
     return p;
   };
   Object.assign(env, {
