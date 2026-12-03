@@ -1,0 +1,34 @@
+enum E { A { x int }, B { y int } }
+enum ES { A { s const byte[:] }, B { ptr int, len int } }
+struct S { count int, xs int[>..<], e E }
+struct SS { s const byte[:], e E }
+fn add2(x int, y int) int { x + y }
+fn show(a ES.A&, e ES&) { e = ES.B { ptr: 1, len: 2 }; print(a.s); }
+fn show(b ES.B&, e ES&) { print(b.ptr); }
+fn fsub(r const byte[:]&, e E&) { e = E.B { y: 1 }; print(r); }
+fn main() {
+	var e E = E.A { x: 42 };
+	match e { A &a => { let v = a.x; e = E.B { y: v + 1 }; }, B &b => {} }
+	match e { A a => print(a.x), B b => print(b.y) }
+	var e2 E = E.A { x: 1 };
+	match e2 { A &a => { a.x = 99; print(a.x); }, B &b => {} }
+	var s = S { count: 7, xs: [10, 20], e: E.A { x: 42 } };
+	match s.e { A &a => { s.count = 9; print(a.x, " ", s.count); }, B &b => {} }
+	let c .= s.count; let r .= s.xs[0]; let p .= s;
+	s.e = E.B { y: 2 };
+	print(c, " ", r, " ", p.count);
+	var arr E[2] = [E.A { x: 1 }, E.B { y: 2 }];
+	let sl: E[:] = arr[..];
+	arr[0] = E.B { y: 9 };
+	match sl[0] { A a => print(a.x), B b => print(b.y) }
+	var e3 E = E.A { x: 42 };
+	match e3 { A a => { e3 = E.B { y: 9 }; print(a.x); }, B b => {} }
+	var es ES = ES.A { s: "hello" };
+	match es { A &a => { let cs = a.s; es = ES.B { ptr: 1, len: 2 }; print(cs); }, B &b => {} }
+	var e4 E = E.A { x: 42 };
+	match e4 { A &a => { print(add2(a.x, block { e4 = E.B { y: 1 }; 8 })); }, B &b => {} }
+	var es1 ES = ES.A { s: "ok" }; var es2 ES = ES.A { s: "x" };
+	show(es1, es2);
+	var st = SS { s: "ok2", e: E.A { x: 1 } };
+	fsub(st.s, st.e);
+}
