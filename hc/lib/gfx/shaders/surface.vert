@@ -14,26 +14,16 @@ layout(std430, set = 0, binding = 0) readonly buffer Joints { vec4 joint_cols[];
 layout(std430, set = 0, binding = 1) readonly buffer Morphs { vec4 morph_data[]; };
 layout(std430, set = 0, binding = 2) readonly buffer Insts { vec4 inst_cols[]; };
 layout(std430, set = 0, binding = 3) readonly buffer InstIds { vec4 inst_ids[]; };
-
 layout(set = 1, binding = 0) uniform Draw {
 	mat4 model;
 	mat4 model_normal;
 	mat4 view_proj;
-	mat4 prev_model;     // last frame's model matrix (velocity)
-	vec4 deform;         // x joint base (-1 none), y morph first, z targets, w first vertex
-	vec4 misc;           // x vertex count, y last frame's joint base (-1: reuse this frame's)
-	mat4 cur_vp;         // this frame's view-projection without the sub-pixel jitter
-	mat4 prev_vp;        // last frame's view-projection without jitter
-	vec4 weights[16];    // morph weights, four per vec4
-	vec4 prev_weights[16];
+	mat4 prev_model;
+	vec4 deform;
+	vec4 misc;
 	vec4 inst;
 	vec4 sway_o;
-	vec4 wind;
-	vec4 wind_t;
-	vec4 push[4];
-	vec4 prev_push[4];
 	vec4 water;
-	vec4 water_t;
 };
 #include "water.glsl"
 
@@ -47,7 +37,8 @@ layout(location = 6) out vec4 out_prev;  // unjittered clip position, last frame
 layout(location = 7) flat out float out_fade;
 
 mat4 joint(int j) {
-	return mat4(joint_cols[j * 4], joint_cols[j * 4 + 1], joint_cols[j * 4 + 2], joint_cols[j * 4 + 3]);
+	int k = (j + 5) * 4;
+	return mat4(joint_cols[k], joint_cols[k + 1], joint_cols[k + 2], joint_cols[k + 3]);
 }
 
 // linear blend of the four joint matrices the vertex is bound to
@@ -58,13 +49,15 @@ mat4 skin(int base) {
 		+ joint(base + int(in_joint.w)) * in_weight.w;
 }
 
-float morph_weight(int t) {
-	return weights[t >> 2][t & 3];
+float morph_weight(int mb, int t) {
+	return joint_cols[mb + (t >> 2)][t & 3];
 }
 
 vec3 bend(vec3 wp, vec3 o, float hw, float sw, bool prev) {
 	float t = clamp((wp.y - o.y) / max(hw, 0.0001), 0.0, 1.0);
 	float w = t * t;
+	vec4 wind = joint_cols[8];
+	vec4 wind_t = joint_cols[9];
 	float time = prev ? wind_t.y : wind_t.x;
 	float g = 0.6 + 0.4 * sin(time * wind.w + 0.7 * (o.x + o.z));
 	vec3 q = wp + vec3(wind.x, 0.0, wind.z) * (g * w * sw * hw);
@@ -72,7 +65,7 @@ vec3 bend(vec3 wp, vec3 o, float hw, float sw, bool prev) {
 	vec3 a = vec3(o.x, wp.y, o.z);
 	for (int i = 0; i < 4; i++) {
 		if (i < n) {
-			vec4 c = prev ? prev_push[i] : push[i];
+			vec4 c = joint_cols[(prev ? 14 : 10) + i];
 			vec3 d = a - c.xyz;
 			float l = length(d);
 			float hl = length(d.xz);
@@ -92,9 +85,10 @@ void main() {
 	if (targets > 0) {
 		int local_v = gl_VertexIndex - int(deform.w);
 		int count = int(misc.x);
+		int mb = int(misc.w + 0.5);
 		for (int t = 0; t < targets && t < 64; t++) {
-			float w = morph_weight(t);
-			float pw = need_motion ? prev_weights[t >> 2][t & 3] : 0.0;
+			float w = morph_weight(mb, t);
+			float pw = need_motion ? joint_cols[mb + 16 + (t >> 2)][t & 3] : 0.0;
 			if (w == 0.0 && pw == 0.0) continue;
 			int e = (int(deform.y) + t * count + local_v) * 2;
 			p += morph_data[e].xyz * w;
@@ -148,8 +142,9 @@ void main() {
 		if (need_motion) pw = vec4(bend(pw.xyz, so, sh, inst.z, true), 1.0);
 	}
 	if (water.w > 0.5) {
-		w.y += sea_wave(w.xz, water_t.x, water.xyz).z;
-		if (need_motion) pw.y += sea_wave(pw.xz, water_t.y, water.xyz).z;
+		vec4 wt = joint_cols[18];
+		w.y += sea_wave(w.xz, wt.x, water.xyz).z;
+		if (need_motion) pw.y += sea_wave(pw.xz, wt.y, water.xyz).z;
 	}
 	out_world = w.xyz;
 	out_nrm = wn;
@@ -157,8 +152,8 @@ void main() {
 	out_uv = vec4(in_uv0, in_uv1);
 	out_col = dot(itint, vec3(1.0)) > 0.0 ? vec4(in_col.rgb * itint, in_col.a) : in_col;
 	if (need_motion) {
-		out_cur = cur_vp * w;
-		out_prev = prev_vp * pw;
+		out_cur = mat4(joint_cols[0], joint_cols[1], joint_cols[2], joint_cols[3]) * w;
+		out_prev = mat4(joint_cols[4], joint_cols[5], joint_cols[6], joint_cols[7]) * pw;
 	} else {
 		out_cur = vec4(0.0, 0.0, 0.0, 1.0);
 		out_prev = vec4(0.0);

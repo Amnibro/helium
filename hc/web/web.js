@@ -22,7 +22,8 @@ export async function start(o = {}) {
   const fire = (tag, kind, c) => { q.push(['he_event', [tag, kind], c]); drain(); };
   const evc = () => cur || {};
   const ev = () => evc().e || {};
-  const loop = t => { raf = 0; if (!frames || dead) return; if (!busy) { G?.raf(1); const r = run('he_frame', [t]); drain(); if (r instanceof Promise) { r.finally(() => { G?.raf(0); if (frames && !raf && !dead) raf = (o.raf || requestAnimationFrame)(loop); }); return; } G?.raf(0); } if (frames && !raf) raf = (o.raf || requestAnimationFrame)(loop); };
+  let praf = 0;
+  const loop = t => { raf = 0; if (!frames || dead) return; if (busy) { praf = t || performance.now(); return; } praf = 0; G?.raf(1); const r = run('he_frame', [t]); drain(); if (r instanceof Promise) { if (globalThis.heAngel && frames && !raf && !dead) raf = (o.raf || requestAnimationFrame)(loop); r.finally(() => { G?.raf(0); if (praf && frames && !dead && !busy) { const pt = praf; praf = 0; loop(pt); } else if (frames && !raf && !dead) raf = (o.raf || requestAnimationFrame)(loop); }); return; } G?.raf(0); if (frames && !raf) raf = (o.raf || requestAnimationFrame)(loop); };
   const now = () => performance.now();
   const unmap = (p, l) => { l = Math.ceil(l / 65536) * 65536; if (p % 65536 === 0 && l > 0) holes.push([p, l]); };
   const mmap = len => { len = Math.ceil(len / 65536) * 65536; const k = holes.findIndex(h => h[1] >= len); if (k >= 0) { const [a, l] = holes[k]; if (l === len) holes.splice(k, 1); else holes[k] = [a + len, l - len]; u8().fill(0, a, a + len); return a; } try { return mem.grow(len / 65536) * 65536; } catch { return -12; } };

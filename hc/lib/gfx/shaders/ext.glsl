@@ -1,4 +1,10 @@
+#ifdef HAS_VSM_LUT
+const int SHEEN_N = 16;
+float sheen_lut_v(int i) { return intBitsToFloat(vsm_tab[50712 + i]); }
+#else
 #include "sheen_lut.glsl"
+float sheen_lut_v(int i) { return SHEEN_E[i]; }
+#endif
 layout(set = 3, binding = 2) uniform ExtBlock {
 	vec4 x_ior;
 	vec4 x_spec;
@@ -25,7 +31,7 @@ float sheen_e(float n_v, float r) {
 	int x0 = min(int(x), SHEEN_N - 2);
 	int y0 = min(int(y), SHEEN_N - 2);
 	int i = y0 * SHEEN_N + x0;
-	return mix(mix(SHEEN_E[i], SHEEN_E[i + 1], x - float(x0)), mix(SHEEN_E[i + SHEEN_N], SHEEN_E[i + SHEEN_N + 1], x - float(x0)), y - float(y0));
+	return mix(mix(sheen_lut_v(i), sheen_lut_v(i + 1), x - float(x0)), mix(sheen_lut_v(i + SHEEN_N), sheen_lut_v(i + SHEEN_N + 1), x - float(x0)), y - float(y0));
 }
 float vmax3(vec3 c) { return max(c.r, max(c.g, c.b)); }
 vec3 sheen_lobe(vec3 n, vec3 v, vec3 l, vec3 e, vec3 c, float r) {

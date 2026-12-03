@@ -1,7 +1,5 @@
 // Colour pass for glTF metallic-roughness materials.
 #include "lighting.glsl"
-#include "ms.glsl"
-#include "skin_lut.glsl"
 
 #ifndef SURF_IMPOSTOR
 layout(location = 0) in vec3 in_world;
@@ -40,6 +38,10 @@ layout(std430, set = 2, binding = 20) readonly buffer LightRecs { vec4 lrec[]; }
 layout(std430, set = 2, binding = 21) readonly buffer LightCells { uint lcell[]; };
 layout(std430, set = 2, binding = 22) readonly buffer SsgiPx { uvec2 ssgi_px[]; };
 layout(std430, set = 2, binding = 23) readonly buffer VsmTab { int vsm_tab[]; };
+#define HAS_VSM_LUT 1
+#include "ms.glsl"
+const int SKIN_T = 32;
+const int SKIN_S = 16;
 
 const int CASCADES = 3;
 const int MAX_LIGHTS = 16;
@@ -208,13 +210,14 @@ vec3 sheen_term(vec3 n, vec3 v, vec3 l, vec3 e) { return sheen_lobe(n, v, l, e, 
 float sheen_keep() { return 1.0 - max(max(sheen.r, sheen.g), sheen.b) * 0.17; }
 vec2 xuv(float set, vec4 m, vec2 o) { vec2 u = pick_uv(set); return vec2(dot(m.xy, u), dot(m.zw, u)) + o; }
 struct Mat { vec3 nm; vec3 gn; float curv; float thick; float cav; float pv; float ns; };
+float skin_d_v(int i) { return intBitsToFloat(vsm_tab[50200 + i]); }
 float skin_lut(float c, float s) {
 	float x = clamp(c * 0.5 + 0.5, 0.0, 1.0) * float(SKIN_T - 1);
 	float y = sqrt(clamp(s, 0.0, 1.0)) * float(SKIN_S - 1);
 	int x0 = min(int(x), SKIN_T - 2);
 	int y0 = min(int(y), SKIN_S - 2);
 	int i = y0 * SKIN_T + x0;
-	return mix(mix(SKIN_D[i], SKIN_D[i + 1], x - float(x0)), mix(SKIN_D[i + SKIN_T], SKIN_D[i + SKIN_T + 1], x - float(x0)), y - float(y0));
+	return mix(mix(skin_d_v(i), skin_d_v(i + 1), x - float(x0)), mix(skin_d_v(i + SKIN_T), skin_d_v(i + SKIN_T + 1), x - float(x0)), y - float(y0));
 }
 vec3 skin_trans(float t, vec3 d) { return 0.25 * (exp(-t / d) + 3.0 * exp(-t / (3.0 * d))); }
 float skin_r2(float rough, float pv) { float r = sqrt(sqrt(max(rough * rough * rough * rough - pv, 0.0))) * shade_b.w; return pv > 0.0 ? clamp(sqrt(sqrt(r * r * r * r + pv)), 0.03, 1.0) : clamp(rough * shade_b.w, 0.03, 1.0); }
@@ -270,6 +273,9 @@ vec3 fiber_term(vec3 n, vec3 v, vec3 l, vec3 e, vec3 albedo, vec3 kd, float vis)
 	return (kd * albedo / PI_F * max((dot(n, l) + shade_a.x) / (1.0 + shade_a.x), 0.0) + (shade_a.y * (shade_c.z + 2.0) * pow(max(1.0 - c1 * c1, 0.0), 0.5 * shade_c.z) + shade_a.z * (shade_c.w + 2.0) * pow(max(1.0 - c2 * c2, 0.0), 0.5 * shade_c.w) * sqrt(albedo)) * (smoothstep(-0.2, 0.2, dot(n, l)) / (8.0 * PI_F)) + shade_a.w * albedo * pow(clamp(-dot(v, l), 0.0, 1.0), 4.0) * 0.5) * e * vis;
 }
 vec3 mat_term(vec3 n, vec3 v, vec3 l, vec3 e, vec3 albedo, vec3 f0, float rough, vec3 ms, vec3 kd, float vis, Mat q, ExtS x) {
+#ifdef SURF_STD
+	return (light_term(n, v, l, e, albedo, f0, rough, ms, kd) * sheen_keep() + sheen_term(n, v, l, e)) * vis;
+#else
 	if (misc.z > 0.5) return ext_term(n, v, l, e, albedo, f0, rough, ms, kd, vis, x);
 	int model = int(misc.y + 0.5);
 	if (model == 1) {
@@ -300,6 +306,7 @@ vec3 mat_term(vec3 n, vec3 v, vec3 l, vec3 e, vec3 albedo, vec3 f0, float rough,
 	}
 	vec3 tr = model == 5 ? albedo * shade_a.rgb * e * clamp((shade_a.w - dot(n, l)) / ((1.0 + shade_a.w) * (1.0 + shade_a.w)), 0.0, 1.0) * 0.36 / (PI_F * pow(1.0 - 0.64 * pow(clamp(-dot(v, l), 0.0, 1.0), 2.0), 2.0)) : vec3(0.0);
 	return (light_term(n, v, l, e, albedo, f0, rough, ms, kd) * sheen_keep() + sheen_term(n, v, l, e) + tr) * vis;
+#endif
 }
 vec2 eye_uv(vec2 uv, vec3 v, vec3 n) {
 	vec3 dpx = dFdx(in_world);
@@ -940,6 +947,19 @@ void main() {
 #endif
 	float cst = eye.w > 1.5 ? texture(tex_ao, gl_FragCoord.xy * screen.xy).g : 1.0;
 	if (misc.x > 0.0) { out_rgba = vec4(0.0, 0.0, 0.0, misc.x * (1.0 - sun_visibility(in_world, normalize(in_nrm)) * cst)); return; }
+#ifdef SURF_STD
+	int model = 0;
+	bool is_water = false;
+	bool is_puff = false;
+	vec2 buv = xuv(uv_sets.x, xm_base, xo0.xy);
+	vec4 vcol = in_col;
+	bool sp = false;
+	bool tp = false;
+	vec4 vc = vcol;
+	vec3 gw = normalize(in_nrm);
+	vec4 tint = base * vc * smp(tex_base, buv);
+	float topf = 0.0;
+#else
 	int model = int(misc.y + 0.5);
 	bool is_water = model == 4;
 	if (is_water) model = 0;
@@ -1050,6 +1070,7 @@ void main() {
 		topf = clamp((gw.y - 1.0 + tri.y + hb * 0.25) * tri.w, 0.0, 1.0) * vcol.a;
 		tint = mix(tint, vec4(tc.rgb, tint.a), topf);
 	}
+#endif
 	float oa = alpha.x > 1.5 ? tint.a : 1.0;
 #ifdef SURF_IMPOSTOR
 	oa = imp_cov;
@@ -1070,7 +1091,11 @@ void main() {
 	vec3 t = vec3(1.0, 0.0, 0.0);
 	vec3 b = vec3(0.0, 0.0, 1.0);
 	vec2 uvn = xuv(uv_sets.z, xm_nrm, xo1.xy);
+#ifdef SURF_STD
+	bool need_tb = params.z != 0.0 || int(uv_sets2.y + 0.5) == 3;
+#else
 	bool need_tb = params.z != 0.0 || model > 0 || (misc.z > 0.5 && (x_to[4].z >= 0.0 || x_aniso.x > 0.0)) || int(uv_sets2.y + 0.5) == 3;
+#endif
 	if (abs(in_tan.w) > 0.5) {
 		t = normalize(in_tan.xyz - n * dot(n, in_tan.xyz));
 		b = cross(n, t) * in_tan.w;
@@ -1089,6 +1114,7 @@ void main() {
 		t = dot(t, t) > 1e-16 ? normalize(t) : normalize(cross(abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), n));
 		b = cross(n, t) * (dot(cross(n, t), -bv) < 0.0 ? -1.0 : 1.0);
 	}
+#ifndef SURF_STD
 	if (is_water) {
 		vec3 ww = sea_wave(in_world.xz, cluster.w, shade_b.xyz);
 		sea_h = ww.z;
@@ -1107,10 +1133,20 @@ void main() {
 			b = cross(n, t) * (dot(cross(n, t), b) < 0.0 ? -1.0 : 1.0);
 		}
 	}
+#endif
 	vec3 n0 = n;
 	float pd_fw = rain.y > 0.0 ? fwidth(in_world.x) + fwidth(in_world.z) : 0.0;
 	float tl = 1.0;
 	vec4 mr = vec4(1.0);
+#ifdef SURF_STD
+	if (params.z != 0.0) {
+		vec3 tn = smp(tex_normal, uvn).xyz * 2.0 - 1.0;
+		tl = length(tn);
+		tn.xy *= params.z;
+		n = normalize(mat3(t, b, n) * tn);
+	}
+	mr = smp(tex_mr, xuv(uv_sets.y, xm_mr, xo0.zw));
+#else
 	if (tp) {
 		vec3 rn = vec3(0.0);
 		vec4 rm = vec4(0.0);
@@ -1152,6 +1188,7 @@ void main() {
 		n = normalize(sn);
 		mr = sm;
 	}
+#endif
 #ifdef SURF_BAKE
 	out_rgba = vec4(tint.rgb, 1.0);
 	out_nd = vec4(n, gl_FragCoord.z);
@@ -1196,6 +1233,12 @@ void main() {
 	}
 #endif
 	vec3 nm = n;
+#ifdef SURF_STD
+	Mat q = Mat(nm, normalize(in_nrm), 0.0, 1.0, 1.0, 0.0, 1.0);
+	if (!gl_FrontFacing && alpha.z > 0.5) q.gn = -q.gn;
+	float metal = clamp(params.x * mr.b, 0.0, 1.0);
+	float rough = clamp(params.y * mr.g, 0.03, 1.0);
+#else
 	vec4 dt = model > 0 ? smpa(tex_ext_l, vec3(xuv(uv_sets.x, xm_det, xo_det.xy), top_lay.w)) : vec4(0.5, 0.5, 1.0, 1.0);
 	float dmask = model == 1 ? mr.b : 1.0;
 	float dcurv = model == 1 ? length(fwidth(normalize(in_nrm))) / max(length(fwidth(in_world)), 1e-6) : 0.0;
@@ -1257,6 +1300,7 @@ void main() {
 	}
 	float metal = model == 0 ? clamp(params.x * mr.b, 0.0, 1.0) : 0.0;
 	float rough = clamp(params.y * mr.g * (model > 0 ? mix(1.0, 0.5 + (top_lay.w == 1.0 ? 0.5 : dt.b), dmask) : 1.0), 0.03, 1.0);
+#endif
 	if (decal.y > 0.5) { rough = clamp(rough * dk.x + dk.y, 0.03, 1.0); metal = clamp(metal * dk.z + dk.w, 0.0, 1.0); }
 	if (q.pv > 0.0) rough = min(sqrt(sqrt(rough * rough * rough * rough + q.pv)), 1.0);
 	if (env_rot.w > 0.5) {
@@ -1267,20 +1311,24 @@ void main() {
 	uvec2 sgq = ssgi.x > 0.5 && alpha.x < 1.5 ? ssgi_px[int(gl_FragCoord.y) * int(ssgi.y) + int(gl_FragCoord.x)] : uvec2(0u, packHalf2x16(vec2(0.0, -1.0)));
 	vec4 sg = vec4(unpackHalf2x16(sgq.x), unpackHalf2x16(sgq.y));
 	float aos = sg.w >= 0.0 ? mix(1.0, sg.w, ssgi.w) : (eye.w > 0.5 ? texture(tex_ao, gl_FragCoord.xy * screen.xy).r : 1.0);
+#ifndef SURF_STD
 	if (model == 5) aos = mix(aos, 1.0, shade_b.x);
 	if (model > 0) occm *= model == 3 ? q.cav : mix(1.0, q.cav, 0.5);
+#endif
 	float occ = occm * aos;
 
 	if (cluster2.z > 0.0 || cluster2.w > 0.0 || rain.y > 0.0) {
 		float up = smoothstep(0.15, 0.75, n0.y);
 		float pgate = smoothstep(0.985, 0.998, n0.y);
 		float plow = 0.0;
+#ifndef SURF_STD
 		if (rain.y > 0.0 && misc.z > 0.5 && x_to[12].z >= 0.0) {
 			vec2 pu = pick_uv(x_to[12].w);
 			vec2 ph = vec2(dot(x_tm[12].xy, pu) + x_to[12].x, dot(x_tm[12].zw, pu) + x_to[12].y);
 			plow = 0.35 * (0.5 - textureLod(tex_ext_l, vec3(ph, x_to[12].z), max(log2(max(length(fwidth(ph)) * float(textureSize(tex_ext_l, 0).x), 1.0)), 0.0)).r);
 			pgate = smoothstep(0.2, 0.5, n0.y);
 		}
+#endif
 		float pud = rain.y > 0.0 ? smoothstep(-0.015, 0.015, pd_noise(in_world.xz / rain.z) - pd_cut(rain.y) + plow) * pgate : 0.0;
 		float wet = max(cluster2.z * mix(0.45, 1.0, up), pud);
 		tint.rgb *= mix(1.0, mix(0.55, 1.0, max(metal, xo2.w)), wet);
@@ -1296,9 +1344,11 @@ void main() {
 		rough = mix(rough, 0.55, sn);
 		metal *= 1.0 - sn;
 	}
+#ifndef SURF_STD
 	if (model == 1 && shade_c.y != 0.0) { vec2 mu = xuv(uv_sets.x, xm_det, xo_det.xy); vec2 mw = max(abs(dFdx(mu)), abs(dFdy(mu))); float mo = (pd_noise(mu * 41.0) - 0.5) * (1.0 - smoothstep(0.25, 0.5, max(mw.x, mw.y) * 41.0)); float mf = (pd_noise(mu * 131.0 + 7.1) - 0.5) * (1.0 - smoothstep(0.25, 0.5, max(mw.x, mw.y) * 131.0)); tint.rgb *= max(vec3(1.0) + abs(shade_c.y) * dmask * (mo * vec3(0.15, 0.35, 0.37) + mf * vec3(0.1, 0.16, 0.16)), vec3(0.0)); }
 	float fab_wet = wet_of();
 	if (fab_wet > 0.0) { tint.rgb = pow(max(tint.rgb, vec3(0.0)), vec3(1.0 + 1.2 * fab_wet)); rough = mix(rough, rough * 0.55, fab_wet); q.pv *= 1.0 - 0.7 * fab_wet; }
+#endif
 #ifdef SURF_LITE
 	vec3 albedo = tint.rgb * (1.0 - metal);
 	vec3 f0 = mix(vec3(model == 1 ? shade_c.x : 0.04), tint.rgb, metal);
@@ -1337,6 +1387,7 @@ void main() {
 	vec3 f0 = mix(vec3(model == 1 ? shade_c.x : 0.04), tint.rgb, metal);
 	vec3 v = normalize(eye.xyz - in_world);
 	ExtS x = ExtS(n0, 0.0, 0.03, 0.0, 0.0, t, 0.0, b, 1.0, sheen.rgb, sheen.a, vec4(0.0));
+#ifndef SURF_STD
 	x.sheen_c *= 1.0 - 0.75 * wet_of();
 	if (misc.z > 0.5) {
 		float sf = x_ior.y * ext_map(0).a;
@@ -1372,6 +1423,7 @@ void main() {
 			f0 = mix(f0, clamp((fi - vec3(xi5)) / max(1.0 - xi5, 1e-4), vec3(0.0), vec3(1.0)), ix);
 		}
 	}
+#endif
 	vec3 rgb = vec3(0.0);
 	float n_v = max(dot(n, v), 1e-4);
 	vec2 eb = ms_lut(n_v, rough);
@@ -1392,8 +1444,13 @@ void main() {
 	vec3 gn = normalize(in_nrm);
 	if (!gl_FrontFacing && alpha.z > 0.5) gn = -gn;
 	vec3 rp = in_world + gn * 2e-3;
+#ifdef SURF_STD
+	float sv = sun_visibility(in_world, gn) * cst * cast_vis(in_world, 0);
+	rgb += mat_term(n, v, l, sun_rgb.rgb * sun_under(in_world), albedo, f0_spec, rough, ms, kd, sv, q, x);
+#else
 	float sv = (gi.y > 0.5 && to_sun.w > 0.5 ? ((model == 5 || dot(gn, l) > 0.0) && gi_visible(rp, l, 1e4) ? 1.0 : 0.0) : sun_visibility(in_world, model == 5 && dot(gn, l) < 0.0 ? -gn : gn)) * cst * cast_vis(in_world, 0);
 	rgb += model == 7 ? fiber_term(n, v, l, sun_rgb.rgb * sun_under(in_world), albedo, kd, sv) : mat_term(n, v, l, sun_rgb.rgb * sun_under(in_world), albedo, f0_spec, rough, ms, kd, sv, q, x);
+#endif
 	if (screen.z > 0.5) {
 		int cx = clamp(int(gl_FragCoord.x * screen.x * cluster.x), 0, int(cluster.x) - 1);
 		int cy = clamp(int(gl_FragCoord.y * screen.y * cluster.y), 0, int(cluster.y) - 1);
@@ -1412,7 +1469,9 @@ void main() {
 			float dist = length(d);
 			if (dist >= abs(lp.w) && !(la.z > 0.0 && la.w > 0.0)) continue;
 			vec3 ld = d / max(dist, 1e-4);
+#ifndef SURF_STD
 			if (gi.y > 0.5 && (dot(gn, ld) <= 0.0 || !gi_visible(rp, ld, dist - 2e-3))) continue;
+#endif
 			float fr = dist / lp.w;
 			fr = fr * fr;
 			float fq = clamp(1.0 - (lp.w < 0.0 ? fr * fr : fr), 0.0, 1.0);
@@ -1426,7 +1485,9 @@ void main() {
 				vec3 rs;
 				vec3 rl;
 				rect_light(d, lx.xyz, la, lrec[i + 5], n, v, f0_spec, rough, rd, rs, rl);
+#ifndef SURF_STD
 				if (model == 2) { vec4 cd; vec3 cs; vec3 cl; rect_light(d, lx.xyz, la, lrec[i + 5], q.gn, v, vec3(0.02), shade_b.w, cd, cs, cl); rgb += shade_b.z * le * cs; cor_w = 0.0; }
+#endif
 				if (rd.w > 0.0) rgb += mat_term(n, v, rd.xyz, le * (rd.w / max(dot(n, rd.xyz), 1e-4)), albedo, f0_spec, rough, vec3(0.0), kd, 1.0, q, x);
 				if (max(rs.r, max(rs.g, rs.b)) > 0.0) { sss_w = 0.0; rgb += mat_term(n, v, rl, le * rs / max(light_term(n, v, rl, vec3(1.0), vec3(0.0), f0_spec, rough, vec3(1.0), kd), vec3(1e-12)), vec3(0.0), f0_spec, rough, ms, kd, 1.0, q, x); sss_w = 1.0; }
 				cor_w = 1.0;
@@ -1434,7 +1495,9 @@ void main() {
 			}
 			if (la.x <= 0.0 && la.y <= 0.0) { rgb += mat_term(n, v, ld, le, albedo, f0_spec, rough, ms, kd, 1.0, q, x); continue; }
 			vec4 rp = rep_pt(d, reflect(-v, n), la, lx.xyz, max(rough * rough, 0.002));
+#ifndef SURF_STD
 			if (model == 2) { vec4 cp = rep_pt(d, reflect(-v, q.gn), la, lx.xyz, max(shade_b.w * shade_b.w, 0.002)); rgb += shade_b.z * light_term(q.gn, v, normalize(cp.xyz), le * cp.w, vec3(0.0), vec3(0.02), shade_b.w, vec3(1.0), kd); cor_w = 0.0; }
+#endif
 			rgb += mat_term(n, v, ld, le, albedo, f0_spec, rough, vec3(0.0), kd, 1.0, q, x);
 			sss_w = 0.0;
 			rgb += mat_term(n, v, normalize(rp.xyz), le * rp.w, vec3(0.0), f0_spec, rough, ms, kd, 1.0, q, x);
@@ -1450,6 +1513,14 @@ void main() {
 	bool use_gi = gi.x > 0.5;
 	vec3 gi_irr = use_gi ? gi_irradiance(in_world, n, v, gi_origin, gi_step, gi_dims) : vec3(0.0);
 	float dao = use_gi ? (gi.z > 0.5 ? occ : 1.0) : occ;
+	vec4 sr = refl.x > 0.5 && alpha.x < 1.5 && x.trans <= 0.0 ? texelFetch(tex_ssr, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
+	vec3 ambient = vec3(0.0);
+#ifdef SURF_STD
+	if (env.x > 0.5 || probe_n.x > 0.5) ambient = ambient_env(n, v, tint.rgb, albedo, f0, rough, eb, ms, kd, gi_irr, use_gi, gn, vec3(dao, aos, occm), sr, q, x);
+	else ambient = ambient_light(n, v, l, tint.rgb, metal, rough, gi_irr, use_gi, gn, vec3(dao, aos, occm), dao, sr, x.rr, q);
+	rgb += ambient + (sg.w >= 0.0 ? albedo * max(kd, vec3(0.0)) * occm * sg.rgb * ssgi.z : vec3(0.0));
+	if (dot(emissive.rgb, vec3(1.0)) > 0.0) rgb += emissive.rgb * smp(tex_emissive, xuv(uv_sets2.x, xm_emi, xo2.xy)).rgb;
+#else
 	float wdz = 0.0;
 	vec3 sea_lit = vec3(0.0);
 	vec3 sea_sky = vec3(0.0);
@@ -1473,9 +1544,7 @@ void main() {
 		x.thick = min(wdz, 2.0);
 		tint.rgb = exp(-shade_a.rgb * max(wdz, 0.02));
 	}
-	vec4 sr = refl.x > 0.5 && alpha.x < 1.5 && x.trans <= 0.0 ? texelFetch(tex_ssr, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
 	if (rtr.x > 0.5 && rough < rtr.y && alpha.x < 1.5 && x.trans <= 0.0 && sr.w < 0.999) x.rr = rt_refl(rp, n, gn, v, rough);
-	vec3 ambient = vec3(0.0);
 	if (sea_under) {
 		float nv = dot(n, v);
 		vec3 nu = normalize(nv < 0.02 ? n + v * (0.02 - nv) : n);
@@ -1501,7 +1570,6 @@ void main() {
 		vec4 sb = texelFetch(tex_trans, ivec2(gl_FragCoord.xy), 0);
 		if (sb.a > 0.5) rgb += clamp(xo_det.w / max(dot(in_world - eye.xyz, view_dir.xyz), 1e-4) - 0.5, 0.0, 1.0) * albedo * sss_k * (sb.rgb - sss_d);
 	}
-
 	if (dot(emissive.rgb, vec3(1.0)) > 0.0) rgb += emissive.rgb * smp(tex_emissive, xuv(uv_sets2.x, xm_emi, xo2.xy)).rgb;
 	if (is_water && !sea_under) {
 		rgb += shade_c.rgb * (vec3(1.0) - tint.rgb) * sea_lit;
@@ -1518,6 +1586,7 @@ void main() {
 		rgb = mix(rgb, vec3(0.87) * sea_lit, clamp(foam, 0.0, 1.0));
 	}
 	if (is_puff) { float ed = clamp(dot(normalize(in_nrm), normalize(eye.xyz - in_world)), 0.0, 1.0); oa *= ed * ed * ed; }
+#endif
 	out_rgba = vec4(rgb, oa);
 
 	int dbg = int(uv_sets2.y + 0.5);

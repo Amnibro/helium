@@ -43,6 +43,7 @@ import gfx.cloth;
 import gfx.sizecull;
 import gfx.lodgen;
 import gfx.passlog;
+import gfx.brdf_lut;
 import os;
 
 let CASCADES = 3;
@@ -75,7 +76,7 @@ struct Impostor { asset int, n int, tile int, a gfx::Texture, b gfx::Texture, c 
 struct ImpU { view_proj gfx::mat4, cur_vp gfx::mat4, prev_vp gfx::mat4, inst float4, ray float4, box_c float4, box_e float4, knobs float4 }
 struct ImpDownU { k float4 }
 
-struct DrawU { model gfx::mat4, model_normal gfx::mat4, view_proj gfx::mat4, prev_model gfx::mat4, deform float4, misc float4, cur_vp gfx::mat4, prev_vp gfx::mat4, weights float4[16], prev_weights float4[16], inst float4, sway_o float4, wind float4, wind_t float4, push float4[4], prev_push float4[4], water float4, water_t float4 }
+struct DrawU { model gfx::mat4, model_normal gfx::mat4, view_proj gfx::mat4, prev_model gfx::mat4, deform float4, misc float4, inst float4, sway_o float4, water float4 }
 struct FrameU {
 	cascade_mat gfx::mat4[3], cascade_far float4, eye float4, view_dir float4, to_sun float4, sun_rgb float4,
 	zenith float4, horizon float4, ground float4, screen float4, light_pos float4[16], light_rgb float4[16], gi float4, gi_origin float4, gi_step float4, gi_dims float4,
@@ -124,7 +125,7 @@ var look Look = Look { exposure: 1.0, white: 6.0, bloom: 0.6, bloom_cut: 1.2, de
 var debug_view = 0;
 var ao_mode = 0;
 var ao_res f32 = 1.0;
-var fog_res f32 = 1.0;
+var fog_res f32 = 0.5;
 var shadow_taps = 12;
 var tex_max_linear = 0;
 var tex_max_srgb = 0;
@@ -136,9 +137,16 @@ var lite = false;
 var lite_made = false;
 var lit_f gfx::Pipeline[>..] = [];
 var lit_l gfx::Pipeline[>..] = [];
+var lit_s gfx::Pipeline[>..] = [];
 var sh_vs const byte[:] = "";
 var sh_fs const byte[:] = "";
 var sh_fl const byte[:] = "";
+var sh_fstd const byte[:] = "";
+var pipe_blend_std gfx::Pipeline;
+var pipe_blend_std_back gfx::Pipeline;
+var vpass_base = 20;
+var vpass_data float4[>..] = [];
+var vpass_mk int[>..] = [];
 var ssr_steps = 48;
 var ssr_thickness f32 = 0.05;
 var ssr_max_dist f32 = 3.0;
@@ -1106,12 +1114,14 @@ fn init(w int, h int, ow int, oh int) bool {
 	sh_vs = embed_shader("shaders/surface.vert");
 	sh_fs = embed_shader("shaders/surface.frag");
 	sh_fl = embed_shader("shaders/surface_lite.frag");
+	sh_fstd = embed_shader("shaders/surface_std.frag");
 	let vs = sh_vs;
-	let fs = sh_fs;
 	let scr = embed_shader("shaders/screen.vert");
 	lit_use();
-	pipe_blend = gfx::pipeline(vs, fs, surface_desc(gfx::CULL_BACK, gfx::BLEND_ALPHA, false));
-	pipe_blend_back = gfx::pipeline(vs, fs, surface_desc(gfx::CULL_FRONT, gfx::BLEND_ALPHA, false));
+	pipe_blend_std = gfx::pipeline(vs, sh_fstd, surface_desc(gfx::CULL_BACK, gfx::BLEND_ALPHA, false));
+	pipe_blend_std_back = gfx::pipeline(vs, sh_fstd, surface_desc(gfx::CULL_FRONT, gfx::BLEND_ALPHA, false));
+	pipe_blend = gfx::Pipeline { 0 };
+	pipe_blend_back = gfx::Pipeline { 0 };
 	var sd = surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true);
 	sd.depth_bias = 1.5;
 	sd.depth_bias_slope = 2.0;
@@ -1151,7 +1161,8 @@ fn init(w int, h int, ow int, oh int) bool {
 	pipe_gi_trace = gfx::compute_pipeline(embed_shader("shaders/gi_trace.comp"));
 	pipe_gi_update = gfx::compute_pipeline(embed_shader("shaders/gi_update.comp"));
 	gi_dummy = gfx::buffer(gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ, 64, []);
-	vsm_table = gfx::buffer(gfx::BUFFER_STORAGE, (VSM_HEAD + VSM_LEVELS * 4096) * 4, []);
+	vsm_table = gfx::buffer(gfx::BUFFER_STORAGE, (VSM_HEAD + VSM_LEVELS * 4096 + 1792) * 4, []);
+	gfx::update_buffer(vsm_table, (VSM_HEAD + VSM_LEVELS * 4096) * 4, bytes_of(brdf_lut::TAB)[..]);
 	if vsm_tab.len == 0 { for _ in VSM_HEAD + VSM_LEVELS * 4096 { vsm_tab.push(0); } for _ in VSM_LEVELS * 4096 { vsm_mark.push(0); vsm_at.push(-1); } }
 	pipe_vsm_clear = gfx::pipeline(embed_shader("shaders/far.vert"), embed_shader("shaders/empty.frag"), gfx::PipelineDesc { depth_test: true, depth_write: true, depth_compare: gfx::COMPARE_ALWAYS });
 	pipe_bright = gfx::pipeline(scr, embed_shader("shaders/glow_bright.frag"));
@@ -1177,8 +1188,8 @@ fn init(w int, h int, ow int, oh int) bool {
 	smp_trans = gfx::sampler(gfx::SamplerDesc { min_filter: gfx::LINEAR, mag_filter: gfx::LINEAR, mip_filter: gfx::LINEAR, wrap_u: gfx::CLAMP, wrap_v: gfx::CLAMP, wrap_w: gfx::CLAMP });
 	pipe_ext_copy = gfx::pipeline(scr, embed_shader("shaders/ext_copy.frag"));
 	pipe_trans_copy = gfx::pipeline(embed_shader("shaders/screen.vert"), embed_shader("shaders/trans_copy.frag"));
-	pipe_sss = gfx::pipeline(vs, fs, surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, false));
-	pipe_sss_two = gfx::pipeline(vs, fs, surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, false));
+	pipe_sss = gfx::Pipeline { 0 };
+	pipe_sss_two = gfx::Pipeline { 0 };
 	pipe_sss_set = gfx::pipeline(scr, embed_shader("shaders/sss_setup.frag"));
 	pipe_sss_blur = gfx::pipeline(scr, embed_shader("shaders/sss.frag"));
 	pipe_probe_copy = gfx::pipeline(scr, embed_shader("shaders/probe_copy.frag"));
@@ -1186,7 +1197,7 @@ fn init(w int, h int, ow int, oh int) bool {
 	flat_normal = pixel_texture([128, 128, 255, 255], gfx::RGBA8);
 	make_targets(w, h, ow, oh);
 	make_shadow_map(sun.map_size);
-	jbuf_cap = 64;
+	jbuf_cap = 77;
 	jbuf = gfx::buffer(gfx::BUFFER_STORAGE, jbuf_cap * 64, []);
 	ready = true;
 	ready
@@ -2202,12 +2213,12 @@ fn gather() {
 	let here = joints.len;
 	for i in batch.len { if batch[i].prev_joint_base >= 0 { batch[i].prev_joint_base = here + batch[i].prev_joint_base; } }
 	joints.append(prev_joints[..]);
-	if joints.len > jbuf_cap {
+	if joints.len + 5 > jbuf_cap {
 		gfx::release(jbuf);
-		jbuf_cap = joints.len * 2;
+		jbuf_cap = (joints.len + 5) * 2;
 		jbuf = gfx::buffer(gfx::BUFFER_STORAGE, jbuf_cap * 64, []);
 	}
-	if joints.len > 0 { gfx::update_buffer(jbuf, 0, bytes_of(joints)[..joints.len * 64]); }
+	if joints.len > 0 { gfx::update_buffer(jbuf, 320, bytes_of(joints)[..joints.len * 64]); }
 	// keep this frame's transforms for the next one
 	prev_joints.clear();
 	prev_joints.append(joints[..here]);
@@ -2381,31 +2392,59 @@ fn meshlet_stats() int, int, int {
 fn forward() float3 { linalg::unit3(linalg::v3(view.target.x - view.eye.x, view.target.y - view.eye.y, view.target.z - view.eye.z)) }
 
 fn mw(pool f32[:], base int, j int, n int) f32 { if base >= 0 && j < n && j < motion::MAX_WEIGHTS && base + j < pool.len { pool[base + j] } else { 0.0 } }
+fn vpass_key(prim int, wb int, pwb int) int { (prim * 16384 + (wb + 1)) * 16384 + (pwb + 1) }
+fn vpass_slot(prim int, wb int, pwb int) int {
+	let k = vpass_key(prim, wb, pwb);
+	for x, i in vpass_mk { if x == k { return i; } }
+	0
+}
+fn vpass_upload() {
+	vpass_data.clear();
+	vpass_mk.clear();
+	vpass_data.append([view_proj_nj.c0, view_proj_nj.c1, view_proj_nj.c2, view_proj_nj.c3, prev_view_proj.c0, prev_view_proj.c1, prev_view_proj.c2, prev_view_proj.c3, wind_u, f4(wind.time, wind_prev, min(pushers.len, 4) as f32, min(if prev_pushers.len > 0 { prev_pushers.len } else { pushers.len }, 4) as f32), push_u[0], push_u[1], push_u[2], push_u[3], ppush_u[0], ppush_u[1], ppush_u[2], ppush_u[3], f4(world_time, water_prev, 0.0, 0.0), f4(0.0, 0.0, 0.0, 0.0)][..]);
+	for b in batch {
+		let pr = gltf::prims[b.prim];
+		if pr.targets <= 0 { continue; }
+		let k = vpass_key(b.prim, b.wb, b.pwb);
+		var dup = false;
+		for x in vpass_mk { if x == k { dup = true; break; } }
+		if dup { continue; }
+		vpass_mk.push(k);
+		let ck = if pr.targets == 2 { cloth_of(b.prim) } else { -1 };
+		for q in 16 {
+			let wq = if ck >= 0 && q == 0 { f4(1.0, 0.0, 0.0, 0.0) } else if q * 4 < pr.targets { float4 { mw(cur_w[..], b.wb, q * 4, pr.targets), mw(cur_w[..], b.wb, q * 4 + 1, pr.targets), mw(cur_w[..], b.wb, q * 4 + 2, pr.targets), mw(cur_w[..], b.wb, q * 4 + 3, pr.targets) } } else { f4(0.0, 0.0, 0.0, 0.0) };
+			vpass_data.push(wq);
+		}
+		for q in 16 {
+			let pwq = if ck >= 0 && q == 0 { if cloths[ck].shown && !test_morph_still { f4(0.0, 1.0, 0.0, 0.0) } else { f4(1.0, 0.0, 0.0, 0.0) } } else if q * 4 < pr.targets { if b.pwb >= 0 { float4 { mw(old_w[..], b.pwb, q * 4, pr.targets), mw(old_w[..], b.pwb, q * 4 + 1, pr.targets), mw(old_w[..], b.pwb, q * 4 + 2, pr.targets), mw(old_w[..], b.pwb, q * 4 + 3, pr.targets) } } else { vpass_data[vpass_data.len - 16] } } else { f4(0.0, 0.0, 0.0, 0.0) };
+			vpass_data.push(pwq);
+		}
+	}
+	vpass_base = 20 + joints.len * 4;
+	let need_j = 5 + joints.len + vpass_mk.len * 8;
+	if need_j > jbuf_cap {
+		gfx::release(jbuf);
+		jbuf_cap = need_j * 2;
+		jbuf = gfx::buffer(gfx::BUFFER_STORAGE, jbuf_cap * 64, []);
+		if joints.len > 0 { gfx::update_buffer(jbuf, 320, bytes_of(joints)[..joints.len * 64]); }
+	}
+	gfx::update_buffer(jbuf, 0, bytes_of(vpass_data)[..320]);
+	if vpass_data.len > 20 { gfx::update_buffer(jbuf, vpass_base * 16, bytes_of(vpass_data)[320..vpass_data.len * 16]); }
+}
 fn draw_uniforms_ex(b const Batch&, vp gfx::mat4, need_norm bool, need_motion bool) DrawU {
 	last_vp = vp;
 	let pr = gltf::prims[b.prim];
-	var w float4[16] = [float4 { 0.0, 0.0, 0.0, 0.0 }; 16];
-	var pw float4[16] = [float4 { 0.0, 0.0, 0.0, 0.0 }; 16];
-	if pr.targets > 0 {
-		for q in min((pr.targets + 3) / 4, 16) {
-			w[q] = float4 { mw(cur_w[..], b.wb, q * 4, pr.targets), mw(cur_w[..], b.wb, q * 4 + 1, pr.targets), mw(cur_w[..], b.wb, q * 4 + 2, pr.targets), mw(cur_w[..], b.wb, q * 4 + 3, pr.targets) };
-			pw[q] = if b.pwb >= 0 { float4 { mw(old_w[..], b.pwb, q * 4, pr.targets), mw(old_w[..], b.pwb, q * 4 + 1, pr.targets), mw(old_w[..], b.pwb, q * 4 + 2, pr.targets), mw(old_w[..], b.pwb, q * 4 + 3, pr.targets) } } else { w[q] };
-		}
-		let ck = if pr.targets == 2 { cloth_of(b.prim) } else { -1 };
-		if ck >= 0 { w[0] = f4(1.0, 0.0, 0.0, 0.0); pw[0] = if cloths[ck].shown && !test_morph_still { f4(0.0, 1.0, 0.0, 0.0) } else { w[0] }; }
-	}
+	let mb = if pr.targets > 0 { vpass_base + vpass_slot(b.prim, b.wb, b.pwb) * 32 } else { 0 };
 	let sw = b.inst < 0 && b.item >= 0 && items[b.item].sway > 0.0;
 	let pl = if sw { items[b.item].place } else { gfx::mat4_identity };
 	let wm = bmat(b);
 	DrawU {
 		model: b.model, model_normal: if need_norm { b.model_normal } else { gfx::mat4_identity }, view_proj: vp, prev_model: b.prev_model,
 		deform: f4(b.joint_base as f32, pr.mfirst as f32, pr.targets as f32, pr.vfirst as f32),
-		misc: f4(pr.vcount as f32, b.prev_joint_base as f32, if need_motion { 1.0 } else { 0.0 }, 0.0),
-		cur_vp: view_proj_nj, prev_vp: prev_view_proj, weights: w, prev_weights: pw,
+		misc: f4(pr.vcount as f32, b.prev_joint_base as f32, if need_motion { 1.0 } else { 0.0 }, mb as f32),
 		inst: if b.inst >= 0 { let o, _ = inst_slice(b); f4(instances[b.inst].first as f32, o as f32, instances[b.inst].sway, instances[b.inst].top) } else { f4(0.0, -1.0, if sw { items[b.item].sway } else { 0.0 }, 0.0) },
-		sway_o: if sw { f4(pl.c3.x, pl.c3.y, pl.c3.z, items[b.item].top * linalg::f(sqrt((pl.c1.x * pl.c1.x + pl.c1.y * pl.c1.y + pl.c1.z * pl.c1.z) as real))) } else { f4(0.0, 0.0, 0.0, 1.0) },
-		wind: wind_u, wind_t: f4(wind.time, wind_prev, min(pushers.len, 4) as f32, min(if prev_pushers.len > 0 { prev_pushers.len } else { pushers.len }, 4) as f32), push: push_u, prev_push: ppush_u,
-		water: if wm.shading == 4 && wm.shade_a.w > 0.5 && wm.shade_a.w < 1.5 { f4(wm.shade_b.x, wm.shade_b.y, wm.shade_b.z, 1.0) } else { f4(0.0, 0.0, 0.0, 0.0) }, water_t: f4(world_time, water_prev, 0.0, 0.0)
+		sway_o: if sw { f4(pl.c3.x, pl.c3.y, pl.c3.z, items[b.item].top * linalg::f(sqrt((pl.c1.x * pl.c1.x + pl.c1.y * pl.c1.y + pl.c1.z * pl.c1.z) as real))) } else { f4(0.0, 0.0, 0.0, 0.0) },
+		water: if wm.shading == 4 && wm.shade_a.w > 0.5 && wm.shade_a.w < 1.5 { f4(wm.shade_b.x, wm.shade_b.y, wm.shade_b.z, 1.0) } else { f4(0.0, 0.0, 0.0, 0.0) }
 	}
 }
 fn draw_uniforms(b const Batch&, vp gfx::mat4) DrawU { draw_uniforms_ex(b, vp, true, false) }
@@ -2418,7 +2457,6 @@ fn inst_slice(b const Batch&) int, int {
 	if b.sub >= 0 { return s.iq[b.sub], s.nq[b.sub]; }
 	return s.iv[b.lod], s.nv[b.lod];
 }
-
 fn bind_geometry() {
 	reset_slots();
 	gfx::bind_vertex_buffer(vbuf);
@@ -2765,6 +2803,7 @@ fn setup_cascades() {
 }
 
 fn fill_frame() {
+	vpass_upload();
 	vsm_setup();
 	let fwd = forward();
 	frame_u.cascade_mat[0] = cascade_vp[0];
@@ -3954,13 +3993,22 @@ fn ssr_capture() {
 }
 fn cut_cover(m gltf::Material) bool { MSAA > 1 && alpha_to_coverage && m.alpha_mode == gltf::ALPHA_MASK }
 fn lit_make(f const byte[:], k int) gfx::Pipeline { gfx::pipeline(sh_vs, f, if k < 4 { surface_desc(if k % 2 == 0 { gfx::CULL_BACK } else { gfx::CULL_NONE }, gfx::BLEND_NONE, k < 2) } else { gfx::PipelineDesc { cull: if k == 4 { gfx::CULL_BACK } else { gfx::CULL_NONE }, depth_test: true, depth_write: true, depth_compare: gfx::COMPARE_LESS_EQUAL, alpha_to_coverage: true } }) }
-fn lit_at(k int) gfx::Pipeline { if lite { lit_l[k] } else { lit_f[k] } }
+fn full_at(k int) gfx::Pipeline { while lit_f.len <= k { lit_f.push(lit_make(sh_fs, lit_f.len)); } lit_f[k] }
+fn lit_at(k int) gfx::Pipeline { if lite { lit_l[k] } else { lit_s[k] } }
+fn std_mat(m gltf::Material) bool { !lite && !rt_shadows && !rt_reflect && m.shading == 0 && !m.ext && m.tri <= 0.0 && (m.top <= 0.0 || m.top_base.texture < 0) && m.sp_base[0].texture < 0 && m.sp_base[1].texture < 0 && m.sp_base[2].texture < 0 && m.sp_base[3].texture < 0 }
+fn sss_pipe(two bool) gfx::Pipeline {
+	if two { if pipe_sss_two.id == 0 { pipe_sss_two = gfx::pipeline(sh_vs, sh_fs, surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, false)); } pipe_sss_two }
+	else { if pipe_sss.id == 0 { pipe_sss = gfx::pipeline(sh_vs, sh_fs, surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, false)); } pipe_sss }
+}
+fn blend_pipe(back bool, m gltf::Material) gfx::Pipeline {
+	if std_mat(m) { return if back { pipe_blend_std_back } else { pipe_blend_std }; }
+	if back { if pipe_blend_back.id == 0 { pipe_blend_back = gfx::pipeline(sh_vs, sh_fs, surface_desc(gfx::CULL_FRONT, gfx::BLEND_ALPHA, false)); } pipe_blend_back }
+	else { if pipe_blend.id == 0 { pipe_blend = gfx::pipeline(sh_vs, sh_fs, surface_desc(gfx::CULL_BACK, gfx::BLEND_ALPHA, false)); } pipe_blend }
+}
 fn lit_use() {
-	let nf = if lite { 2 } else { 6 };
-	while lit_f.len < nf { lit_f.push(lit_make(sh_fs, lit_f.len)); }
 	if lite { while lit_l.len < 6 { lit_l.push(lit_make(sh_fl, lit_l.len)); } }
+	else { while lit_s.len < 6 { lit_s.push(lit_make(sh_fstd, lit_s.len)); } }
 	pipe_lit = lit_at(0); pipe_lit_two = lit_at(1); pipe_lit_z = lit_at(2); pipe_lit_two_z = lit_at(3); pipe_cut = lit_at(4); pipe_cut_two = lit_at(5);
-	pipe_full = lit_f[0]; pipe_full_two = lit_f[1];
 	lite_made = lite;
 	fade_use();
 }
@@ -4084,7 +4132,7 @@ fn sss_pass() {
 		for bi in batch.len {
 			let b .= batch[bi];
 			if !sss_draws(b) || bmat(b).double_sided != (pass == 1) { continue; }
-			if !bound { gfx::bind(if pass == 0 { pipe_sss } else { pipe_sss_two }); bound_mat = -2; if !fb { bind_geometry(); bind_frame_lit(); fb = true; } bound = true; }
+			if !bound { gfx::bind(sss_pipe(pass == 1)); bound_mat = -2; if !fb { bind_geometry(); bind_frame_lit(); fb = true; } bound = true; }
 			draw_lit(b);
 		}
 	}
@@ -4139,19 +4187,24 @@ fn color_pass() {
 	for pass in if MSAA > 1 && alpha_to_coverage { 4 } else { 2 } {
 		let pp = if pass == 0 { p0 } else if pass == 1 { p1 } else if pass == 2 { pipe_cut } else { pipe_cut_two };
 		let match_pp = if pass == 0 { pipe_lit } else if pass == 1 { pipe_lit_two } else if pass == 2 { pipe_cut } else { pipe_cut_two };
+		let k_slot = if pass == 0 { if ez { 2 } else { 0 } } else if pass == 1 { if ez { 3 } else { 1 } } else { pass };
 		pass_ord.clear();
 		for bi in batch.len {
 			let b .= batch[bi];
 			if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis { continue; }
-			if lit_pipe(bmat(b)).id != match_pp.id { continue; }
+			let bm = bmat(b);
+			if lit_pipe(bm).id != match_pp.id { continue; }
 			let fd = if b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0 { 1 } else { 0 };
-			let key = (fd << 20) + (item_mat(b.item, b.prim) + 2);
+			let uf = if !lite && fd == 0 && b.lod != 2 && !std_mat(bm) { 1 } else { 0 };
+			let key = (uf << 21) + (fd << 20) + (item_mat(b.item, b.prim) + 2);
 			pass_ord.push(bi);
 			var j = pass_ord.len - 1;
 			while j > 0 {
 				let pb .= batch[pass_ord[j - 1]];
+				let pbm = bmat(pb);
 				let pfd = if pb.inst >= 0 && pb.lod < 2 && instances[pb.inst].imp >= 0 { 1 } else { 0 };
-				if (pfd << 20) + (item_mat(pb.item, pb.prim) + 2) <= key { break; }
+				let puf = if !lite && pfd == 0 && pb.lod != 2 && !std_mat(pbm) { 1 } else { 0 };
+				if (puf << 21) + (pfd << 20) + (item_mat(pb.item, pb.prim) + 2) <= key { break; }
 				pass_ord[j] = pass_ord[j - 1];
 				pass_ord[j - 1] = bi;
 				j -= 1;
@@ -4160,7 +4213,8 @@ fn color_pass() {
 		var cur u32 = 0;
 		for bi in pass_ord {
 			let b .= batch[bi];
-			let fp = if b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0 { pipe_fade[pass] } else { pp };
+			let fd = b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0;
+			let fp = if fd { pipe_fade[pass] } else if !lite && b.lod != 2 && !std_mat(bmat(b)) { full_at(k_slot) } else { pp };
 			if fp.id != cur {
 				gfx::bind(fp);
 				bound_mat = -2;
@@ -4194,7 +4248,8 @@ fn color_pass() {
 		for bi in batch.len {
 			let b .= batch[bi];
 			if !b.trans || !b.vis { continue; }
-			let tp = if lite && bmat(b).shading != 4 { if bmat(b).double_sided { pipe_full_two } else { pipe_full } } else { lit_pipe(bmat(b)) };
+			let bm = bmat(b);
+			let tp = if lite && bm.shading == 4 { lit_pipe(bm) } else if cut_cover(bm) { full_at(if bm.double_sided { 5 } else { 4 }) } else { full_at(if bm.double_sided { 1 } else { 0 }) };
 			if tp.id != cur_p {
 				gfx::bind(tp);
 				bound_mat = -2;
@@ -4217,19 +4272,22 @@ fn color_pass() {
 	var cur_bp u32 = 0;
 	for i in order {
 		let b .= batch[i];
-		if bmat(b).double_sided {
-			if cur_bp != pipe_blend_back.id {
-				gfx::bind(pipe_blend_back);
+		let bm = bmat(b);
+		if bm.double_sided {
+			let bpb = blend_pipe(true, bm);
+			if cur_bp != bpb.id {
+				gfx::bind(bpb);
 				bound_mat = -2;
-				cur_bp = pipe_blend_back.id;
+				cur_bp = bpb.id;
 				if !frame_bound { bind_geometry(); bind_frame_lit(); frame_bound = true; }
 			}
 			draw_lit(b);
 		}
-		if cur_bp != pipe_blend.id {
-			gfx::bind(pipe_blend);
+		let bpf = blend_pipe(false, bm);
+		if cur_bp != bpf.id {
+			gfx::bind(bpf);
 			bound_mat = -2;
-			cur_bp = pipe_blend.id;
+			cur_bp = bpf.id;
 			if !frame_bound { bind_geometry(); bind_frame_lit(); frame_bound = true; }
 		}
 		draw_lit(b);

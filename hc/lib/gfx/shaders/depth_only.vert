@@ -6,12 +6,10 @@ layout(location = 4) in vec4 in_tan;
 layout(location = 5) in vec4 in_col;
 layout(location = 6) in vec4 in_joint;
 layout(location = 7) in vec4 in_weight;
-
 layout(std430, set = 0, binding = 0) readonly buffer Joints { vec4 joint_cols[]; };
 layout(std430, set = 0, binding = 1) readonly buffer Morphs { vec4 morph_data[]; };
 layout(std430, set = 0, binding = 2) readonly buffer Insts { vec4 inst_cols[]; };
 layout(std430, set = 0, binding = 3) readonly buffer InstIds { vec4 inst_ids[]; };
-
 layout(set = 1, binding = 0) uniform Draw {
 	mat4 model;
 	mat4 model_normal;
@@ -19,26 +17,16 @@ layout(set = 1, binding = 0) uniform Draw {
 	mat4 prev_model;
 	vec4 deform;
 	vec4 misc;
-	mat4 cur_vp;
-	mat4 prev_vp;
-	vec4 weights[16];
-	vec4 prev_weights[16];
 	vec4 inst;
 	vec4 sway_o;
-	vec4 wind;
-	vec4 wind_t;
-	vec4 push[4];
-	vec4 prev_push[4];
 	vec4 water;
-	vec4 water_t;
 };
 #include "water.glsl"
-
 layout(location = 3) out vec4 out_uv;
 layout(location = 4) out vec4 out_col;
-
 mat4 joint(int j) {
-	return mat4(joint_cols[j * 4], joint_cols[j * 4 + 1], joint_cols[j * 4 + 2], joint_cols[j * 4 + 3]);
+	int k = (j + 5) * 4;
+	return mat4(joint_cols[k], joint_cols[k + 1], joint_cols[k + 2], joint_cols[k + 3]);
 }
 mat4 skin(int base) {
 	return joint(base + int(in_joint.x)) * in_weight.x
@@ -49,13 +37,15 @@ mat4 skin(int base) {
 vec3 bend(vec3 wp, vec3 o, float hw, float sw) {
 	float t = clamp((wp.y - o.y) / max(hw, 0.0001), 0.0, 1.0);
 	float w = t * t;
+	vec4 wind = joint_cols[8];
+	vec4 wind_t = joint_cols[9];
 	float g = 0.6 + 0.4 * sin(wind_t.x * wind.w + 0.7 * (o.x + o.z));
 	vec3 q = wp + vec3(wind.x, 0.0, wind.z) * (g * w * sw * hw);
 	int n = int(wind_t.z);
 	vec3 a = vec3(o.x, wp.y, o.z);
 	for (int i = 0; i < 4; i++) {
 		if (i < n) {
-			vec4 c = push[i];
+			vec4 c = joint_cols[10 + i];
 			vec3 d = a - c.xyz;
 			float l = length(d);
 			float hl = length(d.xz);
@@ -71,8 +61,9 @@ void main() {
 	if (targets > 0) {
 		int local_v = gl_VertexIndex - int(deform.w);
 		int count = int(misc.x);
+		int mb = int(misc.w + 0.5);
 		for (int t = 0; t < targets && t < 64; t++) {
-			float w = weights[t >> 2][t & 3];
+			float w = joint_cols[mb + (t >> 2)][t & 3];
 			if (w == 0.0) continue;
 			p += morph_data[(int(deform.y) + t * count + local_v) * 2].xyz * w;
 		}
@@ -93,7 +84,7 @@ void main() {
 		}
 	}
 	if (inst.z > 0.0) w = vec4(bend(w.xyz, so, sh, inst.z), 1.0);
-	if (water.w > 0.5) w.y += sea_wave(w.xz, water_t.x, water.xyz).z;
+	if (water.w > 0.5) w.y += sea_wave(w.xz, joint_cols[18].x, water.xyz).z;
 	out_uv = vec4(in_uv0, in_uv1);
 	out_col = in_col;
 	gl_Position = view_proj * w;

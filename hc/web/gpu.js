@@ -48,7 +48,7 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
     if (!wf && !c.downs.length && !c.sw) return null;
     if (c.sw) swInflight++;
     for (const d of c.downs) d.p = d.buf.mapAsync(GPUMapMode.READ).then(() => { d.ok = 1; }, e => { d.ok = 2; err = String(e); });
-    const p = Promise.all([dev.queue.onSubmittedWorkDone(), ...c.downs.map(d => d.p)]).finally(() => { if (c.sw) swInflight = Math.max(0, swInflight - 1); const i = waits.indexOf(p); if (i >= 0) waits.splice(i, 1); }); waits.push(p); return p;
+    const p = Promise.all([dev.queue.onSubmittedWorkDone(), ...c.downs.map(d => d.p)]).catch(() => {}).finally(() => { if (c.sw) swInflight = Math.max(0, swInflight - 1); const i = waits.indexOf(p); if (i >= 0) waits.splice(i, 1); }); waits.push(p); return p;
   };
   const blob = (p, n) => {
     const b = u8().slice(N(p), N(p) + N(n)), q = new DataView(b.buffer), u16 = i => q.getUint16(i, true), u32 = i => q.getUint32(i, true);
