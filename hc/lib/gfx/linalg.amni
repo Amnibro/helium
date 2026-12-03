@@ -152,10 +152,12 @@ fn inverse(m gfx::mat4) gfx::mat4 {
 
 // Matrix for transforming normals: inverse-transpose of the upper 3x3, no translation.
 fn normal_matrix(m gfx::mat4) gfx::mat4 {
-	var n = transpose(inverse(m));
-	n.c0.w = 0.0; n.c1.w = 0.0; n.c2.w = 0.0;
-	n.c3 = col(0.0, 0.0, 0.0, 1.0);
-	n
+	if m.c0.x == 1.0 && m.c1.y == 1.0 && m.c2.z == 1.0 && m.c0.y == 0.0 && m.c0.z == 0.0 && m.c1.x == 0.0 && m.c1.z == 0.0 && m.c2.x == 0.0 && m.c2.y == 0.0 { return gfx::mat4_identity; }
+	let c0 = v3(m.c0.x, m.c0.y, m.c0.z); let c1 = v3(m.c1.x, m.c1.y, m.c1.z); let c2 = v3(m.c2.x, m.c2.y, m.c2.z);
+	let r0 = cross3(c1, c2); let det = dot3(c0, r0) as real;
+	if abs(det) < 1e-30 { return gfx::mat4_identity; }
+	let inv = f(1.0 / det); let r1 = cross3(c2, c0); let r2 = cross3(c0, c1);
+	gfx::mat4 { col(r0.x * inv, r0.y * inv, r0.z * inv, 0.0), col(r1.x * inv, r1.y * inv, r1.z * inv, 0.0), col(r2.x * inv, r2.y * inv, r2.z * inv, 0.0), col(0.0, 0.0, 0.0, 1.0) }
 }
 
 fn point(m gfx::mat4, p float3) float3 {

@@ -160,17 +160,18 @@ delta_sw(ci int, mp uint, sz int, out byte[>..]&) bool:
 		bo := b << 9; ln := min(512, sz - bo)
 		w16(out, b); out.append(cb[bo..bo + ln])
 	true
-var RGB_BUF byte[>..] = []
+var RGB32 u32[>..] = []
 send_full_sw(mp uint, sz int, rgb bool, out byte[>..]&, sw_mp uint&, sw_len int&):
 	nw0 := (sz + 7) >> 3; if CUR64.len < nw0 { CUR64.resize(nw0, 0) }
 	bp := pt(bytes_of(CUR64[..])); c_memcpy(bp, mp, sz as uint)
-	if rgb && (sz & 7) == 0 && sz > 0:
-		sz3 := (sz >> 2) * 3; if RGB_BUF.len < sz3 { RGB_BUF.resize(sz3, 0) }
-		for i nw0:
-			v := CUR64[i]; o := i * 6
-			RGB_BUF[o] = (v & 255) as! byte; RGB_BUF[o + 1] = ((v >> 8) & 255) as! byte; RGB_BUF[o + 2] = ((v >> 16) & 255) as! byte
-			RGB_BUF[o + 3] = ((v >> 32) & 255) as! byte; RGB_BUF[o + 4] = ((v >> 40) & 255) as! byte; RGB_BUF[o + 5] = ((v >> 48) & 255) as! byte
-		w32(out, -2); w32(out, sz3); sw_mp = pt(RGB_BUF[..]); sw_len = sz3
+	if rgb && (sz & 15) == 0 && sz > 0:
+		nq := sz >> 4; nw3 := nq * 3; if RGB32.len < nw3 { RGB32.resize(nw3, 0) }
+		for k nq:
+			v0 := CUR64[k * 2]; v1 := CUR64[k * 2 + 1]; o := k * 3
+			RGB32[o] = ((v0 & 0xFFFFFF) | ((v0 >> 8) & 0xFF000000)) as! u32
+			RGB32[o + 1] = (((v0 >> 40) & 0xFFFF) | ((v1 & 0xFFFF) << 16)) as! u32
+			RGB32[o + 2] = (((v1 >> 16) & 0xFF) | ((v1 >> 24) & 0xFFFFFF00)) as! u32
+		sz3 := nw3 * 4; w32(out, -2); w32(out, sz3); sw_mp = pt(bytes_of(RGB32[..])); sw_len = sz3
 	else:
 		w32(out, 0); w32(out, sz); sw_mp = bp; sw_len = sz
 run_tape(cl const GClient&, cmd uint, pass uint, is_comp bool, tb const byte[:]) bool:

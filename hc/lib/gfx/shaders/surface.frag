@@ -180,23 +180,7 @@ vec3 atsn(sampler2DArray s, float sc, float l, float ns) {
 	return normalize(r);
 }
 vec2 pick_uv(float set) { return (set > 0.5 ? in_uv.zw : in_uv.xy) + pom_off; }
-vec2 water_grad_w(vec2 p, float tm, vec3 wb) {
-	vec2 g = vec2(0.0);
-	vec2 q = p;
-	float f = wb.x;
-	float a = wb.y;
-	float ang = 0.7;
-	for (int i = 0; i < 11; i++) {
-		vec2 d = vec2(cos(ang), sin(ang));
-		float ph = dot(q, d) * f + tm * sqrt(9.81 * f) * wb.z;
-		g += d * a * cos(ph);
-		q += d * sin(ph) * a / f * 0.5;
-		f *= 1.31;
-		a *= 0.87;
-		ang += 2.4;
-	}
-	return g;
-}
+vec2 water_grad_w(vec2 p, float tm, vec3 wb) { return water_wave(p, tm, wb, 11).xy; }
 vec2 water_grad(vec2 p, float tm) { return water_grad_w(p, tm, shade_b.xyz); }
 vec2 caust_bend(vec2 s) {
 	vec2 g = water_grad_w(s, cluster.w, caust_w.xyz);
@@ -805,24 +789,25 @@ vec3 transmitted(vec3 n, vec3 v, float rough, vec3 tint, vec3 ef, ExtS x) {
 	vec3 att = x_trans.z > 0.0 ? exp(log(max(x_atten.rgb, vec3(1e-4))) / x_trans.z * length(ray)) : vec3(1.0);
 	return (1.0 - ef) * textureLod(tex_trans, uv, lod).rgb * att * tint;
 }
-vec3 sea_px(vec3 p) {
-	vec4 c = vp * vec4(p, 1.0);
+vec3 sea_px_c(vec4 c, vec2 sz) {
 	vec2 u = clamp(vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5), vec2(0.0), vec2(0.9999));
-	return vec3(u, texelFetch(tex_trans, ivec2(u * vec2(textureSize(tex_trans, 0))), 0).a);
+	return vec3(u, texelFetch(tex_trans, ivec2(u * sz), 0).a);
 }
 vec4 sea_trace(vec3 ro, vec3 rd) {
 	int n = int(caust_w.w);
 	if (n < 1) return vec4(0.0);
 	vec2 sz = vec2(textureSize(tex_trans, 0));
+	vec4 c0 = vp * vec4(ro, 1.0);
+	vec4 cd = vp * vec4(rd, 0.0);
 	float dz = dot(rd, view_dir.xyz);
 	float z0 = dot(ro - eye.xyz, view_dir.xyz);
 	float tp = 0.0;
 	float zp = 0.0;
-	vec2 pu = sea_px(ro).xy;
+	vec2 pu = sea_px_c(c0, sz).xy;
 	for (int i = 0; i < n; i++) {
 		float s = float(i + 1) / float(n);
 		float t = 0.02 + 47.0 * s * s;
-		vec4 c = vp * vec4(ro + rd * t, 1.0);
+		vec4 c = c0 + cd * t;
 		if (c.w <= 0.0) break;
 		vec2 uv = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
 		if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) break;
@@ -834,7 +819,7 @@ vec4 sea_trace(vec3 ro, vec3 rd) {
 			vec3 q = vec3(uv, zs);
 			for (int k = 0; k < 4; k++) {
 				th = clamp((zt - z0) / dz, tp, t);
-				q = sea_px(ro + rd * th);
+				q = sea_px_c(c0 + cd * th, sz);
 				if (q.z <= 0.0) break;
 				zt = q.z;
 			}
@@ -845,10 +830,10 @@ vec4 sea_trace(vec3 ro, vec3 rd) {
 				float zl = zp;
 				for (int k = 0; k < 8; k++) {
 					th = 0.5 * (lo + hi);
-					q = sea_px(ro + rd * th);
+					q = sea_px_c(c0 + cd * th, sz);
 					if (q.z > 0.0 && z0 + dz * th >= q.z) hi = th; else { lo = th; zl = q.z; }
 				}
-				q = sea_px(ro + rd * hi);
+				q = sea_px_c(c0 + cd * hi, sz);
 				vec2 dp = (uv - pu) * sz;
 				float z2 = texelFetch(tex_trans, ivec2(clamp(floor(q.xy * sz) + vec2(0.5) + dp / max(max(abs(dp.x), abs(dp.y)), 1e-4), vec2(0.0), sz - vec2(1.0))), 0).a;
 				ok = q.z > 0.0 && abs(z0 + dz * hi - q.z) < 0.002 * q.z + 0.004 + 2.0 * (hi - lo) + (zl > 0.0 && z2 > 0.0 ? min(abs(q.z - zl), 2.0 * abs(z2 - q.z)) : 0.0);
@@ -993,25 +978,26 @@ void main() {
 	if (model == 2) buv = eye_uv(buv, normalize(eye.xyz - in_world), normalize(in_nrm));
 	vec4 vcol = model == 3 && shade_a.w > 0.5 ? vec4(in_col.rgb, 1.0) : in_col;
 	bool sp = sp_s.x + sp_s.y + sp_s.z + sp_s.w > 0.0;
-	vec4 vc = sp ? (mod(sp_p.w, 2.0) > 0.5 ? vec4(in_tan.xyz, 1.0) : vec4(1.0)) : vcol;
-	vec2 at_dx = dFdx(in_world.xz);
-	vec2 at_dy = dFdy(in_world.xz);
-	sp_dx = dFdx(in_world);
-	sp_dy = dFdy(in_world);
-#ifndef SURF_LITE
-	if (sp_p.w > 1.5) at_setup(in_world);
-#endif
-	vec3 gw = normalize(in_nrm);
 	bool tp = tri.x > 0.0;
-	vec3 tw = pow(abs(gw), vec3(4.0));
-	tw /= tw.x + tw.y + tw.z;
-	sp_g = gw;
-#ifdef SURF_LITE
-	sp_w = tw * step(vec3(0.2), tw);
-#else
-	sp_w = tw * step(vec3(0.03), tw);
+	vec4 vc = sp ? (mod(sp_p.w, 2.0) > 0.5 ? vec4(in_tan.xyz, 1.0) : vec4(1.0)) : vcol;
+	vec3 gw = normalize(in_nrm);
+	if (tp || sp) {
+		sp_dx = dFdx(in_world);
+		sp_dy = dFdy(in_world);
+#ifndef SURF_LITE
+		if (sp_p.w > 1.5) at_setup(in_world);
 #endif
-	sp_w /= max(sp_w.x + sp_w.y + sp_w.z, 1e-4);
+		vec3 gw2 = gw * gw;
+		vec3 tw = gw2 * gw2;
+		tw /= tw.x + tw.y + tw.z;
+		sp_g = gw;
+#ifdef SURF_LITE
+		sp_w = tw * step(vec3(0.2), tw);
+#else
+		sp_w = tw * step(vec3(0.03), tw);
+#endif
+		sp_w /= max(sp_w.x + sp_w.y + sp_w.z, 1e-4);
+	}
 	vec2 ux = in_world.zy * tri.x;
 	vec2 uy = in_world.xz * tri.x;
 	vec2 uz = in_world.xy * tri.x;
@@ -1081,13 +1067,14 @@ void main() {
 	if (!gl_FrontFacing && alpha.z > 0.5) n = -n;
 
 	// tangent frame: from the vertex tangent, or from screen derivatives when absent
-	vec3 t;
-	vec3 b;
+	vec3 t = vec3(1.0, 0.0, 0.0);
+	vec3 b = vec3(0.0, 0.0, 1.0);
 	vec2 uvn = xuv(uv_sets.z, xm_nrm, xo1.xy);
+	bool need_tb = params.z != 0.0 || model > 0 || (misc.z > 0.5 && (x_to[4].z >= 0.0 || x_aniso.x > 0.0)) || int(uv_sets2.y + 0.5) == 3;
 	if (abs(in_tan.w) > 0.5) {
 		t = normalize(in_tan.xyz - n * dot(n, in_tan.xyz));
 		b = cross(n, t) * in_tan.w;
-	} else {
+	} else if (need_tb) {
 		// solve dP = T du + Bv dv on the pixel footprint; glTF's bitangent points
 		// toward decreasing v (up in the image), so B = -Bv
 		vec3 dpx = dFdx(in_world);
@@ -1106,17 +1093,22 @@ void main() {
 		vec3 ww = sea_wave(in_world.xz, cluster.w, shade_b.xyz);
 		sea_h = ww.z;
 		float wst = wfall_st();
-		vec3 ws = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(1e-5, 0.0, 0.0));
-		vec3 wu = cross(n, ws);
-		vec2 wfp = wfall_p();
 		vec2 wg = ww.xy;
-		vec2 fg = water_grad(wfp, cluster.w * 0.3);
-		n = normalize(n + mix(vec3(-wg.x, 0.0, -wg.y), (wu * fg.y - ws * fg.x) * 0.7, wst));
-		t = normalize(t - n * dot(n, t));
-		b = cross(n, t) * (dot(cross(n, t), b) < 0.0 ? -1.0 : 1.0);
+		if (wst > 0.0) {
+			vec3 ws = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(1e-5, 0.0, 0.0));
+			vec3 wu = cross(n, ws);
+			vec2 fg = water_grad(wfall_p(), cluster.w * 0.3);
+			n = normalize(n + mix(vec3(-wg.x, 0.0, -wg.y), (wu * fg.y - ws * fg.x) * 0.7, wst));
+		} else {
+			n = normalize(n + vec3(-wg.x, 0.0, -wg.y));
+		}
+		if (need_tb) {
+			t = normalize(t - n * dot(n, t));
+			b = cross(n, t) * (dot(cross(n, t), b) < 0.0 ? -1.0 : 1.0);
+		}
 	}
 	vec3 n0 = n;
-	float pd_fw = fwidth(in_world.x) + fwidth(in_world.z);
+	float pd_fw = rain.y > 0.0 ? fwidth(in_world.x) + fwidth(in_world.z) : 0.0;
 	float tl = 1.0;
 	vec4 mr = vec4(1.0);
 	if (tp) {
@@ -1131,10 +1123,12 @@ void main() {
 		if (!gl_FrontFacing && alpha.z > 0.5) n = -n;
 		mr = rm;
 	} else {
-		vec3 tn = smp(tex_normal, uvn).xyz * 2.0 - 1.0;
-		tl = length(tn);
-		tn.xy *= params.z;
-		n = normalize(mat3(t, b, n) * tn);
+		if (params.z != 0.0) {
+			vec3 tn = smp(tex_normal, uvn).xyz * 2.0 - 1.0;
+			tl = length(tn);
+			tn.xy *= params.z;
+			n = normalize(mat3(t, b, n) * tn);
+		}
 		mr = smp(tex_mr, xuv(uv_sets.y, xm_mr, xo0.zw));
 	}
 	if (topf > 0.0) {
@@ -1204,7 +1198,7 @@ void main() {
 	vec3 nm = n;
 	vec4 dt = model > 0 ? smpa(tex_ext_l, vec3(xuv(uv_sets.x, xm_det, xo_det.xy), top_lay.w)) : vec4(0.5, 0.5, 1.0, 1.0);
 	float dmask = model == 1 ? mr.b : 1.0;
-	float dcurv = length(fwidth(normalize(in_nrm))) / max(length(fwidth(in_world)), 1e-6);
+	float dcurv = model == 1 ? length(fwidth(normalize(in_nrm))) / max(length(fwidth(in_world)), 1e-6) : 0.0;
 	Mat q = Mat(nm, normalize(in_nrm), in_uv.z > 0.0 ? max(in_uv.z, 0.0) : dcurv, in_uv.z > 0.0 ? max(in_uv.w, 0.0005) : 1.0, 1.0, 0.0, 1.0);
 	if (!gl_FrontFacing && alpha.z > 0.5) q.gn = -q.gn;
 	if (model > 0) {
@@ -1269,7 +1263,7 @@ void main() {
 		vec3 dn = max(abs(dFdx(n0)), abs(dFdy(n0)));
 		rough = min(max(rough, 0.0525) + max(dn.x, max(dn.y, dn.z)) + clamp(0.25 * (1.0 / max(tl, 0.25) - 1.03), 0.0, 0.1) * params.z, 1.0);
 	}
-	float occm = 1.0 + params.w * ((tp ? mr.r : smp(tex_occlusion, xuv(uv_sets.w, xm_occ, xo1.zw)).r) - 1.0);
+	float occm = params.w != 0.0 ? 1.0 + params.w * ((tp ? mr.r : smp(tex_occlusion, xuv(uv_sets.w, xm_occ, xo1.zw)).r) - 1.0) : 1.0;
 	uvec2 sgq = ssgi.x > 0.5 && alpha.x < 1.5 ? ssgi_px[int(gl_FragCoord.y) * int(ssgi.y) + int(gl_FragCoord.x)] : uvec2(0u, packHalf2x16(vec2(0.0, -1.0)));
 	vec4 sg = vec4(unpackHalf2x16(sgq.x), unpackHalf2x16(sgq.y));
 	float aos = sg.w >= 0.0 ? mix(1.0, sg.w, ssgi.w) : (eye.w > 0.5 ? texture(tex_ao, gl_FragCoord.xy * screen.xy).r : 1.0);
@@ -1513,11 +1507,14 @@ void main() {
 		rgb += shade_c.rgb * (vec3(1.0) - tint.rgb) * sea_lit;
 		float nz = water_grad(in_world.xz * 3.1, cluster.w * 0.7).x * 7.0 + 0.5;
 		float wst = wfall_st();
-		float wv = shade_a.w > 1.0 ? 0.55 + 0.45 * clamp(shade_a.w - 1.0, 0.0, 1.0) : clamp(in_uv.y, 0.0, 1.0);
-		vec2 wfp = wfall_p();
-		float aer = smoothstep(0.3, 1.0, wv * wv);
-		float fs = water_grad(wfp * vec2(2.7, 0.4 + 1.1 * aer), cluster.w * 0.5).x * 5.0 + 0.55;
-		float foam = max((shade_b.w * smoothstep(0.32, 0.0, wdz + 0.14 * nz) + shade_c.w * smoothstep(0.3, 0.7, sea_h / max(shade_b.y / shade_b.x * 2.94427, 1e-6)) * clamp(0.5 + 0.5 * nz, 0.4, 1.0)) * (1.0 - wst), wst * smoothstep(1.0 - 0.65 * aer, 1.25 - 0.5 * aer, fs) * (0.55 + 0.45 * aer));
+		float wf_foam = 0.0;
+		if (wst > 0.0) {
+			float wv = shade_a.w > 1.0 ? 0.55 + 0.45 * clamp(shade_a.w - 1.0, 0.0, 1.0) : clamp(in_uv.y, 0.0, 1.0);
+			float aer = smoothstep(0.3, 1.0, wv * wv);
+			float fs = water_grad(wfall_p() * vec2(2.7, 0.4 + 1.1 * aer), cluster.w * 0.5).x * 5.0 + 0.55;
+			wf_foam = wst * smoothstep(1.0 - 0.65 * aer, 1.25 - 0.5 * aer, fs) * (0.55 + 0.45 * aer);
+		}
+		float foam = max((shade_b.w * smoothstep(0.32, 0.0, wdz + 0.14 * nz) + shade_c.w * smoothstep(0.3, 0.7, sea_h / max(shade_b.y / shade_b.x * 2.94427, 1e-6)) * clamp(0.5 + 0.5 * nz, 0.4, 1.0)) * (1.0 - wst), wf_foam);
 		rgb = mix(rgb, vec3(0.87) * sea_lit, clamp(foam, 0.0, 1.0));
 	}
 	if (is_puff) { float ed = clamp(dot(normalize(in_nrm), normalize(eye.xyz - in_world)), 0.0, 1.0); oa *= ed * ed * ed; }

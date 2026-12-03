@@ -3,7 +3,9 @@ layout(set = 2, binding = 0) uniform sampler2D tex_nd;
 layout(set = 2, binding = 1) uniform sampler2D tex_depth;
 layout(set = 3, binding = 0) uniform Gtao { vec4 lens; vec4 tune; vec4 size; };
 layout(location = 0) out vec4 out_ao;
+#ifndef GTAO_AO_ONLY
 layout(location = 1) out vec4 out_bent;
+#endif
 const float PI = 3.14159265;
 const float HALF_PI = 1.57079633;
 float ign(vec2 p, float k) { return fract(52.9829189 * fract(dot(p + k * vec2(5.588238, 5.588238), vec2(0.06711056, 0.00583715)))); }
@@ -12,7 +14,11 @@ float depth_at(vec2 uv) { return texture(tex_depth, uv).r; }
 void main() {
 	vec4 nd = texture(tex_nd, in_uv);
 	float d = depth_at(in_uv);
+#ifdef GTAO_AO_ONLY
+	if (nd.w <= 0.0 || d <= 0.0) { out_ao = vec4(1.0, 0.0, 0.0, 1.0); return; }
+#else
 	if (nd.w <= 0.0 || d <= 0.0) { out_ao = vec4(1.0, 0.0, 0.0, 1.0); out_bent = vec4(0.0, 0.0, 1.0, 0.0); return; }
+#endif
 	vec3 p = view_pos(in_uv, d);
 	vec3 v = normalize(-p);
 	vec3 n = normalize(nd.xyz);
@@ -25,7 +31,9 @@ void main() {
 	float jr = ign(gl_FragCoord.xy, 0.0);
 	float js = ign(gl_FragCoord.xy, 1.0);
 	float vis = 0.0;
+#ifndef GTAO_AO_ONLY
 	vec3 bent = vec3(0.0);
+#endif
 	for (int s = 0; s < 16; s++) {
 		if (s >= slices) break;
 		float phi = (float(s) + jr) * PI / float(slices);
@@ -52,10 +60,11 @@ void main() {
 				float sd = depth_at(suv);
 				if (sd <= 0.0) continue;
 				vec3 dl = view_pos(suv, sd) - p;
-				float dist = length(dl);
-				if (dist < 1e-5) continue;
-				float w = clamp((radius - dist) * fall, 0.0, 1.0);
-				float c = dot(dl / dist, v);
+				float d2 = dot(dl, dl);
+				if (d2 < 1e-10) continue;
+				float invd = inversesqrt(d2);
+				float w = clamp((radius - d2 * invd) * fall, 0.0, 1.0);
+				float c = dot(dl, v) * invd;
 				if (side == 0) hc0 = max(hc0, mix(low0, c, w)); else hc1 = max(hc1, mix(low1, c, w));
 			}
 		}
@@ -67,12 +76,16 @@ void main() {
 		float ia0 = (cn + 2.0 * h0 * ssn - cos(2.0 * h0 - sn)) * 0.25;
 		float ia1 = (cn + 2.0 * h1 * ssn - cos(2.0 * h1 - sn)) * 0.25;
 		vis += npl * (ia0 + ia1);
+#ifndef GTAO_AO_ONLY
 		float t0 = (6.0 * sin(h0 - sn) - sin(3.0 * h0 - sn) + 6.0 * sin(h1 - sn) - sin(3.0 * h1 - sn) + 16.0 * ssn - 3.0 * (sin(h0 + sn) + sin(h1 + sn))) / 12.0;
 		float t1 = (-cos(3.0 * h0 - sn) - cos(3.0 * h1 - sn) + 8.0 * cos(sn) - 3.0 * (cos(h0 + sn) + cos(h1 + sn))) / 12.0;
 		bent += (on * t0 + v * t1) * npl;
+#endif
 	}
 	float ao = clamp(vis / float(max(slices, 1)), 0.0, 1.0);
-	vec3 b = length(bent) > 1e-6 ? normalize(bent) : n;
 	out_ao = vec4(pow(ao, tune.z), d, 0.0, 1.0);
+#ifndef GTAO_AO_ONLY
+	vec3 b = length(bent) > 1e-6 ? normalize(bent) : n;
 	out_bent = vec4(b, ao);
+#endif
 }
