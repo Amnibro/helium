@@ -32,6 +32,7 @@ var PBJ i32[>..]
 var PLP i32[>..]
 var PBK i32[>..]
 var PLB i32[>..]
+var PACR i32[>..<]
 PVK ~= 1
 PMXON ~= false
 var PMX i32[>..]
@@ -265,6 +266,65 @@ pcycles():
 			e += 3 + na
 		if !ch: break
 recursive pbase(e int) int: k := ND[e].k as int; if k == N_ID { return if rk(e) == R_LOCAL { rv(e) } else { -1 } } if k == N_IDX || k == N_DOT || k == N_SLICE { return pbase(ND[e].a as int) } -1
+recursive pbaseg(e int) int: k := ND[e].k as int; if k == N_ID { return if rk(e) == R_LOCAL { rv(e) } else if rk(e) == R_GLOBAL { -3 - rv(e) } else { -1 } } if k == N_IDX || k == N_DOT || k == N_SLICE { return pbaseg(ND[e].a as int) } -1
+pac_res(t int) bool: t > 0 && TY[t].k as int == TY_ARR && (TY[t].s as int == A_GROW || TY[t].s as int == A_GS)
+pac_ty(t int) bool: t > 0 && (isrs(t) && !(rref(t) && pac_res(pdr(t))) || hold(t))
+recursive pac_elem(e int) bool:
+	if e < 0: return false
+	k := ND[e].k as int; t := at(e)
+	if k == N_ID:
+		rt := if rk(e) == R_LOCAL { LVS[rv(e)].ty as int } else if rk(e) == R_GLOBAL { global_type(rv(e)) } else { t }
+		return rt > 0 && (TY[rt].k as int == TY_SLICE || rref(rt) && !pac_res(pdr(rt)))
+	if k == N_IDX || k == N_SLICE: ta := pdr(at(ND[e].a as int)); return pac_res(ta) || ta > 0 && TY[ta].k as int == TY_SLICE || pac_elem(ND[e].a as int)
+	if k == N_DOT: return t > 0 && (TY[t].k as int == TY_SLICE || rref(t) && !pac_res(pdr(t))) || pac_elem(ND[e].a as int)
+	if k == N_UN && ND[e].op as int == T_AND || k == N_AS: return pac_elem(ND[e].a as int)
+	if k == N_CALL:
+		if rk(e) == R_BUILTIN && rv(e) == B_PUSH: c := ND[e].a as int; o := if c >= 0 && ND[c].k as int == N_DOT { ND[c].a as int } else if ND[e].n > 0 { kid(e, 0) } else { -1 }; return o >= 0 && pac_res(pdr(at(o)))
+		if rk(e) == R_BUILTIN && rv(e) == B_BYTESOF: c := ND[e].a as int; o := if c >= 0 && ND[c].k as int == N_DOT { ND[c].a as int } else if ND[e].n > 0 { kid(e, 0) } else { -1 }; return o >= 0 && (pac_res(pdr(at(o))) || at(o) > 0 && TY[pdr(at(o))].k as int == TY_SLICE || pac_elem(o))
+		return pac_ty(t)
+	if k == N_IF: return pac_ty(t) || pac_elem(ND[e].b as int) || pac_elem(ND[e].c as int)
+	if k == N_BLOCK: return pac_ty(t) || ND[e].a >= 0 && !pdiv(ND[e].a as int) && pac_elem(ND[e].a as int)
+	if k == N_EBLOCK:
+		if pac_ty(t) || pac_elem(ND[e].a as int): return true
+		bs i32[>..] ~= []; pbr(ND[e].a as int, bs); for x bs { if ND[x].a >= 0 && pac_elem(ND[x].a as int) { return true } } return false
+	if k == N_MATCH:
+		if pac_ty(t): return true
+		for j ND[e].n { if pac_elem(ND[kid(e, j)].b as int) { return true } } return false
+	false
+pac_sl(e int) bool: e >= 0 && (pac_res(pdr(at(e))) || at(e) > 0 && TY[pdr(at(e))].k as int == TY_SLICE || pac_elem(e))
+pac_arg(pt int, aj int, rbi bool) bool: if rbi { pac_elem(aj) } else { t := if pt > 0 { pt } else { at(aj) }; pac_ty(t) && (pac_elem(aj) || TY[t].k as int == TY_SLICE && pac_sl(aj) || hold(t)) }
+pacput(r int):
+	if r != -1: PACR.push(r as i32)
+recursive pacroots(e int, d int):
+	if e < 0 || d <= 0: return
+	k := ND[e].k as int
+	if k == N_ID:
+		if rk(e) == R_LOCAL: v := rv(e); pacput(v); if v < PVRS.len { for x PVRS[v] { if x != -1 { pacput(x as int) } } } return
+		if rk(e) == R_GLOBAL: g := rv(e); pacput(-3 - g); if g < GRR.len { for x GRR[g] { if x != -1 { pacput(x as int) } } } return
+		return
+	if k == N_IDX || k == N_SLICE || k == N_AS || k == N_UN && ND[e].op as int == T_AND:
+		if k == N_SLICE && !pac_sl(ND[e].a as int): return
+		pacroots(ND[e].a as int, d - 1); return
+	if k == N_DOT:
+		td := pdr(at(e))
+		if pac_res(td): b0 := pbaseg(e); if b0 != -1 { pacput(b0); if b0 >= 0 && b0 < PVRS.len { for x PVRS[b0] { if x != -1 { pacput(x as int) } } } }
+		if pac_elem(e) || hold(td): pacroots(ND[e].a as int, d - 1)
+		return
+	if k == N_IF: pacroots(ND[e].b as int, d - 1); pacroots(ND[e].c as int, d - 1); return
+	if k == N_BLOCK: if ND[e].a >= 0 && !pdiv(ND[e].a as int) { pacroots(ND[e].a as int, d - 1) } return
+	if k == N_EBLOCK: pacroots(ND[e].a as int, d - 1); bs i32[>..] ~= []; pbr(ND[e].a as int, bs); for x bs { if ND[x].a >= 0 { pacroots(ND[x].a as int, d - 1) } } return
+	if k == N_MATCH: for j ND[e].n { pacroots(ND[kid(e, j)].b as int, d - 1) } return
+	if k == N_CALL:
+		if rk(e) == R_BUILTIN && (rv(e) == B_PUSH || rv(e) == B_BYTESOF): c := ND[e].a as int; o := if c >= 0 && ND[c].k as int == N_DOT { ND[c].a as int } else if ND[e].n > 0 { kid(e, 0) } else { -1 }; pacroots(o, d - 1); return
+		if rk(e) == R_FN || rk(e) == R_BLOCK:
+			ci := rv(e); if ci < 0 { return }
+			m := if ci < PRM.len { PRM[ci] } else { (-1) as i64 }
+			for j pnarg(e): b := min(j, 30); if ((m >> b) & 1) != 0 || ((m >> (b + 31)) & 1) != 0 { pacroots(parg(e, j), d - 1) }
+			if ci < PRG.len: for g PRG[ci] { pacput(g as int) }
+		return
+	if k == N_SLIT || k == N_ARR:
+		if k == N_ARR && ND[e].n == 0 && ND[e].a >= 0: pacroots(ND[e].a as int, d - 1); return
+		for j ND[e].n: c := kid(e, j); v := if ND[c].k as int == N_FI { ND[c].a as int } else { c }; if pac_sl(v) || hold(at(v)) { pacroots(v, d - 1) }
 pthru(a int, p Pv, nd int):
 	if ND[a].k as int == N_DOT: b0 := pbase(a); if b0 >= 0 && LVS[b0].fl & (LV_PARAM | LV_BLKP) != 0 && LVS[b0].cfn == PI as i32 && p.d == 0 && p.m != 0 { ppwadd(PI, pidx(b0), p.m); pgrow(b0); PXM[b0] = PXM[b0] | p.m } if b0 >= 0 && b0 < PVRS.len { for x PVRS[b0] { if x >= 0 { pthruv(x as int, p, nd) } } } return
 	if ND[a].k as int != N_ID || rk(a) != R_LOCAL: return
@@ -351,15 +411,19 @@ recursive pvstmt(n int):
 	if n < 0: return
 	k := ND[n].k as int
 	if k == N_VDECL:
-		if ND[n].b >= 0: for j ND[ND[n].b].n { pvexpr(kid(ND[n].b as int, j)) }
+		if ND[n].b >= 0: h := PACR.len; for j ND[ND[n].b].n { c := kid(ND[n].b as int, j); pvexpr(c); if ND[ND[n].b].n > 1 && pac_arg(at(c), c, false) { pacroots(c, 8) } } PACR.resize(h)
 		if ND[n].n != 1 || rk(n) != R_LOCAL: return
 		if ND[n].b >= 0 && ND[n].n == 1 && rk(n) == R_LOCAL: { i1 := kid(ND[n].b as int, 0); k1 := ND[i1].k as int; dt1 := LVS[rv(n)].ty as int; prc(i1, if ND[n].a < 0 && TY[dt1].k as int == TY_REF && TY[dt1].c < 0 && prcl(i1) && pdeq(n) >= 0 { TY[dt1].a as int } else { dt1 }, n); if ND[n].a >= 0 { pctail(i1, dt1) } else if pcpd(i1) { pctail(i1, if rref(dt1) { TY[dt1].a as int } else { dt1 }) } }
 		v := rv(n); pgrow(v); while PLB.len <= v { PLB.push(-1) } PLB[v] = if PBS.len > 0 { PBS[PBS.len - 1] } else { -1 }; PDEP[v] = (2 * PVK) as i32; if ND[n].b < 0 { pbset(v, pnone(), false, n); return } i0 := kid(ND[n].b as int, 0); if ND[i0].k as int == N_DOT && rk(i0) == R_MEMBER && rv(i0) == 1 { ma := pid(ND[i0].a as int); if ma != -1 && pcnt(ma) == 0 { pcnt(v); PTL.push(v as i32); PMK[v] = ma as i32 } } dt := LVS[v].ty as int; if !rref(dt) && !isrs(dt) && !hold(dt) { return }
 		e := kid(ND[n].b as int, 0); prels(e, Pv{(2 * PVK) as i32, v as i32, 0}, false); pmx0(); p := pvin(dt, e); xs := pmx1(); if ND[n].a >= 0 { pstore(e, p, Pv{(2 * PVK) as i32, v as i32, 0}) } else { pbchk(e, v, dt, p) } if !isrs(dt) { pnst(e, p, dt) } hs0 := if !isrs(dt) && hold(dt) && !rref(dt) { pcsrc(e) } else { -1 }; pbset(v, p, false, if hs0 >= 0 && hs0 != v && PBN[hs0] >= 0 { PBN[hs0] as int } else { e }); if !isrs(dt) && hold(dt) { pxadd(v, e, e) } pmxs(v, xs); pfrset(v, if PMXF >= 0 && PMXF < PVRS.len && PVRS[PMXF].len > 1 { PMXF } else { -1 })
 		return
 	if k == N_ASSIGN:
-		pvexpr(ND[n].a as int); pvexpr(ND[n].b as int)
-		a := ND[n].a as int; b := ND[n].b as int; o := ND[n].op as int; if a >= 0 && o == T_ASSIGN && ND[a].k as int == N_ID { pshrink(n, a, -1) } if PCH && a >= 0 && b >= 0 && o == T_ASSIGN && ND[a].k as int == N_ID && rk(a) == R_GLOBAL && plit(b) { PIN.push(n as i32); PIN.push((-3 - rv(a)) as i32) } if a >= 0 && b >= 0 && o == T_ASSIGN { pcopy(b, at(a)); prc(b, at(a), -1) } if PCH && a >= 0 && b >= 0 && o == T_ASSIGN && ND[a].k as int == N_ID && rk(a) == R_GLOBAL && hold(at(a)) && !isrs(at(a)) && pl(b).v <= -3 && pl(b).v as int != -3 - rv(a) { GCP.push(pl(b).v); GCP.push((-3 - rv(a)) as i32); GCP.push(n as i32) }
+		a := ND[n].a as int; b := ND[n].b as int; o := ND[n].op as int
+		pvexpr(a); h := PACR.len
+		if a >= 0 && ND[a].k as int != N_LIST:
+			if o == T_DOTASSIGN { if ND[a].k as int != N_ID && ND[a].a >= 0 && pac_elem(ND[a].a as int) { pacroots(ND[a].a as int, 8) } } else if pac_elem(a) { pacroots(a, 8) }
+		pvexpr(b); PACR.resize(h)
+		if a >= 0 && o == T_ASSIGN && (ND[a].k as int == N_ID || ND[a].k as int == N_DOT) { pshrink(n, a, -1) } if PCH && a >= 0 && b >= 0 && o == T_ASSIGN && ND[a].k as int == N_ID && rk(a) == R_GLOBAL && plit(b) { PIN.push(n as i32); PIN.push((-3 - rv(a)) as i32) } if a >= 0 && b >= 0 && o == T_ASSIGN { pcopy(b, at(a)); prc(b, at(a), -1) } if PCH && a >= 0 && b >= 0 && o == T_ASSIGN && ND[a].k as int == N_ID && rk(a) == R_GLOBAL && hold(at(a)) && !isrs(at(a)) && pl(b).v <= -3 && pl(b).v as int != -3 - rv(a) { GCP.push(pl(b).v); GCP.push((-3 - rv(a)) as i32); GCP.push(n as i32) }
 		if a >= 0 && b >= 0 && prel(a) && ND[a].k as int == N_DOT: prel1(fraw(a), b, pdst(ND[a].a as int), false)
 		if a >= 0 && b >= 0: prels(b, pdst(a), false)
 		if a < 0 || b < 0 || o != T_ASSIGN && o != T_DOTASSIGN || prel(a) { return } t := at(a); if t < 0 { return }
@@ -374,7 +438,10 @@ recursive pvstmt(n int):
 		q ~= pvin(vt, b); hs := if vt == t && !isrs(vt) { pcsrc(b) } else { -1 }; nb ~= b; if hs >= 0 { q = pbind(hs); if PBN[hs] >= 0 { nb = PBN[hs] as int } } pnst(b, q, vt); if vt == t { pheld(a, q, b) } else { pthru(a, q, b) } if vt == t && !isrs(vt) && ND[a].k as int == N_ID && rk(a) == R_LOCAL && LVS[rv(a)].cfn == PI as i32 && LVS[rv(a)].fl & (LV_PARAM | LV_BLKP) == 0 { pbset(rv(a), q, true, nb); pxadd(rv(a), b, b) } pstore(b, q, if vt != t { pv(a) } else { pdst(a) })
 		return
 	if k == N_RET:
-		for j ND[n].n { pvexpr(kid(n, j)) } if ND[n].n == 1 && ND[n].s < 0 { prels(kid(n, 0), pnone(), true); pret(n, kid(n, 0)) }
+		h := PACR.len; rt := FI_[PI].ret as int
+		for j ND[n].n { c := kid(n, j); pvexpr(c); et := if ND[n].n > 1 && rt > 0 && TY[rt].k as int == TY_MULTI && j < TY[rt].n as int { TYL[TY[rt].l as int + j] as int } else { at(c) }; if ND[n].n > 1 && pac_arg(et, c, false) { pacroots(c, 8) } }
+		PACR.resize(h)
+		if ND[n].n == 1 && ND[n].s < 0 { prels(kid(n, 0), pnone(), true); pret(n, kid(n, 0)) }
 		return
 	pvexpr(n)
 pforb(n int): if rk(n) == R_LOCAL && ND[n].a >= 0 { v := rv(n); it := ND[n].a as int; et := if LVS[v].fl & LV_REF != 0 { pdr(LVS[v].ty as int) } else { LVS[v].ty as int }; p := if isrs(at(it)) || isrs(et) || hold(et) { pv(it) } else { pl(it) }; pbset(v, p, false, n) }
@@ -444,28 +511,45 @@ recursive pvexpr(n int):
 		PLP.push(n as i32); PBK.push(n as i32); pblk(ND[n].d as int, false); if PCH && PLP.len <= 3 { pforb(n); pblk(ND[n].d as int, false) } PLP.pop(); PBK.pop(); return
 	if k == N_MATCH: pvexpr(ND[n].a as int); for j ND[n].n { pvexpr(ND[kid(n, j)].b as int) } return
 	if k == N_ASSIGN || k == N_VDECL || k == N_RET: pvstmt(n); return
-	if k == N_BIN || k == N_IDX: pvexpr(ND[n].a as int); pvexpr(ND[n].b as int); return
+	if k == N_BIN:
+		pvexpr(ND[n].a as int); h := PACR.len; o := ND[n].op as int; ta := pdr(at(ND[n].a as int))
+		if (o == T_DOTEQ || o == T_DOTNEQ) && pac_elem(ND[n].a as int) || (o == T_EQ || o == T_NEQ || o == T_LT || o == T_GT || o == T_LTEQ || o == T_GTEQ) && ta > 0 && (TY[ta].k as int == TY_SLICE || TY[ta].k as int == TY_ARR || TY[ta].k as int == TY_STRUCT || TY[ta].k as int == TY_ENUM || TY[ta].k as int == TY_VARIANT) && pac_sl(ND[n].a as int): pacroots(ND[n].a as int, 8)
+		pvexpr(ND[n].b as int); PACR.resize(h); return
+	if k == N_IDX:
+		pvexpr(ND[n].a as int); h := PACR.len
+		if pac_elem(ND[n].a as int): pacroots(ND[n].a as int, 8)
+		pvexpr(ND[n].b as int); PACR.resize(h); return
 	if k == N_UN || k == N_AS || k == N_DOT || k == N_FI: pvexpr(ND[n].a as int); return
-	if k == N_SLICE: pvexpr(ND[n].a as int); pvexpr(ND[n].b as int); pvexpr(ND[n].c as int); return
+	if k == N_SLICE:
+		pvexpr(ND[n].a as int); h := PACR.len
+		if pac_sl(ND[n].a as int): pacroots(ND[n].a as int, 8)
+		pvexpr(ND[n].b as int); pvexpr(ND[n].c as int); PACR.resize(h); return
 	if k == N_ARR || k == N_SLIT:
 		if k == N_ARR && ND[n].n == 0 && ND[n].a >= 0:
-			pvexpr(ND[n].a as int); pvexpr(ND[n].b as int)
+			pvexpr(ND[n].a as int); h := PACR.len; if pac_arg(at(ND[n].a as int), ND[n].a as int, false) { pacroots(ND[n].a as int, 8) } pvexpr(ND[n].b as int); PACR.resize(h)
 			c := ND[n].a as int; ct := at(c); q := pv(c)
 			if (isrs(ct) || rref(ct)) && pgsid(q.v as int): pnst(c, q, ct)
 			return
 		t := at(n); si := if t > 0 && TY[t].k as int == TY_STRUCT { TY[t].a as int } else { if t > 0 && TY[t].k as int == TY_VARIANT { ENV[ENI[TY[t].a].v0 as int + TY[t].c as int].si as int } else { -1 } }
+		h := PACR.len
 		for j ND[n].n:
 			c := kid(n, j); pvexpr(c)
 			v := if ND[c].k as int == N_FI { ND[c].a as int } else { c }
 			fi := if ND[c].k as int == N_FI { if si >= 0 { sfield(si, ND[c].s as int) } else { -1 } } else { j }
 			ft := if si >= 0 && fi >= 0 && fi < STI[si].fnum as int { SFI[STI[si].f0 as int + fi].ty as int } else { at(v) }
+			if pac_arg(ft, v, false): pacroots(v, 8)
 			vk := ND[v].k as int; vt := at(v)
 			q := if rref(ft) && (vk == N_ID || vk == N_DOT || vk == N_IDX) && vt > 0 && TY[vt].k as int != TY_REF && !isrs(vt) { pdst(v) } else { pv(v) }
 			if (isrs(ft) || rref(ft)) && pgsid(q.v as int): pnst(v, q, ft)
+		PACR.resize(h)
 		return
 	if k == N_CALL:
-		for j ND[n].n { pvexpr(kid(n, j)) }
-		c := ND[n].a as int; b := rv(n)
+		h := PACR.len; c := ND[n].a as int; b := rv(n); rk0 := rk(n); r0 := pcr(n)
+		for j in 0..pnarg(n):
+			aj := parg(n, j); pvexpr(aj)
+			pt := if rk0 == R_FN && j < FI_[b].pn as int { ptype_of(b, j) } else if rk0 == R_BLOCK && b >= 0 && b < PFT.len && j < PFT[b].len { PFT[b][j] as int } else { at(aj) }
+			if pac_arg(pt, aj, r0 >= 0 && j == 0 && rk0 == R_BUILTIN): pacroots(aj, 8)
+		PACR.resize(h)
 		if c >= 0 && rk(n) == R_BUILTIN && ND[c].k as int == N_DOT && ND[c].a >= 0: pcop(ND[c].a as int)
 		if c >= 0 && rk(n) == R_BUILTIN && b == B_INDEXOF && ND[c].k as int == N_DOT && ND[c].a >= 0 && ND[n].n > 0: pindexof(n, ND[c].a as int, kid(n, 0))
 		if rk(n) == R_BUILTIN && (b == B_PRINT || b == B_STR || b == B_FORMAT): phook(n, b, c)
@@ -475,7 +559,7 @@ recursive pvexpr(n int):
 		if rk(n) == R_FN: { ci0 := rv(n); for j in 0..pnarg(n) { a0 := parg(n, j); k0 := ND[a0].k as int; if (k0 == N_SLIT || k0 == N_ARR) && j < FI_[ci0].pn as int { pt0 := ptype_of(ci0, j); pnst(a0, pvin(pt0, a0), pt0) } } }
 		if rk(n) == R_FN && !PCH: { ci1 := rv(n); CGE.push(PI as i32); CGE.push(ci1 as i32); na1 := min(ND[n].n as int, FI_[ci1].pn as int); CGE.push(na1 as i32); for j in 0..na1 { a1 ~= kid(n, j); while ND[a1].k as int == N_SLICE || ND[a1].k as int == N_UN && ND[a1].op as int == T_AND { a1 = ND[a1].a as int } CGE.push(if ND[a1].k as int == N_ID && rk(a1) == R_LOCAL && ppar(rv(a1)) { pidx(rv(a1)) as i32 } else { -1 }) } }
 		if rk(n) == R_BLOCK && rv(n) >= 0: pcallsg(n)
-		for j in 0..(ND[n].n as int + 1) { a7 := if j < ND[n].n as int { kid(n, j) } else { ND[n].b as int }; if a7 >= 0 && ND[a7].k as int == N_FUNVAL { for i7 FI_.len { if FI_[i7].node == a7 as i32 && i7 != PI { pcwapp(i7, n) } } } }
+		for j in 0..(ND[n].n as int + 1) { a7 := if j < ND[n].n as int { kid(n, j) } else { ND[n].b as int }; if a7 >= 0 && ND[a7].k as int == N_FUNVAL { for i7 FI_.len { if FI_[i7].node == a7 as i32 && i7 != PI { pcwapp(i7, n); if i7 < SHG.len { for g SHG[i7] { pshr(n, g as int, "call block, which shrinks", 1, true) } } } } } }
 		if rk(n) == R_FN && rv(n) != PI: pcwapp(rv(n), n)
 		if rk(n) == R_FN: pcallgs(n); pcallsg(n); pcallshr(n); ppwcall(n); ci := rv(n); for j in 0..pnarg(n) { if j < FI_[ci].pn as int { pcopy(parg(n, j), ptype_of(ci, j)); prc(parg(n, j), ptype_of(ci, j), -1) } }
 		if rk(n) == R_BUILTIN && c >= 0 && ND[c].k as int == N_DOT && b == B_PUSH && ND[n].n > 0: pcopy(kid(n, 0), TY[pdr(at(ND[c].a as int))].a as int); prc(kid(n, 0), TY[pdr(at(ND[c].a as int))].a as int, -1)
@@ -510,7 +594,7 @@ pid(o int) int:
 	if ND[o].k as int == N_UN && ND[o].op as int == T_AND: return pid(ND[o].a as int)
 	if ND[o].k as int != N_ID:
 		if ND[o].k as int == N_DOT:
-			t0 := at(o); if t0 > 0 && TY[t0].k as int == TY_ARR && (TY[t0].s as int == A_GROW || TY[t0].s as int == A_GS): b0 := pbase(o); return if b0 >= 0 { b0 } else { -1 }
+			t0 := at(o); if t0 > 0 && TY[t0].k as int == TY_ARR && (TY[t0].s as int == A_GROW || TY[t0].s as int == A_GS): b0 := pbaseg(o); return if b0 != -1 { b0 } else { -1 }
 		return -1
 	r := rk(o); t := if r == R_LOCAL { LVS[rv(o)].ty as int } else if r == R_GLOBAL { global_type(rv(o)) } else { -1 }; t = pdr(t)
 	if t <= 0 || TY[t].k as int != TY_ARR || TY[t].s as int != A_GROW && TY[t].s as int != A_GS: return -1
@@ -570,7 +654,8 @@ recursive pcomp(t int) int:
 	if k == TY_ARR: return pcomp(TY[t].a as int)
 	-1
 pvia(t int, a int) int:
-	e := TY[pdr(if a >= 0 { LVS[a].ty as int } else { global_type(-3 - a) })].a as int; p := TY[t].a as int
+	ta := pdr(if a >= 0 { LVS[a].ty as int } else { global_type(-3 - a) }); if ta <= 0 || TY[ta].k as int != TY_ARR { return 0 }
+	e := TY[ta].a as int; p := TY[t].a as int
 	if pcont(e, p) || !isrs(p) && !hold(p): return 0
 	if TY[p].k as int == TY_SLICE { 1 } else { 2 }
 recursive prch(v int, a int, d int) bool:
@@ -584,9 +669,13 @@ pshr(n int, a int, op const byte[:], cl int, ub bool):
 	if ub:
 		pcset(a, -1); tg := ptgt(a)
 		if tg >= 0: SHR[PI] = SHR[PI] | (1 as i64) << min(tg, 62)
-		if a < -1 && !SHG[PI].contains(a as i32): SHG[PI].push(a as i32)
+		if (a < -1 || a >= 0 && LVS[a].cfn != PI as i32) && !SHG[PI].contains(a as i32): SHG[PI].push(a as i32)
 	st := if ND[n].k as int == N_CALL { ptend(ND[n].t as int) } else { ND[n].t as int }; cut, rs, car := pcut(); lp := if car && PLP.len > 0 { ND[PLP[PLP.len - 1]].t as int } else { -1 }
-	tg := ptgt(a); bv ~= -1; bn ~= -1
+	tg := ptgt(a); bv ~= -1; bn ~= -1; ai ~= -1
+	for qi PACR.len:
+		r := PACR[qi] as int
+		if r == a || r >= 0 && prch(r, a, 3): ai = qi
+		if ub && tg != -1 && r >= 0 && ppar(r) && (isrs(LVS[r].ty as int) || hold(pdr(LVS[r].ty as int))): padp(tg, pidx(r), LVS[r].name as int)
 	for v in 0..LVS.len:
 		l := LVS[v]; if (l.cfn != PI as i32 && !plive(st, v, lp, cut, rs)) || (v == a && (isrs(l.ty as int) || !hold(l.ty as int))) || ND[l.node].t as int >= st { continue }
 		rs0 := isrs(l.ty as int) && !(TY[l.ty].k as int == TY_REF && TY[pdr(l.ty as int)].k as int == TY_ARR); pc := pcomp(l.ty as int); hd := !isrs(l.ty as int) && hold(l.ty as int) && !(pc >= 0 && rref(pc) && TY[pdr(pc)].k as int == TY_ARR)
@@ -603,7 +692,10 @@ pshr(n int, a int, op const byte[:], cl int, ub bool):
 		if ins && !isrs(l.ty as int) && PBN[v] >= 0 && ND[PBN[v]].t > ND[n].t && PLP.len > 0 { if bn < 0 { bn = v } continue }
 		if ins && bv < 0: bv = v
 	if bv < 0: bv = bn
-	if bv < 0 || !PCH: return
+	if bv < 0:
+		if ai >= 0 && PCH: m0 byte[>..] ~= []; m0.append("cannot "); m0.append(op); m0.append(" "); gw0 := PSHW >= 0 && pgsid(a); pidn(if gw0 { PSHW } else { a }, m0); m0.append(" while an expression referencing it is still being evaluated (§5."); m0.append(if pgsid(a) { "2)" } else { "1)" }); cerr(n, m0[..])
+		return
+	if !PCH: return
 	m byte[>..] ~= []; m.append("cannot "); m.append(op); m.append(" "); gw := PSHW >= 0 && pgsid(a); pidn(if gw { PSHW } else { a }, m); if PSHW >= 0 && !gw && PSHW < PVRS.len && PVRS[PSHW].len > 1 { m.append(" (which "); m.append(nm(LVS[PSHW].name)); m.append(" may point at)") } m.append(" while "); m.append(nm(LVS[bv].name))
 	bt := LVS[bv].ty as int; vi := pvia(if isrs(bt) { bt } else { pcomp(bt) }, a); sl := TY[bt].k as int == TY_SLICE
 	if pgsid(a): w := TK[ND[LVS[bv].node].t]; m.append(" (bound at "); m.append(nm(FILES[w.f].name)); format(m, ":", w.line, ") is still used: "); m.append(if vi == 1 && !sl { "the slice it refers to may point into " } else { "it may refer into " }); if gw && PVRS[PSHW].len < 2 { pidn(PSHW, m) } else { pidn(a, m) } if gw && PVRS[PSHW].len > 1 { m.append(", which "); m.append(nm(LVS[PSHW].name)); m.append(" may point at") } m.append(" (§5.2)"); cerr(n, m[..]); return
@@ -614,7 +706,7 @@ pshr(n int, a int, op const byte[:], cl int, ub bool):
 	cerr(n, m[..])
 pshrink(n int, o int, b int):
 	a := pid(o); if a == -1 { return } c := pcnt(a)
-	if b == B_CLEAR || b == -1: pshr(n, a, if b == -1 { "assign" } else { "clear" }, 0, true); if b == B_CLEAR { pshrw(n, a, "clear", true) } return
+	if b == B_CLEAR || b == -1: op0 := if b == -1 { "assign" } else { "clear" }; pshr(n, a, op0, 0, true); pshrw(n, a, op0, true); return
 	if b == B_POP || b == B_POPN: pshr(n, a, if b == B_POP { "pop" } else { "pop_n" }, 0, c <= 0); pshrw(n, a, if b == B_POP { "pop" } else { "pop_n" }, c <= 0); if c > 0 { pcset(a, if b == B_POP { c - 1 } else { 0 }) } return
 	x := if ND[n].n > 0 { kid(n, 0) } else { -1 }; ok := c >= 0 && x >= 0 && ND[x].k as int == N_ID && rk(x) == R_LOCAL && rv(x) < PMK.len && PMK[rv(x)] == a as i32
 	pshr(n, a, "resize", 0, !ok); pshrw(n, a, "resize", !ok); if ok { pcset(a, 0) }
@@ -657,7 +749,7 @@ phook(n int, b int, c int):
 			if k == TY_ENUM: phk(t, 8, hs)
 			if hs.len == 0: continue
 			rr i32[>..] ~= []; proots(a, rr); g0 := pid(a)
-			for hi in hs: if hi < SHG.len { for g in SHG[hi] { if g as int == g0 || rr.contains(g) { gn byte[>..] ~= []; pidn(g as int, gn); an byte[>..] ~= []; if !pexs(a, an) { an.append(gn) } gt := pdr(global_type(-3 - g as int)); m byte[>..] ~= []; m.append("cannot call format, which shrinks "); m.append(gn); m.append(": "); m.append(if b == B_PRINT { "print" } else if b == B_STR { "str" } else { "format" }); m.append(" runs it in the middle of rendering "); m.append(an); m.append(", which may refer into "); m.append(gn); m.append(if gt > 0 && TY[gt].k as int == TY_ARR && TY[gt].s as int == A_GS { " (§5.2)" } else { " (§5.1)" }); cerr(a, m[..]); return } } }
+			for hi in hs: if hi < SHG.len { for g in SHG[hi] { if g as int == g0 || rr.contains(g) { gn byte[>..] ~= []; pidn(g as int, gn); an byte[>..] ~= []; if !pexs(a, an) { an.append(gn) } gt := pdr(if g >= 0 { LVS[g].ty as int } else { global_type(-3 - g as int) }); m byte[>..] ~= []; m.append("cannot call format, which shrinks "); m.append(gn); m.append(": "); m.append(if b == B_PRINT { "print" } else if b == B_STR { "str" } else { "format" }); m.append(" runs it in the middle of rendering "); m.append(an); m.append(", which may refer into "); m.append(gn); m.append(if gt > 0 && TY[gt].k as int == TY_ARR && TY[gt].s as int == A_GS { " (§5.2)" } else { " (§5.1)" }); cerr(a, m[..]); return } } }
 	for j ND[n].n:
 		a := kid(n, j); t := pdr(at(a)); if t < 0 || t >= HOOK.len || HOOK[t] < 0 { continue } hi := HOOK[t] as int
 		if hi < SHG.len: for g SHG[hi] { pshr(a, g as int, "call format, which shrinks", 1, true) }
@@ -1006,7 +1098,7 @@ pvfn(i int):
 	f := FI_[i]; if f.node < 0 || pskip(TK[ND[f.node].t].f as int) && !(NSUM && HEPROV == 1 && !nm(FILES[TK[ND[f.node].t].f].name as int).ends_with("/rt.he")): return
 	fv := ND[f.node].k as int == N_FUNVAL; bd := if fv { ND[f.node].a as int } else { ND[f.node].c as int }
 	if !fv && (ND[f.node].k as int != N_FN || f.st != 2 || ND[f.node].fl & F_EXTERN != 0) || bd < 0: return
-	sa := AOWN; sc := CFN; AOWN = i; CFN = i; PI = i; PVK = 1; PBS.clear(); PBJ.clear(); PLP.clear(); PBK.clear(); for a PTL { pcset0(a as int) } PTL.clear(); SHR[i] = 0; PSG[i] = 0; SHG[i].clear(); PPR[i].clear(); while PPN.len <= i { PPN.push([]) } PPN[i].clear(); while PGN.len <= i { PGN.push([]) } PGN[i].clear(); while PRG.len <= i { PRG.push([]) } if i < PPW.len { PPW[i].clear() } if i < PCW.len { PCW[i].clear() } for j ND[f.node].n { q9 := kid(f.node as int, j); if rk(q9) == R_LOCAL { pgrow(rv(q9)); PXM[rv(q9)] = 0 } }
+	sa := AOWN; sc := CFN; AOWN = i; CFN = i; PI = i; PVK = 1; PBS.clear(); PBJ.clear(); PLP.clear(); PBK.clear(); PACR.clear(); for a PTL { pcset0(a as int) } PTL.clear(); SHR[i] = 0; PSG[i] = 0; SHG[i].clear(); PPR[i].clear(); while PPN.len <= i { PPN.push([]) } PPN[i].clear(); while PGN.len <= i { PGN.push([]) } PGN[i].clear(); while PRG.len <= i { PRG.push([]) } if i < PPW.len { PPW[i].clear() } if i < PCW.len { PCW[i].clear() } for j ND[f.node].n { q9 := kid(f.node as int, j); if rk(q9) == R_LOCAL { pgrow(rv(q9)); PXM[rv(q9)] = 0 } }
 	if fv && at(bd) < 0: AOWN = sa; CFN = sc; return
 	if fv: { while PFT.len <= i { PFT.push([]) } PFT[i].clear(); for j ND[f.node].n { q := kid(f.node as int, j); PFT[i].push(if rk(q) == R_LOCAL { LVS[rv(q)].ty } else { -1 }) } if ND[f.node].n == 0 && rk(f.node as int) == R_LOCAL { PFT[i].push(LVS[rv(f.node as int)].ty) } }
 	pblk(bd, true)
