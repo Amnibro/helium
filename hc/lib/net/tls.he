@@ -13,12 +13,54 @@ TLS_ERR := -1
 TLS_HANDSHAKE := 1
 TLS_OPEN := 2
 TLS_CLOSED := 3
-struct Tls { fd int = -1, host byte[>..] = [], st int = 0, err byte[>..] = [], suite int = 0, hk int = 0, alg int = 0, kl int = 0, rbuf byte[>..] = [], hs byte[>..] = [], tr byte[>..] = [], wbuf byte[>..] = [], rk byte[>..] = [], riv byte[>..] = [], rseq u64 = 0, wk byte[>..] = [], wiv byte[>..] = [], wseq u64 = 0, renc bool = false, wenc bool = false, xpriv byte[>..] = [], ppriv byte[>..] = [], crand byte[>..] = [], sid byte[>..] = [], hsec byte[>..] = [], cs byte[>..] = [], ss byte[>..] = [], hrr bool = false, group int = 0, cookie byte[>..] = [], certs crypto::Cert[>..] = [], verify int = -1, pin byte[>..] = [], creq bool = false, crctx byte[>..] = [], app byte[>..] = [], alpn byte[>..] = [], ccs bool = false, addrs byte[>..][>..] = [], ai int = 0, v12 bool = false, srand byte[>..] = [], ems bool = false, ecs bool = false, pms byte[>..] = [], kpub byte[>..] = [], ms byte[>..] = [], plain bool = false, kx int = 0, srv bool = false, quic bool = false, cert byte[>..] = [], key byte[>..] = [], sel byte[>..] = [], want byte[>..] = [], only int = 0, alert int = 0, tp byte[>..] = [], ptp byte[>..] = [], qo byte[>..][>..] = [], qs byte[>..][>..] = [], wl int = 0, rl int = 0, nx byte[>..] = [] }
+struct Tls { fd int = -1, host byte[>..] = [], st int = 0, err byte[>..] = [], suite int = 0, hk int = 0, alg int = 0, kl int = 0, rbuf byte[>..] = [], hs byte[>..] = [], tr byte[>..] = [], wbuf byte[>..] = [], rk byte[>..] = [], riv byte[>..] = [], rseq u64 = 0, wk byte[>..] = [], wiv byte[>..] = [], wseq u64 = 0, renc bool = false, wenc bool = false, xpriv byte[>..] = [], ppriv byte[>..] = [], crand byte[>..] = [], sid byte[>..] = [], hsec byte[>..] = [], cs byte[>..] = [], ss byte[>..] = [], cap byte[>..] = [], hrr bool = false, group int = 0, cookie byte[>..] = [], certs crypto::Cert[>..] = [], verify int = -1, pin byte[>..] = [], creq bool = false, crctx byte[>..] = [], app byte[>..] = [], alpn byte[>..] = [], ccs bool = false, addrs byte[>..][>..] = [], ai int = 0, v12 bool = false, srand byte[>..] = [], ems bool = false, ecs bool = false, pms byte[>..] = [], kpub byte[>..] = [], ms byte[>..] = [], plain bool = false, kx int = 0, srv bool = false, quic bool = false, cert byte[>..] = [], key byte[>..] = [], sel byte[>..] = [], want byte[>..] = [], only int = 0, alert int = 0, tp byte[>..] = [], ptp byte[>..] = [], qo byte[>..][>..] = [], qs byte[>..][>..] = [], wl int = 0, rl int = 0, nx byte[>..] = [], req_cl bool = false, cl_certs byte[>..][>..] = [], cl_kalg int = 0, cl_kcurve int = 0, cl_priv byte[>..] = [], srv_alpn byte[>..][>..] = [], cl_roots crypto::Cert[>..] = [], cn_sent bool = false }
+struct TlsSrvCfg { certs byte[>..][>..] = [], kalg int = 0, kcurve int = 0, priv byte[>..] = [], alpn byte[>..][>..] = [], client_roots crypto::Cert[>..] = [], require_client bool = false }
 var ROOTS crypto::Cert[>..]
 var PINS byte[>..][>..]
+var ROOTS_TRIED bool
+var CL_CERTS byte[>..][>..]
+var CL_KALG int
+var CL_KCURVE int
+var CL_PRIV byte[>..]
 HRR_RAND := "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
 tls_add_roots(pem const byte[:]) int: c := crypto::x509_pem(pem); ROOTS.append(c[..]); c.len
+tls_clear_roots(): ROOTS.clear(); PINS.clear(); ROOTS_TRIED = false;
+tls_system_roots() int:
+	if ROOTS_TRIED || ROOTS.len > 0: return ROOTS.len
+	ROOTS_TRIED = true; pem byte[>..] ~= []; f byte[>..] ~= []; d byte[>..] ~= []; ls byte[>..] ~= []
+	if env("SSL_CERT_FILE", f) && f.len > 0 && read_file(f[..], pem): tls_add_roots(pem[..])
+	if env("SSL_CERT_DIR", d) && d.len > 0 && list_dir(d[..], ls): for n split(ls[..], '\n'): if ends_with(n, ".pem") || ends_with(n, ".crt") { pem.clear(); if read_file(str(d[..], "/", n)[..], pem) { tls_add_roots(pem[..]) } }
+	if ROOTS.len > 0: return ROOTS.len
+	for p ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem", "/usr/local/etc/openssl/cert.pem"]: if read_file(p, pem) && tls_add_roots(pem[..]) > 0 { return ROOTS.len }
+	ROOTS.len
 tls_pin(spki_sha256 const byte[:]): p byte[>..] ~= []; p.append(spki_sha256); PINS.push(p)
+tls_parse_cred(cert_pem const byte[:], key_pem const byte[:], out_certs byte[>..][>..]& ) int, int, byte[>..], bool:
+	out_certs.clear(); cs := crypto::x509_pem(cert_pem); empty byte[>..] ~= []
+	if cs.len == 0: return 0, 0, empty, false
+	for c cs: out_certs.push(copy(c.raw))
+	ka, kc, pk, ok := crypto::pem_key_parse(key_pem)
+	if !ok: out_certs.clear(); return 0, 0, empty, false
+	return ka, kc, pk, true
+tls_set_client_cert(cert_pem const byte[:], key_pem const byte[:]) bool:
+	ka, kc, pk, ok := tls_parse_cred(cert_pem, key_pem, CL_CERTS)
+	if !ok: CL_KALG = 0; CL_KCURVE = 0; CL_PRIV.clear(); return false
+	CL_KALG = ka; CL_KCURVE = kc; CL_PRIV = pk; true
+tls_clear_client_cert(): CL_CERTS.clear(); CL_KALG = 0; CL_KCURVE = 0; CL_PRIV.clear();
+tls_use_client_cert(t Tls&, cert_pem const byte[:], key_pem const byte[:]) bool:
+	ka, kc, pk, ok := tls_parse_cred(cert_pem, key_pem, t.cl_certs)
+	if !ok: t.cl_kalg = 0; t.cl_kcurve = 0; t.cl_priv.clear(); return false
+	t.cl_kalg = ka; t.cl_kcurve = kc; t.cl_priv = pk; true
+tls_srv_cfg(cert_pem const byte[:], key_pem const byte[:], alpn const byte[:], client_ca_pem const byte[:]) TlsSrvCfg, bool:
+	cfg ~= TlsSrvCfg{}
+	ka, kc, pk, ok := tls_parse_cred(cert_pem, key_pem, cfg.certs)
+	if !ok: return cfg, false
+	cfg.kalg = ka; cfg.kcurve = kc; cfg.priv = pk
+	for a split(alpn, ','): p := trim(a); if p.len > 0 { b byte[>..] ~= []; b.append(p); cfg.alpn.push(b) }
+	if client_ca_pem.len > 0:
+		cfg.client_roots = crypto::x509_pem(client_ca_pem)
+		if cfg.client_roots.len == 0: return cfg, false
+		cfg.require_client = true
+	return cfg, true
 p16(b byte[>..]&, v int): b.push(((v >> 8) & 255) as! byte); b.push((v & 255) as! byte)
 p24(b byte[>..]&, v int): b.push(((v >> 16) & 255) as! byte); p16(b, v)
 g16(b const byte[:], i int) int: (b[i] as int) << 8 | b[i + 1] as int
@@ -59,6 +101,20 @@ nonce12(iv const byte[:], explicit const byte[:], seq u64, gcm bool) byte[>..]:
 	o
 set_read(t Tls&, sec const byte[:]): t.rk = label(t.hk, sec, "key", "", t.kl); t.riv = label(t.hk, sec, "iv", "", 12); t.rseq = 0; t.renc = true; t.rl = min(t.rl + 1, 2)
 set_write(t Tls&, sec const byte[:]): t.wk = label(t.hk, sec, "key", "", t.kl); t.wiv = label(t.hk, sec, "iv", "", 12); t.wseq = 0; t.wenc = true; t.wl = min(t.wl + 1, 2)
+tls_cert_msg(ctx const byte[:], certs const byte[>..][:]) byte[>..]:
+	ent byte[>..] ~= []
+	for c certs: p24(ent, c.len); ent.append(c[..]); p16(ent, 0)
+	cm byte[>..] ~= [ctx.len as! byte]; cm.append(ctx); p24(cm, ent.len); cm.append(ent[..]); hsmsg(11, cm[..])
+tls_sign_cv(kalg int, kcurve int, priv const byte[:], srv_role bool, th const byte[:]) int, byte[>..], bool:
+	m byte[>..] ~= []; m.resize(64, 0x20); m.append(if srv_role { "TLS 1.3, server CertificateVerify" } else { "TLS 1.3, client CertificateVerify" }); m.push(0); m.append(th); empty byte[>..] ~= []
+	if kalg == crypto::KEY_ED25519: return 0x0807, crypto::ed25519_sign(priv, m[..]), true
+	if kalg == crypto::KEY_EC && kcurve == crypto::P256:
+		raw, ok := crypto::ecdsa_sign(crypto::P256, crypto::SHA256, priv, m[..])
+		return 0x0403, if ok { crypto::ecdsa_der(raw[..]) } else { empty }, ok
+	if kalg == crypto::KEY_EC && kcurve == crypto::P384:
+		raw, ok := crypto::ecdsa_sign(crypto::P384, crypto::SHA384, priv, m[..])
+		return 0x0503, if ok { crypto::ecdsa_der(raw[..]) } else { empty }, ok
+	return 0, empty, false
 send_ch(t Tls&):
 	if t.crand.len == 0: t.crand = crypto::random_bytes(32); t.sid = crypto::random_bytes(if t.quic { 0 } else { 32 }); t.xpriv = crypto::random_bytes(32); t.ppriv = crypto::ec_generate(crypto::P256)
 	b byte[>..] ~= [3, 3]; b.append(t.crand[..]); b.push(t.sid.len as! byte); b.append(t.sid[..]); sn0 := if t.only != 0 { 2 } else if t.quic { 6 } else { 18 }; cl byte[>..] ~= [0x13, 3, 0x13, 1, 0x13, 2, 0xCC, 0xA9, 0xCC, 0xA8, 0xC0, 0x2B, 0xC0, 0x2F, 0xC0, 0x2C, 0xC0, 0x30]; if t.only != 0 { cl[0] = (t.only >> 8) as! byte; cl[1] = (t.only & 255) as! byte } p16(b, sn0); b.append(cl[..sn0]); b.push(1); b.push(0); e byte[>..] ~= []
@@ -70,10 +126,92 @@ send_ch(t Tls&):
 	if t.group == 0 || t.group == 0x17: p16(ks, 0x17); p16(ks, 65); pk, ok := crypto::ec_public(crypto::P256, t.ppriv); ks.append(pk[..])
 	if t.group == 0x18: pk, ok := crypto::ec_public(crypto::P384, t.ppriv); p16(ks, 0x18); p16(ks, 97); ks.append(pk[..])
 	kx byte[>..] ~= []; p16(kx, ks.len); kx.append(ks[..]); tl_ext(e, 51, kx[..])
-	if t.alpn.len > 0: a byte[>..] ~= []; p16(a, t.alpn.len + 1); a.push(t.alpn.len as! byte); a.append(t.alpn[..]); tl_ext(e, 16, a[..])
+	if t.alpn.len > 0:
+		al byte[>..] ~= []
+		for p split(t.alpn[..], ','): s := trim(p); if s.len > 0 { al.push(s.len as! byte); al.append(s) }
+		if al.len > 0: a byte[>..] ~= []; p16(a, al.len); a.append(al[..]); tl_ext(e, 16, a[..])
 	if t.cookie.len > 0: tl_ext(e, 44, t.cookie[..])
 	if t.quic: tl_ext(e, 0x39, t.tp[..])
 	p16(b, e.len); b.append(e[..]); m := hsmsg(1, b[..]); t.tr.append(m[..]); record(t, 22, m[..])
+on_ch_cfg(t Tls&, b const byte[:]) int:
+	if b.len < 39: return tl_fail(t, "short ClientHello")
+	sl := b[34] as int; o ~= 35 + sl
+	if sl > 32 || o + 2 > b.len: return tl_fail(t, "bad ClientHello")
+	sid := b[35..35 + sl]; csl := g16(b, o); o += 2
+	if csl < 2 || csl % 2 != 0 || o + csl + 1 > b.len: return tl_fail(t, "bad cipher suites")
+	has1301 ~= false; has1302 ~= false; has1303 ~= false
+	for k csl / 2:
+		cs := g16(b, o + 2 * k)
+		if cs == 0x1301: has1301 = true
+		else if cs == 0x1302: has1302 = true
+		else if cs == 0x1303: has1303 = true
+	o += csl; cml := b[o] as int; o += 1 + cml
+	if o + 2 > b.len: return tl_fail(t, "missing ClientHello extensions")
+	el := g16(b, o); o += 2
+	if o + el > b.len: return tl_fail(t, "bad ClientHello extensions")
+	e := o + el; has13 ~= false; xkey byte[>..] ~= []; pkey byte[>..] ~= []; calpn byte[>..][>..] ~= []
+	while o + 4 <= e:
+		ty := g16(b, o); n := g16(b, o + 2); o += 4
+		if o + n > e: return tl_fail(t, "truncated extension")
+		v := b[o..o + n]; o += n
+		if ty == 43 && n >= 3:
+			vl := v[0] as int; j ~= 1
+			while j + 1 <= vl && j + 1 < n: if g16(v, j) == 0x0304 { has13 = true } j += 2
+		else if ty == 51 && n >= 2:
+			kl := g16(v, 0); j ~= 2
+			while j + 4 <= 2 + kl && j + 4 <= n:
+				g := g16(v, j); gn := g16(v, j + 2); j += 4
+				if j + gn > n: break
+				if g == 0x1D && gn == 32 && xkey.len == 0: xkey.append(v[j..j + gn])
+				else if g == 0x17 && gn == 65 && pkey.len == 0: pkey.append(v[j..j + gn])
+				j += gn
+		else if ty == 0 && n >= 5:
+			nl := g16(v, 3)
+			if v[2] == 0 && 5 + nl <= n: t.host.clear(); t.host.append(v[5..5 + nl])
+		else if ty == 16 && n >= 2:
+			al := g16(v, 0); j ~= 2
+			while j < 2 + al && j < n:
+				pl := v[j] as int; j += 1
+				if pl == 0 || j + pl > n: break
+				p byte[>..] ~= []; p.append(v[j..j + pl]); calpn.push(p); j += pl
+	if !has13: return tl_fail(t, "client does not offer TLS 1.3")
+	cs := if has1303 { 0x1303 } else if has1301 { 0x1301 } else if has1302 { 0x1302 } else { 0 }
+	if cs == 0: return tl_fail(t, "no shared TLS 1.3 cipher suite")
+	suite13(t, cs)
+	grp ~= 0; spk byte[>..] ~= []; sh byte[>..] ~= []
+	if xkey.len == 32:
+		grp = 0x1D; sk := crypto::random_bytes(32); spk = crypto::x25519_base(sk); sh = crypto::x25519(sk, xkey[..])
+		z ~= 0 as byte; for c sh { z |= c }
+		if z == 0: return tl_fail(t, "bad X25519 key share")
+	else if pkey.len == 65:
+		grp = 0x17; sk := crypto::ec_generate(crypto::P256); pk2, ok1 := crypto::ec_public(crypto::P256, sk); sh2, ok2 := crypto::ecdh(crypto::P256, sk, pkey[..])
+		if !ok1 || !ok2: return tl_fail(t, "bad P-256 key share")
+		spk = pk2; sh = sh2
+	else: return tl_fail(t, "client offered no supported key share")
+	t.alpn.clear()
+	for sa t.srv_alpn:
+		for ca calpn: if sa[..] == ca[..] && t.alpn.len == 0 { t.alpn.append(sa[..]) }
+	shb byte[>..] ~= [3, 3]; shb.append(crypto::random_bytes(32)[..]); shb.push(sid.len as! byte); shb.append(sid); p16(shb, cs); shb.push(0)
+	se byte[>..] ~= []; tl_ext(se, 43, [3 as byte, 4][..]); ks byte[>..] ~= []; p16(ks, grp); p16(ks, spk.len); ks.append(spk[..]); tl_ext(se, 51, ks[..]); p16(shb, se.len); shb.append(se[..])
+	shm := hsmsg(2, shb[..]); t.tr.append(shm[..]); record(t, 22, shm[..])
+	t.wbuf.append([20 as byte, 3, 3, 0, 1, 1][..])
+	hl := crypto::hash_size(t.hk); z byte[>..] ~= []; z.resize(hl, 0); early := crypto::hkdf_extract(t.hk, "", z[..]); d1 := label(t.hk, early, "derived", crypto::digest(t.hk, ""), hl)
+	t.hsec = crypto::hkdf_extract(t.hk, d1, sh[..]); th := crypto::digest(t.hk, t.tr); t.cs = label(t.hk, t.hsec, "c hs traffic", th, hl); t.ss = label(t.hk, t.hsec, "s hs traffic", th, hl)
+	set_write(t, t.ss); set_read(t, t.cs)
+	eee byte[>..] ~= []
+	if t.alpn.len > 0: a byte[>..] ~= []; p16(a, t.alpn.len + 1); a.push(t.alpn.len as! byte); a.append(t.alpn[..]); tl_ext(eee, 16, a[..])
+	eeb byte[>..] ~= []; p16(eeb, eee.len); eeb.append(eee[..]); eem := hsmsg(8, eeb[..]); t.tr.append(eem[..]); record(t, 22, eem[..])
+	if t.req_cl:
+		cre byte[>..] ~= []; tl_ext(cre, 13, [0 as byte, 12, 4, 3, 5, 3, 8, 7, 8, 4, 8, 5, 8, 6][..])
+		crb byte[>..] ~= [0]; p16(crb, cre.len); crb.append(cre[..]); crm := hsmsg(13, crb[..]); t.tr.append(crm[..]); record(t, 22, crm[..])
+	cm := tls_cert_msg("", t.cl_certs); t.tr.append(cm[..]); record(t, 22, cm[..])
+	sc, sig, sok := tls_sign_cv(t.cl_kalg, t.cl_kcurve, t.cl_priv[..], true, crypto::digest(t.hk, t.tr)[..])
+	if !sok: return tl_fail(t, "server CertificateVerify sign failed")
+	cvb byte[>..] ~= []; p16(cvb, sc); p16(cvb, sig.len); cvb.append(sig[..]); cvm := hsmsg(15, cvb[..]); t.tr.append(cvm[..]); record(t, 22, cvm[..])
+	sfin := hsmsg(20, crypto::hmac(t.hk, label(t.hk, t.ss, "finished", "", hl), crypto::digest(t.hk, t.tr))); t.tr.append(sfin[..]); record(t, 22, sfin[..])
+	ms := crypto::hkdf_extract(t.hk, label(t.hk, t.hsec, "derived", crypto::digest(t.hk, ""), hl), z[..]); th2 := crypto::digest(t.hk, t.tr)
+	t.cap = label(t.hk, ms, "c ap traffic", th2, hl); sap := label(t.hk, ms, "s ap traffic", th2, hl); set_write(t, sap); t.ss = sap
+	t.st = if t.req_cl { 31 } else { 33 }; TLS_HANDSHAKE
 on_sh(t Tls&, b const byte[:], raw const byte[:]) int:
 	if b.len < 38: return tl_fail(t, "short ServerHello")
 	sl := b[34] as int; o ~= 35 + sl
@@ -118,14 +256,30 @@ ske_ok(t Tls&, sc int, sig const byte[:], m const byte[:]) bool:
 	if sc == 0x0403 || sc == 0x0503 || sc == 0x0603: hk := (sc >> 8) - 2; return k.kalg == crypto::KEY_EC && k.kcurve != 0 && crypto::ecdsa_verify_der(k.kcurve, hk, k.kpub, m, sig)
 	if sc == 0x0807: return k.kalg == crypto::KEY_ED25519 && crypto::ed25519_verify(k.kpub, m, sig)
 	false
-cv_ok(t Tls&, scheme int, sig const byte[:], th const byte[:]) bool:
+cv_ok_role(t Tls&, scheme int, sig const byte[:], th const byte[:], srv_role bool) bool:
 	if t.certs.len == 0: return false
-	let k .= t.certs[0]; m := cv_msg(th)
+	let k .= t.certs[0]; m byte[>..] ~= []; m.resize(64, 0x20); m.append(if srv_role { "TLS 1.3, server CertificateVerify" } else { "TLS 1.3, client CertificateVerify" }); m.push(0); m.append(th)
 	if scheme == 0x0403: return k.kalg == crypto::KEY_EC && k.kcurve == crypto::P256 && crypto::ecdsa_verify_der(crypto::P256, crypto::SHA256, k.kpub, m[..], sig)
 	if scheme == 0x0503: return k.kalg == crypto::KEY_EC && k.kcurve == crypto::P384 && crypto::ecdsa_verify_der(crypto::P384, crypto::SHA384, k.kpub, m[..], sig)
 	if scheme >= 0x0804 && scheme <= 0x0806: hk := scheme - 0x0802; return k.kalg == crypto::KEY_RSA && crypto::rsa_pss_verify(hk, hk, crypto::hash_size(hk), k.rn, k.re, m[..], sig)
 	if scheme == 0x0807: return k.kalg == crypto::KEY_ED25519 && crypto::ed25519_verify(k.kpub, m[..], sig)
 	false
+cv_ok(t Tls&, scheme int, sig const byte[:], th const byte[:]) bool: cv_ok_role(t, scheme, sig, th, true)
+parse_certs(t Tls&, b const byte[:]) bool:
+	if b.len < 3: return false
+	o ~= if t.v12 { 0 } else { 1 + b[0] as int }
+	if o + 3 > b.len: return false
+	e := o + 3 + g24(b, o); o += 3; t.certs.clear()
+	while o + 3 <= e && o + 3 <= b.len:
+		n := g24(b, o); o += 3
+		if o + n > b.len: return false
+		c, ok := crypto::x509_parse(b[o..o + n])
+		if !ok: return false
+		t.certs.push(c); o += n
+		if !t.v12:
+			if o + 2 > b.len: return false
+			o += 2 + g16(b, o)
+	true
 on_hs(t Tls&, ty int, b const byte[:], raw const byte[:]) int:
 	before := crypto::digest(if t.hk == 0 { crypto::SHA256 } else { t.hk }, t.tr)
 	t.tr.append(raw)
@@ -133,32 +287,43 @@ on_hs(t Tls&, ty int, b const byte[:], raw const byte[:]) int:
 	if t.st == 21:
 		if ty != 20 || !crypto::ct_eq(b, crypto::hmac(t.hk, label(t.hk, t.ss, "finished", "", crypto::hash_size(t.hk)), before)): return tl_fail(t, "client Finished failed", 51)
 		set_read(t, t.nx); t.ss = copy(t.nx); t.st = 6; return TLS_OPEN
+	if t.st == 30: return if ty == 1 { on_ch_cfg(t, b) } else { tl_fail(t, "expected ClientHello", 10) }
+	if t.st == 31:
+		if ty != 11 || !parse_certs(t, b): return tl_fail(t, "bad client Certificate")
+		if t.certs.len == 0: return tl_fail(t, "client certificate required")
+		t.pin = crypto::sha256(t.certs[0].spki); t.verify = crypto::x509_verify_client(t.certs, time() as! int, t.cl_roots)
+		if t.verify != crypto::X509_OK: return tl_fail(t, str("client certificate rejected (", t.verify, ")"))
+		t.st = 32; return TLS_HANDSHAKE
+	if t.st == 32:
+		if ty != 15 || b.len < 4 || 4 + g16(b, 2) > b.len || !cv_ok_role(t, g16(b, 0), b[4..4 + g16(b, 2)], before, false): return tl_fail(t, "client CertificateVerify failed")
+		t.st = 33; return TLS_HANDSHAKE
+	if t.st == 33:
+		hl := crypto::hash_size(t.hk)
+		if ty != 20 || !crypto::ct_eq(b, crypto::hmac(t.hk, label(t.hk, t.cs, "finished", "", hl), before)): return tl_fail(t, "client Finished failed")
+		set_read(t, t.cap); t.cs = t.cap; t.st = 6; return TLS_OPEN
 	if t.st == 1: return if ty == 2 { on_sh(t, b, raw) } else { tl_fail(t, "expected ServerHello") }
 	if t.st == 2:
 		if ty != 8: return tl_fail(t, "expected EncryptedExtensions", 10)
-		o ~= 2; e := if b.len >= 2 { min(b.len, 2 + g16(b, 0)) } else { 0 }; tpok ~= false
+		o ~= 2; e := if b.len >= 2 { min(b.len, 2 + g16(b, 0)) } else { 0 }; tpok ~= false; got_alpn ~= false
 		while o + 4 <= e:
 			x := g16(b, o); n := g16(b, o + 2)
 			if o + 4 + n > e: return tl_fail(t, "bad EncryptedExtensions", 50)
-			if x == 16 && n >= 3: t.sel.clear(); t.sel.append(b[o + 7..o + 4 + n])
+			if x == 16 && n >= 3:
+				pl := b[o + 6] as int
+				if 3 + pl <= n:
+					t.sel.clear(); t.sel.append(b[o + 7..o + 7 + pl]); got_alpn = true
+					if !t.quic: t.alpn.clear(); t.alpn.append(b[o + 7..o + 7 + pl])
 			if x == 0x39: tpok = true; t.ptp.clear(); t.ptp.append(b[o + 4..o + 4 + n])
 			o += 4 + n
+		if !t.quic && !got_alpn && find(t.alpn[..], ",") >= 0: t.alpn.clear()
 		if t.quic && t.sel[..] != t.alpn[..]: return tl_fail(t, "no application protocol", 120)
 		if t.quic && !tpok: return tl_fail(t, "missing transport parameters", 109)
 		t.st = 3; return TLS_HANDSHAKE
-	if t.st == 3 && ty == 13: t.creq = true; t.crctx.clear(); t.crctx.append(b[1..1 + b[0] as int]); return TLS_HANDSHAKE
+	if t.st == 3 && ty == 13: t.creq = true; t.crctx.clear(); if b.len >= 1 && 1 + b[0] as int <= b.len { t.crctx.append(b[1..1 + b[0] as int]) } return TLS_HANDSHAKE
 	if t.st == 3 || t.st == 12:
-		if ty != 11 || b.len < 3: return tl_fail(t, "expected Certificate")
-		o ~= if t.v12 { 0 } else { 1 + b[0] as int }; e := o + 3 + g24(b, o); o += 3
-		while o + 3 <= e && o + 3 <= b.len:
-			n := g24(b, o); o += 3
-			if o + n > b.len: return tl_fail(t, "bad Certificate")
-			c, ok := crypto::x509_parse(b[o..o + n])
-			if !ok: return tl_fail(t, "unparsable certificate")
-			t.certs.push(c); o += n
-			if !t.v12: o += 2 + g16(b, o)
-		if t.certs.len == 0: return tl_fail(t, "empty Certificate")
-		t.pin = crypto::sha256(t.certs[0].spki); t.verify = crypto::x509_verify(t.certs, t.host, time() as int, ROOTS); ch := crypto::sha256(t.certs[0].raw)
+		if ty != 11 || !parse_certs(t, b) || t.certs.len == 0: return tl_fail(t, "bad Certificate")
+		if t.want.len == 0: tls_system_roots()
+		t.pin = crypto::sha256(t.certs[0].spki); t.verify = crypto::x509_verify(t.certs, t.host, time() as! int, ROOTS); ch := crypto::sha256(t.certs[0].raw)
 		pinned ~= t.want.len > 0 && (crypto::ct_eq(t.want, ch) || crypto::ct_eq(t.want, t.pin))
 		for p PINS: if t.want.len == 0 && (p[..] == t.pin[..] || p[..] == ch[..]) { pinned = true }
 		if (t.want.len > 0 || t.verify != crypto::X509_OK) && !pinned: return tl_fail(t, str("certificate rejected (", t.verify, ")"), 42)
@@ -190,7 +355,7 @@ on_hs(t Tls&, ty int, b const byte[:], raw const byte[:]) int:
 		if ty != 20 || !crypto::ct_eq(b, prf(t.hk, t.ms, "server finished", before, 12)): return tl_fail(t, "server Finished failed")
 		t.st = 6; return TLS_OPEN
 	if t.st == 4:
-		if ty != 15 || b.len < 4 || !cv_ok(t, g16(b, 0), b[4..4 + g16(b, 2)], before): return tl_fail(t, "CertificateVerify failed")
+		if ty != 15 || b.len < 4 || 4 + g16(b, 2) > b.len || !cv_ok(t, g16(b, 0), b[4..4 + g16(b, 2)], before): return tl_fail(t, "CertificateVerify failed")
 		t.st = 5; return TLS_HANDSHAKE
 	if t.st == 5:
 		hl := crypto::hash_size(t.hk)
@@ -198,7 +363,17 @@ on_hs(t Tls&, ty int, b const byte[:], raw const byte[:]) int:
 		cap, sap := ap_keys(t); set_read(t, sap); t.ss = sap
 		if !t.quic: t.wbuf.append([20 as byte, 3, 3, 0, 1, 1][..])
 		set_write(t, t.cs)
-		if t.creq: cm byte[>..] ~= [t.crctx.len as! byte]; cm.append(t.crctx[..]); p24(cm, 0); m := hsmsg(11, cm[..]); t.tr.append(m[..]); record(t, 22, m[..])
+		if t.creq:
+			use_per := t.cl_certs.len > 0; use_glob := !use_per && CL_CERTS.len > 0
+			if use_per || use_glob:
+				m := tls_cert_msg(t.crctx[..], if use_per { t.cl_certs[..] } else { CL_CERTS[..] })
+				t.tr.append(m[..]); record(t, 22, m[..])
+				ka := if use_per { t.cl_kalg } else { CL_KALG }; kc := if use_per { t.cl_kcurve } else { CL_KCURVE }
+				sc, sig, sok := tls_sign_cv(ka, kc, if use_per { t.cl_priv[..] } else { CL_PRIV[..] }, false, crypto::digest(t.hk, t.tr)[..])
+				if !sok: return tl_fail(t, "client CertificateVerify sign failed")
+				cvb byte[>..] ~= []; p16(cvb, sc); p16(cvb, sig.len); cvb.append(sig[..]); cvm := hsmsg(15, cvb[..]); t.tr.append(cvm[..]); record(t, 22, cvm[..])
+			else:
+				cm byte[>..] ~= [t.crctx.len as! byte]; cm.append(t.crctx[..]); p24(cm, 0); m := hsmsg(11, cm[..]); t.tr.append(m[..]); record(t, 22, m[..])
 		fin := hsmsg(20, crypto::hmac(t.hk, label(t.hk, t.cs, "finished", "", hl), crypto::digest(t.hk, t.tr))); record(t, 22, fin[..]); set_write(t, cap); t.cs = cap; t.st = 6
 		return TLS_OPEN
 	if t.st == 6:
@@ -212,7 +387,7 @@ on_hs(t Tls&, ty int, b const byte[:], raw const byte[:]) int:
 on_record(t Tls&, ty0 int, hdr const byte[:], body const byte[:]) int:
 	ty ~= ty0; pt byte[>..] ~= []
 	if ty == 20 && t.st == 15 && body.len == 1 && body[0] == 1: t.rseq = 0; t.renc = true; t.st = 16; return TLS_HANDSHAKE
-	if ty == 20: return if (t.st >= 1 && t.st <= 5 || t.st >= 20) && body.len == 1 && body[0] == 1 { TLS_HANDSHAKE } else { tl_fail(t, "unexpected ChangeCipherSpec") }
+	if ty == 20: return if ((t.st >= 1 && t.st <= 5) || t.st >= 20) && body.len == 1 && body[0] == 1 { TLS_HANDSHAKE } else { tl_fail(t, "unexpected ChangeCipherSpec") }
 	if t.renc && t.v12:
 		gcm := t.alg == crypto::AES_GCM; ex := if gcm { 8 } else { 0 }
 		if body.len < ex + 16: return tl_fail(t, "short record")
@@ -254,6 +429,14 @@ flush(t Tls&) bool:
 		rest byte[>..] ~= []; rest.append(t.wbuf[n..]); t.wbuf = rest
 	true
 tls_open(host const byte[:], port int, alpn const byte[:]) Tls: stream_open(true, host, port, alpn)
+tls_adopt(fd int, host const byte[:], alpn const byte[:]) Tls:
+	t ~= Tls{}; t.fd = fd; t.host.append(host); t.alpn.append(alpn); t.st = 1; send_ch(t); t
+tls_accept(fd int, cfg const TlsSrvCfg&) Tls:
+	t ~= Tls{}; t.fd = fd; t.srv = true; t.st = 30; t.req_cl = cfg.require_client; t.cl_kalg = cfg.kalg; t.cl_kcurve = cfg.kcurve; t.cl_priv = copy(cfg.priv)
+	for c cfg.certs: t.cl_certs.push(copy(c))
+	for a cfg.alpn: t.srv_alpn.push(copy(a))
+	for r cfg.client_roots: t.cl_roots.push(copy(r))
+	t
 stream_open(secure bool, host const byte[:], port int, alpn const byte[:]) Tls:
 	t ~= Tls{}; t.plain = !secure; t.host.append(host); t.alpn.append(alpn); t.addrs = tcp_resolve(host, port)
 	if t.addrs.len == 0: tl_fail(t, "cannot resolve host"); return t
@@ -264,6 +447,9 @@ next_addr(t Tls&) bool:
 		if t.fd >= 0: return true
 	false
 tls_state(t const Tls&) int: if t.st < 0 { TLS_ERR } else if t.st == 7 { TLS_CLOSED } else if t.st == 6 { TLS_OPEN } else { TLS_HANDSHAKE }
+tls_has_write(t const Tls&) bool: t.wbuf.len > 0
+tls_shutdown_write(t Tls&):
+	if t.st == 6 && !t.plain && !t.cn_sent: t.cn_sent = true; record(t, 21, [1 as byte, 0][..]); flush(t)
 tls_pump(t Tls&) int:
 	if t.st < 0 || t.st == 7: return tls_state(t)
 	if t.st == 0:
@@ -300,7 +486,7 @@ tls_write(t Tls&, d const byte[:]) bool:
 	flush(t)
 tls_read(t Tls&, out byte[>..]&) int: n := t.app.len; out.append(t.app[..]); t.app.clear(); n
 tls_close(t Tls&):
-	if t.st == 6 && !t.plain: record(t, 21, [1 as byte, 0][..]); flush(t)
+	if t.st == 6 && !t.plain && !t.cn_sent: t.cn_sent = true; record(t, 21, [1 as byte, 0][..]); flush(t)
 	tcp_close(t.fd); t.fd = -1; if t.st >= 0 { t.st = 7 }
 tls_wait(t Tls&, ms int) int:
 	t0 := clock(); r ~= tls_pump(t)

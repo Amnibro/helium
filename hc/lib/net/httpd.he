@@ -2,6 +2,7 @@ namespace net
 use os
 use base64
 use net.sock
+use net.tls
 use net.httpd_wire
 use net.wsproto
 HD_REQUEST := 1
@@ -13,8 +14,8 @@ HD_BUSY := 1
 HD_STREAM := 2
 HD_WS := 3
 struct HttpdEv { kind int, conn int, req HttpdReq, msg byte[>..], binary bool, code int }
-struct HttpdConn { id int, fd int, st int, rx byte[>..], tx byte[>..], txo int, req HttpdReq, dec HttpdDec, hl int, cont bool, t_last int, t_req int, keep bool, head_only bool, chunked_out bool, sse bool, nextka int, known bool, closing bool, shut bool, t_close int, rej bool, frag byte[>..], fop int, cl_sent bool, ccode int }
-struct Httpd { fd int, port int, cfg HttpdCfg, conns HttpdConn[>..], evs HttpdEv[>..], ei int, nid int, stop bool }
+struct HttpdConn { id int, fd int, st int, rx byte[>..], tx byte[>..], txo int, req HttpdReq, dec HttpdDec, hl int, cont bool, t_last int, t_req int, keep bool, head_only bool, chunked_out bool, sse bool, nextka int, known bool, closing bool, shut bool, t_close int, rej bool, tls Tls, frag byte[>..], fop int, cl_sent bool, ccode int }
+struct Httpd { fd int, port int, cfg HttpdCfg, conns HttpdConn[>..], evs HttpdEv[>..], ei int, nid int, stop bool, tls_on bool, tcfg TlsSrvCfg }
 httpd_now() int: (clock() * 1000.0) as! int
 httpd_listen(a Addr, cfg HttpdCfg) Httpd:
 	s ~= default<Httpd>()
@@ -23,13 +24,25 @@ httpd_listen(a Addr, cfg HttpdCfg) Httpd:
 	if s.fd >= 0: s.port = local_port(s.fd)
 	s
 httpd_start(host const byte[:], port int) Httpd: httpd_listen(addr(host, port), HttpdCfg{..})
+httpd_listen_mtls(a Addr, cfg HttpdCfg, cert_pem const byte[:], key_pem const byte[:], client_ca_pem const byte[:]) Httpd:
+	tc, ok := tls_srv_cfg(cert_pem, key_pem, "http/1.1", client_ca_pem)
+	if !ok:
+		bad ~= default<Httpd>()
+		bad.fd = -22
+		return bad
+	s ~= httpd_listen(a, cfg)
+	s.tls_on = true
+	s.tcfg = tc
+	s
+httpd_listen_tls(a Addr, cfg HttpdCfg, cert_pem const byte[:], key_pem const byte[:]) Httpd: httpd_listen_mtls(a, cfg, cert_pem, key_pem, "")
 httpd_find(s Httpd&, id int) int:
 	for i s.conns.len: if s.conns[i].id == id: return i
 	-1
 httpd_alive(s Httpd&, j int, id int) bool: j < s.conns.len && s.conns[j].id == id
 httpd_drop(s Httpd&, i int, code int):
 	var c .= s.conns[i]
-	close(c.fd)
+	if s.tls_on: tls_close(c.tls)
+	else: close(c.fd)
 	if c.known:
 		cd := if c.st == HD_WS { if c.ccode != 0 { c.ccode } else { 1006 } } else { 0 }
 		var e .= s.evs.push(default<HttpdEv>())
@@ -39,6 +52,27 @@ httpd_drop(s Httpd&, i int, code int):
 	s.conns.remove_at(i);
 httpd_flush(s Httpd&, i int):
 	var c .= s.conns[i]
+	if s.tls_on:
+		st := tls_pump(c.tls)
+		if st == TLS_ERR:
+			httpd_drop(s, i, 1006)
+			return
+		if st == TLS_OPEN && c.txo < c.tx.len:
+			if !tls_write(c.tls, c.tx[c.txo..]):
+				httpd_drop(s, i, 1006)
+				return
+			c.txo = c.tx.len
+		if c.txo >= c.tx.len:
+			c.tx.clear()
+			c.txo = 0
+		if c.tx.len - c.txo + c.tls.wbuf.len > s.cfg.max_tx:
+			httpd_drop(s, i, 1006)
+			return
+		if c.closing && c.tx.len == 0 && !tls_has_write(c.tls) && !c.shut && st == TLS_OPEN:
+			tls_shutdown_write(c.tls)
+			shutdown_write(c.fd)
+			c.shut = true
+		return
 	while c.txo < c.tx.len:
 		n := send(c.fd, c.tx[c.txo..])
 		if n < 0:
@@ -143,16 +177,18 @@ httpd_accept(s Httpd&):
 		nodelay(h, true)
 		s.nid++
 		now := httpd_now()
-		var c .= s.conns.push(default<HttpdConn>())
+		c ~= default<HttpdConn>()
 		c.id = s.nid
 		c.fd = h
 		c.t_last = now
 		c.t_req = now
+		if s.tls_on: c.tls = tls_accept(h, s.tcfg)
 		if live >= s.cfg.max_conns:
 			c.rej = true
 			httpd_response(c.tx, 503, "", "", false, 1, false)
 			c.closing = true
 			c.t_close = now
+		s.conns.push(c);
 httpd_ready(s Httpd&, t int, h int, fl int):
 	if t == 0 && h == s.fd:
 		httpd_accept(s)
@@ -163,6 +199,24 @@ httpd_ready(s Httpd&, t int, h int, fl int):
 	if (fl & READ) == 0:
 		if (fl & (ERR | HUP)) != 0:
 			httpd_drop(s, i, if ws { 1006 } else { 0 })
+			return
+	else if s.tls_on:
+		var c .= s.conns[i]
+		st := tls_pump(c.tls)
+		if st == TLS_ERR:
+			httpd_drop(s, i, if ws { 1006 } else { 0 })
+			return
+		buf byte[>..] ~= []
+		m := tls_read(c.tls, buf)
+		if m > 0:
+			if !c.shut:
+				if c.st == HD_READING && c.rx.len == 0 && c.hl == 0: c.t_req = httpd_now()
+				c.rx.append(buf)
+			c.t_last = httpd_now()
+			httpd_advance(s, i)
+		if st == TLS_CLOSED:
+			k2 := httpd_find(s, t)
+			if k2 >= 0: httpd_drop(s, k2, if ws { 1006 } else { 0 })
 			return
 	else:
 		var c .= s.conns[i]
@@ -194,7 +248,7 @@ httpd_ready(s Httpd&, t int, h int, fl int):
 		if k >= 0: httpd_flush(s, k)
 httpd_due(s Httpd&, j int, now int):
 	id := s.conns[j].id
-	if s.conns[j].tx.len > s.conns[j].txo:
+	if s.conns[j].tx.len > s.conns[j].txo || (s.tls_on && tls_has_write(s.conns[j].tls)):
 		httpd_flush(s, j)
 		if !httpd_alive(s, j, id): return
 	var c .= s.conns[j]
@@ -217,7 +271,7 @@ httpd_due(s Httpd&, j int, now int):
 		httpd_sse_comment_send(s, id, "keep-alive")
 		if !httpd_alive(s, j, id): return
 	var d .= s.conns[j]
-	if d.closing && d.tx.len <= d.txo:
+	if d.closing && d.tx.len <= d.txo && (!s.tls_on || !tls_has_write(d.tls)):
 		if !d.shut: httpd_flush(s, j)
 httpd_tick(s Httpd&, wait_ms int) int:
 	p ~= default<Poll>()
@@ -229,7 +283,7 @@ httpd_tick(s Httpd&, wait_ms int) int:
 		lim := if c.st == HD_WS { s.cfg.max_msg + 14 } else { s.cfg.max_head + s.cfg.max_body }
 		want ~= 0
 		if !(c.closing && !c.shut) && c.rx.len <= lim && waiting <= 1000: want |= READ
-		if c.tx.len > c.txo: want |= WRITE
+		if c.tx.len > c.txo || (s.tls_on && tls_has_write(c.tls)): want |= WRITE
 		add(p, c.fd, want, c.id)
 	n := wait(p, if waiting > 0 { 0 } else { wait_ms })
 	if n > 0:
