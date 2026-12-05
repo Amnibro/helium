@@ -1,0 +1,134 @@
+=== 51cba578fdd2c0d7
+
+=== -77a91947a509d21b
+WS_GUID := "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+=== 7c6183224ae63abc
+use crypto.hash
+use base64
+ws_accept_key(key const byte[:]) byte[>..]:
+	k byte[>..] ~= []
+	k.append(key)
+	k.append(WS_GUID)
+	h := crypto::sha1(k)
+	out byte[>..] ~= []
+	base64::encode(out, h)
+	out
+=== 3de6ada2d9230932
+struct WsHead { st int = 0, fin bool = false, op int = 0, masked bool = false, hlen int = 0, plen int = 0, mk int = 0 }
+=== 6496368a5e4e0af7
+ws_head(b const byte[:], o int, lim int) WsHead:
+	h ~= WsHead{..}
+	n := b.len - o
+	if n < 1: return h
+	b0 int := b[o]
+	if (b0 & 112) != 0:
+		h.st = -1
+		return h
+	h.fin = (b0 & 128) != 0
+	h.op = b0 & 15
+	if n < 2: return h
+	b1 int := b[o + 1]
+	h.masked = (b1 & 128) != 0
+	l ~= b1 & 127
+	hl ~= 2
+	if l == 126:
+		if n < 4: return h
+		l = (b[o + 2] as int) << 8 | (b[o + 3] as int)
+		hl = 4
+	else if l == 127:
+		if n < 10: return h
+		u uint ~= 0
+		for k 8:
+			u = u << 8 | (b[o + 2 + k] as uint)
+		if (u >> 63) != 0:
+			h.st = -2
+			return h
+		l = u as int
+		hl = 10
+	if l > lim:
+		h.st = -2
+		return h
+	if h.op >= 8 && (!h.fin || l > 125):
+		h.st = -3
+		return h
+	if h.masked:
+		if n < hl + 4: return h
+		m ~= 0
+		for k 4:
+			m = m << 8 | (b[o + hl + k] as int)
+		h.mk = m
+		hl += 4
+	h.hlen = hl
+	h.plen = l
+	h.st = 1
+	h
+=== 20188982a39a0049
+ws_unmask(p byte[:], mk int):
+	for i p.len:
+		p[i] = p[i] ^ ((mk >> (24 - 8 * (i % 4))) & 255) as byte
+=== -26db34eddaa76060
+ws_encode(out byte[>..]&, op int, fin bool, d const byte[:], mask const byte[:]):
+	b0 := if fin { op | 128 } else { op }
+	out.push((b0 & 255) as byte)
+	mb := if mask.len == 4 { 128 } else { 0 }
+	n := d.len
+	if n < 126:
+		out.push((n | mb) as byte)
+	else if n <= 65535:
+		out.push((126 | mb) as byte)
+		out.push(((n >> 8) & 255) as byte)
+		out.push((n & 255) as byte)
+	else:
+		out.push((127 | mb) as byte)
+		for k 8:
+			out.push(((n >> (56 - 8 * k)) & 255) as byte)
+	if mask.len == 4:
+		out.append(mask)
+		for i n:
+			out.push(d[i] ^ mask[i % 4])
+	else:
+		out.append(d);
+=== -55924d1a634607ec
+utf8_ok(s const byte[:]) bool:
+	n := s.len
+	i ~= 0
+	while i < n:
+		c int := s[i]
+		if c < 128:
+			i += 1
+			continue
+		need ~= 0
+		lo ~= 128
+		hi ~= 191
+		if c >= 194 && c <= 223:
+			need = 1
+		else if c == 224:
+			need = 2
+			lo = 160
+		else if c >= 225 && c <= 236:
+			need = 2
+		else if c == 237:
+			need = 2
+			hi = 159
+		else if c >= 238 && c <= 239:
+			need = 2
+		else if c == 240:
+			need = 3
+			lo = 144
+		else if c >= 241 && c <= 243:
+			need = 3
+		else if c == 244:
+			need = 3
+			hi = 143
+		else:
+			return false
+		if i + need >= n: return false
+		c1 int := s[i + 1]
+		if c1 < lo || c1 > hi: return false
+		for k 2..need + 1:
+			ck int := s[i + k]
+			if ck < 128 || ck > 191: return false
+		i += need + 1
+	true
+=== -2f5923d831f020ae
+ws_close_ok(code int) bool: (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1011) || (code >= 3000 && code <= 4999)

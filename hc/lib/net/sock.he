@@ -73,7 +73,8 @@ SHUT_RD := 0
 SHUT_WR := 1
 SHUT_RDWR := 2
 struct Addr { ip int, port int }
-struct Poll { n int, tags int[64], fds int[64] }
+POLL_MAX := 1024
+struct Poll { n int = 0, tags int[>..] = [], fds int[>..] = [] }
 var KA byte[>..]
 var KL byte[>..]
 var KB byte[>..]
@@ -180,6 +181,7 @@ udp_raw(ip int, port int) int:
 send_to_raw(h int, ip int, port int, data const byte[:]) int: ka(ip, port); n := if sk_os() == 2 { s_sendto(h, ffi::ptr(data), data.len as i32, 0, ffi::ptr(KA[..]), 16) as int } else { k_sendto(h as i32, ffi::ptr(data), data.len as uint, sk_flags() as i32, ffi::ptr(KA[..]), 16 as! u32) }; if n < 0 { err() } else { n }
 close(h int) int: if (if sk_os() == 2 { s_close(h) } else { k_close(h as i32) }) < 0 { err() } else { 0 }
 shutdown(h int, how int) int: if (if sk_os() == 2 { s_shutdown(h, how as i32) } else { k_shutdown(h as i32, how as i32) }) < 0 { err() } else { 0 }
+shutdown_write(h int) int: shutdown(h, SHUT_WR)
 nodelay(h int, on bool) int: r := opt(h, 6, 1, if on { 1 } else { 0 }); if r < 0 { err() } else { 0 }
 blocking(h int, on bool) int:
 	if sk_os() == 2: KP.clear(); KP.resize(4, 0); KP[0] = if on { 0 } else { 1 }; return if s_ioctl(h, 0x8004667E as u32, ffi::ptr(KP[..])) < 0 { err() } else { 0 }
@@ -242,8 +244,11 @@ recv_from(h int, out byte[>..]&, from Addr&) int:
 	n
 clear(p Poll&): p.n = 0;
 add(p Poll&, h int, events int, tag int = 0) bool:
-	if p.n == 64: return false
-	p.fds[p.n] = h & 0xFFFFFFFF | (events & 0xFFFF) << 32; p.tags[p.n] = tag; p.n += 1
+	if p.n >= POLL_MAX: return false
+	v := h & 0xFFFFFFFF | (events & 0xFFFF) << 32
+	if p.n == p.fds.len: p.fds.push(v); p.tags.push(tag)
+	else: p.fds[p.n] = v; p.tags[p.n] = tag
+	p.n += 1
 	true
 wait(p Poll&, ms int) int:
 	w := sk_os() == 2; z := if w { 16 } else { 8 }; KP.clear(); KP.resize(p.n * z, 0)

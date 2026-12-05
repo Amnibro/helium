@@ -1,0 +1,82 @@
+into httpd_loop_test.he
+lang he
+use std, os, net.sock, net.httpd, net.httpd_wire, net.wsproto
+
+A standalone end-to-end check of the server in `net.httpd`. Everything runs in one thread: the program starts servers on 127.0.0.1 with port 0, opens plain client sockets to them with `connect`, and calls `httpd_tick` itself in between, so no second process is needed. Nothing runs at the top level of the file; `main`, the last block, runs the scenarios in the order written. Each scenario prints exactly one line.
+
+Global state: `CLOSED_N` and `CLOSED_CODE` (the number of HD_CLOSED events seen and the code of the latest), `PEER_CLOSED` (set by `take`), `SSE_CONN` (the connection id of the last Server-Sent Events request) and `ROOT`, the text "/tmp/he_httpd_test/www".
+
+`show(b)` turns bytes into text with each CR written as the two characters backslash r and each LF as backslash n. `hex(b, n)` is the first `n` bytes (or all when fewer) as two lowercase hex digits each, joined by single spaces. `code(raw)` is the number made by the three digits after "HTTP/1.1 " at the start of `raw`.
+
+`route(s, ev)` is the application: it handles one event of server `s`. For HD_REQUEST it looks at the request path: "/hello" is answered by `httpd_respond` with status 200, the header "Content-Type: text/plain" and CRLF and the body "hi"; "/echo" the same with the body "echo:" followed by the request body; "/stream" starts a streamed answer with `httpd_stream_begin` (200, the same content type header), sends "abc" and "def" with `httpd_stream_send` and ends it with `httpd_stream_end`; "/sse" calls `httpd_sse_begin` with no extra headers, then `httpd_sse_send` with event "tick", data "1" and id "1", then `httpd_sse_send` with no event, data "two" and no id, and stores the connection id in `SSE_CONN`; "/close" calls `httpd_keep` with false and answers 200 with the same content type header and the body "bye"; "/ws" calls `httpd_ws_accept` with no extra headers; every other path is answered by `httpd_file` with `ROOT`. For HD_MESSAGE it echoes the message back with `httpd_ws_send` and the same binary flag, except that a text message equal to "close" is answered with `httpd_ws_close` with the code 4001 and the reason "done". For HD_CLOSED it adds one to `CLOSED_N` and stores the event's code in `CLOSED_CODE`. Other kinds are ignored.
+
+`pump(s)` ticks server `s` with a wait of 1 millisecond and then passes every event `httpd_next` gives to `route`.
+
+`dial(s)` connects a client socket to 127.0.0.1 and the port of `s` and, until `connected` returns 0 for it (0 means connected, any negative number means not yet), calls `pump(s)`, at most 200 times, leaving the loop the moment `connected` returns 0; it returns the socket.
+
+`say(s, c, data)` sends all of `data` on client socket `c`, calling `pump(s)` between attempts and continuing with what `send_all` did not manage to send, at most 2000 attempts.
+
+`take(s, c)` collects what the server sends to `c` and returns it. It sets `PEER_CLOSED` to false, then repeats at most 400 times: `pump(s)`, then `recv` from `c` into the result (at most 65535 bytes per call) until it would block; a `recv` of 0 sets `PEER_CLOSED` to true and ends the loop; it also ends the loop after 5 rounds in a row that added nothing, once something has been received.
+
+The scenarios use servers `s`, `s2` and `s3`, started with `httpd_listen` on `addr("127.0.0.1", 0)`: `s` with the default `HttpdCfg`; `s2` with `max_conns` 3; `s3` with `head_ms` 50, `idle_ms` 50, `ka_ms` 200 and `max_msg` 1000. A request text always has the header "Host: x". "OK2" below stands for "HTTP/1.1 200 OK", CRLF, "Content-Type: text/plain", CRLF, "Content-Length: 2", CRLF, CRLF and "hi".
+
+Setup first: `make_dir` for "/tmp/he_httpd_test" and for `ROOT`, then `write_file` for `ROOT` plus "/hello.txt" holding "hello" and a line feed, `ROOT` plus "/index.html" holding "<p>hi</p>" and a line feed, `ROOT` plus "/.hidden" holding "x" and a line feed, and "/tmp/he_httpd_test/secret" holding "top secret" and a line feed. At the very end delete those four files and the two directories with `delete_file` and `delete_dir`, and call `httpd_stop` on the three servers.
+
+Scenario "get": dial `s`, send "GET /hello HTTP/1.1" and the Host header, take, and print "get [" `show` of the answer "]". Scenario "ka": on one connection send that request, take, send it again, take, and print "ka [", `show` of the first answer, "] [", `show` of the second, "] same " and whether the two events came from the same connection id (record the connection id of each HD_REQUEST in a global when `route` handles it). Scenario "pipe": one send holding three requests back to back, GET /hello, then POST /echo with "Content-Length: 3" and the body "abc", then GET /hello, take, print "pipe [" `show` "]". Scenario "post": POST /echo with Content-Length 3 and body "abc", print "post [" `show` "]". Scenario "chunked-in": send "POST /echo HTTP/1.1", the Host header, "Transfer-Encoding: chunked" and the blank line, `pump(s)`, then "5", CRLF, "hello", CRLF, `pump(s)`, then "6", CRLF, " world", CRLF, `pump(s)`, then "0", CRLF, CRLF, take, and print "chunked-in [" `show` "]". Scenario "expect": send "POST /echo HTTP/1.1", the Host header, "Content-Length: 3", "Expect: 100-continue" and the blank line, take and keep it as `a`, then send "abc", take as `b`, and print "expect [", `show` of `a`, "] [", `show` of `b`, "]". Scenario "head": "HEAD /hello HTTP/1.1" and the Host header, print "head [" `show` "]". Scenario "stream": "GET /stream HTTP/1.1", print "stream [" `show` "]". Scenario "http10": "GET /hello HTTP/1.0" with no headers and a blank line, print "http10 [" `show` "] closed " and `PEER_CLOSED`. Scenario "close": "GET /close HTTP/1.1", print "close [" `show` "] closed " and `PEER_CLOSED`.
+
+Error scenarios, each printing its label, a space, `code` of the answer, " closed " and `PEER_CLOSED`: "big" sends "GET / HTTP/1.1", the Host header and a header "X: " followed by 9000 letters a; "bigbody" sends "POST /echo HTTP/1.1", the Host header, "Content-Length: 2000000" and the blank line; "bad" sends "GARBAGE", CRLF, CRLF; "ver" sends "GET / HTTP/2.0" and the Host header; "nohost" sends "GET / HTTP/1.1" and the blank line; "te" sends "POST /echo HTTP/1.1", the Host header and "Transfer-Encoding: gzip"; "junk" sends 3000 bytes made by the sequence x = (x times 31 plus 7) and 255 starting from 1 (each byte the new x, but bytes that are CR or LF replaced by 65) followed by CRLF CRLF. After "junk" print one more line "alive " and `code` of the answer to a fresh "GET /hello HTTP/1.1" on a new connection to `s`.
+
+Scenario "limit" uses `s2`: dial three connections and leave them idle, dial a fourth, take from it, and print "limit ", `code` of the answer, " closed ", `PEER_CLOSED`, " first " and then, after sending "GET /hello HTTP/1.1" on the first connection and taking, `code` of that answer. Scenario "slow" uses `s3`: dial, send "GET / HT", wait 0.1 second with `sleep`, take, print "slow ", `code`, " closed " and `PEER_CLOSED`. Scenario "idle" uses `s3`: dial, send nothing, wait 0.1 second, take, print "idle closed ", `PEER_CLOSED`, " bytes " and the length of the answer.
+
+Static file scenarios on `s`, each sending one request with the Host header: "file" is "GET /hello.txt" printing "file [" `show` "]"; "index" is "GET /" printing "index [" `show` "]"; "headfile" is "HEAD /hello.txt" printing "headfile [" `show` "]"; and these print the label, a space and `code`: "trav" is "GET /../secret", "enc" is "GET /%2e%2e/secret", "hidden" is "GET /.hidden", "missing" is "GET /nothere.txt", "postfile" is "POST /hello.txt" with "Content-Length: 0".
+
+Scenario "sse" uses `s3`: dial, send "GET /sse HTTP/1.1", take as `a`, wait 0.25 seconds, take as `b`, print "sse [", `show` of `a`, "] [", `show` of `b`, "]"; then call `httpd_stream_end` on `SSE_CONN`, take as `c` and print "sse-end [" `show` of `c` "]".
+
+WebSocket scenarios. `ws_open(s)` dials `s`, sends "GET /ws HTTP/1.1", the Host header, "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" and "Sec-WebSocket-Version: 13" and the blank line, takes the answer into a global and returns the socket. `wsend(s, c, op, fin, data)` builds a client frame with `ws_encode` and the mask bytes 11 22 33 44 (hex) and says it. First print "ws handshake [" `show` of the answer of one `ws_open(s)` "]". Then on that connection: "ws echo " and `hex` (all bytes) of what comes back after `wsend` of a text frame "Hello" (opcode 1, fin); "ws bin300 " and `hex` of the first 4 bytes of the answer to a binary frame (opcode 2) of 300 bytes whose byte i is i mod 251, then " same " and whether the bytes after the 4-byte header equal the payload; "ws bin70000 " the same with 70000 bytes, 10 header bytes; "ws frag " and `hex` (all) of the answer after sending three frames, a text frame "Hel" without fin, a ping (opcode 9, fin) holding "p" and a continuation (opcode 0, fin) holding "lo". On a new `ws_open(s)`: "ws unmasked " and `hex` of the answer to the raw unmasked bytes 81 05 48 65 6c 6c 6f, then " closed " and `PEER_CLOSED`. On a new `ws_open(s)`: "ws close " and `hex` of the answer to a close frame (opcode 8, fin) with the status 1000 (bytes 03 e8), then " closed " and `PEER_CLOSED`, then close the client socket, `pump(s)` 20 times, and print " code " and `CLOSED_CODE` on the same line. On a new `ws_open(s)`: "ws srvclose " and `hex` of the answer to a text frame "close". On `s3` with a new `ws_open`: "ws toobig " and `hex` of the answer to a binary frame of 2000 bytes, then " closed " and `PEER_CLOSED`; and "ws badutf " and `hex` of the answer to a text frame holding the bytes c0 80, then " closed " and `PEER_CLOSED`, on another `ws_open(s3)`. Finally "ws nokey " and `code` of the answer to the upgrade request sent without the Sec-WebSocket-Key header on `s`, and "ws ver " and `code` of the answer to the upgrade request with "Sec-WebSocket-Version: 12".
+
+`main` does the setup, runs the scenarios in the order written above, and does the cleanup.
+
+expect:
+get [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi]
+ka [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi] [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi] same true
+pipe [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhiHTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 8\r\n\r\necho:abcHTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi]
+post [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 8\r\n\r\necho:abc]
+chunked-in [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 16\r\n\r\necho:hello world]
+expect [HTTP/1.1 100 Continue\r\n\r\n] [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 8\r\n\r\necho:abc]
+head [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n]
+stream [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n]
+http10 [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi] closed true
+close [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbye] closed true
+big 431 closed true
+bigbody 413 closed true
+bad 400 closed true
+ver 505 closed true
+nohost 400 closed true
+te 501 closed true
+junk 400 closed true
+alive 200
+limit 503 closed true first 200
+slow 408 closed true
+idle closed true bytes 0
+file [HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 6\r\n\r\nhello\n]
+index [HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 10\r\n\r\n<p>hi</p>\n]
+headfile [HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 6\r\n\r\n]
+trav 403
+enc 403
+hidden 403
+missing 404
+postfile 405
+sse [HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n1b\r\nevent: tick\nid: 1\ndata: 1\n\n\r\nb\r\ndata: two\n\n\r\n] [e\r\n: keep-alive\n\n\r\n]
+sse-end [0\r\n\r\n]
+ws handshake [HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n]
+ws echo 81 05 48 65 6c 6c 6f
+ws bin300 82 7e 01 2c same true
+ws bin70000 82 7f 00 00 00 00 00 01 11 70 same true
+ws frag 8a 01 70 81 05 48 65 6c 6c 6f
+ws unmasked 88 02 03 ea closed true
+ws close 88 02 03 e8 closed true code 1000
+ws srvclose 88 06 0f a1 64 6f 6e 65
+ws toobig 88 02 03 f1 closed true
+ws badutf 88 02 03 ef closed true
+ws nokey 400
+ws ver 426

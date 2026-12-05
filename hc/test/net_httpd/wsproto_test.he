@@ -1,0 +1,98 @@
+use net.wsproto
+hex_text(b const byte[:]) byte[>..]:
+	digits := "0123456789abcdef"
+	out byte[>..] ~= []
+	for x, i b:
+		if i > 0 { out.push(' ') }
+		out.push(digits[x >> 4])
+		out.push(digits[x & 15])
+	out
+hex_bytes(s const byte[:]) byte[>..]:
+	t byte[>..] ~= []
+	for c s { if c != ' ' { t.push(c) } }
+	out byte[>..] ~= []
+	hex_decode(t, out)
+	out
+test_accept():
+	k := net::ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+	print("accept ", k);
+rfc_line(label const byte[:], op int, fin bool, d const byte[:], mask const byte[:]):
+	f byte[>..] ~= []
+	net::ws_encode(f, op, fin, d, mask)
+	print(label, " ", hex_text(f));
+test_rfc():
+	m := hex_bytes("37 fa 21 3d")
+	rfc_line("rfc text", 1, true, "Hello", "")
+	rfc_line("rfc masked", 1, true, "Hello", m)
+	rfc_line("rfc frag1", 1, false, "Hel", "")
+	rfc_line("rfc frag2", 0, true, "lo", "")
+	rfc_line("rfc ping", 9, true, "Hello", "")
+	rfc_line("rfc pong", 10, true, "Hello", m)
+	big byte[>..] ~= []
+	big.resize(256, 0)
+	f byte[>..] ~= []
+	net::ws_encode(f, 2, true, big, "")
+	h := net::ws_head(f, 0, 1000000)
+	print("rfc 256 ", hex_text(f[..4]), " hlen ", h.hlen, " plen ", h.plen)
+	big2 byte[>..] ~= []
+	big2.resize(65536, 0)
+	f2 byte[>..] ~= []
+	net::ws_encode(f2, 2, true, big2, "")
+	h2 := net::ws_head(f2, 0, 1000000)
+	print("rfc 64k ", hex_text(f2[..10]), " hlen ", h2.hlen, " plen ", h2.plen);
+rt(size int):
+	p byte[>..] ~= []
+	for i size { p.push((i % 251) as byte) }
+	mask := hex_bytes("11 22 33 44")
+	a byte[>..] ~= []
+	net::ws_encode(a, 2, true, p, "")
+	b byte[>..] ~= []
+	net::ws_encode(b, 2, true, p, mask)
+	ha := net::ws_head(a, 0, 1000000)
+	hb := net::ws_head(b, 0, 1000000)
+	ok ~= ha.st == 1 && ha.fin && ha.op == 2 && ha.plen == size && !ha.masked && ha.mk == 0
+	ok = ok && hb.st == 1 && hb.fin && hb.op == 2 && hb.plen == size && hb.masked && hb.mk == 287454020
+	if ok:
+		u byte[>..] ~= []
+		u.append(b[hb.hlen..])
+		net::ws_unmask(u, hb.mk)
+		ok = u == p && a[ha.hlen..] == p
+	print("rt ", size, " plain ", ha.hlen, " masked ", hb.hlen, if ok { " ok" } else { " BAD" });
+test_rt():
+	for s [0, 1, 125, 126, 127, 65535, 65536, 100000] { rt(s) }
+head_case(name const byte[:], hex const byte[:]):
+	b := hex_bytes(hex)
+	h := net::ws_head(b, 0, 1000)
+	print("head ", name, " ", h.st);
+test_head():
+	head_case("partial", "82")
+	head_case("partial2", "82 7e 01")
+	head_case("partial3", "81 85 37 fa")
+	head_case("rsv", "c1 00")
+	head_case("ctl-long", "89 7e 00 7e")
+	head_case("ctl-frag", "09 00")
+	head_case("too-big", "82 7e 04 01")
+	head_case("top-bit", "82 7f 80 00 00 00 00 00 00 00")
+	b := hex_bytes("81 05 48 65 6c 6c 6f")
+	h := net::ws_head(b, 0, 1000)
+	print("head ok ", h.st, " fin ", h.fin, " op ", h.op, " masked ", h.masked, " plen ", h.plen);
+utf8_case(name const byte[:], b const byte[:]):
+	print("utf8 ", name, " ", net::utf8_ok(b));
+test_utf8():
+	utf8_case("ascii", "hello")
+	utf8_case("e-acute", hex_bytes("c3 a9"))
+	utf8_case("four-byte", hex_bytes("f0 9f 98 80"))
+	utf8_case("overlong", hex_bytes("c0 80"))
+	utf8_case("surrogate", hex_bytes("ed a0 80"))
+	utf8_case("too-high", hex_bytes("f4 90 80 80"))
+	utf8_case("truncated", hex_bytes("e2 82"))
+	utf8_case("stray", hex_bytes("80"));
+test_close():
+	for c [999, 1000, 1003, 1004, 1005, 1006, 1007, 1011, 1012, 1015, 2999, 3000, 4999, 5000] { print("close ", c, " ", net::ws_close_ok(c)) }
+main():
+	test_accept()
+	test_rfc()
+	test_rt()
+	test_head()
+	test_utf8()
+	test_close();

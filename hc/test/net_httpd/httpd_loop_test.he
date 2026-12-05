@@ -1,0 +1,351 @@
+use os
+use net.sock
+use net.httpd_wire
+use net.wsproto
+use net.httpd
+CLOSED_N ~= 0
+CLOSED_CODE ~= 0
+PEER_CLOSED ~= false
+SSE_CONN ~= 0
+REQ_CONN ~= 0
+ROOT := "/tmp/he_httpd_test/www"
+HEXD := "0123456789abcdef"
+show(b const byte[:]) byte[>..]:
+	out byte[>..] ~= []
+	for c b:
+		if c == 13: out.push(92); out.push('r')
+		else if c == 10: out.push(92); out.push('n')
+		else: out.push(c)
+	out
+hex(b const byte[:], n int) byte[>..]:
+	out byte[>..] ~= []
+	m := min(n, b.len)
+	for i m:
+		if i > 0: out.push(' ')
+		v int := b[i]
+		out.push(HEXD[v >> 4])
+		out.push(HEXD[v & 15])
+	out
+code(raw const byte[:]) int:
+	if raw.len < 12: return 0
+	d0 int := raw[9]
+	d1 int := raw[10]
+	d2 int := raw[11]
+	(d0 - '0') * 100 + (d1 - '0') * 10 + (d2 - '0')
+route(s int, ev int) int: s + ev
+route(s net::Httpd&, ev net::HttpdEv&):
+	if ev.kind == net::HD_REQUEST:
+		REQ_CONN = ev.conn
+		ct := "Content-Type: text/plain\r\n"
+		if ev.req.path == "/hello":
+			net::httpd_respond(s, ev.conn, 200, ct, "hi")
+		else if ev.req.path == "/echo":
+			b byte[>..] ~= []
+			b.append("echo:")
+			b.append(ev.req.body)
+			net::httpd_respond(s, ev.conn, 200, ct, b)
+		else if ev.req.path == "/stream":
+			net::httpd_stream_begin(s, ev.conn, 200, ct)
+			net::httpd_stream_send(s, ev.conn, "abc")
+			net::httpd_stream_send(s, ev.conn, "def")
+			net::httpd_stream_end(s, ev.conn)
+		else if ev.req.path == "/sse":
+			net::httpd_sse_begin(s, ev.conn, "")
+			net::httpd_sse_send(s, ev.conn, "tick", "1", "1")
+			net::httpd_sse_send(s, ev.conn, "", "two", "")
+			SSE_CONN = ev.conn
+		else if ev.req.path == "/close":
+			net::httpd_keep(s, ev.conn, false)
+			net::httpd_respond(s, ev.conn, 200, ct, "bye")
+		else if ev.req.path == "/ws":
+			net::httpd_ws_accept(s, ev.conn, "")
+		else:
+			net::httpd_file(s, ev.conn, ROOT)
+	else if ev.kind == net::HD_MESSAGE:
+		if !ev.binary && ev.msg == "close":
+			net::httpd_ws_close(s, ev.conn, 4001, "done")
+		else:
+			net::httpd_ws_send(s, ev.conn, ev.msg, ev.binary)
+	else if ev.kind == net::HD_CLOSED:
+		CLOSED_N += 1
+		CLOSED_CODE = ev.code
+	;
+pump(s net::Httpd&):
+	net::httpd_tick(s, 1)
+	ev ~= net::HttpdEv{..}
+	while net::httpd_next(s, ev): route(s, ev)
+	;
+dial(s net::Httpd&) int:
+	c := net::connect(net::addr("127.0.0.1", s.port))
+	for i 200:
+		if net::connected(c) == 0: break
+		pump(s)
+	c
+say(s net::Httpd&, c int, data const byte[:]):
+	o ~= 0
+	tries ~= 0
+	while o < data.len && tries < 2000:
+		n := net::send_all(c, data[o..])
+		if n > 0: o += n
+		tries++
+		if o < data.len: pump(s)
+	;
+take(s net::Httpd&, c int) byte[>..]:
+	out byte[>..] ~= []
+	PEER_CLOSED = false
+	quiet ~= 0
+	for r 400:
+		pump(s)
+		before := out.len
+		done ~= false
+		loop:
+			n := net::recv(c, out, 65535)
+			if n == 0: PEER_CLOSED = true; done = true; break
+			if n < 0: break
+		if done: break
+		if out.len == before: quiet++
+		else: quiet = 0
+		if out.len > 0 && quiet >= 5: break
+	out
+serve(cfg net::HttpdCfg) net::Httpd: net::httpd_listen(net::addr("127.0.0.1", 0), cfg)
+ask(s net::Httpd&, text const byte[:]) byte[>..]:
+	c := dial(s)
+	say(s, c, text)
+	r := take(s, c)
+	net::close(c)
+	r
+GET_HELLO := "GET /hello HTTP/1.1\r\nHost: x\r\n\r\n"
+at(name const byte[:]) byte[>..]:
+	p byte[>..] ~= []
+	p.append(ROOT)
+	p.append(name)
+	p
+setup():
+	make_dir("/tmp/he_httpd_test")
+	make_dir(ROOT)
+	write_file(at("/hello.txt"), "hello\n")
+	write_file(at("/index.html"), "<p>hi</p>\n")
+	write_file(at("/.hidden"), "x\n")
+	write_file("/tmp/he_httpd_test/secret", "top secret\n");
+cleanup(s net::Httpd&, s2 net::Httpd&, s3 net::Httpd&):
+	delete_file(at("/hello.txt"))
+	delete_file(at("/index.html"))
+	delete_file(at("/.hidden"))
+	delete_file("/tmp/he_httpd_test/secret")
+	delete_dir(ROOT)
+	delete_dir("/tmp/he_httpd_test")
+	net::httpd_stop(s)
+	net::httpd_stop(s2)
+	net::httpd_stop(s3);
+sc_basic(s net::Httpd&):
+	a := ask(s, GET_HELLO)
+	print("get [", show(a), "]")
+	c := dial(s)
+	say(s, c, GET_HELLO)
+	k1 := take(s, c)
+	id1 := REQ_CONN
+	say(s, c, GET_HELLO)
+	k2 := take(s, c)
+	print("ka [", show(k1), "] [", show(k2), "] same ", id1 == REQ_CONN)
+	net::close(c)
+	pp := ask(s, "GET /hello HTTP/1.1\r\nHost: x\r\n\r\nPOST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcGET /hello HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("pipe [", show(pp), "]")
+	po := ask(s, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc")
+	print("post [", show(po), "]")
+	cc := dial(s)
+	say(s, cc, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+	pump(s)
+	say(s, cc, "5\r\nhello\r\n")
+	pump(s)
+	say(s, cc, "6\r\n world\r\n")
+	pump(s)
+	say(s, cc, "0\r\n\r\n")
+	ch := take(s, cc)
+	print("chunked-in [", show(ch), "]")
+	net::close(cc)
+	ce := dial(s)
+	say(s, ce, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n")
+	ea := take(s, ce)
+	say(s, ce, "abc")
+	eb := take(s, ce)
+	print("expect [", show(ea), "] [", show(eb), "]")
+	net::close(ce)
+	h := ask(s, "HEAD /hello HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("head [", show(h), "]")
+	st := ask(s, "GET /stream HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("stream [", show(st), "]")
+	h10 := ask(s, "GET /hello HTTP/1.0\r\n\r\n")
+	print("http10 [", show(h10), "] closed ", PEER_CLOSED)
+	cl := ask(s, "GET /close HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("close [", show(cl), "] closed ", PEER_CLOSED);
+err_case(s net::Httpd&, label const byte[:], text const byte[:]):
+	r := ask(s, text)
+	print(label, " ", code(r), " closed ", PEER_CLOSED);
+sc_errors(s net::Httpd&):
+	big byte[>..] ~= []
+	big.append("GET / HTTP/1.1\r\nHost: x\r\nX: ")
+	for i 9000: big.push('a')
+	big.append("\r\n\r\n")
+	err_case(s, "big", big)
+	err_case(s, "bigbody", "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n")
+	err_case(s, "bad", "GARBAGE\r\n\r\n")
+	err_case(s, "ver", "GET / HTTP/2.0\r\nHost: x\r\n\r\n")
+	err_case(s, "nohost", "GET / HTTP/1.1\r\n\r\n")
+	err_case(s, "te", "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n")
+	j byte[>..] ~= []
+	x ~= 1
+	for i 3000:
+		x = (x * 31 + 7) & 255
+		b ~= x
+		if b == 13 || b == 10: b = 65
+		j.push(b as byte)
+	j.append("\r\n\r\n")
+	err_case(s, "junk", j)
+	al := ask(s, GET_HELLO)
+	print("alive ", code(al));
+sc_limit(s2 net::Httpd&):
+	c1 := dial(s2)
+	c2 := dial(s2)
+	c3 := dial(s2)
+	c4 := dial(s2)
+	r := take(s2, c4)
+	cl := PEER_CLOSED
+	say(s2, c1, GET_HELLO)
+	r1 := take(s2, c1)
+	print("limit ", code(r), " closed ", cl, " first ", code(r1))
+	net::close(c1)
+	net::close(c2)
+	net::close(c3)
+	net::close(c4);
+sc_slow(s3 net::Httpd&):
+	c := dial(s3)
+	say(s3, c, "GET / HT")
+	sleep(0.1)
+	r := take(s3, c)
+	print("slow ", code(r), " closed ", PEER_CLOSED)
+	net::close(c)
+	d := dial(s3)
+	sleep(0.1)
+	q := take(s3, d)
+	print("idle closed ", PEER_CLOSED, " bytes ", q.len)
+	net::close(d);
+sc_files(s net::Httpd&):
+	f := ask(s, "GET /hello.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("file [", show(f), "]")
+	ix := ask(s, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("index [", show(ix), "]")
+	hf := ask(s, "HEAD /hello.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("headfile [", show(hf), "]")
+	t := ask(s, "GET /../secret HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("trav ", code(t))
+	e := ask(s, "GET /%2e%2e/secret HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("enc ", code(e))
+	h := ask(s, "GET /.hidden HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("hidden ", code(h))
+	m := ask(s, "GET /nothere.txt HTTP/1.1\r\nHost: x\r\n\r\n")
+	print("missing ", code(m))
+	p := ask(s, "POST /hello.txt HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
+	print("postfile ", code(p));
+sc_sse(s3 net::Httpd&):
+	c := dial(s3)
+	say(s3, c, "GET /sse HTTP/1.1\r\nHost: x\r\n\r\n")
+	a := take(s3, c)
+	sleep(0.25)
+	b := take(s3, c)
+	print("sse [", show(a), "] [", show(b), "]")
+	net::httpd_stream_end(s3, SSE_CONN)
+	e := take(s3, c)
+	print("sse-end [", show(e), "]")
+	net::close(c);
+var WS_HAND byte[>..]
+WS_REQ := "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+ws_open(s net::Httpd&) int:
+	c := dial(s)
+	say(s, c, WS_REQ)
+	r := take(s, c)
+	WS_HAND.clear()
+	WS_HAND.append(r)
+	c
+wsend(s net::Httpd&, c int, op int, fin bool, data const byte[:]):
+	f byte[>..] ~= []
+	mk byte[4] := [0x11, 0x22, 0x33, 0x44]
+	net::ws_encode(f, op, fin, data, mk)
+	say(s, c, f);
+sc_ws(s net::Httpd&, s3 net::Httpd&):
+	c := ws_open(s)
+	print("ws handshake [", show(WS_HAND), "]")
+	wsend(s, c, 1, true, "Hello")
+	r1 := take(s, c)
+	print("ws echo ", hex(r1, r1.len))
+	p byte[>..] ~= []
+	for i 300: p.push((i % 251) as byte)
+	wsend(s, c, 2, true, p)
+	r2 := take(s, c)
+	print("ws bin300 ", hex(r2, 4), " same ", r2.len >= 4 && r2[4..] == p)
+	q byte[>..] ~= []
+	for i 70000: q.push((i % 251) as byte)
+	wsend(s, c, 2, true, q)
+	r3 := take(s, c)
+	print("ws bin70000 ", hex(r3, 10), " same ", r3.len >= 10 && r3[10..] == q)
+	wsend(s, c, 1, false, "Hel")
+	wsend(s, c, 9, true, "p")
+	wsend(s, c, 0, true, "lo")
+	r4 := take(s, c)
+	print("ws frag ", hex(r4, r4.len))
+	net::close(c)
+	c2 := ws_open(s)
+	raw byte[7] := [0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]
+	say(s, c2, raw)
+	r5 := take(s, c2)
+	print("ws unmasked ", hex(r5, r5.len), " closed ", PEER_CLOSED)
+	net::close(c2)
+	c3 := ws_open(s)
+	cb byte[2] := [0x03, 0xe8]
+	wsend(s, c3, 8, true, cb)
+	r6 := take(s, c3)
+	cl6 := PEER_CLOSED
+	net::close(c3)
+	for i 20: pump(s)
+	print("ws close ", hex(r6, r6.len), " closed ", cl6, " code ", CLOSED_CODE)
+	c4 := ws_open(s)
+	wsend(s, c4, 1, true, "close")
+	r7 := take(s, c4)
+	print("ws srvclose ", hex(r7, r7.len))
+	net::close(c4)
+	c5 := ws_open(s3)
+	z byte[>..] ~= []
+	for i 2000: z.push((i % 251) as byte)
+	wsend(s3, c5, 2, true, z)
+	r8 := take(s3, c5)
+	print("ws toobig ", hex(r8, r8.len), " closed ", PEER_CLOSED)
+	net::close(c5)
+	c6 := ws_open(s3)
+	bu byte[2] := [0xc0, 0x80]
+	wsend(s3, c6, 1, true, bu)
+	r9 := take(s3, c6)
+	print("ws badutf ", hex(r9, r9.len), " closed ", PEER_CLOSED)
+	net::close(c6)
+	nk := ask(s, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n")
+	print("ws nokey ", code(nk))
+	nv := ask(s, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 12\r\n\r\n")
+	print("ws ver ", code(nv));
+main():
+	setup()
+	s ~= serve(net::HttpdCfg{..})
+	cfg2 ~= net::HttpdCfg{..}
+	cfg2.max_conns = 3
+	s2 ~= serve(cfg2)
+	cfg3 ~= net::HttpdCfg{..}
+	cfg3.head_ms = 50
+	cfg3.idle_ms = 50
+	cfg3.ka_ms = 200
+	cfg3.max_msg = 1000
+	s3 ~= serve(cfg3)
+	sc_basic(s)
+	sc_errors(s)
+	sc_limit(s2)
+	sc_slow(s3)
+	sc_files(s)
+	sc_sse(s3)
+	sc_ws(s, s3)
+	cleanup(s, s2, s3);

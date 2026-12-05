@@ -1,0 +1,283 @@
+=== 64d51f3bb60f4f8e
+use net.httpd_wire
+show(s const byte[:]) byte[>..]:
+	out byte[>..] ~= []
+	for c s:
+		if c == 13: out.append("\\r")
+		else if c == 10: out.append("\\n")
+		else: out.push(c)
+	out
+show_line(label const byte[:], b const byte[:]):
+	print(label, " [", show(b), "]");
+=== -4b19aff06a1c6864
+print_head(label const byte[:], req const byte[:]):
+	cfg := net::HttpdCfg{..}
+	r ~= net::HttpdReq{..}
+	n := net::httpd_head(req, cfg, r)
+	out byte[>..] ~= []
+	format(out, label, " ")
+	if n == req.len: out.append("full")
+	else: format(out, n)
+	if n > 0: format(out, " m=", r.method, " p=", r.path, " q=", r.query, " v=", r.minor, " keep=", r.keep, " cl=", r.clen, " ch=", r.chunked, " ex=", r.expect)
+	print(out);
+heads_cases():
+	for e HEADS:
+		bar ~= 0
+		while e[bar] != '|': bar++
+		print_head(e[..bar], e[bar + 1..]);
+=== -606f9524b7cebfe2
+gen_cases():
+	nul byte[>..] ~= []
+	nul.append("GET / HTTP/1.1\r\nHost: h\r\nX: a")
+	nul.push(0)
+	nul.append("b\r\n\r\n")
+	print_head("nul", nul)
+	big1 byte[>..] ~= []
+	big1.append("GET / HTTP/1.1\r\nHost: h\r\nX: ")
+	for i 9000: big1.push('a')
+	big1.append("\r\n\r\n")
+	print_head("big1", big1)
+	big2 byte[>..] ~= []
+	big2.append("GET /")
+	for i 9000: big2.push('a')
+	print_head("big2", big2)
+	h127 byte[>..] ~= []
+	h127.append("GET / HTTP/1.1\r\nHost: h\r\n")
+	for i 1..127: format(h127, "X", i, ": v\r\n")
+	h127.append("\r\n")
+	print_head("hdrs127", h127)
+	h128 byte[>..] ~= []
+	h128.append("GET / HTTP/1.1\r\nHost: h\r\n")
+	for i 1..128: format(h128, "X", i, ": v\r\n")
+	h128.append("\r\n")
+	print_head("hdrs128", h128)
+	l7 byte[>..] ~= []
+	for i 7: l7.append("\r\n")
+	l7.append("GET / HTTP/1.1\r\nHost: h\r\n\r\n")
+	print_head("lead7", l7)
+	l8 byte[>..] ~= []
+	for i 8: l8.append("\r\n")
+	l8.append("GET / HTTP/1.1\r\nHost: h\r\n\r\n")
+	print_head("lead8", l8);
+=== -40fb0ebeab8f981e
+hdr_case():
+	req := "GET /a%20b?x=1&y=%7E HTTP/1.1\r\nHost: h\r\nUser-Agent: t\r\n\r\n"
+	cfg := net::HttpdCfg{..}
+	r ~= net::HttpdReq{..}
+	n := net::httpd_head(req, cfg, r)
+	print("hdr [", net::httpd_header(r, "user-agent"), "] [", net::httpd_header(r, "USER-AGENT"), "] [", net::httpd_header(r, "host"), "] [", net::httpd_header(r, "missing"), "]");
+=== -69f9a0fb906c0465
+pipe_case():
+	a := "GET /one HTTP/1.1\r\nHost: h\r\n\r\n"
+	b := "POST /two HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\n"
+	buf byte[>..] ~= []
+	buf.append(a)
+	buf.append(b)
+	buf.append("abc")
+	cfg := net::HttpdCfg{..}
+	r1 ~= net::HttpdReq{..}
+	n1 := net::httpd_head(buf, cfg, r1)
+	r2 ~= net::HttpdReq{..}
+	from := max(n1, 0)
+	n2 := net::httpd_head(buf[from..], cfg, r2)
+	out byte[>..] ~= []
+	out.append("pipe 1 ")
+	if n1 == a.len: out.append("ok")
+	else: format(out, n1)
+	format(out, " p=", r1.path, " 2 ")
+	if n2 == b.len: out.append("ok")
+	else: format(out, n2)
+	format(out, " p=", r2.path, " cl=", r2.clen)
+	print(out);
+=== -5b5d7d3ce4cef0a6
+run_chunks(label const byte[:], rx const byte[:], mx int, tmax int):
+	d ~= net::HttpdDec{..}
+	body byte[>..] ~= []
+	n := net::httpd_chunks(rx, d, body, mx, tmax)
+	out byte[>..] ~= []
+	format(out, label, " ", n)
+	if n == 0 || n == 1: format(out, " body=[", body, "]")
+	if n == 1:
+		out.append(" o=")
+		if d.o == rx.len: out.append("full")
+		else: format(out, d.o)
+	print(out);
+chunk_cases():
+	run_chunks("c1", "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n", 100, 100)
+	run_chunks("c2", "5;ext=1\r\nhello\r\n0\r\nX-T: y\r\n\r\n", 100, 100)
+	run_chunks("c4", "G\r\n", 100, 100)
+	run_chunks("c5", "5\r\nhelloX\r\n", 100, 100)
+	c6 byte[>..] ~= []
+	for i 18: c6.push('f')
+	c6.append("\r\n")
+	run_chunks("c6", c6, 100, 100)
+	run_chunks("c7", "b\r\n01234567890\r\n0\r\n\r\n", 10, 100)
+	run_chunks("c8", "a\r\n0123456789\r\n0\r\n\r\n", 10, 100)
+	run_chunks("c9", "0\r\nTrailer-Long: xxxxxxxxxxxx\r\n\r\n", 100, 10)
+	run_chunks("c10", "5\r\nhel", 100, 100)
+	run_chunks("c11", "5\r\nhello", 100, 100)
+	c12 byte[>..] ~= []
+	for i 2000: c12.push('0')
+	run_chunks("c12", c12, 100, 100)
+	run_chunks("c13", "5\r\nhello\r\n0\r\n\r\nGET /next", 100, 100);
+=== -3086dbba41bb0633
+bytewise_case():
+	rx := "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+	d ~= net::HttpdDec{..}
+	body byte[>..] ~= []
+	k ~= 0
+	n ~= 0
+	while n == 0 && k < rx.len:
+		k++
+		n = net::httpd_chunks(rx[..k], d, body, 100, 100)
+	print("bytewise ", n, " k=", k, " body=[", body, "]");
+=== 2d478f5519dbd4fa
+dec_case(s const byte[:], plus bool):
+	v, ok := net::httpd_decode(s, plus)
+	print("dec ", s, " ", plus, " ", ok, " [", v, "]");
+query_case(q const byte[:], name const byte[:]):
+	v, ok := net::httpd_query(q, name)
+	print("query ", name, " ", ok, " [", v, "]");
+dec_cases():
+	dec_case("a%20b+c", true)
+	dec_case("a%20b+c", false)
+	dec_case("%41%62%2f", true)
+	dec_case("100%", true)
+	dec_case("%4", true)
+	dec_case("%zz", true)
+	dec_case("%E2%9C%93", true)
+	q := "a=1&b=x%20y&c&d=%3D+z"
+	query_case(q, "b")
+	query_case(q, "c")
+	query_case(q, "d")
+	query_case(q, "e")
+	query_case("a=1&a=2", "a")
+	query_case("na%6De=5", "name")
+	query_case("", "a");
+=== 199a85d93fdeebae
+token_case(v const byte[:], t const byte[:]):
+	print("token [", v, "] [", t, "] ", net::httpd_token(v, t));
+token_cases():
+	token_case("keep-alive, Upgrade", "upgrade")
+	token_case("keep-alive, Upgrade", "close")
+	token_case(" Close ", "close")
+	token_case("closed", "close")
+	token_case("", "close")
+	token_case("a,b , c", "c");
+=== 6c7b7956e60ec1d3
+reason_cases():
+	codes int[9] := [101, 200, 404, 408, 426, 431, 503, 505, 999]
+	for s codes: print("reason ", s, " ", net::httpd_reason(s))
+	codes.len;
+=== -1b4a20f3b59888e8
+resp_cases():
+	h := "Content-Type: text/plain\r\n"
+	o byte[>..] ~= []
+	net::httpd_response(o, 200, h, "hi", true, 1, false)
+	show_line("r1", o)
+	o.clear()
+	net::httpd_response(o, 200, h, "hi", false, 1, false)
+	show_line("r2", o)
+	o.clear()
+	net::httpd_response(o, 200, h, "hi", true, 0, false)
+	show_line("r3", o)
+	o.clear()
+	net::httpd_response(o, 200, h, "hi", true, 1, true)
+	show_line("r4", o)
+	o.clear()
+	net::httpd_response(o, 204, "", "x", true, 1, false)
+	show_line("r5", o)
+	o.clear()
+	net::httpd_response(o, 304, "", "x", true, 1, false)
+	show_line("r6", o)
+	o.clear()
+	net::httpd_head_out(o, 200, "", -1, true, 1)
+	show_line("r7", o)
+	o.clear()
+	net::httpd_head_out(o, 200, "", -1, false, 0)
+	show_line("r8", o)
+	o.clear()
+	net::httpd_head_out(o, 404, "X-A: 1\r\n", 3, true, 1)
+	show_line("r9", o)
+	o.clear()
+	net::httpd_chunk(o, "hello")
+	show_line("ch1", o)
+	o.clear()
+	net::httpd_chunk(o, "hello world")
+	show_line("ch2", o)
+	o.clear()
+	net::httpd_chunk(o, "")
+	show_line("ch3", o)
+	o.clear()
+	net::httpd_last_chunk(o)
+	show_line("ch4", o)
+	o.clear()
+	net::httpd_sse(o, "tick", "1\n2", "7")
+	show_line("s1", o)
+	o.clear()
+	net::httpd_sse(o, "", "x", "")
+	show_line("s2", o)
+	o.clear()
+	net::httpd_sse(o, "", "a\r\nb\rc", "")
+	show_line("s3", o)
+	o.clear()
+	net::httpd_sse(o, "", "", "")
+	show_line("s4", o)
+	o.clear()
+	net::httpd_sse(o, "a\nb", "d", "i\r\nj")
+	show_line("s5", o)
+	o.clear()
+	net::httpd_sse_comment(o, "keep-alive")
+	show_line("s6", o);
+=== 27e44b62ec6578a7
+mime_case(name const byte[:]):
+	print("mime ", name, " ", net::httpd_mime(name));
+mime_cases():
+	mime_case("/a/b.HTML")
+	mime_case("x.png")
+	mime_case("noext")
+	mime_case("a.tar.gz")
+	mime_case("x.JS")
+	mime_case("dir.d/file")
+	mime_case("f.woff2")
+	mime_case("f.json");
+=== -6d20a44bdc9475a4
+safe_case(root const byte[:], path const byte[:]):
+	p, ok := net::httpd_safe_path(root, path)
+	out byte[>..] ~= []
+	format(out, "safe [", root, "] [", path, "] ", ok)
+	if ok: format(out, " ", p)
+	print(out);
+safe_cases():
+	r := "/srv/www"
+	safe_case(r, "/")
+	safe_case(r, "/a/b.txt")
+	safe_case(r, "/a//b")
+	safe_case(r, "/a/")
+	safe_case(r, "/../etc/passwd")
+	safe_case(r, "/a/../b")
+	safe_case(r, "/.hidden")
+	safe_case(r, "/a/.git/config")
+	safe_case(r, "a/b")
+	safe_case(r, "/a\\b")
+	nul byte[>..] ~= []
+	nul.append("/a")
+	nul.push(0)
+	nul.push('b')
+	p, ok := net::httpd_safe_path(r, nul)
+	print("safe nul ", ok)
+	safe_case("/srv/www/", "/x");
+=== 7d48db4333090dea
+main():
+	heads_cases()
+	gen_cases()
+	hdr_case()
+	pipe_case()
+	chunk_cases()
+	bytewise_case()
+	dec_cases()
+	token_cases()
+	reason_cases()
+	resp_cases()
+	mime_cases()
+	safe_cases();

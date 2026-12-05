@@ -1,0 +1,67 @@
+into wsproto_test.he
+lang he
+use std, net.wsproto
+
+A standalone check of the RFC 6455 framing in `net.wsproto`. A helper turns bytes into text: each byte as two lowercase hex digits, joined by single spaces. Another turns a string of such hex digit pairs into bytes.
+
+First line: "accept " and `ws_accept_key` of the text "dGhlIHNhbXBsZSBub25jZQ==", the sample key in RFC 6455.
+
+Then the examples of RFC 6455 section 5.7, each printed as its label, a space and the encoded bytes as hex text, built with `ws_encode`: "rfc text" is a text frame (opcode 1, fin) of "Hello" with an empty mask; "rfc masked" is the same with the mask bytes 37 fa 21 3d; "rfc frag1" is opcode 1 without fin holding "Hel", empty mask; "rfc frag2" is opcode 0 with fin holding "lo", empty mask; "rfc ping" is opcode 9 fin "Hello" empty mask; "rfc pong" is opcode 10 fin "Hello" with the mask 37 fa 21 3d. Then "rfc 256" encodes a binary frame (opcode 2, fin, empty mask) of 256 zero bytes and prints "rfc 256 " and its first 4 bytes as hex text, then " hlen " and " plen " with the values `ws_head` reads from the whole frame at index 0 with a limit of 1000000; "rfc 64k" does the same for 65536 zero bytes and its first 10 bytes.
+
+Then round trips: for each size in 0, 1, 125, 126, 127, 65535, 65536 and 100000, make a payload whose byte i is i mod 251. Encode it with `ws_encode` as a binary frame (opcode 2, fin) once with an empty mask and once with the mask bytes 11 22 33 44 in hex. Read each frame back with `ws_head` at index 0 and a limit of 1000000. Print "rt ", the size, " plain ", `hlen` of the unmasked read, " masked " and `hlen` of the masked read, then " ok" when all of these hold, else " BAD": for both reads `st` is 1, `fin` is true, `op` is 2 and `plen` is the size; for the unmasked read `masked` is false and `mk` is 0; for the masked read `masked` is true, `mk` is the mask as an int, and the payload bytes after the header, copied into a new array and passed through `ws_unmask` with that `mk`, equal the original payload; the unmasked payload bytes after the header equal the original too.
+
+Then header cases, each printing "head ", a name, a space and the `st` that `ws_head` gives for the hex bytes, with a limit of 1000: "partial" for the single byte 82; "partial2" for 82 7e 01; "partial3" for 81 85 37 fa; "rsv" for c1 00; "ctl-long" for 89 7e 00 7e; "ctl-frag" for 09 00; "too-big" for 82 7e 04 00 (length 1024 is fine, so use 82 7e 04 01 which is 1025); "top-bit" for 82 7f 80 00 00 00 00 00 00 00; "ok" for 81 05 48 65 6c 6c 6f, which also prints " fin " and `fin`, " op " and `op`, " masked " and `masked`, " plen " and `plen`.
+
+Then "utf8 " cases printing a name, a space and `utf8_ok` of the bytes: "ascii" for "hello"; "e-acute" for c3 a9; "four-byte" for f0 9f 98 80; "overlong" for c0 80; "surrogate" for ed a0 80; "too-high" for f4 90 80 80; "truncated" for e2 82; "stray" for 80.
+
+Then "close " and each of these codes, a space and `ws_close_ok` of it: 999, 1000, 1003, 1004, 1005, 1006, 1007, 1011, 1012, 1015, 2999, 3000, 4999 and 5000.
+
+expect:
+accept s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+rfc text 81 05 48 65 6c 6c 6f
+rfc masked 81 85 37 fa 21 3d 7f 9f 4d 51 58
+rfc frag1 01 03 48 65 6c
+rfc frag2 80 02 6c 6f
+rfc ping 89 05 48 65 6c 6c 6f
+rfc pong 8a 85 37 fa 21 3d 7f 9f 4d 51 58
+rfc 256 82 7e 01 00 hlen 4 plen 256
+rfc 64k 82 7f 00 00 00 00 00 01 00 00 hlen 10 plen 65536
+rt 0 plain 2 masked 6 ok
+rt 1 plain 2 masked 6 ok
+rt 125 plain 2 masked 6 ok
+rt 126 plain 4 masked 8 ok
+rt 127 plain 4 masked 8 ok
+rt 65535 plain 4 masked 8 ok
+rt 65536 plain 10 masked 14 ok
+rt 100000 plain 10 masked 14 ok
+head partial 0
+head partial2 0
+head partial3 0
+head rsv -1
+head ctl-long -3
+head ctl-frag -3
+head too-big -2
+head top-bit -2
+head ok 1 fin true op 1 masked false plen 5
+utf8 ascii true
+utf8 e-acute true
+utf8 four-byte true
+utf8 overlong false
+utf8 surrogate false
+utf8 too-high false
+utf8 truncated false
+utf8 stray false
+close 999 false
+close 1000 true
+close 1003 true
+close 1004 false
+close 1005 false
+close 1006 false
+close 1007 true
+close 1011 true
+close 1012 false
+close 1015 false
+close 2999 false
+close 3000 true
+close 4999 true
+close 5000 false
