@@ -1,0 +1,183 @@
+namespace text
+use std
+use os
+use ttf
+struct FontFace { path byte[>..] = [], index int = 0, family byte[>..] = [], style byte[>..] = [], weight int = 400, italic bool = false, monospace bool = false, color_emoji bool = false }
+struct FontChain { faces FontFace[>..] = [], order int[>..] = [], loaded ttf::Info[>..] = [], loaded_face int[>..] = [] }
+fs_u16(d const byte[:], o int) int: ((d[o] as int) << 8) | (d[o + 1] as int)
+fs_u32(d const byte[:], o int) int: (fs_u16(d, o) << 16) | fs_u16(d, o + 2)
+fs_lc(c byte) byte: if c >= 'A' && c <= 'Z' { (c + 32) as! byte } else { c }
+fs_ieq(a const byte[:], b const byte[:]) bool:
+	if a.len != b.len: return false
+	for i a.len:
+		if fs_lc(a[i]) != fs_lc(b[i]): return false
+	true
+fs_icontains(hay const byte[:], ndl const byte[:]) bool:
+	if ndl.len == 0: return true
+	if hay.len < ndl.len: return false
+	for i hay.len - ndl.len + 1:
+		if fs_ieq(hay[i..i + ndl.len], ndl): return true
+	false
+fs_utf8_push(out byte[>..]&, cp int):
+	if cp <= 0x7F: out.push(cp as! byte)
+	else if cp <= 0x7FF: out.push((0xC0 | (cp >> (7 - 1))) as! byte); out.push((0x80 | (cp & 0x3F)) as! byte)
+	else if cp <= 0xFFFF: out.push((0xE0 | (cp >> 12)) as! byte); out.push((0x80 | ((cp >> (7 - 1)) & 0x3F)) as! byte); out.push((0x80 | (cp & 0x3F)) as! byte)
+	else if cp <= 0x10FFFF: out.push((0xF0 | (cp >> 18)) as! byte); out.push((0x80 | ((cp >> 12) & 0x3F)) as! byte); out.push((0x80 | ((cp >> (7 - 1)) & 0x3F)) as! byte); out.push((0x80 | (cp & 0x3F)) as! byte)
+fs_decode_name(raw const byte[:], utf16 bool) byte[>..]:
+	out byte[>..] ~= []
+	if !utf16:
+		for c raw:
+			if c >= 32 && c < 127: out.push(c)
+		return out
+	i ~= 0
+	while i + 2 <= raw.len:
+		hi := fs_u16(raw, i); i += 2
+		if hi >= 0xD800 && hi <= 0xDBFF && i + 2 <= raw.len:
+			lo := fs_u16(raw, i)
+			if lo >= 0xDC00 && lo <= 0xDFFF: i += 2; fs_utf8_push(out, 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)); continue
+		if hi >= 32: fs_utf8_push(out, hi)
+	out
+fs_inspect_face(path const byte[:], fo int, idx int, faces FontFace[>..]&):
+	dir byte[>..] ~= []
+	if !read_file_range(path, fo, 12 + 16 * 64, dir) || dir.len < 12: return
+	ntab := fs_u16(dir[..], 4)
+	if 12 + 16 * ntab > dir.len:
+		dir.clear()
+		if !read_file_range(path, fo, 12 + 16 * ntab, dir) || dir.len < 12 + 16 * ntab: return
+	nm_off ~= 0; nm_len ~= 0; os2_off ~= 0; os2_len ~= 0; post_off ~= 0; post_len ~= 0; emoji ~= false; has_outlines ~= false
+	for i ntab:
+		p := 12 + 16 * i; tag := dir[p..p + 4]; toff := fs_u32(dir[..], p + 8); tlen := fs_u32(dir[..], p + 12)
+		if tag == "name": nm_off = toff; nm_len = tlen
+		else if tag == "OS/2": os2_off = toff; os2_len = tlen
+		else if tag == "post": post_off = toff; post_len = tlen
+		else if tag == "COLR" || tag == "CBDT" || tag == "sbix": emoji = true; has_outlines = true
+		else if tag == "glyf" || tag == "CFF ": has_outlines = true
+	if nm_off == 0 || nm_len < 7 || !has_outlines: return
+	nb byte[>..] ~= []
+	if !read_file_range(path, nm_off, min(nm_len, 32768), nb) || nb.len < 7: return
+	cnt := fs_u16(nb[..], 2); soff := fs_u16(nb[..], 4)
+	fam byte[>..] ~= []; sty byte[>..] ~= []; fam_p ~= -1; sty_p ~= -1
+	for i cnt:
+		r := (7 - 1) + 12 * i
+		if r + 12 > nb.len: break
+		plat := fs_u16(nb[..], r); enc := fs_u16(nb[..], r + 2); lang := fs_u16(nb[..], r + 4)
+		nid := fs_u16(nb[..], r + (7 - 1)); slen := fs_u16(nb[..], r + 8); srel := fs_u16(nb[..], r + 10)
+		if (nid != 1 && nid != 2 && nid != 16 && nid != 17) || soff + srel + slen > nb.len || slen == 0: continue
+		is_u16 := plat == 0 || (plat == 3 && (enc == 1 || enc == 10))
+		if !is_u16 && !(plat == 1 && enc == 0): continue
+		prio := (if nid == 16 || nid == 17 { 4 } else { 0 }) + (if plat == 3 && lang == 0x0409 { 2 } else if is_u16 { 1 } else { 0 })
+		txt := fs_decode_name(nb[soff + srel..soff + srel + slen], is_u16)
+		if txt.len == 0: continue
+		if (nid == 1 || nid == 16) && prio > fam_p: fam = txt; fam_p = prio
+		if (nid == 2 || nid == 17) && prio > sty_p: sty = txt; sty_p = prio
+	if fam.len == 0: return
+	wt ~= 400; ital ~= fs_icontains(sty[..], "italic") || fs_icontains(sty[..], "oblique")
+	mono ~= fs_icontains(fam[..], "mono") || fs_icontains(fam[..], "code") || fs_icontains(fam[..], "console")
+	if os2_off > 0 && os2_len >= 64:
+		ob byte[>..] ~= []
+		if read_file_range(path, os2_off, 64, ob) && ob.len >= 64:
+			w0 := fs_u16(ob[..], 4)
+			if w0 >= 100 && w0 <= 950: wt = w0
+			sel := fs_u16(ob[..], 62)
+			if (sel & 1) != 0 || (sel & 512) != 0: ital = true
+	if !mono && post_off > 0 && post_len >= 16:
+		pb byte[>..] ~= []
+		if read_file_range(path, post_off, 16, pb) && pb.len >= 16:
+			if fs_u32(pb[..], 12) != 0: mono = true
+	if fs_icontains(fam[..], "emoji"): emoji = true
+	faces.push(FontFace{path: str(path), index: idx, family: fam, style: if sty.len > 0 { sty } else { str("Regular") }, weight: wt, italic: ital, monospace: mono, color_emoji: emoji})
+inspect_font_file(path const byte[:], faces FontFace[>..]&) int:
+	before := faces.len; hdr byte[>..] ~= []
+	if !read_file_range(path, 0, 256, hdr) || hdr.len < 12: return 0
+	if hdr[..4] == "ttcf":
+		n := min(32, fs_u32(hdr[..], 8))
+		if 12 + 4 * n > hdr.len:
+			hdr.clear()
+			if !read_file_range(path, 0, 12 + 4 * n, hdr) || hdr.len < 12 + 4 * n: return 0
+		for i n: fs_inspect_face(path, fs_u32(hdr[..], 12 + 4 * i), i, faces)
+	else if (hdr[0] == 0 && hdr[1] == 1 && hdr[2] == 0 && hdr[3] == 0) || hdr[..4] == "OTTO" || hdr[..4] == "true":
+		fs_inspect_face(path, 0, 0, faces)
+	faces.len - before
+scan_font_dirs(roots const byte[:][:], max_files int = 2048) FontFace[>..]:
+	faces FontFace[>..] ~= []; stack byte[>..][>..] ~= []; seen ~= 0
+	for r roots:
+		if r.len > 0 && is_dir(r): stack.push(str(r))
+	while stack.len > 0 && seen < max_files:
+		dir := copy(stack[stack.len - 1]); stack.pop()
+		ents byte[>..] ~= []
+		if !list_dir(dir[..], ents): continue
+		for nm split(ents[..], '\n' as byte):
+			if nm.len == 0 || nm[0] == '.': continue
+			full := str(dir, "/", nm)
+			if is_dir(full[..]):
+				if stack.len < 512: stack.push(full)
+			else if fs_icontains(nm, ".ttf") || fs_icontains(nm, ".otf") || fs_icontains(nm, ".ttc"):
+				_ := inspect_font_file(full[..], faces); seen += 1
+				if seen >= max_files: break
+	faces
+scan_system_fonts() FontFace[>..]:
+	dirs byte[>..][>..] ~= []
+	dirs.push(str("/usr/share/fonts")); dirs.push(str("/usr/local/share/fonts"))
+	home byte[>..] ~= []
+	if env("HOME", home) && home.len > 0:
+		dirs.push(str(home, "/.local/share/fonts")); dirs.push(str(home, "/.fonts")); dirs.push(str(home, "/Library/Fonts"))
+	dirs.push(str("/System/Library/Fonts")); dirs.push(str("/Library/Fonts")); dirs.push(str("C:/Windows/Fonts")); dirs.push(str("/system/fonts"))
+	refs const byte[:][>..] ~= []
+	for d dirs: refs.push(d[..])
+	scan_font_dirs(refs[..])
+match_font(faces const FontFace[:], family const byte[:], weight int = 400, italic bool = false) int:
+	best ~= -1; best_score ~= -1000000
+	is_sans := fs_ieq(family, "sans-serif") || fs_ieq(family, "sans") || fs_ieq(family, "system-ui") || family.len == 0
+	is_serif := fs_ieq(family, "serif")
+	is_mono := fs_ieq(family, "monospace") || fs_ieq(family, "mono")
+	is_emoji := fs_ieq(family, "emoji")
+	is_cjk := fs_ieq(family, "cjk")
+	for f, i faces:
+		sc ~= 0
+		if fs_ieq(f.family[..], family): sc = 10000
+		else if family.len > 0 && !is_sans && !is_serif && !is_mono && !is_emoji && !is_cjk && fs_icontains(f.family[..], family): sc = 5000
+		else if is_emoji && f.color_emoji: sc = 8000
+		else if is_mono && f.monospace: sc = 8000 + (if fs_icontains(f.family[..], "JetBrains") || fs_icontains(f.family[..], "DejaVu Sans Mono") || fs_icontains(f.family[..], "Noto Sans Mono") || fs_icontains(f.family[..], "Liberation Mono") { 500 } else { 0 })
+		else if is_cjk && (fs_icontains(f.family[..], "CJK") || fs_icontains(f.family[..], "Noto Sans JP") || fs_icontains(f.family[..], "Droid Sans Fallback")): sc = 8000
+		else if is_serif && !f.monospace && (fs_icontains(f.family[..], "Serif") || fs_icontains(f.family[..], "Times") || fs_icontains(f.family[..], "Georgia")): sc = 8000
+		else if is_sans && !f.monospace && !f.color_emoji && (fs_icontains(f.family[..], "DejaVu Sans") || fs_icontains(f.family[..], "Noto Sans") || fs_icontains(f.family[..], "Liberation Sans") || fs_icontains(f.family[..], "Inter") || fs_icontains(f.family[..], "Segoe") || fs_icontains(f.family[..], "SF Pro")): sc = 8000
+		if sc == 0: continue
+		sc -= abs(f.weight - weight)
+		if f.italic != italic: sc -= 350
+		if sc > best_score: best_score = sc; best = i
+	if best < 0 && faces.len > 0: return 0
+	best
+chain_build(faces const FontFace[:], primary_family const byte[:] = "sans-serif", weight int = 400, italic bool = false) FontChain:
+	ch ~= FontChain{}
+	for f faces: ch.faces.push(copy(f))
+	cand int[>..] ~= []
+	cand.push(match_font(faces, primary_family, weight, italic))
+	cand.push(match_font(faces, "sans-serif", weight, italic))
+	cand.push(match_font(faces, "cjk", weight, false))
+	cand.push(match_font(faces, "DejaVu Sans", weight, false))
+	cand.push(match_font(faces, "Noto Sans", weight, false))
+	cand.push(match_font(faces, "emoji", 400, false))
+	for idx cand:
+		if idx >= 0:
+			dup ~= false
+			for o ch.order: if o == idx { dup = true }
+			if !dup: ch.order.push(idx)
+	ch
+chain_load_slot(ch FontChain&, face_idx int) int:
+	for fi, s ch.loaded_face:
+		if fi == face_idx: return s
+	raw byte[>..] ~= []
+	if face_idx < 0 || face_idx >= ch.faces.len || !read_file(ch.faces[face_idx].path[..], raw): return -1
+	fo := ttf::font_offset(raw[..], ch.faces[face_idx].index)
+	if fo < 0: return -1
+	inf ~= ttf::Info{d: raw, fo: fo}
+	if !ttf::init(inf): return -1
+	ch.loaded.push(inf); ch.loaded_face.push(face_idx)
+	ch.loaded.len - 1
+chain_glyph(ch FontChain&, cp int) int, int:
+	for fidx ch.order:
+		sl := chain_load_slot(ch, fidx)
+		if sl >= 0:
+			gi := ttf::glyph_index(ch.loaded[sl], cp)
+			if gi > 0: return sl, gi
+	return -1, 0

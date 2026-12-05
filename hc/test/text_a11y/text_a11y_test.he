@@ -1,0 +1,58 @@
+use std
+use text.fontscan
+use text.intl
+use a11y
+p16be(o byte[>..]&, v int): o.push(((v >> 8) & 255) as! byte); o.push((v & 255) as! byte)
+p32be(o byte[>..]&, v int): p16be(o, v >> 16); p16be(o, v & 0xFFFF)
+make_colr_font() byte[>..]:
+	colr byte[>..] ~= []; p16be(colr, 0); p16be(colr, 1); p32be(colr, 14); p32be(colr, 20); p16be(colr, 2)
+	p16be(colr, 42); p16be(colr, 0); p16be(colr, 2)
+	p16be(colr, 100); p16be(colr, 0); p16be(colr, 101); p16be(colr, 1)
+	cpal byte[>..] ~= []; p16be(cpal, 0); p16be(cpal, 2); p16be(cpal, 1); p16be(cpal, 2); p32be(cpal, 14)
+	p16be(cpal, 0)
+	cpal.append([0x11 as byte, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x77, 0xFF][..])
+	f byte[>..] ~= [0, 1, 0, 0]; p16be(f, 2); p16be(f, 32); p16be(f, 1); p16be(f, 0)
+	co_off := 12 + 32; cp_off := co_off + colr.len
+	f.append("COLR"); p32be(f, 0); p32be(f, co_off); p32be(f, colr.len)
+	f.append("CPAL"); p32be(f, 0); p32be(f, cp_off); p32be(f, cpal.len)
+	f.append(colr[..]); f.append(cpal[..]); f
+main():
+	faces := text::scan_system_fonts()
+	si := text::match_font(faces[..], "sans-serif", 400, false)
+	mi := text::match_font(faces[..], "monospace", 400, false)
+	ch := text::chain_build(faces[..], "sans-serif", 400, false)
+	sl_a, gi_a := text::chain_glyph(ch, 'A' as int)
+	sl_o, gi_o := text::chain_glyph(ch, 0x03A9)
+	print("fontscan ", faces.len > 0 && si >= 0 && mi >= 0, " glyphA=", sl_a >= 0 && gi_a > 0, " glyphOmega=", sl_o >= 0 && gi_o > 0)
+	rtl_br := text::bidi_reorder_full([0x28, 0x05E9, 0x05DC, 0x29][..], 1)
+	print("bidi_brackets_mirror ", rtl_br.cps.len == 4 && rtl_br.cps[0] == 0x28 && rtl_br.cps[1] == 0x05DC && rtl_br.cps[2] == 0x05E9 && rtl_br.cps[3] == 0x29)
+	iso_in := [0x41, 0x20, 0x2067, 0x05E9, 0x05DC, 0x20, 0x31, 0x32, 0x2069, 0x21]
+	iso_br := text::bidi_reorder_full(iso_in[..], 0)
+	print("bidi_isolates ", iso_br.base_level == 0 && iso_br.cps[0] == 0x41 && iso_br.cps[iso_br.cps.len - 1] == 0x21 && iso_br.cps[2] == 0x31 && iso_br.cps[3] == 0x32)
+	salam := text::arabic_shape([0x0633, 0x0644, 0x0627, 0x0645][..])
+	bism := text::arabic_shape([0x0628, 0x0650, 0x0633, 0x0652, 0x0645][..])
+	print("arabic_shape ", salam.len == 3 && salam[0] == 0xFEB3 && salam[1] == 0xFEFC && salam[2] == 0xFEE1, " harakat=", bism.len == 5 && bism[0] == 0xFE91 && bism[2] == 0xFEB4 && bism[4] == 0xFEE2)
+	cf := make_colr_font()
+	lays := text::colr_layers(cf[..], 42, 0)
+	print("emoji_colr ", lays.len == 2 && lays[0].glyph_id == 100 && lays[0].rgba == (0x332211FF as u32) && lays[1].glyph_id == 101 && lays[1].rgba == (0x775544FF as u32))
+	ime ~= text::ImeState{}
+	text::ime_edit(ime, "にほん", 0, 3)
+	d1 := text::ime_display_text(ime)
+	text::ime_commit(ime, "日本")
+	text::ime_edit(ime, "ご", 0, 1)
+	d2 := text::ime_display_text(ime)
+	text::ime_cancel(ime)
+	d3 := text::ime_display_text(ime)
+	print("ime_preedit ", d1[..] == "にほん" && d2[..] == "日本ご" && d3[..] == "日本" && !ime.active)
+	tr := a11y::a11y_new("ChatWindow", 800.0, 500.0)
+	b1 := a11y::a11y_add(tr, 0, a11y::ROLE_BUTTON, "Send", 700.0, 440.0, 80.0, 40.0, a11y::FLAG_FOCUSABLE)
+	_ := a11y::a11y_add(tr, 0, a11y::ROLE_BUTTON, "Muted", 10.0, 440.0, 80.0, 40.0, a11y::FLAG_FOCUSABLE | a11y::FLAG_DISABLED)
+	tb := a11y::a11y_add(tr, 0, a11y::ROLE_TEXTBOX, "Message", 100.0, 440.0, 580.0, 40.0, a11y::FLAG_FOCUSABLE | a11y::FLAG_EDITABLE, "Hello")
+	f1 := a11y::a11y_next_focus(tr, false)
+	f2 := a11y::a11y_next_focus(tr, false)
+	hit := a11y::a11y_hit_test(tr, 250.0, 455.0)
+	a11y::a11y_announce(tr, "1 new message", false)
+	html := a11y::a11y_to_aria_html(tr)
+	js := a11y::a11y_to_bridge_json(tr)
+	live := a11y::a11y_drain_announcements(tr)
+	print("a11y ", f1 == b1 && f2 == tb && hit == tb && live.len == 1 && contains(html[..], "role=\"textbox\"") && contains(html[..], "aria-live=\"polite\"") && contains(js[..], "\"focused\":3") && a11y::a11y_dbus_available())
