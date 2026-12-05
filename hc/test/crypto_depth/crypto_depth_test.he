@@ -1,0 +1,82 @@
+use crypto.aead
+use crypto.sha3
+use crypto.blake2
+use crypto.argon2
+use crypto.pqc
+use crypto.seal
+use crypto.e2e
+use crypto.c25519
+use crypto.rand
+hx(b const byte[:]) byte[>..]: o byte[>..] ~= []; hex_encode(o, b); o
+unhx(s const byte[:]) byte[>..]: o byte[>..] ~= []; hex_decode(s, o); o
+rep(v byte, n int) byte[>..]: o byte[>..] ~= []; o.resize(n, v); o
+main():
+	print("sha3_256_empty ", hx(crypto::sha3_256(""))[..] == "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a")
+	print("sha3_256_abc ", hx(crypto::sha3_256("abc"))[..] == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")
+	print("sha3_512_abc ", starts_with(hx(crypto::sha3_512("abc"))[..], "b751850b1a57168a5693cd924b6b096e"))
+	print("shake128_empty ", hx(crypto::shake128("", 32))[..] == "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26")
+	print("blake2b_abc ", starts_with(hx(crypto::blake2b_512("abc"))[..], "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1"))
+	print("blake2b_keyed ", crypto::blake2b("hello", 32, "secret-key").len == 32 && crypto::blake2b("hello", 32, "secret-key")[..] != crypto::blake2b("hello", 32, "")[..])
+	p := rep(1, 32); s := rep(2, 16); k := rep(3, 8); x := rep(4, 12)
+	t_d, ok_d := crypto::argon2_raw(crypto::ARGON2D, p[..], s[..], 3, 32, 4, 32, k[..], x[..])
+	t_i, ok_i := crypto::argon2_raw(crypto::ARGON2I, p[..], s[..], 3, 32, 4, 32, k[..], x[..])
+	t_id, ok_id := crypto::argon2_raw(crypto::ARGON2ID, p[..], s[..], 3, 32, 4, 32, k[..], x[..])
+	print("argon2d_rfc9106 ", ok_d, " ", hx(t_d[..])[..] == "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb")
+	print("argon2i_rfc9106 ", ok_i, " ", hx(t_i[..])[..] == "c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8")
+	print("argon2id_rfc9106 ", ok_id, " ", hx(t_id[..])[..] == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
+	ak := unhx("2b7e151628aed2a6abf7158809cf4f3c")
+	ctr_iv := unhx("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+	ctr_pt := unhx("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")
+	ctr_ct, cok := crypto::aes_ctr(ak[..], ctr_iv[..], ctr_pt[..])
+	ctr_rt, cok2 := crypto::aes_ctr(ak[..], ctr_iv[..], ctr_ct[..])
+	print("aes_ctr_nist ", cok && cok2, " ", hx(ctr_ct[..])[..] == "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff", " rt=", ctr_rt[..] == ctr_pt[..])
+	k256 := rep(7, 32); iv16 := rep(9, 16)
+	cbc_ct, eok := crypto::aes_cbc_encrypt(k256[..], iv16[..], "secret vault payload 12345!")
+	cbc_pt, dok := crypto::aes_cbc_decrypt(k256[..], iv16[..], cbc_ct[..])
+	cbc_ct[cbc_ct.len - 1] ^= 1
+	_, bad_pad := crypto::aes_cbc_decrypt(k256[..], iv16[..], cbc_ct[..])
+	print("aes_cbc ", eok && dok, " ", cbc_pt[..] == "secret vault payload 12345!", " pad_guard=", !bad_pad)
+	seed64 := rep(5, 64); m32 := rep(11, 32)
+	ek, dk := crypto::mlkem_keygen_seed(3, seed64[..])
+	ss1, mct, mok1 := crypto::mlkem_encaps_seed(3, ek[..], m32[..])
+	ss2, mok2 := crypto::mlkem_decaps(3, dk[..], mct[..])
+	mct[0] ^= 1
+	ss_bad, mok3 := crypto::mlkem_decaps(3, dk[..], mct[..])
+	print("mlkem768 ", mok1 && mok2 && mok3, " match=", ss1[..] == ss2[..], " implicit_rej=", ss_bad[..] != ss1[..])
+	pub, priv := crypto::pq_hybrid1024_keygen()
+	pkt, sok := crypto::pq_hybrid1024_seal(pub[..], "aad", "post-quantum message")
+	dec, ook := crypto::pq_hybrid1024_open(priv[..], "aad", pkt[..])
+	print("pq_hybrid1024 ", sok && ook, " ", dec[..] == "post-quantum message")
+	big := rep(42, 140000); devk := crypto::random_bytes(32); rpub2, rsec2 := crypto::seal_pq_keygen()
+	sl2, sl_ok := crypto::seal_bytes(big[..], devk[..], rpub2[..])
+	so2, so_ok := crypto::seal_open(sl2[..], devk[..])
+	sr2, sr_ok := crypto::seal_recover(sl2[..], rsec2[..])
+	print("seal_v2_pq ", sl_ok && so_ok && sr_ok, " ", so2[..] == big[..] && sr2[..] == big[..])
+	alice := crypto::e2e_identity_keygen(); bob := crypto::e2e_identity_keygen()
+	spk_sec := crypto::random_bytes(32); spk_pub := crypto::x25519_base(spk_sec[..])
+	opk_sec := crypto::random_bytes(32); opk_pub := crypto::x25519_base(opk_sec[..])
+	pq_pub, pq_sec := crypto::mlkem768_keygen()
+	bundle := crypto::e2e_prekey_bundle(bob, spk_pub[..], opk_pub[..], pq_pub[..])
+	sk_a, ek_pub, pq_ct, xok_a := crypto::e2e_x3dh_init(alice, bundle)
+	sk_b, xok_b := crypto::e2e_x3dh_resp(bob, spk_sec[..], opk_sec[..], pq_sec[..], alice.dh_pub[..], ek_pub[..], pq_ct[..])
+	sa, sa_ok := crypto::e2e_init_sender(sk_a[..], spk_pub[..])
+	sb, sb_ok := crypto::e2e_init_receiver(sk_b[..], spk_pub[..], spk_sec[..])
+	m0, _ := crypto::e2e_encrypt(sa, "msg0", "room1")
+	m1, _ := crypto::e2e_encrypt(sa, "msg1", "room1")
+	m2, _ := crypto::e2e_encrypt(sa, "msg2", "room1")
+	d2, ok2 := crypto::e2e_decrypt(sb, m2[..], "room1")
+	d0, ok0 := crypto::e2e_decrypt(sb, m0[..], "room1")
+	r_reply, _ := crypto::e2e_encrypt(sb, "pong", "room1")
+	dr, okr := crypto::e2e_decrypt(sa, r_reply[..], "room1")
+	d1, ok1 := crypto::e2e_decrypt(sb, m1[..], "room1")
+	_, replay_ok := crypto::e2e_decrypt(sb, m1[..], "room1")
+	print("e2e_pqxdh_dr ", xok_a && xok_b && sa_ok && sb_ok && sk_a[..] == sk_b[..], " ooo=", ok2 && ok0 && okr && ok1 && d2[..] == "msg2" && d0[..] == "msg0" && dr[..] == "pong" && d1[..] == "msg1", " no_replay=", !replay_ok)
+	go := crypto::e2e_group_new()
+	gi, gi_ok := crypto::e2e_group_import(crypto::e2e_group_export(go)[..])
+	gp0, _ := crypto::e2e_group_encrypt(go, "hello-0", "chan")
+	gp1, _ := crypto::e2e_group_encrypt(go, "hello-1", "chan")
+	gd1, gok1 := crypto::e2e_group_decrypt(gi, gp1[..], "chan")
+	gd0, gok0 := crypto::e2e_group_decrypt(gi, gp0[..], "chan")
+	gp1[gp1.len - 1] ^= 1
+	_, bad_sig := crypto::e2e_group_decrypt(gi, gp1[..], "chan")
+	print("e2e_group ", gi_ok && gok1 && gok0 && gd1[..] == "hello-1" && gd0[..] == "hello-0", " sig_guard=", !bad_sig)

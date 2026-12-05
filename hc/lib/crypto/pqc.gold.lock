@@ -1,0 +1,431 @@
+=== -4f18bac07fadb2b1
+import crypto.sha3;
+import crypto.hash;
+import crypto.aead;
+import crypto.c25519;
+import crypto.rand;
+=== 2f9ce261712b946e
+let MLKEM_Q = 3329;
+let MLKEM_INV_N = 3303;
+let MLKEM768_K = 3;
+let MLKEM1024_K = 4;
+var PQC_READY = false;
+var ZETAS int[>..];
+var GAMMAS int[>..];
+fn bitrev7(x int) int {
+	var r = 0;
+	for b in 7 { r = (r << 1) | ((x >> b) & 1); }
+	r
+}
+fn mod_pow_q(bs int, exp int) int {
+	var r = 1;
+	var b = bs % MLKEM_Q;
+	var e = exp;
+	while e > 0 {
+		if (e & 1) == 1 { r = (r * b) % MLKEM_Q; }
+		b = (b * b) % MLKEM_Q;
+		e >>= 1;
+	}
+	r
+}
+fn pqc_init() {
+	if PQC_READY { return; }
+	PQC_READY = true;
+	ZETAS.clear(); GAMMAS.clear();
+	for i in 128 {
+		ZETAS.push(mod_pow_q(17, bitrev7(i)));
+		GAMMAS.push(mod_pow_q(17, 2 * bitrev7(i) + 1));
+	}
+}
+fn poly_zero() int[>..] { var p int[>..] = []; p.resize(256, 0); p }
+fn poly_add(a const int[:], b const int[:], out int[>..]&) {
+	out.resize(256, 0);
+	for i in 256 { out[i] = (a[i] + b[i]) % MLKEM_Q; }
+}
+fn poly_add_in(acc int[>..]&, b const int[:]) {
+	for i in 256 { acc[i] = (acc[i] + b[i]) % MLKEM_Q; }
+}
+fn poly_sub(a const int[:], b const int[:], out int[>..]&) {
+	out.resize(256, 0);
+	for i in 256 { out[i] = (a[i] + MLKEM_Q - b[i]) % MLKEM_Q; }
+}
+fn poly_ntt(f int[>..]&) {
+	pqc_init();
+	var k = 1;
+	var span = 128;
+	while span >= 2 {
+		var st = 0;
+		while st < 256 {
+			let z = ZETAS[k]; k += 1;
+			for j in st..(st + span) {
+				let t = (z * f[j + span]) % MLKEM_Q;
+				f[j + span] = (f[j] + MLKEM_Q - t) % MLKEM_Q;
+				f[j] = (f[j] + t) % MLKEM_Q;
+			}
+			st += 2 * span;
+		}
+		span /= 2;
+	}
+}
+fn poly_inv_ntt(f int[>..]&) {
+	pqc_init();
+	var k = 127;
+	var span = 2;
+	while span <= 128 {
+		var st = 0;
+		while st < 256 {
+			let z = ZETAS[k]; k -= 1;
+			for j in st..(st + span) {
+				let t = f[j];
+				f[j] = (t + f[j + span]) % MLKEM_Q;
+				f[j + span] = (z * (f[j + span] + MLKEM_Q - t)) % MLKEM_Q;
+			}
+			st += 2 * span;
+		}
+		span *= 2;
+	}
+	for j in 256 { f[j] = (f[j] * MLKEM_INV_N) % MLKEM_Q; }
+}
+fn poly_mul_ntt(a const int[:], b const int[:], out int[>..]&) {
+	pqc_init();
+	out.resize(256, 0);
+	for i in 128 {
+		let a0 = a[2 * i]; let a1 = a[2 * i + 1];
+		let b0 = b[2 * i]; let b1 = b[2 * i + 1];
+		let p1 = ((a1 * b1) % MLKEM_Q * GAMMAS[i]) % MLKEM_Q;
+		out[2 * i] = ((a0 * b0) % MLKEM_Q + p1) % MLKEM_Q;
+		out[2 * i + 1] = ((a0 * b1 + a1 * b0) % MLKEM_Q);
+	}
+}
+fn sample_ntt(rho const byte[:], c0 int, c1 int) int[>..] {
+	var seed byte[>..] = [];
+	seed.append(rho);
+	seed.push((c0 & 255) as! byte);
+	seed.push((c1 & 255) as! byte);
+	var sh = shake128_new();
+	shake_absorb(sh, seed[..]);
+	var out = poly_zero();
+	var cnt = 0;
+	var buf byte[>..] = [];
+	while cnt < 256 {
+		buf.clear();
+		shake_squeeze(sh, buf, 3);
+		let b0 = buf[0] as int; let b1 = buf[1] as int; let b2 = buf[2] as int;
+		let d1 = b0 + 256 * (b1 & 15);
+		let d2 = (b1 >> 4) + (17 - 1) * b2;
+		if d1 < MLKEM_Q { out[cnt] = d1; cnt += 1; }
+		if d2 < MLKEM_Q && cnt < 256 { out[cnt] = d2; cnt += 1; }
+	}
+	out
+}
+fn sample_cbd2(sigma const byte[:], nonce int) int[>..] {
+	var inp byte[>..] = [];
+	inp.append(sigma);
+	inp.push((nonce & 255) as! byte);
+	let rnd = shake256(inp[..], 128);
+	var out = poly_zero();
+	for i in 256 {
+		let bi = i >> 1;
+		let nib = ((rnd[bi] as int) >> (4 * (i & 1))) & 15;
+		let x = (nib & 1) + ((nib >> 1) & 1);
+		let y = ((nib >> 2) & 1) + ((nib >> 3) & 1);
+		out[i] = (x + MLKEM_Q - y) % MLKEM_Q;
+	}
+	out
+}
+fn compress_d(x int, d int) int { (((x << (d + 1)) + MLKEM_Q) / (2 * MLKEM_Q)) & ((1 << d) - 1) }
+fn decompress_d(y int, d int) int { (y * MLKEM_Q + (1 << (d - 1))) >> d }
+fn byte_encode(vals const int[:], d int, out byte[>..]&) {
+	let start = out.len;
+	out.resize(start + 32 * d, 0);
+	for i in 256 {
+		let v = vals[i];
+		for j in d {
+			if ((v >> j) & 1) != 0 {
+				let bit = i * d + j;
+				out[start + (bit >> 3)] |= ((1 << (bit & 7)) & 255) as! byte;
+			}
+		}
+	}
+}
+fn byte_decode(src const byte[:], d int) int[>..] {
+	var out = poly_zero();
+	let mask = if d == 12 { 4095 } else { (1 << d) - 1 };
+	for i in 256 {
+		var v = 0;
+		for j in d {
+			let bit = i * d + j;
+			let b = ((src[bit >> 3] as int) >> (bit & 7)) & 1;
+			v |= b << j;
+		}
+		out[i] = if d == 12 { v % MLKEM_Q } else { v & mask };
+	}
+	out
+}
+fn du_of(k int) int { if k == 4 { 11 } else { 10 } }
+fn dv_of(k int) int { if k == 4 { 5 } else { 4 } }
+fn kpke_keygen(k int, d32 const byte[:], ek byte[>..]&, dk byte[>..]&) {
+	var g_in byte[>..] = [];
+	g_in.append(d32);
+	g_in.push((k & 255) as! byte);
+	let g_out = sha3_512(g_in[..]);
+	let rho = g_out[0..32];
+	let sigma = g_out[32..64];
+	var s_hat int[>..] = []; s_hat.resize(k * 256, 0);
+	var e_hat int[>..] = []; e_hat.resize(k * 256, 0);
+	var prf_n = 0;
+	for i in k {
+		var sp = sample_cbd2(sigma, prf_n); prf_n += 1; poly_ntt(sp);
+		for j in 256 { s_hat[i * 256 + j] = sp[j]; }
+	}
+	for i in k {
+		var ep = sample_cbd2(sigma, prf_n); prf_n += 1; poly_ntt(ep);
+		for j in 256 { e_hat[i * 256 + j] = ep[j]; }
+	}
+	ek.clear(); dk.clear();
+	var prod int[>..] = [];
+	var acc int[>..] = [];
+	for i in k {
+		acc = poly_zero();
+		for j in k {
+			let a_ij = sample_ntt(rho, j, i);
+			poly_mul_ntt(a_ij[..], s_hat[j * 256..(j + 1) * 256], prod);
+			poly_add_in(acc, prod[..]);
+		}
+		poly_add_in(acc, e_hat[i * 256..(i + 1) * 256]);
+		byte_encode(acc[..], 12, ek);
+	}
+	ek.append(rho);
+	for i in k { byte_encode(s_hat[i * 256..(i + 1) * 256], 12, dk); }
+}
+fn kpke_encrypt(k int, ek const byte[:], m32 const byte[:], r32 const byte[:], ct byte[>..]&) {
+	let du = du_of(k); let dv = dv_of(k);
+	let rho = ek[384 * k..384 * k + 32];
+	var t_hat int[>..] = []; t_hat.resize(k * 256, 0);
+	for i in k {
+		let tp = byte_decode(ek[384 * i..384 * (i + 1)], 12);
+		for j in 256 { t_hat[i * 256 + j] = tp[j]; }
+	}
+	var y_hat int[>..] = []; y_hat.resize(k * 256, 0);
+	var e1 int[>..] = []; e1.resize(k * 256, 0);
+	var prf_n = 0;
+	for i in k {
+		var yp = sample_cbd2(r32, prf_n); prf_n += 1; poly_ntt(yp);
+		for j in 256 { y_hat[i * 256 + j] = yp[j]; }
+	}
+	for i in k {
+		let ep = sample_cbd2(r32, prf_n); prf_n += 1;
+		for j in 256 { e1[i * 256 + j] = ep[j]; }
+	}
+	let e2 = sample_cbd2(r32, prf_n);
+	ct.clear();
+	var prod int[>..] = [];
+	var acc int[>..] = [];
+	var comp int[>..] = []; comp.resize(256, 0);
+	for i in k {
+		acc = poly_zero();
+		for j in k {
+			let a_ji = sample_ntt(rho, i, j);
+			poly_mul_ntt(a_ji[..], y_hat[j * 256..(j + 1) * 256], prod);
+			poly_add_in(acc, prod[..]);
+		}
+		poly_inv_ntt(acc);
+		poly_add_in(acc, e1[i * 256..(i + 1) * 256]);
+		for j in 256 { comp[j] = compress_d(acc[j], du); }
+		byte_encode(comp[..], du, ct);
+	}
+	acc = poly_zero();
+	for i in k {
+		poly_mul_ntt(t_hat[i * 256..(i + 1) * 256], y_hat[i * 256..(i + 1) * 256], prod);
+		poly_add_in(acc, prod[..]);
+	}
+	poly_inv_ntt(acc);
+	poly_add_in(acc, e2[..]);
+	let mp = byte_decode(m32, 1);
+	var mu = poly_zero();
+	for j in 256 { mu[j] = decompress_d(mp[j], 1); }
+	poly_add_in(acc, mu[..]);
+	for j in 256 { comp[j] = compress_d(acc[j], dv); }
+	byte_encode(comp[..], dv, ct);
+}
+fn kpke_decrypt(k int, dk_pke const byte[:], ct const byte[:]) byte[>..] {
+	let du = du_of(k); let dv = dv_of(k);
+	let u_bytes = 32 * du;
+	var acc = poly_zero();
+	var prod int[>..] = [];
+	for i in k {
+		let up = byte_decode(ct[i * u_bytes..(i + 1) * u_bytes], du);
+		var u_i = poly_zero();
+		for j in 256 { u_i[j] = decompress_d(up[j], du); }
+		poly_ntt(u_i);
+		let s_i = byte_decode(dk_pke[384 * i..384 * (i + 1)], 12);
+		poly_mul_ntt(s_i[..], u_i[..], prod);
+		poly_add_in(acc, prod[..]);
+	}
+	poly_inv_ntt(acc);
+	let vp = byte_decode(ct[k * u_bytes..k * u_bytes + 32 * dv], dv);
+	var v_poly = poly_zero();
+	for j in 256 { v_poly[j] = decompress_d(vp[j], dv); }
+	var w = poly_zero();
+	poly_sub(v_poly[..], acc[..], w);
+	var m_bits = poly_zero();
+	for j in 256 { m_bits[j] = compress_d(w[j], 1); }
+	var out byte[>..] = [];
+	byte_encode(m_bits[..], 1, out);
+	out
+}
+fn mlkem_ek_valid(k int, ek const byte[:]) bool {
+	if ek.len != 384 * k + 32 { return false; }
+	var chk byte[>..] = [];
+	for i in k {
+		let dec = byte_decode(ek[384 * i..384 * (i + 1)], 12);
+		chk.clear();
+		byte_encode(dec[..], 12, chk);
+		if !ct_eq(chk[..], ek[384 * i..384 * (i + 1)]) { return false; }
+	}
+	true
+}
+fn mlkem_keygen_seed(k int, seed64 const byte[:]) byte[>..], byte[>..] {
+	var ek byte[>..] = []; var dk_pke byte[>..] = [];
+	kpke_keygen(k, seed64[0..32], ek, dk_pke);
+	var dk byte[>..] = [];
+	dk.append(dk_pke[..]);
+	dk.append(ek[..]);
+	dk.append(sha3_256(ek[..])[..]);
+	dk.append(seed64[32..64]);
+	return ek, dk;
+}
+fn mlkem_keygen(k int) byte[>..], byte[>..] { mlkem_keygen_seed(k, random_bytes(64)[..]) }
+fn mlkem_encaps_seed(k int, ek const byte[:], m32 const byte[:]) byte[>..], byte[>..], bool {
+	var ss byte[>..] = []; var ct byte[>..] = [];
+	if m32.len != 32 || !mlkem_ek_valid(k, ek) { return ss, ct, false; }
+	var g_in byte[>..] = [];
+	g_in.append(m32);
+	g_in.append(sha3_256(ek)[..]);
+	let g_out = sha3_512(g_in[..]);
+	ss.append(g_out[0..32]);
+	kpke_encrypt(k, ek, m32, g_out[32..64], ct);
+	return ss, ct, true;
+}
+fn mlkem_encaps(k int, ek const byte[:]) byte[>..], byte[>..], bool { mlkem_encaps_seed(k, ek, random_bytes(32)[..]) }
+fn mlkem_decaps(k int, dk const byte[:], ct const byte[:]) byte[>..], bool {
+	var out byte[>..] = [];
+	let du = du_of(k); let dv = dv_of(k);
+	let ct_len = 32 * (du * k + dv);
+	let dk_len = 768 * k + 96;
+	if dk.len != dk_len || ct.len != ct_len { return out, false; }
+	let dk_pke = dk[0..384 * k];
+	let ek_pke = dk[384 * k..768 * k + 32];
+	let h = dk[768 * k + 32..768 * k + 64];
+	let z = dk[768 * k + 64..768 * k + 96];
+	if !ct_eq(sha3_256(ek_pke)[..], h) { return out, false; }
+	let m_prime = kpke_decrypt(k, dk_pke, ct);
+	var g_in byte[>..] = [];
+	g_in.append(m_prime[..]);
+	g_in.append(h);
+	let g_out = sha3_512(g_in[..]);
+	let k_prime = g_out[0..32];
+	let r_prime = g_out[32..64];
+	var j_in byte[>..] = [];
+	j_in.append(z);
+	j_in.append(ct);
+	let k_bar = shake256(j_in[..], 32);
+	var c_prime byte[>..] = [];
+	kpke_encrypt(k, ek_pke, m_prime[..], r_prime, c_prime);
+	let eq = ct_eq(ct, c_prime[..]);
+	let mask = if eq { 255 } else { 0 };
+	for i in 32 { out.push((((k_prime[i] as int) & mask) | ((k_bar[i] as int) & (255 ^ mask))) as! byte); }
+	return out, true;
+}
+fn mlkem768_keygen() byte[>..], byte[>..] { mlkem_keygen(MLKEM768_K) }
+fn mlkem768_encaps(ek const byte[:]) byte[>..], byte[>..], bool { mlkem_encaps(MLKEM768_K, ek) }
+fn mlkem768_decaps(dk const byte[:], ct const byte[:]) byte[>..], bool { mlkem_decaps(MLKEM768_K, dk, ct) }
+fn mlkem1024_keygen() byte[>..], byte[>..] { mlkem_keygen(MLKEM1024_K) }
+fn mlkem1024_encaps(ek const byte[:]) byte[>..], byte[>..], bool { mlkem_encaps(MLKEM1024_K, ek) }
+fn mlkem1024_decaps(dk const byte[:], ct const byte[:]) byte[>..], bool { mlkem_decaps(MLKEM1024_K, dk, ct) }
+fn x25519_mlkem768_client_keygen() byte[>..], byte[>..] {
+	let ek, dk = mlkem768_keygen();
+	let xsk = random_bytes(32);
+	let xpk = x25519_base(xsk);
+	var pub byte[>..] = []; pub.append(ek[..]); pub.append(xpk[..]);
+	var priv byte[>..] = []; priv.append(dk[..]); priv.append(xsk[..]);
+	return pub, priv;
+}
+fn x25519_mlkem768_client_finish(priv const byte[:], server_share const byte[:]) byte[>..], bool {
+	var sh byte[>..] = [];
+	if priv.len != 2432 || server_share.len != 1120 { return sh, false; }
+	let mss, mok = mlkem768_decaps(priv[0..2400], server_share[0..1088]);
+	if !mok { return sh, false; }
+	let xss = x25519(priv[2400..2432], server_share[1088..1120]);
+	var nz byte = 0;
+	for b in xss { nz |= b; }
+	if nz == 0 { return sh, false; }
+	sh.append(mss[..]);
+	sh.append(xss[..]);
+	return sh, true;
+}
+fn x25519_mlkem768_server_encaps(client_share const byte[:]) byte[>..], byte[>..], bool {
+	var sh byte[>..] = []; var sshare byte[>..] = [];
+	if client_share.len != 1216 { return sh, sshare, false; }
+	let mss, mct, mok = mlkem768_encaps(client_share[0..1184]);
+	if !mok { return sh, sshare, false; }
+	let xsk = random_bytes(32);
+	let xpk = x25519_base(xsk);
+	let xss = x25519(xsk, client_share[1184..1216]);
+	var nz byte = 0;
+	for b in xss { nz |= b; }
+	if nz == 0 { return sh, sshare, false; }
+	sh.append(mss[..]); sh.append(xss[..]);
+	sshare.append(mct[..]); sshare.append(xpk[..]);
+	return sh, sshare, true;
+}
+fn pq_hybrid1024_keygen() byte[>..], byte[>..] {
+	let ek, dk = mlkem1024_keygen();
+	let xsk = random_bytes(32);
+	let xpk = x25519_base(xsk);
+	var pub byte[>..] = []; pub.append(ek[..]); pub.append(xpk[..]);
+	var priv byte[>..] = []; priv.append(dk[..]); priv.append(xsk[..]);
+	return pub, priv;
+}
+fn pq_hybrid1024_seal(pub const byte[:], aad const byte[:], pt const byte[:]) byte[>..], bool {
+	var pkt byte[>..] = [];
+	if pub.len != 1600 { return pkt, false; }
+	let mss, mct, mok = mlkem1024_encaps(pub[0..1568]);
+	if !mok { return pkt, false; }
+	let xsk = random_bytes(32);
+	let xpk = x25519_base(xsk);
+	let xss = x25519(xsk, pub[1568..1600]);
+	var nz byte = 0;
+	for b in xss { nz |= b; }
+	if nz == 0 { return pkt, false; }
+	var k_in byte[>..] = [];
+	k_in.append("amni-pqc-hybrid1024-v1");
+	k_in.append(mss[..]); k_in.append(xss[..]); k_in.append(xpk[..]); k_in.append(pub[1568..1600]);
+	let km = shake256(k_in[..], 44);
+	let ct, aok = aead_seal(CHACHA20_POLY1305, km[0..32], km[32..44], aad, pt);
+	if !aok { return pkt, false; }
+	pkt.append("APQ1");
+	pkt.append(mct[..]);
+	pkt.append(xpk[..]);
+	pkt.append(ct[..]);
+	return pkt, true;
+}
+fn pq_hybrid1024_open(priv const byte[:], aad const byte[:], pkt const byte[:]) byte[>..], bool {
+	var pt byte[>..] = [];
+	if priv.len != 3200 || pkt.len < 4 + 1568 + 32 + 16 || pkt[0..4] != "APQ1" { return pt, false; }
+	let mct = pkt[4..1572];
+	let xpk = pkt[1572..1604];
+	let ct = pkt[1604..pkt.len];
+	let mss, mok = mlkem1024_decaps(priv[0..3168], mct);
+	if !mok { return pt, false; }
+	let xss = x25519(priv[3168..3200], xpk);
+	var nz byte = 0;
+	for b in xss { nz |= b; }
+	if nz == 0 { return pt, false; }
+	let my_xpk = x25519_base(priv[3168..3200]);
+	var k_in byte[>..] = [];
+	k_in.append("amni-pqc-hybrid1024-v1");
+	k_in.append(mss[..]); k_in.append(xss[..]); k_in.append(xpk); k_in.append(my_xpk[..]);
+	let km = shake256(k_in[..], 44);
+	return aead_open(CHACHA20_POLY1305, km[0..32], km[32..44], aad, ct);
+}
