@@ -1,0 +1,14 @@
+into kv.he
+namespace db
+lang he
+use std, os, codec.deflate
+
+A pure Helium persistent embedded key-value store with a CRC-32 checksummed write-ahead log, atomic transactions, prefix scans and atomic file compaction. Works with zero C dependencies across native, C and worker threads.
+
+`KvEntry` holds a key and value byte array. `KvOp` holds one staged transaction operation (`del`, `key`, `val`). `KvStore` holds `path`, live `entries`, `in_tx` flag and staged `tx_ops`.
+
+`kv_open(path)` opens or creates a key-value store at `path`, replaying all valid CRC-32 checksummed records and committed transactions while cleanly discarding any torn tail or uncommitted transaction.
+
+`kv_get(s, key)` looks up `key` returning its value and whether found. `kv_has(s, key)` checks presence. `kv_count(s)` returns entry count. `kv_prefix(s, pfx)` returns all keys starting with `pfx` in sorted lexicographic order.
+
+`kv_put(s, key, val)` and `kv_del(s, key)` apply immediately (appending a checksummed WAL record to disk) or stage inside an active transaction. `kv_begin(s)`, `kv_commit(s)` and `kv_rollback(s)` provide atomic multi-key transactions persisted as framed WAL blocks. `kv_compact(s)` rewrites the store atomically via a temporary file and rename, removing deleted and superseded records.

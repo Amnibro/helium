@@ -1,0 +1,14 @@
+into sqlite_read.he
+namespace db
+lang he
+use std
+
+A pure Helium read-only SQLite3 binary file format parser and B-tree table scanner for migrating existing `.db` and `.sqlite` databases without linking `libsqlite3`.
+
+`SQ3_NULL` is 0, `SQ3_INT` is 1, `SQ3_REAL` is 2, `SQ3_TEXT` is 3 and `SQ3_BLOB` is 4. `Sq3Val` holds `kind`, `ival`, `fval` and `bytes`. `Sq3Row` holds `rowid` and `cols`. `Sq3Table` holds `kind`, `name`, `tbl_name`, `rootpage` and `sql`. `Sq3File` holds the raw `data`, `page_size`, `usable_size` and `encoding`.
+
+`sq3_open(data)` validates the 100-byte SQLite3 file header ("SQLite format 3" with NUL byte), decodes page size (treating 1 as 65536), reserved space and text encoding, returning `Sq3File` and success.
+
+`sq3_scan(f, rootpage)` traverses table B-tree interior pages (type 5) and leaf pages (type 13) starting at 1-based `rootpage`, reassembling overflow page chains for large payloads and decoding SQLite record headers and serial types (null, signed integers of 1 to 8 bytes, big-endian IEEE 754 float64, constants 0 and 1, blobs and text) into a list of `Sq3Row`.
+
+`sq3_tables(f)` scans `sqlite_schema` on root page 1 and returns every table, index, view or trigger entry as `Sq3Table`. `sq3_find_table(f, name)` returns the rootpage of the table named `name` or 0 if not found.
