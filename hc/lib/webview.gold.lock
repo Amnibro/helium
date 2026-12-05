@@ -1,0 +1,99 @@
+=== -8ff4f597ff78f62
+use std
+use ffi
+=== 77537625d14d9516
+extern "libgtk-3.so.0?" {
+	c_gtk_init(argc uint, argv uint) i32 = "gtk_init_check";
+	c_gtk_win_new(wtype i32) uint = "gtk_window_new";
+	c_gtk_win_title(w uint, t uint) = "gtk_window_set_title";
+	c_gtk_win_size(w uint, width i32, height i32) = "gtk_window_set_default_size";
+	c_gtk_add(cont uint, widget uint) = "gtk_container_add";
+	c_gtk_show_all(w uint) = "gtk_widget_show_all";
+	c_gtk_destroy(w uint) = "gtk_widget_destroy";
+	c_gtk_iter(blocking i32) i32 = "gtk_main_iteration_do";
+}
+extern "libwebkit2gtk-4.1.so.0?" {
+	c_wk_ver_maj() u32 = "webkit_get_major_version";
+	c_wk_new() uint = "webkit_web_view_new";
+	c_wk_load_uri(v uint, uri uint) = "webkit_web_view_load_uri";
+	c_wk_load_html(v uint, content uint, base_uri uint) = "webkit_web_view_load_html";
+	c_wk_eval_js(v uint, script uint, slen int, world uint, src uint, canc uint, cb uint, udata uint) = "webkit_web_view_evaluate_javascript";
+	c_wk_uri(v uint) uint = "webkit_web_view_get_uri";
+}
+extern "libcef.so?" {
+	c_cef_hash(version i32, entry i32) uint = "cef_api_hash";
+	c_cef_pump() = "cef_do_message_loop_work";
+}
+extern "libwebview_native.so?" {
+	c_wvn_open(title uint, w i32, h i32) uint = "he_wv_open";
+	c_wvn_nav(h uint, url uint) = "he_wv_navigate";
+	c_wvn_html(h uint, html uint) = "he_wv_set_html";
+	c_wvn_eval(h uint, js uint) = "he_wv_eval";
+	c_wvn_pump(h uint) = "he_wv_pump";
+	c_wvn_close(h uint) = "he_wv_close";
+}
+WV_HEADLESS := 1
+WV_WEBKITGTK := 2
+WV_CEF := 3
+WV_NATIVE_SHIM := 4
+struct Webview { win uint = 0, view uint = 0, backend int = 0, title byte[>..] = [], url byte[>..] = [], html byte[>..] = [], js_log byte[>..][>..] = [], ipc_inbox byte[>..][>..] = [], open bool = false }
+wv_cz(s const byte[:]) byte[>..]: o byte[>..] ~= []; o.append(s); o.push(0); o
+webview_available_backend() byte[>..]:
+	if c_cef_hash(13000 as i32, 0 as i32) != 0: return str("cef")
+	if c_wk_ver_maj() > 0: return str("webkit2gtk")
+	str("headless")
+webview_open(title const byte[:], width int = 1024, height int = 720, headless bool = false) Webview, bool:
+	w ~= Webview{title: str(title)}
+	if !headless:
+		t := wv_cz(title)
+		nh := c_wvn_open(ffi::ptr(t[..]), width as i32, height as i32)
+		if nh != 0: w.view = nh; w.backend = WV_NATIVE_SHIM; w.open = true; return w, true
+		if c_wk_ver_maj() > 0 && c_gtk_init(0 as uint, 0 as uint) != 0:
+			win := c_gtk_win_new(0 as i32); vw := c_wk_new()
+			if win != 0 && vw != 0:
+				c_gtk_win_title(win, ffi::ptr(t[..])); c_gtk_win_size(win, width as i32, height as i32)
+				c_gtk_add(win, vw); c_gtk_show_all(win)
+				w.win = win; w.view = vw; w.backend = WV_WEBKITGTK; w.open = true; return w, true
+	w.backend = WV_HEADLESS; w.open = true
+	return w, true
+webview_navigate(w Webview&, url const byte[:]) bool:
+	if !w.open || url.len == 0: return false
+	w.url = str(url); u := wv_cz(url)
+	if w.backend == WV_WEBKITGTK && w.view != 0: c_wk_load_uri(w.view, ffi::ptr(u[..]))
+	else if w.backend == WV_NATIVE_SHIM && w.view != 0: c_wvn_nav(w.view, ffi::ptr(u[..]))
+	true
+webview_set_html(w Webview&, html const byte[:], base_uri const byte[:] = "about:blank") bool:
+	if !w.open: return false
+	w.html = str(html); w.url = str(base_uri)
+	if w.backend == WV_WEBKITGTK && w.view != 0:
+		h := wv_cz(html); b := wv_cz(base_uri); c_wk_load_html(w.view, ffi::ptr(h[..]), ffi::ptr(b[..]))
+	else if w.backend == WV_NATIVE_SHIM && w.view != 0:
+		h := wv_cz(html); c_wvn_html(w.view, ffi::ptr(h[..]))
+	true
+webview_eval_js(w Webview&, script const byte[:]) bool:
+	if !w.open || script.len == 0: return false
+	w.js_log.push(str(script))
+	if w.backend == WV_WEBKITGTK && w.view != 0:
+		s := wv_cz(script); c_wk_eval_js(w.view, ffi::ptr(s[..]), script.len, 0 as uint, 0 as uint, 0 as uint, 0 as uint, 0 as uint)
+	else if w.backend == WV_NATIVE_SHIM && w.view != 0:
+		s := wv_cz(script); c_wvn_eval(w.view, ffi::ptr(s[..]))
+	true
+webview_post_ipc(w Webview&, message const byte[:]) bool:
+	if !w.open: return false
+	w.ipc_inbox.push(str(message)); true
+webview_poll_ipc(w Webview&) byte[>..][>..]:
+	out byte[>..][>..] ~= []
+	for m w.ipc_inbox: out.push(copy(m))
+	w.ipc_inbox.clear(); out
+webview_pump(w Webview&):
+	if !w.open: return
+	if w.backend == WV_WEBKITGTK:
+		for iter 8:
+			if c_gtk_iter(0 as i32) == 0: break
+	else if w.backend == WV_CEF: c_cef_pump()
+	else if w.backend == WV_NATIVE_SHIM && w.view != 0: c_wvn_pump(w.view)
+webview_close(w Webview&):
+	if !w.open: return
+	if w.backend == WV_WEBKITGTK && w.win != 0: c_gtk_destroy(w.win)
+	else if w.backend == WV_NATIVE_SHIM && w.view != 0: c_wvn_close(w.view)
+	w.win = 0; w.view = 0; w.open = false

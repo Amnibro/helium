@@ -1,0 +1,233 @@
+namespace desk
+use std
+use os
+use ffi
+use proc
+use json
+use crypto.hash
+use crypto.c25519
+extern "libc.so.6?" {
+	c_open(p uint, fl i32, mode i32) i32 = "open";
+	c_flock(fd i32, op i32) i32 = "flock";
+	c_close(fd i32) i32 = "close";
+}
+extern "libSDL3.so.0?" {
+	c_sdl_tray_create(icon uint, tip uint) uint = "SDL_CreateTray";
+	c_sdl_tray_menu(tray uint) uint = "SDL_CreateTrayMenu";
+	c_sdl_tray_insert(menu uint, pos i32, label uint, flags u32) uint = "SDL_InsertTrayEntryAt";
+	c_sdl_tray_update() = "SDL_UpdateTrays";
+	c_sdl_tray_destroy(tray uint) = "SDL_DestroyTray";
+}
+extern "libX11.so.6?" {
+	c_xopen(name uint) uint = "XOpenDisplay";
+	c_xroot(d uint, scr i32) uint = "XRootWindow";
+	c_xdefscr(d uint) i32 = "XDefaultScreen";
+	c_xkeysym(d uint, ks uint) u32 = "XKeysymToKeycode";
+	c_xgrab(d uint, kc i32, mods u32, w uint, own i32, pmode i32, kmode i32) i32 = "XGrabKey";
+	c_xungrab(d uint, kc i32, mods u32, w uint) i32 = "XUngrabKey";
+	c_xclose(d uint) i32 = "XCloseDisplay";
+}
+struct TrayItem { id int = 0, label byte[>..] = [], checked bool = false, enabled bool = true, handle uint = 0 }
+struct HotkeyBinding { id int = 0, mods int = 0, keysym int = 0 }
+struct DesktopBundle { app_id byte[>..] = [], name byte[>..] = [], version byte[>..] = [], exe byte[>..] = [], icon byte[>..] = [], url_scheme byte[>..] = [], mime_type byte[>..] = [] }
+struct UpdateFeed { version byte[>..] = [], url byte[>..] = [], sha256_hex byte[>..] = [], sig_hex byte[>..] = [], notes byte[>..] = [] }
+var TRAY_H uint = 0
+var TRAY_MENU uint = 0
+var TRAY_ITEMS TrayItem[>..] = []
+var TRAY_CLICKS int[>..] = []
+var TRAY_OPEN = false
+var LOCK_FD = -1
+var LOCK_PATH byte[>..] = []
+var HOTKEYS HotkeyBinding[>..] = []
+var HOTKEY_HITS int[>..] = []
+var DLG_PATHS byte[>..][>..] = []
+dk_cz(s const byte[:]) byte[>..]: o byte[>..] ~= []; o.append(s); o.push(0); o
+tray_open(tooltip const byte[:], native_ui bool = false) bool:
+	if TRAY_OPEN: return true
+	TRAY_ITEMS.clear(); TRAY_CLICKS.clear()
+	if native_ui:
+		tip := dk_cz(tooltip); TRAY_H = c_sdl_tray_create(0 as uint, ffi::ptr(tip[..]))
+		if TRAY_H != 0: TRAY_MENU = c_sdl_tray_menu(TRAY_H)
+	TRAY_OPEN = true; true
+tray_add_item(id int, label const byte[:], checked bool = false, enabled bool = true) bool:
+	if !TRAY_OPEN: return false
+	eh uint ~= 0
+	if TRAY_MENU != 0:
+		lb := dk_cz(label); fl u32 := (if checked { 2 as u32 } else { 0 as u32 }) | (if !enabled { 4 as u32 } else { 0 as u32 })
+		eh = c_sdl_tray_insert(TRAY_MENU, -1 as i32, ffi::ptr(lb[..]), fl)
+	TRAY_ITEMS.push(TrayItem{id: id, label: str(label), checked: checked, enabled: enabled, handle: eh}); true
+tray_trigger(id int) bool:
+	for it TRAY_ITEMS:
+		if it.id == id && it.enabled: TRAY_CLICKS.push(id); return true
+	false
+tray_pump():
+	if TRAY_H != 0: c_sdl_tray_update()
+tray_poll_clicks() int[>..]:
+	tray_pump(); out int[>..] ~= []
+	for x TRAY_CLICKS: out.push(x)
+	TRAY_CLICKS.clear(); out
+tray_close():
+	if TRAY_H != 0: c_sdl_tray_destroy(TRAY_H); TRAY_H = 0; TRAY_MENU = 0
+	TRAY_ITEMS.clear(); TRAY_CLICKS.clear(); TRAY_OPEN = false
+single_instance_lock(lock_path const byte[:]) bool:
+	if LOCK_FD >= 0: return true
+	lp := dk_cz(lock_path); fd := c_open(ffi::ptr(lp[..]), 65 as i32, 384 as i32) as int
+	if fd < 0: return false
+	if c_flock(fd as i32, (2 | 4) as i32) != 0: _ := c_close(fd as i32); return false
+	LOCK_FD = fd; LOCK_PATH = str(lock_path); true
+single_instance_unlock():
+	if LOCK_FD >= 0:
+		_ := c_flock(LOCK_FD as i32, 8 as i32); _ := c_close(LOCK_FD as i32); LOCK_FD = -1
+		if LOCK_PATH.len > 0: _ := delete_file(LOCK_PATH[..]); LOCK_PATH.clear()
+hotkey_register(id int, mods int, keysym int, native_x11 bool = false) bool:
+	for h HOTKEYS:
+		if h.id == id: return false
+	if native_x11:
+		d := c_xopen(0 as uint)
+		if d != 0:
+			kc := c_xkeysym(d, keysym as uint) as i32
+			if kc != 0: _ := c_xgrab(d, kc, mods as! u32, c_xroot(d, c_xdefscr(d)), 0 as i32, 1 as i32, 1 as i32)
+			_ := c_xclose(d)
+	HOTKEYS.push(HotkeyBinding{id: id, mods: mods, keysym: keysym}); true
+hotkey_unregister(id int) bool:
+	rem HotkeyBinding[>..] ~= []; hit ~= false
+	for h HOTKEYS:
+		if h.id == id: hit = true
+		else: rem.push(h)
+	HOTKEYS = rem; hit
+hotkey_trigger(id int) bool:
+	for h HOTKEYS:
+		if h.id == id: HOTKEY_HITS.push(id); return true
+	false
+hotkey_poll() int[>..]:
+	out int[>..] ~= []
+	for x HOTKEY_HITS: out.push(x)
+	HOTKEY_HITS.clear(); out
+dk_run_dlg(argv const byte[:][:]) bool:
+	r := proc::capture_simple(argv, 120000)
+	if !r.ok || r.code != 0: return false
+	for ln split(trim(r.stdout[..]), '\n' as byte):
+		if ln.len > 0: DLG_PATHS.push(str(ln))
+	true
+dialog_mock_select(path const byte[:]): DLG_PATHS.push(str(path))
+dialog_open_file(default_path const byte[:] = "", many bool = false, native_ui bool = true):
+	if !native_ui: return
+	f := str("--filename=", default_path)
+	z const byte[:][>..] ~= ["zenity", "--file-selection"]
+	if default_path.len > 0: z.push(f[..])
+	if many: z.push("--multiple"); z.push("--separator=\n")
+	if !dk_run_dlg(z[..]):
+		k const byte[:][>..] ~= ["kdialog", "--getopenfilename", if default_path.len > 0 { default_path } else { "." }]
+		_ := dk_run_dlg(k[..])
+dialog_save_file(default_path const byte[:] = "", native_ui bool = true):
+	if !native_ui: return
+	f := str("--filename=", default_path)
+	z const byte[:][>..] ~= ["zenity", "--file-selection", "--save", "--confirm-overwrite"]
+	if default_path.len > 0: z.push(f[..])
+	if !dk_run_dlg(z[..]):
+		k const byte[:][>..] ~= ["kdialog", "--getsavefilename", if default_path.len > 0 { default_path } else { "." }]
+		_ := dk_run_dlg(k[..])
+dialog_open_folder(default_path const byte[:] = "", many bool = false, native_ui bool = true):
+	if !native_ui: return
+	f := str("--filename=", default_path)
+	z const byte[:][>..] ~= ["zenity", "--file-selection", "--directory"]
+	if default_path.len > 0: z.push(f[..])
+	if !dk_run_dlg(z[..]):
+		k const byte[:][>..] ~= ["kdialog", "--getexistingdirectory", if default_path.len > 0 { default_path } else { "." }]
+		_ := dk_run_dlg(k[..])
+dialog_poll_paths() byte[>..][>..]:
+	out byte[>..][>..] ~= []
+	for p DLG_PATHS: out.push(copy(p))
+	DLG_PATHS.clear(); out
+dk_xml_esc(out byte[>..]&, s const byte[:]):
+	for c s:
+		if c == '&': out.append("&amp;")
+		else if c == '<': out.append("&lt;")
+		else if c == '>': out.append("&gt;")
+		else if c == '"': out.append("&quot;")
+		else: out.push(c)
+autostart_entry(b const DesktopBundle&, target_os const byte[:] = "linux") byte[>..]:
+	out byte[>..] ~= []
+	if target_os == "macos":
+		out.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>")
+		dk_xml_esc(out, b.app_id[..]); out.append("</string><key>ProgramArguments</key><array><string>")
+		dk_xml_esc(out, b.exe[..]); out.append("</string></array><key>RunAtLoad</key><true/></dict></plist>\n")
+		return out
+	if target_os == "windows":
+		out.append("Windows Registry Editor Version 5.00\r\n[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run]\r\n\"")
+		out.append(b.name[..]); out.append("\"=\"\\\""); out.append(b.exe[..]); out.append("\\\"\"\r\n")
+		return out
+	out.append("[Desktop Entry]\nType=Application\nName="); out.append(b.name[..]); out.append("\nExec="); out.append(b.exe[..])
+	out.append("\nX-GNOME-Autostart-enabled=true\n"); out
+bundle_linux_desktop(b const DesktopBundle&) byte[>..]:
+	out byte[>..] ~= []
+	out.append("[Desktop Entry]\nType=Application\nName="); out.append(b.name[..]); out.append("\nExec="); out.append(b.exe[..]); out.append(" %u\n")
+	if b.icon.len > 0: out.append("Icon="); out.append(b.icon[..]); out.push('\n')
+	if b.url_scheme.len > 0 || b.mime_type.len > 0:
+		out.append("MimeType=")
+		if b.url_scheme.len > 0: out.append("x-scheme-handler/"); out.append(b.url_scheme[..]); out.push(';')
+		if b.mime_type.len > 0: out.append(b.mime_type[..]); out.push(';')
+		out.push('\n')
+	out.append("Terminal=false\nCategories=Utility;\n"); out
+bundle_macos_plist(b const DesktopBundle&) byte[>..]:
+	out byte[>..] ~= []
+	out.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>")
+	dk_xml_esc(out, b.app_id[..]); out.append("</string><key>CFBundleName</key><string>"); dk_xml_esc(out, b.name[..])
+	out.append("</string><key>CFBundleShortVersionString</key><string>"); dk_xml_esc(out, b.version[..])
+	out.append("</string><key>CFBundleExecutable</key><string>"); dk_xml_esc(out, b.exe[..])
+	out.append("</string><key>NSHighResolutionCapable</key><true/>")
+	if b.url_scheme.len > 0:
+		out.append("<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>")
+		dk_xml_esc(out, b.url_scheme[..]); out.append("</string></array></dict></array>")
+	out.append("</dict></plist>\n"); out
+bundle_windows_manifest(b const DesktopBundle&) byte[>..]:
+	out byte[>..] ~= []
+	out.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><assemblyIdentity version=\"")
+	dk_xml_esc(out, b.version[..]); out.append(".0\" processorArchitecture=\"amd64\" name=\""); dk_xml_esc(out, b.app_id[..])
+	out.append("\" type=\"win32\"/><application xmlns=\"urn:schemas-microsoft-com:asm.v3\"><windowsSettings><dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">PerMonitorV2</dpiAwareness></windowsSettings></application></assembly>\n")
+	out
+dk_ver_nums(v const byte[:]) int[>..]:
+	base := if find(v, "-") >= 0 { v[..find(v, "-")] } else { v }
+	nums int[>..] ~= []
+	for part split(base, '.' as byte):
+		n, ok := parse_int(part)
+		nums.push(if ok { n } else { 0 })
+	while nums.len < 3: nums.push(0)
+	nums
+updater_is_newer(current_ver const byte[:], candidate_ver const byte[:]) bool:
+	a := dk_ver_nums(current_ver); b := dk_ver_nums(candidate_ver); n := max(a.len, b.len)
+	for i n:
+		va := if i < a.len { a[i] } else { 0 }; vb := if i < b.len { b[i] } else { 0 }
+		if vb != va: return vb > va
+	find(current_ver, "-") >= 0 && find(candidate_ver, "-") < 0
+dk_canon_feed(version const byte[:], url const byte[:], sha256_hex const byte[:]) byte[>..]:
+	str("amni-update-v1\n", version, "\n", url, "\n", sha256_hex)
+updater_sign_feed(version const byte[:], url const byte[:], payload const byte[:], ed25519_seed const byte[:], notes const byte[:] = "") byte[>..]:
+	sh_hex byte[>..] ~= []; hex_encode(sh_hex, crypto::sha256(payload)[..])
+	canon := dk_canon_feed(version, url, sh_hex[..])
+	sig := crypto::ed25519_sign(ed25519_seed, canon[..])
+	sig_hex byte[>..] ~= []; hex_encode(sig_hex, sig[..])
+	out byte[>..] ~= []; out.push('{')
+	json::format_key(out, "version"); json::format_string(out, version); out.push(',')
+	json::format_key(out, "url"); json::format_string(out, url); out.push(',')
+	json::format_key(out, "sha256"); json::format_string(out, sh_hex[..]); out.push(',')
+	json::format_key(out, "signature"); json::format_string(out, sig_hex[..]); out.push(',')
+	json::format_key(out, "notes"); json::format_string(out, notes); out.push('}')
+	out
+updater_parse_and_verify(feed_json const byte[:], ed25519_pub const byte[:]) UpdateFeed, bool:
+	f ~= UpdateFeed{}; doc json::Node[>..] ~= []; pool byte[>..] ~= []
+	root, err := json::parse(feed_json, doc, pool)
+	if !root || err.len > 0: return f, false
+	v, ok1 := json::as_string(json::member(root, "version")); u, ok2 := json::as_string(json::member(root, "url"))
+	sh, ok3 := json::as_string(json::member(root, "sha256")); sg, ok4 := json::as_string(json::member(root, "signature"))
+	nt, _ := json::as_string(json::member(root, "notes"))
+	if !ok1 || !ok2 || !ok3 || !ok4 || sh.len != 64 || sg.len != 128: return f, false
+	sig_raw byte[>..] ~= []
+	if !hex_decode(sg, sig_raw) || sig_raw.len != 64: return f, false
+	canon := dk_canon_feed(v, u, sh)
+	if !crypto::ed25519_verify(ed25519_pub, canon[..], sig_raw[..]): return f, false
+	f.version = str(v); f.url = str(u); f.sha256_hex = str(sh); f.sig_hex = str(sg); f.notes = str(nt)
+	return f, true
+updater_verify_payload(f const UpdateFeed&, payload const byte[:]) bool:
+	got_hex byte[>..] ~= []; hex_encode(got_hex, crypto::sha256(payload)[..])
+	crypto::ct_eq(got_hex[..], f.sha256_hex[..])
