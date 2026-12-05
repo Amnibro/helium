@@ -1,0 +1,215 @@
+=== -27d89ceb55f3ee51
+use std
+use os
+use math
+use ffi
+use crypto.c25519
+=== 19843587ccd2b77a
+extern "libmain.so?" {
+	c_plat_call(svc uint, op uint, pay uint, out uint, cap i32) i32 = "he_plat_call";
+	c_plat_poll(out uint, cap i32) i32 = "he_plat_poll_event";
+	c_jni_static(cls uint, mth uint, arg uint, out uint, cap i32) i32 = "he_plat_jni_static_str";
+}
+extern "libobjc.A.dylib?" {
+	c_objc_cls(name uint) uint = "objc_getClass";
+	c_objc_sel(name uint) uint = "sel_registerName";
+}
+extern "libSDL3.so.0?" {
+	c_sdl_plat() uint = "SDL_GetPlatform";
+	c_sdl_url(url uint) bool = "SDL_OpenURL";
+	c_sdl_init(flags u32) bool = "SDL_InitSubSystem";
+	c_sdl_sensors(cnt uint) uint = "SDL_GetSensors";
+	c_sdl_sensor_type(id u32) i32 = "SDL_GetSensorTypeForID";
+	c_sdl_sensor_open(id u32) uint = "SDL_OpenSensor";
+	c_sdl_sensor_data(s uint, data uint, num i32) bool = "SDL_GetSensorData";
+	c_sdl_sensor_close(s uint) = "SDL_CloseSensor";
+	c_sdl_free(p uint) = "SDL_free";
+}
+extern "libnotify.so.4?" {
+	c_notify_init(app uint) bool = "notify_init";
+	c_notify_initted() bool = "notify_is_initted";
+	c_notify_new(sum uint, body uint, icon uint) uint = "notify_notification_new";
+	c_notify_show(n uint, err uint) bool = "notify_notification_show";
+}
+struct PlatEvent { kind byte[>..] = [], payload byte[>..] = [] }
+struct DeepLink { raw byte[>..] = [], scheme byte[>..] = [], host byte[>..] = [], path byte[>..] = [], query byte[>..] = [] }
+struct ProductSku { sku byte[>..] = [], title byte[>..] = [], price byte[>..] = [], price_micros int = 0 }
+struct Purchase { sku byte[>..] = [], tx_id byte[>..] = [], token byte[>..] = [], verified bool = false }
+struct LocationFix { lat real = 0.0, lon real = 0.0, alt_m real = 0.0, accuracy_m real = 0.0, ts_ms int = 0, valid bool = false }
+struct SensorReading { accel_x f32 = 0.0, accel_y f32 = 0.0, accel_z f32 = 0.0, gyro_x f32 = 0.0, gyro_y f32 = 0.0, gyro_z f32 = 0.0, steps int = 0, ok bool = false }
+var EV_QUEUE PlatEvent[>..] = []
+var DEEP_LINKS DeepLink[>..] = []
+var PUSH_TOK byte[>..] = []
+var CATALOG ProductSku[>..] = []
+var OWNED Purchase[>..] = []
+var LAST_LOC LocationFix = LocationFix{}
+var ACCEL_H uint = 0
+var GYRO_H uint = 0
+var SIM_SENSOR SensorReading = SensorReading{}
+var SIM_SENSOR_ON = false
+var BG_NEXT = 1
+var BG_IDS int[>..] = []
+pl_cz(s const byte[:]) byte[>..]: o byte[>..] ~= []; o.append(s); o.push(0); o
+platform_name() byte[>..]:
+	p := c_sdl_plat()
+	if p != 0: return ffi::cstr(p)
+	str("Linux")
+jni_call_static(cls const byte[:], method const byte[:], arg const byte[:]) byte[>..], bool:
+	out byte[>..] ~= []; buf byte[>..] ~= []; buf.resize(4096, 0)
+	c := pl_cz(cls); m := pl_cz(method); a := pl_cz(arg)
+	n := c_jni_static(ffi::ptr(c[..]), ffi::ptr(m[..]), ffi::ptr(a[..]), ffi::ptr(buf[..]), 4096 as i32) as int
+	if n < 0: return out, false
+	out.append(buf[..n]); return out, true
+objc_class(name const byte[:]) uint: c := pl_cz(name); c_objc_cls(ffi::ptr(c[..]))
+objc_selector(name const byte[:]) uint: c := pl_cz(name); c_objc_sel(ffi::ptr(c[..]))
+bridge_call(service const byte[:], op const byte[:], payload const byte[:] = "") byte[>..], bool:
+	out byte[>..] ~= []; buf byte[>..] ~= []; buf.resize(4096, 0)
+	s := pl_cz(service); o := pl_cz(op); p := pl_cz(payload)
+	n := c_plat_call(ffi::ptr(s[..]), ffi::ptr(o[..]), ffi::ptr(p[..]), ffi::ptr(buf[..]), 4096 as i32) as int
+	if n <= 0: return out, false
+	out.append(buf[..n]); return out, !starts_with(out[..], "err:")
+parse_deep_link(uri const byte[:]) DeepLink:
+	d ~= DeepLink{raw: str(uri)}; cs := find(uri, "://")
+	if cs < 0:
+		cl := find(uri, ":")
+		if cl > 0: d.scheme = str(uri[..cl]); d.path = str(uri[cl + 1..])
+		else: d.path = str(uri)
+		return d
+	d.scheme = str(uri[..cs]); rest := uri[cs + 3..]
+	qpos := find(rest, "?")
+	main_p := if qpos >= 0 { d.query = str(rest[qpos + 1..]); rest[..qpos] } else { rest }
+	sl := find(main_p, "/")
+	if sl >= 0: d.host = str(main_p[..sl]); d.path = str(main_p[sl..])
+	else: d.host = str(main_p); d.path = str("/")
+	d
+bridge_inject_event(kind const byte[:], payload const byte[:]):
+	EV_QUEUE.push(PlatEvent{kind: str(kind), payload: str(payload)})
+	if kind == "deeplink": DEEP_LINKS.push(parse_deep_link(payload))
+	else if kind == "push_token": PUSH_TOK.clear(); PUSH_TOK.append(payload)
+	else if kind == "low_memory": _ := trim_memory()
+pl_pump_native():
+	buf byte[>..] ~= []; buf.resize(4096, 0)
+	for iter 32:
+		n := c_plat_poll(ffi::ptr(buf[..]), 4096 as i32) as int
+		if n <= 0: break
+		raw := buf[..n]; tb := find(raw, "\t")
+		if tb > 0: bridge_inject_event(raw[..tb], raw[tb + 1..])
+		else: bridge_inject_event(raw, "")
+bridge_poll_events() PlatEvent[>..]:
+	pl_pump_native(); out PlatEvent[>..] ~= []
+	for e EV_QUEUE: out.push(copy(e))
+	EV_QUEUE.clear(); out
+push_register() bool:
+	_, ok := bridge_call("push", "register", "")
+	if !ok && PUSH_TOK.len == 0: PUSH_TOK = str("local-dev-push-token")
+	true
+push_set_token(tok const byte[:]): PUSH_TOK.clear(); PUSH_TOK.append(tok)
+push_token() byte[>..]: pl_pump_native(); copy(PUSH_TOK)
+notify_send(id const byte[:], title const byte[:], body const byte[:], native_ui bool = true) bool:
+	if native_ui:
+		_, ok := bridge_call("notify", "send", str(id, "\t", title, "\t", body)[..])
+		if ok: return true
+		has_disp byte[>..] ~= []; has_way byte[>..] ~= []
+		if env("DISPLAY", has_disp) || env("WAYLAND_DISPLAY", has_way):
+			if !c_notify_initted(): app := pl_cz("Helium"); _ := c_notify_init(ffi::ptr(app[..]))
+			if c_notify_initted():
+				t := pl_cz(title); b := pl_cz(body); ic := pl_cz("")
+				nh := c_notify_new(ffi::ptr(t[..]), ffi::ptr(b[..]), ffi::ptr(ic[..]))
+				if nh != 0 && c_notify_show(nh, 0 as uint): return true
+	bridge_inject_event("local_notification", str(id, ":", title, ":", body)[..]); true
+open_url(url const byte[:], native_ui bool = true) bool:
+	if url.len == 0: return false
+	if native_ui:
+		_, ok := bridge_call("intent", "open_url", url)
+		if ok: return true
+		has_disp byte[>..] ~= []
+		if env("DISPLAY", has_disp):
+			u := pl_cz(url)
+			if c_sdl_url(ffi::ptr(u[..])): return true
+	bridge_inject_event("open_url", url); true
+poll_deep_links() DeepLink[>..]:
+	pl_pump_native(); out DeepLink[>..] ~= []
+	for d DEEP_LINKS: out.push(copy(d))
+	DEEP_LINKS.clear(); out
+share_text(title const byte[:], text const byte[:], url const byte[:] = "") bool:
+	_, ok := bridge_call("share", "text", str(title, "\t", text, "\t", url)[..])
+	if ok: return true
+	bridge_inject_event("share", str(title, "|", text, "|", url)[..]); true
+billing_register_sku(sku const byte[:], title const byte[:], price const byte[:], price_micros int):
+	CATALOG.push(ProductSku{sku: str(sku), title: str(title), price: str(price), price_micros: price_micros})
+billing_query(skus const byte[:][:]) ProductSku[>..]:
+	out ProductSku[>..] ~= []
+	for want skus:
+		for p CATALOG:
+			if p.sku[..] == want: out.push(copy(p))
+	out
+billing_purchase(sku const byte[:], tx_id const byte[:] = "local-tx", receipt_token const byte[:] = "") Purchase, bool:
+	found ~= false
+	for p CATALOG:
+		if p.sku[..] == sku: found = true
+	if !found: return Purchase{}, false
+	pur := Purchase{sku: str(sku), tx_id: str(tx_id), token: str(receipt_token), verified: receipt_token.len == 0}
+	OWNED.push(copy(pur)); return pur, true
+billing_restore() Purchase[>..]:
+	out Purchase[>..] ~= []
+	for p OWNED: out.push(copy(p))
+	out
+billing_verify_receipt(payload const byte[:], sig const byte[:], pubkey const byte[:]) bool:
+	crypto::ed25519_verify(pubkey, payload, sig)
+location_set(lat real, lon real, alt_m real = 0.0, accuracy_m real = 5.0, ts_ms int = 0):
+	LAST_LOC = LocationFix{lat: lat, lon: lon, alt_m: alt_m, accuracy_m: accuracy_m, ts_ms: ts_ms, valid: true}
+location_last() LocationFix:
+	raw, ok := bridge_call("location", "last", "")
+	if ok && raw.len > 0:
+		ps := split(raw[..], ',' as byte)
+		if ps.len >= 5:
+			la, o1 := parse_flt(ps[0]); lo, o2 := parse_flt(ps[1]); al, o3 := parse_flt(ps[2]); ac, o4 := parse_flt(ps[3]); ts, o5 := parse_int(ps[4])
+			if o1 && o2 && o3 && o4 && o5: LAST_LOC = LocationFix{lat: la, lon: lo, alt_m: al, accuracy_m: ac, ts_ms: ts, valid: true}
+	LAST_LOC
+location_distance_m(a const LocationFix&, b const LocationFix&) real:
+	rad := 0.017453292519943295
+	dlat := (b.lat - a.lat) * rad; dlon := (b.lon - a.lon) * rad
+	s1 := sin(dlat * 0.5); s2 := sin(dlon * 0.5)
+	h := s1 * s1 + cos(a.lat * rad) * cos(b.lat * rad) * s2 * s2
+	2.0 * 6371000.0 * asin(min(1.0, sqrt(max(0.0, h))))
+sensors_simulate(ax f32, ay f32, az f32, gx f32, gy f32, gz f32, steps int):
+	SIM_SENSOR = SensorReading{accel_x: ax, accel_y: ay, accel_z: az, gyro_x: gx, gyro_y: gy, gyro_z: gz, steps: steps, ok: true}; SIM_SENSOR_ON = true
+sensors_open() bool:
+	if SIM_SENSOR_ON: return true
+	if !c_sdl_init(0x00008000 as u32): return false
+	cb byte[4] ~= [0; 4]; lst := c_sdl_sensors(ffi::ptr(cb[..]))
+	cnt := (cb[0] as int) | ((cb[1] as int) << 8) | ((cb[2] as int) << 16) | ((cb[3] as int) << 24)
+	if lst != 0 && cnt > 0:
+		raw := ffi::bytes(lst, cnt * 4)
+		for i cnt:
+			sid u32 := ((raw[i * 4] as u32) | ((raw[i * 4 + 1] as u32) << 8) | ((raw[i * 4 + 2] as u32) << 16) | ((raw[i * 4 + 3] as u32) << 24))
+			st := c_sdl_sensor_type(sid) as int
+			if st == 1 && ACCEL_H == 0: ACCEL_H = c_sdl_sensor_open(sid)
+			else if st == 2 && GYRO_H == 0: GYRO_H = c_sdl_sensor_open(sid)
+	if lst != 0: c_sdl_free(lst)
+	ACCEL_H != 0 || GYRO_H != 0
+sensors_read() SensorReading:
+	if SIM_SENSOR_ON: return SIM_SENSOR
+	r ~= SensorReading{}; buf f32[3] ~= [0.0; 3]
+	if ACCEL_H != 0 && c_sdl_sensor_data(ACCEL_H, ffi::ptr(bytes_of(buf[..])), 3 as i32):
+		r.accel_x = buf[0]; r.accel_y = buf[1]; r.accel_z = buf[2]; r.ok = true
+	if GYRO_H != 0 && c_sdl_sensor_data(GYRO_H, ffi::ptr(bytes_of(buf[..])), 3 as i32):
+		r.gyro_x = buf[0]; r.gyro_y = buf[1]; r.gyro_z = buf[2]; r.ok = true
+	r
+sensors_close():
+	if ACCEL_H != 0: c_sdl_sensor_close(ACCEL_H); ACCEL_H = 0
+	if GYRO_H != 0: c_sdl_sensor_close(GYRO_H); GYRO_H = 0
+	SIM_SENSOR_ON = false
+bg_begin(name const byte[:]) int:
+	id := BG_NEXT; BG_NEXT += 1; BG_IDS.push(id)
+	_, _ := bridge_call("bg", "begin", name); id
+bg_end(id int) bool:
+	rem int[>..] ~= []; hit ~= false
+	for x BG_IDS:
+		if x == id: hit = true
+		else: rem.push(x)
+	BG_IDS = rem
+	if hit: _, _ := bridge_call("bg", "end", str(id)[..])
+	hit
+bg_active_count() int: BG_IDS.len
+on_low_memory() bool: trim_memory()

@@ -1,0 +1,38 @@
+use std
+use plat.bridge
+use crypto.c25519
+use crypto.rand
+main():
+	pn := plat::platform_name()
+	_ := plat::push_register()
+	plat::push_set_token("fcm-tok-123")
+	_ := plat::notify_send("n1", "Alert", "Build finished", false)
+	_ := plat::open_url("amni://vault/project/42?tab=cad", false)
+	plat::bridge_inject_event("deeplink", "amni://vault/project/42?tab=cad")
+	dls := plat::poll_deep_links()
+	_ := plat::share_text("Project", "Check this out", "https://amni-scient.com")
+	evs := plat::bridge_poll_events()
+	print("plat_core ", pn.len > 0 && plat::push_token()[..] == "fcm-tok-123" && dls.len == 1 && dls[0].scheme[..] == "amni" && dls[0].host[..] == "vault" && dls[0].path[..] == "/project/42" && dls[0].query[..] == "tab=cad" && evs.len >= 3)
+	plat::billing_register_sku("pro_yearly", "Amni Pro Annual", "$49.00", 49000000)
+	q := plat::billing_query(["pro_yearly", "missing_sku"][..])
+	seed := crypto::random_bytes(32); pub := crypto::ed25519_public(seed[..])
+	rcpt := "sku=pro_yearly;tx=tx-99;exp=2027-12-05"
+	sig := crypto::ed25519_sign(seed[..], rcpt)
+	v_ok := plat::billing_verify_receipt(rcpt, sig[..], pub[..])
+	sig[0] ^= 1
+	v_bad := plat::billing_verify_receipt(rcpt, sig[..], pub[..])
+	pur, p_ok := plat::billing_purchase("pro_yearly", "tx-99", "tok")
+	restored := plat::billing_restore()
+	print("plat_billing ", q.len == 1 && p_ok && restored.len == 1 && pur.sku[..] == "pro_yearly" && v_ok && !v_bad)
+	plat::location_set(37.7749, -122.4194, 15.0, 4.0, 1700000000)
+	sf := plat::location_last()
+	nyc := plat::LocationFix{lat: 40.7128, lon: -74.0060, valid: true}
+	dist_km := plat::location_distance_m(sf, nyc) / 1000.0
+	plat::sensors_simulate(0.0, 0.0, 9.81, 0.01, -0.02, 0.0, 1450)
+	s_ok := plat::sensors_open()
+	sr := plat::sensors_read()
+	plat::sensors_close()
+	t1 := plat::bg_begin("sync"); t2 := plat::bg_begin("upload")
+	c_mid := plat::bg_active_count()
+	e1 := plat::bg_end(t1); e2 := plat::bg_end(t2)
+	print("plat_hw_bg ", sf.valid && dist_km > 4100.0 && dist_km < 4200.0 && s_ok && sr.ok && sr.steps == 1450 && c_mid == 2 && e1 && e2 && plat::bg_active_count() == 0 && plat::on_low_memory())
