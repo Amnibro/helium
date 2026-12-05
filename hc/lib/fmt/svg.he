@@ -1,0 +1,39 @@
+namespace fmt
+use std
+use fmt.xml
+struct SvgDoc { width real = 100.0, height real = 100.0, viewbox byte[>..] = [], defs byte[>..] = [], body byte[>..] = [] }
+svg_num(out byte[>..]&, v real): format_flt(out, v, 2)
+svg_attr(out byte[>..]&, k const byte[:], v const byte[:]):
+	if v.len == 0: return
+	out.push(' '); out.append(k); out.append("=\""); xml_escape(v, out); out.push('"');
+svg_paint(out byte[>..]&, fill const byte[:], stroke const byte[:], sw real):
+	svg_attr(out, "fill", fill); svg_attr(out, "stroke", stroke)
+	if sw > 0.0: out.append(" stroke-width=\""); svg_num(out, sw); out.push('"');
+svg_new(w real, h real) SvgDoc:
+	d ~= SvgDoc{width: w, height: h}; d.viewbox.append("0 0 "); svg_num(d.viewbox, w); d.viewbox.push(' '); svg_num(d.viewbox, h); d
+svg_def(d SvgDoc&, raw const byte[:]): d.defs.append(raw);
+svg_group_open(d SvgDoc&, id const byte[:], transform const byte[:]):
+	d.body.append("<g"); svg_attr(d.body, "id", id); svg_attr(d.body, "transform", transform); d.body.append(">\n");
+svg_group_close(d SvgDoc&): d.body.append("</g>\n");
+svg_rect(d SvgDoc&, x real, y real, w real, h real, rx real, fill const byte[:], stroke const byte[:], sw real):
+	d.body.append("<rect x=\""); svg_num(d.body, x); d.body.append("\" y=\""); svg_num(d.body, y); d.body.append("\" width=\""); svg_num(d.body, w); d.body.append("\" height=\""); svg_num(d.body, h); d.body.push('"')
+	if rx > 0.0: d.body.append(" rx=\""); svg_num(d.body, rx); d.body.push('"')
+	svg_paint(d.body, fill, stroke, sw); d.body.append("/>\n");
+svg_circle(d SvgDoc&, cx real, cy real, r real, fill const byte[:], stroke const byte[:], sw real):
+	d.body.append("<circle cx=\""); svg_num(d.body, cx); d.body.append("\" cy=\""); svg_num(d.body, cy); d.body.append("\" r=\""); svg_num(d.body, r); d.body.push('"')
+	svg_paint(d.body, fill, stroke, sw); d.body.append("/>\n");
+svg_line(d SvgDoc&, x1 real, y1 real, x2 real, y2 real, stroke const byte[:], sw real):
+	d.body.append("<line x1=\""); svg_num(d.body, x1); d.body.append("\" y1=\""); svg_num(d.body, y1); d.body.append("\" x2=\""); svg_num(d.body, x2); d.body.append("\" y2=\""); svg_num(d.body, y2); d.body.push('"')
+	svg_paint(d.body, "", stroke, sw); d.body.append("/>\n");
+svg_polyline(d SvgDoc&, pts const byte[:], fill const byte[:], stroke const byte[:], sw real):
+	d.body.append("<polyline"); svg_attr(d.body, "points", pts); svg_paint(d.body, fill, stroke, sw); d.body.append("/>\n");
+svg_path(d SvgDoc&, path_d const byte[:], fill const byte[:], stroke const byte[:], sw real):
+	d.body.append("<path"); svg_attr(d.body, "d", path_d); svg_paint(d.body, fill, stroke, sw); d.body.append("/>\n");
+svg_text(d SvgDoc&, x real, y real, text const byte[:], size real, fill const byte[:], anchor const byte[:]):
+	d.body.append("<text x=\""); svg_num(d.body, x); d.body.append("\" y=\""); svg_num(d.body, y); d.body.append("\" font-size=\""); svg_num(d.body, size); d.body.push('"')
+	svg_attr(d.body, "fill", fill); svg_attr(d.body, "text-anchor", anchor); d.body.push('>'); xml_escape(text, d.body); d.body.append("</text>\n");
+svg_build(d const SvgDoc&, out byte[>..]&):
+	out.append("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""); svg_num(out, d.width); out.append("\" height=\""); svg_num(out, d.height); out.push('"')
+	svg_attr(out, "viewBox", d.viewbox[..]); out.append(">\n")
+	if d.defs.len > 0: out.append("<defs>\n"); out.append(d.defs[..]); out.append("</defs>\n")
+	out.append(d.body[..]); out.append("</svg>\n");

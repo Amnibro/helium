@@ -1,0 +1,148 @@
+namespace fmt
+use std
+XML_ELEM := 1
+XML_TEXT := 2
+struct XmlAttr { name byte[>..] = [], val byte[>..] = [] }
+struct XmlNode { kind int = 0, tag byte[>..] = [], text byte[>..] = [], attrs XmlAttr[>..] = [], children int[>..] = [] }
+struct XmlDoc { nodes XmlNode[>..] = [], root int = -1 }
+xml_escape(s const byte[:], out byte[>..]&):
+	for c s:
+		if c == '&': out.append("&amp;")
+		else if c == '<': out.append("&lt;")
+		else if c == '>': out.append("&gt;")
+		else if c == '"': out.append("&quot;")
+		else if c == '\'': out.append("&apos;")
+		else: out.push(c);
+xml_push_utf8(out byte[>..]&, cp int):
+	if cp < 0 || cp > 0x10FFFF: return
+	if cp < 0x80: out.push(cp as! byte)
+	else if cp < 0x800: out.push((0xC0 | (cp >> 6)) as! byte); out.push((0x80 | (cp & 63)) as! byte)
+	else if cp < 0x10000: out.push((0xE0 | (cp >> 12)) as! byte); out.push((0x80 | ((cp >> 6) & 63)) as! byte); out.push((0x80 | (cp & 63)) as! byte)
+	else: out.push((0xF0 | (cp >> 18)) as! byte); out.push((0x80 | ((cp >> 12) & 63)) as! byte); out.push((0x80 | ((cp >> 6) & 63)) as! byte); out.push((0x80 | (cp & 63)) as! byte);
+xml_unescape(s const byte[:]) byte[>..]:
+	out byte[>..] ~= []; i ~= 0
+	while i < s.len:
+		if s[i] == '&':
+			semi := find(s[i..], ";")
+			if semi > 1 && semi < 16:
+				ent := s[i + 1..i + semi]
+				if ent == "amp": out.push('&'); i += semi + 1; continue
+				if ent == "lt": out.push('<'); i += semi + 1; continue
+				if ent == "gt": out.push('>'); i += semi + 1; continue
+				if ent == "quot": out.push('"'); i += semi + 1; continue
+				if ent == "apos": out.push('\''); i += semi + 1; continue
+				if ent.len >= 2 && ent[0] == '#':
+					hx := ent.len >= 3 && (ent[1] == 'x' || ent[1] == 'X')
+					cp, ok := parse_int(if hx { ent[2..] } else { ent[1..] }, if hx { 16 } else { 10 })
+					if ok: xml_push_utf8(out, cp); i += semi + 1; continue
+		out.push(s[i]); i += 1
+	out
+xml_ws(c byte) bool: c == ' ' || c == '\t' || c == '\r' || c == '\n'
+xml_name_ch(c byte) bool: !xml_ws(c) && c != '>' && c != '/' && c != '=' && c != '<' && c != '"' && c != '\''
+xml_parse(src const byte[:]) XmlDoc, bool:
+	doc ~= XmlDoc{}; stk int[>..] ~= []; i ~= 0
+	if src.len >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF: i = 3
+	while i < src.len:
+		if src[i] == '<':
+			if i + 4 <= src.len && src[i..i + 4] == "<!--":
+				e := find(src[i + 4..], "-->")
+				if e < 0: return doc, false
+				i = i + 4 + e + 3; continue
+			if i + 9 <= src.len && src[i..i + 9] == "<![CDATA[":
+				e := find(src[i + 9..], "]]>")
+				if e < 0: return doc, false
+				if stk.len > 0:
+					nd ~= XmlNode{kind: XML_TEXT}; nd.text.append(src[i + 9..i + 9 + e])
+					id := doc.nodes.len; doc.nodes.push(nd); doc.nodes[stk[stk.len - 1]].children.push(id)
+				i = i + 9 + e + 3; continue
+			if i + 2 <= src.len && src[i + 1] == '?':
+				e := find(src[i + 2..], "?>")
+				if e < 0: return doc, false
+				i = i + 2 + e + 2; continue
+			if i + 2 <= src.len && src[i + 1] == '!':
+				depth ~= 1; i += 2
+				while i < src.len && depth > 0:
+					if src[i] == '<': depth += 1
+					else if src[i] == '>': depth -= 1
+					i += 1
+				continue
+			if i + 2 <= src.len && src[i + 1] == '/':
+				i += 2; ns := i
+				while i < src.len && xml_name_ch(src[i]): i += 1
+				cname := src[ns..i]
+				while i < src.len && xml_ws(src[i]): i += 1
+				if i >= src.len || src[i] != '>' || stk.len == 0: return doc, false
+				top := stk[stk.len - 1]
+				if doc.nodes[top].tag[..] != cname: return doc, false
+				stk.pop(); i += 1; continue
+			i += 1; ns := i
+			while i < src.len && xml_name_ch(src[i]): i += 1
+			if i == ns: return doc, false
+			nd ~= XmlNode{kind: XML_ELEM}; nd.tag.append(src[ns..i]); self_close ~= false
+			loop:
+				while i < src.len && xml_ws(src[i]): i += 1
+				if i >= src.len: return doc, false
+				if src[i] == '>': i += 1; break
+				if src[i] == '/' && i + 1 < src.len && src[i + 1] == '>': self_close = true; i += 2; break
+				as0 := i
+				while i < src.len && xml_name_ch(src[i]): i += 1
+				if i == as0: return doc, false
+				aname := src[as0..i]
+				while i < src.len && xml_ws(src[i]): i += 1
+				if i >= src.len || src[i] != '=': return doc, false
+				i += 1
+				while i < src.len && xml_ws(src[i]): i += 1
+				if i >= src.len || (src[i] != '"' && src[i] != '\''): return doc, false
+				qc := src[i]; i += 1; vs := i
+				while i < src.len && src[i] != qc: i += 1
+				if i >= src.len: return doc, false
+				at ~= XmlAttr{}; at.name.append(aname); at.val = xml_unescape(src[vs..i]); nd.attrs.push(at); i += 1
+			id := doc.nodes.len; doc.nodes.push(nd)
+			if stk.len > 0: doc.nodes[stk[stk.len - 1]].children.push(id)
+			else if doc.root < 0: doc.root = id
+			else: return doc, false
+			if !self_close: stk.push(id)
+		else:
+			ts := i
+			while i < src.len && src[i] != '<': i += 1
+			if stk.len > 0:
+				nd ~= XmlNode{kind: XML_TEXT, text: xml_unescape(src[ts..i])}
+				id := doc.nodes.len; doc.nodes.push(nd); doc.nodes[stk[stk.len - 1]].children.push(id)
+			else:
+				for c src[ts..i]: if !xml_ws(c) { return doc, false }
+	return doc, stk.len == 0 && doc.root >= 0
+xml_attr(doc const XmlDoc&, idx int, name const byte[:]) byte[>..], bool:
+	if idx < 0 || idx >= doc.nodes.len: return str(""), false
+	for a doc.nodes[idx].attrs: if a.name[..] == name { return copy(a.val), true }
+	return str(""), false
+xml_child(doc const XmlDoc&, idx int, tag const byte[:]) int:
+	if idx < 0 || idx >= doc.nodes.len: return -1
+	for c doc.nodes[idx].children: if doc.nodes[c].kind == XML_ELEM && doc.nodes[c].tag[..] == tag { return c }
+	-1
+xml_text_of(doc const XmlDoc&, idx int) byte[>..]:
+	out byte[>..] ~= []; stk int[>..] ~= []
+	if idx >= 0 && idx < doc.nodes.len: stk.push(idx)
+	while stk.len > 0:
+		cur := stk[stk.len - 1]; stk.pop()
+		let nd .= doc.nodes[cur]
+		if nd.kind == XML_TEXT: out.append(nd.text[..])
+		else:
+			k ~= nd.children.len - 1
+			while k >= 0: stk.push(nd.children[k]); k -= 1
+	out
+xml_write(doc const XmlDoc&, out byte[>..]&):
+	if doc.root < 0 || doc.root >= doc.nodes.len: return
+	stk int[>..] ~= [doc.root]; phase int[>..] ~= [0]
+	while stk.len > 0:
+		id := stk[stk.len - 1]; ph := phase[phase.len - 1]; stk.pop(); phase.pop()
+		let nd .= doc.nodes[id]
+		if nd.kind == XML_TEXT: xml_escape(nd.text[..], out)
+		else if ph == 0:
+			out.push('<'); out.append(nd.tag[..])
+			for a nd.attrs: out.push(' '); out.append(a.name[..]); out.append("=\""); xml_escape(a.val[..], out); out.push('"')
+			if nd.children.len == 0: out.append("/>")
+			else:
+				out.push('>'); stk.push(id); phase.push(1)
+				k ~= nd.children.len - 1
+				while k >= 0: stk.push(nd.children[k]); phase.push(0); k -= 1
+		else: out.append("</"); out.append(nd.tag[..]); out.push('>');

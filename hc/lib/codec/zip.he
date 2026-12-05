@@ -1,0 +1,76 @@
+namespace codec
+use std
+use codec.deflate
+struct ZipEntry { name byte[>..] = [], method int = 0, crc u32 = 0, comp_size int = 0, uncomp_size int = 0, local_off int = 0 }
+struct ZipWriter { entries ZipEntry[>..] = [], buf byte[>..] = [] }
+z_u16(b const byte[:], o int) int: (b[o] as int) | ((b[o + 1] as int) << 8)
+z_p16(out byte[>..]&, v int):
+	out.push((v & 255) as! byte)
+	out.push(((v >> 8) & 255) as! byte);
+zip_safe_name(name const byte[:]) bool:
+	if name.len == 0 || name[0] == '/': return false
+	for c name: if c == 0 || c == 92 { return false }
+	for s split(name, '/'): if s == ".." { return false }
+	true
+zip_list(archive const byte[:]) ZipEntry[>..], bool:
+	out ZipEntry[>..] ~= []
+	if archive.len < 22: return out, false
+	min_off := max(0, archive.len - 65557); eocd ~= -1; i ~= archive.len - 22
+	while i >= min_off:
+		if archive[i] == 0x50 && archive[i + 1] == 0x4B && archive[i + 2] == 5 && archive[i + 3] == 6:
+			clen := z_u16(archive, i + 20)
+			if i + 22 + clen == archive.len: eocd = i; break
+		i -= 1
+	if eocd < 0: return out, false
+	n_ent := z_u16(archive, eocd + 10); cd_sz := le32(archive, eocd + 12) as int; cd_off := le32(archive, eocd + 16) as int
+	if cd_off < 0 || cd_sz < 0 || cd_off + cd_sz > eocd: return out, false
+	o ~= cd_off
+	for k n_ent:
+		if o + 46 > cd_off + cd_sz: return out, false
+		if le32(archive, o) != (0x02014B50 as u32): return out, false
+		e ~= ZipEntry{method: z_u16(archive, o + 10), crc: le32(archive, o + 16), comp_size: le32(archive, o + 20) as int, uncomp_size: le32(archive, o + 24) as int, local_off: le32(archive, o + 42) as int}
+		nl := z_u16(archive, o + 28); el := z_u16(archive, o + 30); cl := z_u16(archive, o + 32)
+		if o + 46 + nl + el + cl > cd_off + cd_sz: return out, false
+		e.name.append(archive[o + 46..o + 46 + nl]); out.push(e); o += 46 + nl + el + cl
+	return out, true
+zip_extract(archive const byte[:], entry const ZipEntry&, out byte[>..]&) bool:
+	o := entry.local_off
+	if o < 0 || o + 30 > archive.len || le32(archive, o) != (0x04034B50 as u32): return false
+	nl := z_u16(archive, o + 26); el := z_u16(archive, o + 28); doff := o + 30 + nl + el
+	if entry.comp_size < 0 || doff + entry.comp_size > archive.len: return false
+	comp := archive[doff..doff + entry.comp_size]; start := out.len
+	if entry.method == 0: out.append(comp)
+	else if entry.method == 8:
+		if !inflate_raw(comp, out): out.resize(start, 0); return false
+	else: return false
+	if out.len - start != entry.uncomp_size || crc32(out[start..]) != entry.crc: out.resize(start, 0); return false
+	true
+zip_read(archive const byte[:], name const byte[:], out byte[>..]&) bool:
+	es, ok := zip_list(archive)
+	if !ok: return false
+	for e es: if e.name[..] == name { return zip_extract(archive, e, out) }
+	false
+zip_writer_new() ZipWriter: ZipWriter{}
+zip_add(w ZipWriter&, name const byte[:], data const byte[:], compress bool = true) bool:
+	if !zip_safe_name(name): return false
+	crc u32 := crc32(data); comp byte[>..] ~= []; meth ~= 0
+	if compress && data.len > 0:
+		if deflate_raw(data, comp, 7) && comp.len < data.len: meth = 8
+		else: comp.clear()
+	pl := if meth == 8 { comp[..] } else { data }
+	e ~= ZipEntry{method: meth, crc: crc, comp_size: pl.len, uncomp_size: data.len, local_off: w.buf.len}
+	e.name.append(name)
+	put_le32(w.buf, 0x04034B50 as u32); z_p16(w.buf, 20); z_p16(w.buf, 0x0800); z_p16(w.buf, meth); z_p16(w.buf, 0); z_p16(w.buf, 0)
+	put_le32(w.buf, crc); put_le32(w.buf, pl.len as! u32); put_le32(w.buf, data.len as! u32); z_p16(w.buf, name.len); z_p16(w.buf, 0)
+	w.buf.append(name); w.buf.append(pl); w.entries.push(e); true
+zip_finish(w ZipWriter&) byte[>..]:
+	cd_off := w.buf.len
+	for e w.entries:
+		put_le32(w.buf, 0x02014B50 as u32); z_p16(w.buf, 20); z_p16(w.buf, 20); z_p16(w.buf, 0x0800); z_p16(w.buf, e.method)
+		z_p16(w.buf, 0); z_p16(w.buf, 0); put_le32(w.buf, e.crc); put_le32(w.buf, e.comp_size as! u32); put_le32(w.buf, e.uncomp_size as! u32)
+		z_p16(w.buf, e.name.len); z_p16(w.buf, 0); z_p16(w.buf, 0); z_p16(w.buf, 0); z_p16(w.buf, 0); put_le32(w.buf, 0 as u32)
+		put_le32(w.buf, e.local_off as! u32); w.buf.append(e.name[..])
+	cd_sz := w.buf.len - cd_off
+	put_le32(w.buf, 0x06054B50 as u32); z_p16(w.buf, 0); z_p16(w.buf, 0); z_p16(w.buf, w.entries.len); z_p16(w.buf, w.entries.len)
+	put_le32(w.buf, cd_sz as! u32); put_le32(w.buf, cd_off as! u32); z_p16(w.buf, 0)
+	copy(w.buf)
