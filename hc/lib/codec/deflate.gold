@@ -1,0 +1,16 @@
+into deflate.he
+namespace codec
+lang he
+use std
+
+Pure Helium DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) compression and decompression, plus IEEE CRC-32 and Adler-32 checksums. Works identically on native Linux, C and WebAssembly targets with no C libraries.
+
+`crc32(data, init)` computes the IEEE 802.3 CRC-32 of `data` starting from previous checksum `init` (zero for a fresh stream) using a lazily built 256-entry lookup table. `adler32(data)` computes the RFC 1950 Adler-32 checksum of `data`.
+
+`Code` holds canonical Huffman decoding tables with a 9-bit direct lookup table, per-length counts and ordered symbols. `inflate_raw(src, out)` decodes a raw RFC 1951 DEFLATE stream from `src` and appends the uncompressed bytes to `out`, supporting stored, fixed Huffman and dynamic Huffman blocks, returning false on malformed input or invalid backreferences.
+
+`deflate_raw(src, out, level)` compresses `src` into a raw RFC 1951 DEFLATE stream appended to `out`. When `level` is zero it emits uncompressed stored blocks of at most 65535 bytes each. When `level` is positive it runs LZ77 matching over a 32 KiB sliding window using a 3-byte hash table and encodes literals, match lengths and distances with RFC 1951 fixed Huffman codes, falling back to stored blocks if the compressed stream would not shrink the input.
+
+`zlib_compress(src, out, level)` writes a 2-byte RFC 1950 zlib header, raw DEFLATE data from `deflate_raw`, and a big-endian Adler-32 trailer. `zlib_decompress(src, out)` validates the zlib header, inflates the body with `inflate_raw`, and verifies the big-endian Adler-32 trailer against the newly appended output bytes.
+
+`gzip_compress(src, out, level)` writes a 10-byte RFC 1952 gzip header, raw DEFLATE data from `deflate_raw`, and little-endian CRC-32 and input length trailers. `gzip_decompress(src, out)` validates the gzip magic and flags (skipping optional extra field, filename, comment and header CRC), inflates the payload with `inflate_raw`, and verifies the little-endian CRC-32 and low 32 bits of the uncompressed length.

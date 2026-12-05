@@ -1,0 +1,27 @@
+use codec.deflate
+main():
+	print("crc ", codec::crc32("123456789") == (0xCBF43926 as u32))
+	print("adler ", codec::adler32("Wikipedia") == (0x11E60398 as u32))
+	src byte[>..] ~= []
+	for i 400: src.append("Helium deflate test line 1234567890!\n")
+	raw byte[>..] ~= []; dec byte[>..] ~= []
+	ok1 := codec::deflate_raw(src[..], raw, 7)
+	ok2 := codec::inflate_raw(raw[..], dec)
+	print("raw ", ok1, " ", ok2, " ", dec[..] == src[..], " shrunk ", raw.len < src.len / 4)
+	zl byte[>..] ~= []; zd byte[>..] ~= []
+	ok3 := codec::zlib_compress(src[..], zl, 7)
+	ok4 := codec::zlib_decompress(zl[..], zd)
+	print("zlib ", ok3, " ", ok4, " ", zd[..] == src[..])
+	gz byte[>..] ~= []; gd byte[>..] ~= []
+	ok5 := codec::gzip_compress(src[..], gz, 7)
+	ok6 := codec::gzip_decompress(gz[..], gd)
+	print("gzip ", ok5, " ", ok6, " ", gd[..] == src[..])
+	gz[gz.len - 5] ^= 1
+	bad byte[>..] ~= []
+	print("bad_crc ", !codec::gzip_decompress(gz[..], bad))
+	zl[zl.len - 1] ^= 1
+	print("bad_adler ", !codec::zlib_decompress(zl[..], bad))
+	emp byte[>..] ~= []; empd byte[>..] ~= []
+	print("empty_gz ", codec::gzip_compress("", emp, 7) && codec::gzip_decompress(emp[..], empd) && empd.len == 0)
+	st byte[>..] ~= []; std2 byte[>..] ~= []
+	print("stored ", codec::deflate_raw("hello stored", st, 0) && codec::inflate_raw(st[..], std2) && std2[..] == "hello stored");

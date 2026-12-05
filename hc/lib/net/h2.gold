@@ -1,0 +1,14 @@
+into h2.he
+namespace net
+lang he
+use std, os, net.tcp, net.tls, net.http, net.http_client, codec.deflate
+
+An HTTP/2 client (RFC 7540) with full HPACK header compression and RFC 7541 Appendix B Huffman decoding, working over TLS 1.3 with ALPN "h2" as well as cleartext h2c prior knowledge.
+
+`H2Hdr` stores one HPACK header name and value. `H2Dyn` stores the HPACK dynamic table (`items`, current `size`, `max_size`). `H2Conn` holds one HTTP/2 connection (`c` as `Tls`, `secure`, `host`, `port`, `next_id`, `max_frame`, `send_win`, `conn_win`, `raw`, `dyn`, `err`, `open`).
+
+`h2_huff_decode(src, out)` decodes an RFC 7541 Appendix B Huffman-encoded byte string into `out` using a lazily constructed canonical binary trie, rejecting invalid EOS symbols or non-one trailing padding bits. `h2_hpack_decode(dyn, block, out_status, out_head)` decodes an HPACK header block with static table lookup, dynamic table insertion and eviction, table size updates and Huffman decoding, populating `out_status` from the `:status` pseudo-header and formatting response headers into `out_head`. `h2_hpack_encode_req(method, scheme, authority, path, headers, out)` encodes an HTTP/2 request header block into `out`.
+
+`h2_open(secure, host, port, ms)` opens an HTTP/2 connection (negotiating ALPN "h2" when `secure` is true), sends the client connection preface, initial SETTINGS frame and connection WINDOW_UPDATE, and returns an `H2Conn`. `h2_close(conn)` sends a GOAWAY frame and closes the underlying transport.
+
+`h2_request(conn, method, path, headers, body, ms)` sends a request on the next odd stream id of `conn`, handles peer SETTINGS, PING, WINDOW_UPDATE, CONTINUATION, DATA, RST_STREAM and GOAWAY frames, replenishes receive flow-control windows for large responses, automatically decompresses gzip or deflate bodies, and returns an `HttpRes`. `h2_fetch(method, url, headers, body, ms)` opens a connection to `url`, runs one request and closes it.

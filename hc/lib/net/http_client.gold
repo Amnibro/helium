@@ -1,0 +1,16 @@
+into http_client.he
+namespace net
+lang he
+use std, os, net.tcp, net.tls, net.http, codec.deflate
+
+A full-featured HTTP/1.1 client layered on `net.http`, `net.tls` and `codec.deflate`, adding automatic redirect following, a domain and path cookie jar, a keep-alive connection pool, automatic gzip and deflate response decompression, per-client mTLS credentials, and HTTP plus HTTPS CONNECT proxy support.
+
+`HttpCookie` stores one cookie (`name`, `value`, `domain`, `path`, `secure`, `http_only`, `expires`, `has_exp`). `HttpJar` holds a list of cookies. `HttpPoolSlot` holds a pooled connection (`secure`, `host`, `port`, `c`, `last_used`). `HttpClient` holds the jar, pool, `max_redirects` (default 7), `decompress` (default true), `use_env_proxy` (default true), `proxy`, `no_proxy`, `cert_pem`, `key_pem` and `user_agent`. `HttpRes` holds the final `status`, `head`, `body`, `err`, `final_url`, `redirects`, `reused` and `ok`.
+
+`http_headers_all(head, name)` returns every header value in `head` whose name matches `name` ignoring ASCII case. `url_encode(s)` percent-encodes bytes outside unreserved URL characters. `url_resolve(base, loc)` resolves a relative, root-relative, protocol-relative or absolute redirect location against `base`, normalizing dot segments.
+
+`jar_store(jar, req_url, head)` parses every Set-Cookie header in `head`, extracting domain, path, secure, httponly and max-age attributes, updating or removing matching cookies in `jar`. `jar_header(jar, req_url, out)` appends a Cookie header line to `out` for all non-expired cookies matching `req_url`'s domain, path and scheme.
+
+`proxy_for(cl, u)` selects the proxy URL for `u` from `cl.proxy` or the HTTPS_PROXY, HTTP_PROXY and NO_PROXY environment variables, returning empty when bypassed or unset.
+
+`http_client_new()` creates a default `HttpClient`. `http_client_close(cl)` closes and clears every pooled connection in `cl`. `http_client_do(cl, method, url, headers, body, ms)` executes an HTTP/1.1 request through `cl` with keep-alive pooling (retrying once on stale pooled sockets), proxy forwarding or CONNECT tunneling, cookie jar injection and storage, automatic redirect following up to `max_redirects` (rewriting method on 303 or POST 301/302 and stripping Authorization across origins), and automatic gzip or deflate body decompression. `http_client_get(cl, url, ms)` and `http_client_post(cl, url, ctype, body, ms)` are convenience wrappers.

@@ -1,0 +1,83 @@
+use os
+use codec.deflate
+use net.sock
+use net.http
+use net.http_client
+use net.h2
+use net.httpd_wire
+use net.httpd
+thread_fn srv_main():
+	s ~= net::httpd_listen(net::addr("127.0.0.1", 0), net::HttpdCfg{..})
+	qput(s.port)
+	ev ~= default<net::HttpdEv>()
+	while !s.stop:
+		net::httpd_tick(s, 10)
+		while net::httpd_next(s, ev):
+			if ev.kind == net::HD_REQUEST:
+				p := ev.req.path[..]
+				if p == "/redir1":
+					net::httpd_respond(s, ev.conn, 302, "Location: /sub/redir2\r\nSet-Cookie: sid=abc77; Path=/; HttpOnly\r\n", "")
+				else if p == "/sub/redir2":
+					net::httpd_respond(s, ev.conn, 303, "Location: ../final?x=1\r\n", "")
+				else if p == "/redir307":
+					net::httpd_respond(s, ev.conn, 307, "Location: /echo\r\n", "")
+				else if p == "/loop":
+					net::httpd_respond(s, ev.conn, 302, "Location: /loop\r\n", "")
+				else if p == "/final":
+					ck := net::httpd_header(ev.req, "Cookie")
+					net::httpd_respond(s, ev.conn, 200, "Content-Type: text/plain\r\n", str(ev.req.method, "|", ev.req.query, "|", ck))
+				else if p == "/echo":
+					net::httpd_respond(s, ev.conn, 200, "Content-Type: text/plain\r\n", str(ev.req.method, "|", ev.req.body))
+				else if p == "/gz":
+					gz byte[>..] ~= []; codec::gzip_compress("gzipped-response-body-777", gz, 7)
+					net::httpd_respond(s, ev.conn, 200, "Content-Encoding: gzip\r\nContent-Type: text/plain\r\n", gz[..])
+				else if p == "/deflate":
+					zl byte[>..] ~= []; codec::zlib_compress("deflated-response-body-777", zl, 7)
+					net::httpd_respond(s, ev.conn, 200, "Content-Encoding: deflate\r\nContent-Type: text/plain\r\n", zl[..])
+				else if p == "/delcookie":
+					net::httpd_respond(s, ev.conn, 200, "Set-Cookie: sid=gone; Path=/; Max-Age=0\r\n", "cleared")
+				else if p == "/stop":
+					net::httpd_respond(s, ev.conn, 200, "", "bye"); s.stop = true
+				else:
+					net::httpd_respond(s, ev.conn, 404, "", "notfound")
+	net::httpd_stop(s);
+huff_check(hx const byte[:], want const byte[:]) bool:
+	raw byte[>..] ~= []; hex_decode(hx, raw); out byte[>..] ~= []
+	net::h2_huff_decode(raw[..], out) && out[..] == want
+main():
+	r1, ok1 := net::url_resolve("https://example.com/a/b/c?q=1", "../d/e")
+	r2, ok2 := net::url_resolve("https://example.com/a/b", "//cdn.example.com/x")
+	print("resolve ", ok1, " ", r1, " ", ok2, " ", r2)
+	print("encode ", net::url_encode("a b/c+d~1"))
+	print("huff ", huff_check("f1e3c2e5f23a6ba0ab90f4ff", "www.example.com"), " ", huff_check("a8eb10649cbf", "no-cache"), " ", huff_check("d07abe941054d444a8200595040b8166e082a62d1bff", "Mon, 21 Oct 2013 20:13:21 GMT"))
+	dyn ~= net::H2Dyn{}; st ~= 0; hd byte[>..] ~= []
+	hblk byte[>..] ~= []; hex_decode("88400a637573746f6d2d6b65790c637573746f6d2d76616c7565", hblk)
+	hok := net::h2_hpack_decode(dyn, hblk[..], st, hd)
+	st2 ~= 0; hd2 byte[>..] ~= []; hblk2 byte[>..] ~= []; hex_decode("88be", hblk2)
+	hok2 := net::h2_hpack_decode(dyn, hblk2[..], st2, hd2)
+	print("hpack ", hok, " ", st, " ", net::http_header(hd[..], "custom-key"), " dyn ", hok2, " ", net::http_header(hd2[..], "custom-key"))
+	th := thread_spawn(srv_main)
+	port := qget<int>()
+	base := str("http://127.0.0.1:", port)
+	cl ~= net::http_client_new(); cl.use_env_proxy = false
+	res1 := net::http_client_post(cl, str(base, "/redir1")[..], "text/plain", "dropme", 5000)
+	print("redir_cookie ", res1.ok, " ", res1.status, " hops=", res1.redirects, " body=", res1.body)
+	res2 := net::http_client_do(cl, "POST", str(base, "/redir307")[..], "", "keep77", 5000)
+	print("redir307 ", res2.ok, " ", res2.status, " reused=", res2.reused, " body=", res2.body)
+	res3 := net::http_client_get(cl, str(base, "/gz")[..], 5000)
+	print("gz ", res3.ok, " reused=", res3.reused, " body=", res3.body)
+	res4 := net::http_client_get(cl, str(base, "/deflate")[..], 5000)
+	print("deflate ", res4.ok, " reused=", res4.reused, " body=", res4.body)
+	net::http_client_get(cl, str(base, "/delcookie")[..], 5000)
+	res5 := net::http_client_get(cl, str(base, "/final")[..], 5000)
+	print("delcookie ", res5.ok, " body=", res5.body)
+	res6 := net::http_client_get(cl, str(base, "/loop")[..], 5000)
+	print("loop ", !res6.ok, " ", res6.err)
+	cl.proxy = str("http://proxy.local:8080"); cl.no_proxy = str("localhost,.internal.test")
+	u_ext, _ := net::url_parse("http://api.example.com/v1")
+	u_int, _ := net::url_parse("http://svc.internal.test/v1")
+	print("proxy ", net::proxy_for(cl, u_ext), " bypass=", net::proxy_for(cl, u_int).len == 0)
+	cl.proxy.clear()
+	net::http_client_get(cl, str(base, "/stop")[..], 5000)
+	net::http_client_close(cl)
+	thread_wait(th);
