@@ -41,6 +41,7 @@ step net_httpd sh -c 'for t in wsproto_test httpd_wire_test httpd_fuzz_test http
 step net_tls sh -c 'HC_LIB=hc/lib "$0" build hc/test/net_tls/tls_depth_test.he -o "$1/tls_depth" 2>/dev/null && "$1/tls_depth" | cmp -s - hc/test/net_tls/tls_depth_test.out' "$HN" "$W"
 step codec_deflate sh -c 'HC_LIB=hc/lib "$0" build hc/test/codec_deflate/deflate_test.he -o "$1/deflate_t" 2>/dev/null && "$1/deflate_t" | cmp -s - hc/test/codec_deflate/deflate_test.out' "$HN" "$W"
 step net_http_client sh -c 'HC_LIB=hc/lib "$0" build hc/test/net_http_client/http_client_test.he -o "$1/hc_t" 2>/dev/null && "$1/hc_t" | cmp -s - hc/test/net_http_client/http_client_test.out' "$HN" "$W"
+step proc sh -c 'HC_LIB=hc/lib "$0" build hc/test/proc/proc_test.he -o "$1/proc_t" 2>/dev/null && "$1/proc_t" | cmp -s - hc/test/proc/proc_test.out' "$HN" "$W"
 step gf sh -c 'for v in HC_VK HC_NOVK HC_NOA64; do for t in gf/gf_dot hex_vk words_vk ord_vk; do env "$v=1" HC_LIB=hc/lib "$0" build hc/test/$t.he -o "$1/gf" 2>/dev/null && "$1/gf" $v | cmp -s - hc/test/$t.out || exit 1; done; done' "$HN" "$W"
 [ -n "${HELIUM_QUIC_INTEROP:-}" ] && step quic_interop sh -c 'HC_LIB=hc/lib "$0" build hc/test/net_quic/interop.he -o "$1/interop" 2>/dev/null && "$1/interop" "$1/interop.d" | cmp -s - hc/test/net_quic/interop.out' "$HN" "$W"
 [ -n "${HELIUM_GFX_TEST:-}" ] && step gfx env GFX_OUT="${GFX_OUT:-$W/gfx}" tools/hc/gfxtest.sh "$HN"

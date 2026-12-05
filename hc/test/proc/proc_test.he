@@ -1,0 +1,19 @@
+use os
+use proc
+main():
+	empty const byte[:][0] := []
+	r1 := proc::capture_simple(["/bin/echo", "hello-proc"][..], 5000)
+	print("echo ", r1.ok, " ", r1.code, " ", trim(r1.stdout[..]))
+	r2 := proc::capture(["/bin/sh", "-c", "echo out1; echo err2 >&2; exit 7"][..], "", empty, "", 5000)
+	print("split ", r2.ok, " ", r2.code, " ", trim(r2.stdout[..]), "|", trim(r2.stderr[..]))
+	r3 := proc::capture(["/bin/sh", "-c", "pwd; echo $HE_TEST_VAR"][..], "/tmp", ["HE_TEST_VAR=seven77"][..], "", 5000)
+	print("cwd_env ", r3.ok, " ", r3.code, " ", trim(r3.stdout[..]))
+	big byte[>..] ~= []
+	for i 260000: big.push(('A' as int + (i % 26)) as! byte)
+	r4 := proc::capture(["/bin/cat"][..], "", empty, big[..], 7000)
+	print("big_pipe ", r4.ok, " ", r4.code, " ", r4.stdout.len == big.len && r4.stdout[..] == big[..])
+	r5 := proc::capture(["/bin/true"][..], "", empty, big[..], 5000)
+	print("sigpipe_safe ", r5.ok, " ", r5.code)
+	r6 := proc::capture(["/bin/sleep", "5"][..], "", empty, "", 150)
+	print("timeout ", !r6.ok, " ", r6.timed_out, " ", r6.code != 0)
+	print("self_pid ", proc::pid() > 0, " ", proc::parent_of(proc::pid()) == proc::ppid());

@@ -1,0 +1,16 @@
+into proc.he
+namespace proc
+lang he
+use std, ffi, os
+
+Process spawning, stdio piping, non-deadlocking output capture with timeouts, environment management, signals and Linux process inspection via libc.
+
+`SIGINT` is 2, `SIGKILL` is 9, `SIGTERM` is 15. `ProcOut` holds the result of a captured command: `code` (exit status or negative error), `stdout` bytes, `stderr` bytes, `timed_out` and `ok`.
+
+`pid()` and `ppid()` return the current and parent process ids. `get_env(k)` and `set_env(k, v, overwrite)` read and write environment variables. `realpath(p)` resolves a canonical path. `exe_of(p)`, `parent_of(p)`, `start_time(p)`, `identity_of(p)`, `cmdline_of(p)`, `children_of(root, out)`, `in_tree(p, root)`, `is_external(p, root)` and `flatpak_host_pid(p)` inspect Linux processes through `/proc`.
+
+`spawn(argv, cwd)` launches a command with optional working directory `cwd` and returns its pid or negative errno. `spawn_pipes(argv, cwd, env_add)` launches a command with non-blocking stdout and stderr pipes plus optional `cwd` and `env_add` overrides, returning pid, stdout read fd and stderr read fd. `spawn_stdio(argv, cwd, env_add)` launches a command with non-blocking stdin, stdout and stderr pipes (ignoring SIGPIPE so broken pipes return errors instead of killing the parent), returning pid, stdin write fd, stdout read fd and stderr read fd.
+
+`read_fd(fd, out)` reads available bytes from a non-blocking pipe into `out`, returning bytes read, 0 on EOF, -1 on would-block, or -2 on error. `write_fd(fd, data)` writes to a non-blocking pipe, returning bytes written, -1 on would-block, or -2 on error. `close_fd(fd)` closes an fd if non-negative. `wait(p, hang)` waits for process `p` and returns its exit code (or 128 plus signal) and whether it exited. `alive(p)` and `kill(p, sig)` probe and signal a process. `kill_port(port, self_pid)` and `kill_port_force(port, self_pid)` signal processes listening on a local TCP port.
+
+`capture(argv, cwd, env_add, stdin_data, timeout_ms)` runs a command via `spawn_stdio`, polls stdin, stdout and stderr concurrently so large bidirectional transfers never deadlock, enforces `timeout_ms` with SIGTERM then SIGKILL, reaps the child with `wait`, and returns a `ProcOut`. `capture_simple(argv, timeout_ms)` calls `capture` with empty working directory, environment overrides and stdin.
