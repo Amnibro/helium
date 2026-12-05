@@ -1,0 +1,367 @@
+=== 692fb8af71a81011
+import gfx;
+import gfx.scene3d;
+import gfx.envmap;
+import gfx.gltf;
+import gfx.shapes;
+import gfx.linalg;
+import gfx.portal;
+import math;
+namespace portal_checks;
+=== -36d45f2bcb724673
+
+=== 504c9c28b974b6b2
+fn half(lo int, hi int) f32 {
+	let h = lo | (hi << 8);
+	let e = (h >> 10) & 31;
+	let m = h & 1023;
+	let v real = if e == 0 { m * pow(2.0, -24.0) } else if e == 31 { 65504.0 } else { (1.0 + m / 1024.0) * pow(2.0, e - 15) };
+	let s real = if (h & 0x8000) != 0 { -v } else { v };
+	s as f32
+}
+=== 161c95f2b461befd
+fn px(img const byte[:], i int, c int) f32 {
+	let at = i * 8 + c * 2;
+	half(img[at], img[at + 1])
+}
+=== 7d2cb13978b2db66
+fn mean(img const byte[:], x0 int, y0 int, w int, h int, c int) f32 {
+	var sum real = 0.0;
+	for y in h {
+		for x in w {
+			sum += px(img, (y0 + y) * W + x0 + x, c);
+		}
+	}
+	(sum / (w * h)) as f32
+}
+=== -297cf89b7cf76737
+fn psnr(a const byte[:], b const byte[:], x0 int, y0 int, w int, h int) f32 {
+	var sum real = 0.0;
+	for y in h {
+		for x in w {
+			let i = (y0 + y) * W + x0 + x;
+			for c in 3 {
+				let ca real = clamp(px(a, i, c), 0.0, 1.0);
+				let cb real = clamp(px(b, i, c), 0.0, 1.0);
+				let d = ca - cb;
+				sum += d * d;
+			}
+		}
+	}
+	let mse = sum / (w * h * 3);
+	if mse == 0.0 { 99.0 } else { (10.0 * log(1.0 / mse) / log(10.0)) as f32 }
+}
+=== -48896c74631323ef
+fn max_diff(a const byte[:], b const byte[:], x0 int, x1 int) f32 {
+	var m f32 = 0.0;
+	for y in H {
+		for x in W {
+			if x < x0 || x >= x1 {
+				let i = y * W + x;
+				for c in 3 {
+					m = max(m, abs(px(a, i, c) - px(b, i, c)));
+				}
+			}
+		}
+	}
+	m
+}
+fn mean_rgb_diff(a const byte[:], b const byte[:]) f32 {
+	var sum real = 0.0;
+	for i in W * H {
+		for c in 3 {
+			sum += abs(px(a, i, c) - px(b, i, c));
+		}
+	}
+	(sum / (W * H * 3)) as f32
+}
+=== -27c71f1a0301f37a
+fn rgb_gap(a const byte[:], b const byte[:]) f32 { mean_rgb_diff(a, b) }
+=== 249ad05e444a50c6
+fn say(name const byte[:], text const byte[:], ok bool) bool {
+	print("gpu: portal ", name, " ", text, if ok { " PASS" } else { " FAIL" });
+	ok
+}
+=== 42f6ddd98af39b33
+fn base() {
+	s3d::sun.rgb = float3 { 0.0, 0.0, 0.0 };
+	s3d::sun.shadows = false;
+	s3d::sky.zenith = float3 { 0.0, 0.0, 0.0 };
+	s3d::sky.horizon = float3 { 0.0, 0.0, 0.0 };
+	s3d::sky.ground = float3 { 0.0, 0.0, 0.0 };
+	s3d::sky.ambient = 0.0;
+	s3d::sky.draw = false;
+	s3d::clouds.on = false;
+	s3d::fog_on = false;
+	s3d::sea_on = false;
+}
+=== 6693ee06e97bf396
+fn clean() {
+	portal::clear();
+	s3d::clear_scene();
+	gltf::reset();
+	s3d::forget();
+	s3d::init(W, H);
+	s3d::enter_world(1);
+	base();
+	s3d::enter_world(0);
+	base();
+	s3d::temporal = 0;
+	s3d::temporal_reset = true;
+	s3d::look.bloom = 0.0;
+	s3d::look.ssao = false;
+	envmap::on = false;
+	s3d::view = s3d::Camera { eye: float3 { 0.0, 2.0, 0.0 }, target: float3 { 0.0, 2.0, 1.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 1.0, near: 0.1, far: 100.0 };
+}
+=== 3583e909eabc16bf
+fn box(hx f32, hy f32, hz f32, x f32, y f32, z f32, r f32, g f32, b f32, unlit bool, worlds int) int {
+	var m = shapes::material(float3 { r, g, b }, 0.0, 1.0);
+	m.unlit = unlit;
+	let a = shapes::cube(float3 { hx, hy, hz }, m);
+	let it = s3d::add(a);
+	s3d::place(it, gfx::translate(float3 { x, y, z }));
+	s3d::items[it].worlds = worlds;
+	it
+}
+=== 559d1f8b603b5ff4
+fn frame() {
+	if OUT.id == 0 { OUT = gfx::render_target(W, H, gfx::RGBA8); }
+	s3d::render(OUT);
+	gfx::flush();
+	gfx::read_pixels(s3d::hdr_target())
+}
+=== 5333ce0dd32a0f53
+fn sky(zr f32, zg f32, zb f32, hr f32, hg f32, hb f32, gr f32, gg f32, gb f32) {
+	s3d::sky.draw = true;
+	s3d::sky.ambient = 0.0;
+	s3d::sky.zenith = float3 { zr, zg, zb };
+	s3d::sky.horizon = float3 { hr, hg, hb };
+	s3d::sky.ground = float3 { gr, gg, gb };
+}
+=== -7fc545af931c923d
+fn world1() {
+	s3d::enter_world(1);
+	sky(0.2, 0.4, 0.8, 0.7, 0.7, 0.7, 0.2, 0.2, 0.2);
+	box(0.5, 0.5, 0.5, 0.0, 2.1, 8.0, 0.0, 1.0, 0.0, true, 2);
+	box(0.5, 0.5, 0.5, -0.7, 1.4, 11.0, 1.0, 0.5, 0.0, true, 2);
+	s3d::enter_world(0);
+}
+=== -3dd504fa89f35a9a
+fn door() int {
+	let p = portal::Portal { home: 0, to: 1, at: float3 { 0.0, 2.0, 5.0 }, x: float3 { 1.0, 0.0, 0.0 }, y: float3 { 0.0, 1.5, 0.0 }, dest: float3 { 0.0, 2.0, 5.0 }, dest_x: float3 { 1.0, 0.0, 0.0 }, dest_y: float3 { 0.0, 1.5, 0.0 }, shape: 2, on: true, .. };
+	portal::portals.push(p);
+	portal::portals.len - 1
+}
+=== -2f53e082df2bb539
+fn p1() bool {
+	clean();
+	box(0.5, 0.5, 0.5, 0.0, 2.0, 5.0, 1.0, 0.0, 0.0, true, 1);
+	let green = box(0.5, 0.5, 0.5, 0.0, 2.0, 5.0, 0.0, 1.0, 0.0, true, 2);
+	box(2.0, 4.0, 0.05, -2.5, 2.0, 9.0, 1.0, 1.0, 1.0, false, 3);
+	s3d::add_light(float3 { -2.0, 2.0, 7.0 }, float3 { 7.0, 7.0, 7.0 }, 7.0);
+	let li = s3d::lights.len - 1;
+	s3d::lights[li].worlds = 2;
+	var ok = true;
+	let f0 = frame();
+	let r0 = mean(f0, 156, 86, 8, 8, 0);
+	let g0 = mean(f0, 156, 86, 8, 8, 1);
+	let b0 = mean(f0, 156, 86, 8, 8, 2);
+	let w0 = mean(f0, 196, 86, 8, 8, 0);
+	ok = say("P1 world 0", str("center ", r0, " ", g0, " ", b0, " wall red ", w0), abs(r0 - 1.0) <= 0.01 && abs(g0) <= 0.01 && abs(b0) <= 0.01 && w0 <= 0.001) && ok;
+	s3d::enter_world(1);
+	let f1 = frame();
+	let r1 = mean(f1, 156, 86, 8, 8, 0);
+	let g1 = mean(f1, 156, 86, 8, 8, 1);
+	let b1 = mean(f1, 156, 86, 8, 8, 2);
+	let w1 = mean(f1, 196, 86, 8, 8, 0);
+	ok = say("P1 world 1", str("center ", r1, " ", g1, " ", b1, " wall red ", w1), abs(g1 - 1.0) <= 0.01 && abs(r1) <= 0.01 && abs(b1) <= 0.01 && w1 >= 0.05) && ok;
+	s3d::items[green].worlds = 1;
+	let f2 = frame();
+	let g2 = mean(f2, 156, 86, 8, 8, 1);
+	ok = say("P1 control item mask", str("center green ", g2), g2 <= 0.01) && ok;
+	s3d::items[green].worlds = 2;
+	s3d::lights[li].worlds = 3;
+	s3d::enter_world(0);
+	let f3 = frame();
+	let w3 = mean(f3, 196, 86, 8, 8, 0);
+	ok = say("P1 control light mask", str("wall red ", w3), w3 >= 0.05) && ok;
+	ok
+}
+=== -4e113046498fd7df
+fn p2() bool {
+	clean();
+	box(0.5, 0.5, 0.5, 0.0, 2.0, 5.0, 1.0, 1.0, 1.0, false, 3);
+	sky(0.2, 0.4, 0.8, 0.7, 0.7, 0.7, 0.2, 0.2, 0.2);
+	s3d::sun.rgb = float3 { 3.0, 3.0, 3.0 };
+	let a0 = frame();
+	s3d::enter_world(1);
+	sky(0.05, 0.05, 0.1, 0.1, 0.05, 0.2, 0.0, 0.0, 0.0);
+	s3d::sun.rgb = float3 { 0.0, 0.0, 0.0 };
+	s3d::fog_on = true;
+	s3d::fog_density = 0.05;
+	let a1 = frame();
+	s3d::enter_world(0);
+	let b0 = frame();
+	let fog0 = s3d::fog_on;
+	s3d::enter_world(1);
+	let b1 = frame();
+	let fog1 = s3d::fog_on;
+	let dens1 = s3d::fog_density;
+	var ok = true;
+	let d0 = max_diff(b0, a0, W, W);
+	ok = say("P2 world 0 kept", str("max diff ", d0, " fog ", fog0), d0 <= 0.001 && !fog0) && ok;
+	let d1 = rgb_gap(b1, a1);
+	ok = say("P2 world 1 kept", str("mean diff ", d1, " fog ", fog1, " density ", dens1), d1 <= 0.002 && fog1 && abs(dens1 - 0.05) <= 0.000001) && ok;
+	let dc = rgb_gap(a1, a0);
+	ok = say("P2 control", str("mean diff ", dc), dc >= 0.1) && ok;
+	s3d::enter_world(0);
+	ok
+}
+=== 0f015653c656f2ff
+fn p3() bool {
+	clean();
+	world1();
+	door();
+	portal::frame(s3d::view, 0.017);
+	let p = frame();
+	portal::clear();
+	s3d::enter_world(1);
+	let d = frame();
+	s3d::enter_world(0);
+	var ok = true;
+	let q = psnr(p, d, 137, 80, 48, 52);
+	ok = say("P3 pane matches world 1", str("psnr ", q), q >= 50.0) && ok;
+	let i = door();
+	portal::portals[i].dest = float3 { 1.0, 2.0, 5.0 };
+	portal::frame(s3d::view, 0.017);
+	let c = frame();
+	let qc = psnr(c, d, 137, 80, 48, 52);
+	ok = say("P3 control dest moved", str("psnr ", qc), qc < 30.0) && ok;
+	ok
+}
+=== 62c371a2bc84cd61
+fn p4() bool {
+	clean();
+	world1();
+	s3d::enter_world(1);
+	box(0.4, 0.4, 0.4, 0.0, 2.0, 3.0, 0.0, 0.0, 1.0, true, 2);
+	s3d::enter_world(0);
+	door();
+	portal::frame(s3d::view, 0.017);
+	let f = frame();
+	let r = mean(f, 156, 86, 8, 8, 0);
+	let g = mean(f, 156, 86, 8, 8, 1);
+	let b = mean(f, 156, 86, 8, 8, 2);
+	var ok = true;
+	ok = say("P4 clipped at the opening", str("block ", r, " ", g, " ", b), abs(g - 1.0) <= 0.01 && abs(r) <= 0.01 && abs(b) <= 0.01) && ok;
+	portal::frame(s3d::view, 0.017);
+	s3d::sides[0].clip = float4 { 0.0, 0.0, 0.0, 0.0 };
+	let f2 = frame();
+	let g2 = mean(f2, 156, 86, 8, 8, 1);
+	ok = say("P4 control no clip", str("block green ", g2), g2 <= 0.01) && ok;
+	ok
+}
+=== 492967c3256864b6
+fn p5() bool {
+	clean();
+	door();
+	fn cross(x f32, y f32) int { portal::step(float3 { x, y, 4.9 }, float3 { x, y, 5.1 }) }
+	var ok = true;
+	let c0 = cross(0.0, 2.0);
+	let c1 = cross(2.0, 2.0);
+	let c2 = cross(0.9, 3.4);
+	let c3 = cross(0.0, 3.4);
+	ok = say("P5 crossing", str("steps ", c0, " ", c1, " ", c2, " ", c3), c0 == 0 && c1 == -1 && c2 == -1 && c3 == 0) && ok;
+	portal::clear();
+	let i = door();
+	portal::portals[i].dest = float3 { 10.0, 2.0, 0.0 };
+	portal::portals[i].dest_x = float3 { 0.0, 0.0, -1.0 };
+	portal::portals[i].dest_y = float3 { 0.0, 1.0, 0.0 };
+	let cam = s3d::Camera { eye: float3 { 0.0, 2.0, 4.0 }, target: float3 { 0.0, 2.0, 10.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 1.0, near: 0.1, far: 100.0 };
+	let out = portal::enter(0, cam);
+	let wd = s3d::world;
+	let e = out.eye;
+	let t = out.target;
+	let eye_ok = abs(e.x - 9.0) <= 0.00001 && abs(e.y - 2.0) <= 0.00001 && abs(e.z) <= 0.00001;
+	let tgt_ok = abs(t.x - 15.0) <= 0.00001 && abs(t.y - 2.0) <= 0.00001 && abs(t.z) <= 0.00001;
+	ok = say("P5 carry", str("world ", wd, " eye ", e, " target ", t), wd == 1 && eye_ok && tgt_ok) && ok;
+	s3d::enter_world(0);
+	portal::clear();
+	let j = door();
+	portal::portals[j].shape = 0;
+	let c4 = cross(0.9, 3.4);
+	ok = say("P5 control rectangle", str("step ", c4), c4 == 0) && ok;
+	ok
+}
+=== 1d5d799f9b1e5e83
+fn p6() bool {
+	clean();
+	world1();
+	box(20.0, 0.05, 20.0, 0.0, -0.05, 0.0, 1.0, 1.0, 1.0, false, 1);
+	sky(0.2, 0.4, 0.8, 0.7, 0.7, 0.7, 0.2, 0.2, 0.2);
+	s3d::sun.rgb = float3 { 3.0, 3.0, 3.0 };
+	s3d::sun.shadows = true;
+	let n = frame();
+	door();
+	portal::frame(s3d::view, 0.017);
+	let y = frame();
+	var ok = true;
+	let d = max_diff(n, y, 100, 220);
+	ok = say("P6 outside unchanged", str("max diff ", d), d <= 0.002) && ok;
+	var md f32 = 0.0;
+	for c in 3 { md += abs(mean(n, 137, 80, 48, 52, c) - mean(y, 137, 80, 48, 52, c)); }
+	md = md / 3.0;
+	ok = say("P6 control pane drawn", str("mean diff ", md), md >= 0.1) && ok;
+	s3d::temporal = 1;
+	portal::clear();
+	s3d::temporal_reset = true;
+	s3d::frames = 0;
+	for i in 7 { frame(); }
+	let n8 = frame();
+	door();
+	s3d::temporal_reset = true;
+	s3d::frames = 0;
+	for i in 7 {
+		portal::frame(s3d::view, 0.017);
+		frame();
+	}
+	portal::frame(s3d::view, 0.017);
+	let y8 = frame();
+	let d8 = max_diff(n8, y8, 100, 220);
+	ok = say("P6 outside unchanged with TAA", str("max diff ", d8), d8 <= 0.002) && ok;
+	s3d::temporal = 0;
+	ok
+}
+=== -42ddb82935f796b
+fn p7() bool {
+	clean();
+	world1();
+	door();
+	s3d::view.target = float3 { 0.0, 2.0, -1.0 };
+	let v0 = portal::views;
+	let s0 = s3d::side_count;
+	portal::frame(s3d::view, 0.017);
+	frame();
+	var ok = true;
+	ok = say("P7 off screen skipped", str("views ", v0, " -> ", portal::views, " sides ", s0, " -> ", s3d::side_count), portal::views == v0 && s3d::side_count == s0) && ok;
+	s3d::view.target = float3 { 0.0, 2.0, 1.0 };
+	let v1 = portal::views;
+	let s1 = s3d::side_count;
+	portal::frame(s3d::view, 0.017);
+	frame();
+	ok = say("P7 control on screen", str("views ", v1, " -> ", portal::views, " sides ", s1, " -> ", s3d::side_count), portal::views == v1 + 1 && s3d::side_count == s1 + 1) && ok;
+	ok
+}
+=== -540fcf7af8e59eb3
+fn run() bool {
+	var ok = true;
+	ok = p1() && ok;
+	ok = p2() && ok;
+	ok = p3() && ok;
+	ok = p4() && ok;
+	ok = p5() && ok;
+	ok = p6() && ok;
+	ok = p7() && ok;
+	clean();
+	ok
+}

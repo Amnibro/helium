@@ -1,0 +1,56 @@
+use std
+into ../test/gfx/portal_checks.amni
+
+Imports: gfx, gfx.scene3d, gfx.envmap, gfx.gltf, gfx.shapes, gfx.linalg, gfx.portal and math. Namespace portal_checks. GPU checks P1 to P7 for scene3d worlds and gfx.portal, the "Portal bars" in hc/lib/gfx/README.md. Each check prints lines that start with "gpu: portal " and end with " PASS" or " FAIL", and returns whether every bar and control in it came out as required. Images are readbacks of `s3d::hdr_target()`: RGBA16F, 8 bytes a pixel, rows of `W` pixels.
+
+Exact Helium:
+
+```he
+var W = 320;
+var H = 180;
+var OUT gfx::Texture = gfx::Texture { 0 };
+```
+
+`half(lo, hi)` decodes an IEEE half-precision float stored as two bytes, low byte first, to f32: bit 15 is the sign, the next five bits the exponent, the low ten bits the mantissa. Exponent 0 is subnormal (mantissa times 2 to the power minus 24), exponent 31 is infinity or NaN and returns 65504 with the sign, otherwise (1 plus mantissa over 1024) times 2 to the power exponent minus 15.
+
+`px(img, i, c)` is channel c (0 red, 1 green, 2 blue) of pixel i of an image, through `half` of the two bytes at i times 8 plus c times 2.
+
+`mean(img, x0, y0, w, h, c)` is the f32 mean of channel c over the w by h rectangle whose top-left pixel is column x0, row y0.
+
+`psnr(a, b, x0, y0, w, h)` is the PSNR in dB with peak 1 of image a against image b over that rectangle, using red, green and blue, each value clamped to 0 through 1 first; 99 when the mean squared difference is zero.
+
+`max_diff(a, b, x0, x1)` is the largest absolute difference of red, green or blue between images a and b over the pixels whose column is below x0 or at least x1.
+
+`rgb_gap(a, b)` is the average, over all W times H pixels and their red, green and blue, of how far image a is from image b (the size of a minus b).
+
+`say(name, text, ok)` prints "gpu: portal ", the name, a space, the text and then " PASS" when ok or " FAIL" otherwise, and returns ok.
+
+`base()` sets the base look for the current world: `s3d::sun.rgb` zero with `s3d::sun.shadows` false, `s3d::sky` all three colors zero with ambient 0 and draw false, `s3d::clouds.on` false, `s3d::fog_on` false, `s3d::sea_on` false.
+
+`clean()` clears everything from earlier checks: `portal::clear()`, `s3d::clear_scene()`, `gltf::reset()`, `s3d::forget()`, and only then `s3d::init(W, H)`, since init uploads the default textures that the resets drop. Then `s3d::enter_world(1)` and `base()`, then `s3d::enter_world(0)` and `base()`. Then the shared knobs: `s3d::temporal` 0, `s3d::temporal_reset` true, `s3d::look.bloom` 0, `s3d::look.ssao` false, `envmap::on` false, and `s3d::view` an `s3d::Camera` with eye (0, 2, 0), target (0, 2, 1), up (0, 1, 0), fov_y 1.0, near 0.1, far 100.
+
+`box(hx, hy, hz, x, y, z, r, g, b, unlit, worlds)` adds a box: a `shapes::material` with color (r, g, b), metallic 0 and roughness 1, its `unlit` field set to unlit; the asset `shapes::cube` of the half size (hx, hy, hz) with that material; the item `s3d::add` of the asset, placed with `s3d::place` and `gfx::translate` at (x, y, z); its `worlds` field in `s3d::items` set to worlds. Returns the item.
+
+`frame()` renders one frame and returns its image: when `OUT` has id zero it becomes `gfx::render_target(W, H, gfx::RGBA8)`; then `s3d::render(OUT)`, `gfx::flush()`, and the result is `gfx::read_pixels(s3d::hdr_target())`.
+
+`sky(zr, zg, zb, hr, hg, hb, gr, gg, gb)` sets `s3d::sky` drawn, with ambient 0, zenith (zr, zg, zb), horizon (hr, hg, hb) and ground (gr, gg, gb).
+
+`world1()` builds world 1's test scene and comes back to world 0: `s3d::enter_world(1)`; sky zenith (0.2, 0.4, 0.8), horizon (0.7, 0.7, 0.7), ground (0.2, 0.2, 0.2); an unlit green (0, 1, 0) box of half size 0.5 at (0, 2.1, 8) and an unlit orange (1, 0.5, 0) box of half size 0.5 at (-0.7, 1.4, 11), both with worlds 2; then `s3d::enter_world(0)`.
+
+`door()` adds the test portal and returns its index: a `portal::Portal` with home 0, to 1, at and dest (0, 2, 5), x and dest_x (1, 0, 0), y and dest_y (0, 1.5, 0), shape 2.
+
+`p1()`: `clean()`; an unlit red box (1, 0, 0) of half size 0.5 at (0, 2, 5) with worlds 1; an unlit green box of the same size and place with worlds 2, keeping its item; a lit white box of half size (2, 4, 0.05) at (-2.5, 2, 9) with worlds 3; `s3d::add_light` at (-2, 2, 7) with color (7, 7, 7) and range 7, then the last light's `worlds` set to 2. In world 0 take a frame; the center block is the 8 by 8 rectangle at column 156, row 86 and the wall block the 8 by 8 at column 196, row 86. Bar "P1 world 0" passes when the center block's red is within 0.01 of 1 and its green and blue within 0.01 of 0, and the wall block's red is at most 0.001. Then `s3d::enter_world(1)` and a frame: bar "P1 world 1" passes when the center's green is within 0.01 of 1, red and blue within 0.01 of 0, and the wall block's red at least 0.05. Control "P1 control item mask": the green box's worlds set to 1, a frame in world 1, the center's green must be at most 0.01. Control "P1 control light mask": the green box's worlds back to 2, the light's worlds set to 3, `s3d::enter_world(0)` and a frame: the wall block's red must be at least 0.05. Print each with its measured values and return all four.
+
+`p2()`: `clean()`; a lit white box of half size 0.5 at (0, 2, 5) with worlds 3. In world 0: sky zenith (0.2, 0.4, 0.8), horizon (0.7, 0.7, 0.7), ground (0.2, 0.2, 0.2), sun color (3, 3, 3); frame A0. `s3d::enter_world(1)`: sky zenith (0.05, 0.05, 0.1), horizon (0.1, 0.05, 0.2), ground zero; sun color zero; `s3d::fog_on` true, `s3d::fog_density` 0.05; frame A1. `s3d::enter_world(0)`, frame B0, and note fog_on there. `s3d::enter_world(1)`, frame B1, and note fog_on and fog_density there. Bar "P2 world 0 kept": `max_diff(B0, A0, W, W)` at most 0.001 and fog off in world 0. Bar "P2 world 1 kept": `rgb_gap(B1, A1)` at most 0.002, fog on with density within 1e-6 of 0.05. Control "P2 control": `rgb_gap(A1, A0)` at least 0.1. End in world 0 and return all three.
+
+`p3()`: `clean()`; `world1()`; `door()`; `portal::frame(s3d::view, 0.017)` then frame P. `portal::clear()`, `s3d::enter_world(1)`, frame D, `s3d::enter_world(0)`. Bar "P3 pane matches world 1": `psnr(P, D, 137, 80, 48, 52)` at least 50. Control: `door()` again with its `dest` moved to (1, 2, 5) (write it back through `portal::portals`), `portal::frame(s3d::view, 0.017)`, frame C; "P3 control dest moved" requires `psnr(C, D, 137, 80, 48, 52)` below 30. Return both.
+
+`p4()`: `clean()`; `world1()`; `s3d::enter_world(1)`, an unlit blue (0, 0, 1) box of half size 0.4 at (0, 2, 3) with worlds 2, `s3d::enter_world(0)`; `door()`; `portal::frame(s3d::view, 0.017)`; a frame. Bar "P4 clipped at the opening": the 8 by 8 block at column 156, row 86 has green within 0.01 of 1 and red and blue within 0.01 of 0. Control: `portal::frame(s3d::view, 0.017)` again, then the `clip` of `s3d::sides` entry 0 set to a float4 of zeros, a frame; "P4 control no clip" requires the block's green at most 0.01. Return both.
+
+`p5()`: `clean()`; `door()`. With a helper that calls `portal::step` from (x, y, 4.9) to (x, y, 5.1): (0, 2) must give 0, (2, 2) minus one, (0.9, 3.4) minus one, (0, 3.4) zero; bar "P5 crossing". Then `portal::clear()` and `door()` again with dest (10, 2, 0), dest_x (0, 0, -1), dest_y (0, 1, 0) written back through `portal::portals`; `portal::enter(0, cam)` with a camera at eye (0, 2, 4), target (0, 2, 10), up (0, 1, 0), fov_y 1, near 0.1, far 100: bar "P5 carry" needs `s3d::world` equal to 1, the returned eye within 1e-5 of (9, 2, 0) on every axis and the target within 1e-5 of (15, 2, 0). `s3d::enter_world(0)`. Control: `portal::clear()`, `door()` with shape 0; "P5 control rectangle" requires the step at (0.9, 3.4) to give 0. Return all three.
+
+`p6()`: `clean()`; `world1()`; in world 0 a lit white box of half size (20, 0.05, 20) at (0, -0.05, 0) with worlds 1, sky as in `p2` world 0, sun color (3, 3, 3) with shadows on. Frame N. `door()`, `portal::frame(s3d::view, 0.017)`, frame Y. Bar "P6 outside unchanged": `max_diff(N, Y, 100, 220)` at most 0.002. Control "P6 control pane drawn": the mean over red, green and blue of the absolute differences of `mean` over the inner block (137, 80, 48, 52) between N and Y at least 0.1. Then with `s3d::temporal` 1: `portal::clear()`, `s3d::temporal_reset` true, `s3d::frames` 0, 8 frames, the last N8; `door()`, `s3d::temporal_reset` true, `s3d::frames` 0, 8 frames each after `portal::frame(s3d::view, 0.017)`, the last Y8. Bar "P6 outside unchanged with TAA": `max_diff(N8, Y8, 100, 220)` at most 0.002. Set `s3d::temporal` back to 0 and return all three.
+
+`p7()`: `clean()`; `world1()`; `door()`; `s3d::view` target (0, 2, -1). Note `portal::views` and `s3d::side_count`, `portal::frame(s3d::view, 0.017)`, a frame: bar "P7 off screen skipped" needs both unchanged. Control: target (0, 2, 1), note both, `portal::frame(s3d::view, 0.017)`, a frame; "P7 control on screen" needs both to rise by exactly one. Return both.
+
+`run()` runs `p1` through `p7` in order, every one even after a failure, then `clean()`, and returns whether all passed.

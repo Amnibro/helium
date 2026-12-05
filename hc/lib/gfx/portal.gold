@@ -1,0 +1,35 @@
+use std
+into gfx/portal.amni
+
+Imports: gfx, gfx.scene3d, gfx.linalg and math. Namespace portal. A portal is a doorway in one scene3d world that shows another world live and can be walked through. Each frame the game calls `frame` before `s3d::render`; it queues one side view per visible portal (scene3d renders it into the portal's own texture before the main view) and one pane that draws that texture on the opening with a swirling rim. When the camera moves, the game asks `step` whether the move went through a portal and calls `enter` to switch worlds and carry the camera across. Vectors are float3 and use linalg's `v3`, `unit3`, `cross3`; dot products are written out by hand.
+
+The portal record is exact Helium:
+
+```he
+struct Portal { home int = 0, to int = 1, at float3, x float3, y float3, dest float3, dest_x float3, dest_y float3, shape int = 2, gain f32 = 1.0, rim float3 = float3 { 0.45, 0.75, 1.0 }, rim_width f32 = 0.15, swirl f32 = 1.0, on bool = true, tex gfx::Texture = gfx::Texture { 0 }, seen bool = false }
+var portals Portal[>..] = [];
+var clock f32 = 0.0;
+var views = 0;
+var tw int[>..] = [];
+var th int[>..] = [];
+```
+
+`add(p)` appends a portal to `portals` and returns its index. `clear()` releases every portal texture whose id is not zero and empties the list.
+
+`dot3(a, b)` is the dot product of two float3. `len3(a)` is its length as f32 through math's sqrt on real. `axis_n(x, y)` is the unit normal of an opening, the unit cross product of x and y.
+
+`carry_point(p, q)` maps a point from the portal's home world into its destination world: take q relative to `p.at`, measure it along the unit x axis, the unit y axis and `axis_n(p.x, p.y)`, then rebuild it from `p.dest` with the same three amounts along the unit `dest_x`, the unit `dest_y` and `axis_n(p.dest_x, p.dest_y)`. `carry_dir(p, d)` does the same for a direction with no `at` and no `dest` offsets.
+
+`carry(i, cam)` takes an `s3d::Camera` and returns the `s3d::Camera` seen through portal i: eye and target carried as points, up carried as a direction, fov_y, near and far copied.
+
+`clip_of(i, eye)` returns the destination clip plane as a float4 for an eye in the destination world: n is `axis_n` of the destination axes; when the eye is on the positive side of the destination opening (the dot of eye minus `dest` with n above zero) the plane normal is n negated, otherwise n; the w part is minus the dot of that normal with `dest`.
+
+`inside(p, u, v)` says whether local coordinates lie inside the opening, where u is the distance along the unit x axis and v along the unit y axis and hx, hy are the lengths of `p.x` and `p.y`. Shape 0 is the rectangle with both absolute values within hx and hy. Shape 1 is the ellipse where (u over hx) squared plus (v over hy) squared is at most one. Shape 2 is an arch: below the height hy minus hx it is the rectangle; above it, the point must lie within hx of (0, hy minus hx).
+
+`seen(p, cam, aspect)` takes a Portal, an `s3d::Camera` and an f32 aspect, and is false when the opening is surely off screen for the camera, else true. Build the camera's unit forward from eye to target with `linalg::unit3`, unit right as `linalg::cross3` of forward and up made unit, and true up as `linalg::cross3` of right and forward. Take the four corners at plus or minus x plus or minus y around `p.at`. For each corner find its depth along forward and its offsets along right and up. Off screen means every corner has depth below the near plane, or every corner lies past the same side edge, where the side limit at a depth is that depth times the tangent of half fov_y (times aspect for left and right).
+
+`frame(cam, dt)` takes an `s3d::Camera` and an f32 dt and returns nothing; it is the per-frame driver. It increases `clock` by dt, then for every portal i (iterate by index and write fields back through `portals[i]`) whose `on` is set and whose `home` equals `s3d::world`: set `seen` with the aspect of `s3d::width` over `s3d::height`. When it is not seen, skip it. When the texture id is zero or its size no longer matches `s3d::width` by `s3d::height`, release the old one if any and make a new `gfx::render_target(s3d::width, s3d::height, gfx::RGBA16F)` (the size each texture was made at is kept in the module lists `tw` and `th` at the portal's index; push zeros onto both until they are as long as `portals`). Make the carried camera with `carry(i, cam)`, push `s3d::SideView { world: p.to, cam: carried, clip: clip_of(i, carried.eye), out: tex }` onto `s3d::sides`, add one to `views`. Then push `s3d::Pane { tex, at, x, y, shape, gain, rim, rim_width, swirl, time: clock }` onto `s3d::panes`, where at is `p.at` moved away from the eye along the opening normal by twice cam.near minus the eye's distance from the opening plane, only when that distance is less than twice cam.near and the eye's projection lies inside the opening; otherwise `p.at` unchanged.
+
+`step(a, b)` returns the index of the first portal whose `home` is `s3d::world` and whose `on` is set that the straight move from a to b passes through, or minus one. With n the opening normal, da and db are the signed distances of a and b from the plane through `p.at`; a crossing needs da and db on different sides (one above zero, the other at or below zero) and the hit point a plus (b minus a) times da over (da minus db) must be `inside` the opening.
+
+`enter(i, cam)` takes an int and an `s3d::Camera`, calls `s3d::enter_world` with the portal's `to` world and returns `carry(i, cam)`.

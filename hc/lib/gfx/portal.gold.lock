@@ -1,0 +1,165 @@
+=== -6431e4cad0abea35
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import math;
+namespace portal;
+=== -9c69426feff71d5
+
+=== -630415151052e364
+fn add(p Portal) int {
+	portals.push(p);
+	portals.len - 1
+}
+fn clear() {
+	for &p in portals {
+		if p.tex.id != 0 { gfx::release(p.tex); }
+	}
+	portals.clear();
+}
+=== -7c42be967c01fa01
+fn sub3(a float3, b float3) float3 { linalg::v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+fn dot3(a float3, b float3) f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn len3(a float3) f32 { sqrt(dot3(a, a) as real) as f32 }
+fn axis_n(x float3, y float3) float3 { linalg::unit3(linalg::cross3(x, y)) }
+=== -6d7adecad44c3aa4
+fn carry_dir(p Portal, d float3) float3 {
+	let a = dot3(d, linalg::unit3(p.x));
+	let b = dot3(d, linalg::unit3(p.y));
+	let c = dot3(d, axis_n(p.x, p.y));
+	let dx = linalg::unit3(p.dest_x);
+	let dy = linalg::unit3(p.dest_y);
+	let dn = axis_n(p.dest_x, p.dest_y);
+	linalg::v3(a * dx.x + b * dy.x + c * dn.x, a * dx.y + b * dy.y + c * dn.y, a * dx.z + b * dy.z + c * dn.z)
+}
+fn carry_point(p Portal, q float3) float3 {
+	let r = sub3(q, p.at);
+	let d = carry_dir(p, r);
+	linalg::v3(p.dest.x + d.x, p.dest.y + d.y, p.dest.z + d.z)
+}
+=== 0cd72e9792a30b76
+fn carry(i int, cam s3d::Camera) s3d::Camera {
+	let p = portals[i];
+	var c = cam;
+	c.eye = carry_point(p, cam.eye);
+	c.target = carry_point(p, cam.target);
+	c.up = carry_dir(p, cam.up);
+	c.fov_y = cam.fov_y;
+	c.near = cam.near;
+	c.far = cam.far;
+	c
+}
+=== 049200812ecddfcf
+fn clip_of(i int, eye float3) float4 {
+	let p = portals[i];
+	let n0 = axis_n(p.dest_x, p.dest_y);
+	let n = if dot3(sub3(eye, p.dest), n0) > 0.0 { linalg::v3(-n0.x, -n0.y, -n0.z) } else { n0 };
+	float4 { n.x, n.y, n.z, -dot3(n, p.dest) }
+}
+=== 76fcd03653da962d
+fn inside(p Portal, u f32, v f32) bool {
+	let hx = len3(p.x);
+	let hy = len3(p.y);
+	if p.shape == 0 {
+		abs(u) <= hx && abs(v) <= hy
+	} else if p.shape == 1 {
+		let a = u / hx;
+		let b = v / hy;
+		a * a + b * b <= 1.0
+	} else {
+		let top = hy - hx;
+		if v <= top {
+			abs(u) <= hx && abs(v) <= hy
+		} else {
+			let dv = v - top;
+			u * u + dv * dv <= hx * hx
+		}
+	}
+}
+=== -53077001eab1fad2
+fn seen(p Portal, cam s3d::Camera, aspect f32) bool {
+	let f = linalg::unit3(sub3(cam.target, cam.eye));
+	let r = linalg::unit3(linalg::cross3(f, cam.up));
+	let u = linalg::cross3(r, f);
+	let t = tan((cam.fov_y * 0.5) as real) as f32;
+	var behind = 0;
+	var left = 0;
+	var right = 0;
+	var below = 0;
+	var above = 0;
+	for k in 4 {
+		let sx f32 = if k % 2 == 0 { 1.0 } else { -1.0 };
+		let sy f32 = if k < 2 { 1.0 } else { -1.0 };
+		let corner = linalg::v3(p.at.x + sx * p.x.x + sy * p.y.x, p.at.y + sx * p.x.y + sy * p.y.y, p.at.z + sx * p.x.z + sy * p.y.z);
+		let c = sub3(corner, cam.eye);
+		let z = dot3(c, f);
+		let h = dot3(c, r);
+		let w = dot3(c, u);
+		let lim = z * t;
+		if z < cam.near { behind++; }
+		if h > lim * aspect { right++; }
+		if h < -lim * aspect { left++; }
+		if w > lim { above++; }
+		if w < -lim { below++; }
+	}
+	!(behind == 4 || left == 4 || right == 4 || below == 4 || above == 4)
+}
+=== 0792ed8dfe9ed112
+fn frame(cam s3d::Camera, dt f32) {
+	clock += dt;
+	while tw.len < portals.len { tw.push(0); }
+	while th.len < portals.len { th.push(0); }
+	let aspect = (s3d::width as real / s3d::height as real) as f32;
+	for i in portals.len {
+		let p = portals[i];
+		if !p.on || p.home != s3d::world { continue; }
+		let vis = seen(p, cam, aspect);
+		portals[i].seen = vis;
+		if !vis { continue; }
+		if p.tex.id == 0 || tw[i] != s3d::width || th[i] != s3d::height {
+			if p.tex.id != 0 { gfx::release(p.tex); }
+			portals[i].tex = gfx::render_target(s3d::width, s3d::height, gfx::RGBA16F);
+			tw[i] = s3d::width;
+			th[i] = s3d::height;
+		}
+		let tex = portals[i].tex;
+		let carried = carry(i, cam);
+		s3d::sides.push(s3d::SideView { world: p.to, cam: carried, clip: clip_of(i, carried.eye), out: tex });
+		views += 1;
+		let n = axis_n(p.x, p.y);
+		let rel = sub3(cam.eye, p.at);
+		let de = dot3(rel, n);
+		let dist = abs(de);
+		let u = dot3(rel, linalg::unit3(p.x));
+		let v = dot3(rel, linalg::unit3(p.y));
+		let near2 = cam.near * 2.0;
+		let at = if dist < near2 && inside(p, u, v) {
+			let s f32 = if de > 0.0 { -1.0 } else { 1.0 };
+			let m = s * (near2 - dist);
+			linalg::v3(p.at.x + n.x * m, p.at.y + n.y * m, p.at.z + n.z * m)
+		} else { p.at };
+		s3d::panes.push(s3d::Pane { tex: tex, at: at, x: p.x, y: p.y, shape: p.shape, gain: p.gain, rim: p.rim, rim_width: p.rim_width, swirl: p.swirl, time: clock });
+	}
+}
+=== 401cccce7bedc7d0
+fn step(a float3, b float3) int {
+	for p, i in portals {
+		if !p.on || p.home != s3d::world { continue; }
+		let n = axis_n(p.x, p.y);
+		let da = dot3(sub3(a, p.at), n);
+		let db = dot3(sub3(b, p.at), n);
+		if !((da > 0.0 && db <= 0.0) || (db > 0.0 && da <= 0.0)) { continue; }
+		let t = da / (da - db);
+		let h = linalg::v3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+		let rel = sub3(h, p.at);
+		let u = dot3(rel, linalg::unit3(p.x));
+		let v = dot3(rel, linalg::unit3(p.y));
+		if inside(p, u, v) { return i; }
+	}
+	-1
+}
+=== 4f963df58ee714a4
+fn enter(i int, cam s3d::Camera) s3d::Camera {
+	s3d::enter_world(portals[i].to);
+	carry(i, cam)
+}

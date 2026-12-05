@@ -4099,6 +4099,90 @@ renders offline references. `shaderc` compiles `GL_EXT_ray_query` shaders to SPI
 * **R5 job length.** No dispatch runs longer than **1 s** on the RX 9060 XT (amdgpu's
   job limit is 2 s).
 
+### Worlds and portals (gfx.portal)
+
+One scene3d can hold up to 31 worlds. Lights, items, instanced sets, fog volumes,
+probes and decals carry a `worlds` bit mask (default 1, world 0 only; 3 is worlds 0
+and 1). `s3d::world` is the world being drawn. Each world keeps its own sun, sky,
+clouds, caustics, sea, fog, weather, day cycle and environment map:
+`s3d::use_world(w)` saves the current world's settings and loads world w's (a new
+world starts as a copy of the current one with no environment map), and
+`s3d::enter_world(w)` does the same and also resets the history (TAA, shadow cache,
+GI), as a camera cut.
+
+`gfx.portal` builds doorways on top of that. A `portal::Portal` has a home world, a
+destination world, an opening (`at`, half axes `x` and `y`, shape 0 rectangle,
+1 ellipse, 2 arch) and the matching opening in the destination (`dest`, `dest_x`,
+`dest_y`). Each frame, before `s3d::render`, call `portal::frame(cam, dt)`: for each
+portal in the current world that is on screen it queues a side view, the destination
+world rendered from the camera carried through the portal, into the portal's own
+texture, with an oblique near plane at the destination opening so nothing between
+the carried camera and the opening is drawn. It also queues a pane that draws that
+texture on the opening, depth tested, with a rim that glows and swirls. When the
+camera moves, `portal::step(a, b)` returns the portal the move from a to b went
+through (or -1), and `portal::enter(i, cam)` switches to the destination world and
+returns the carried camera.
+
+### Portal bars (registered before the first GPU run)
+
+Unless stated: 320 x 180, temporal 0, glow 0, SSAO off, environment map off, sun color
+0 with shadows off, sky not drawn with ambient 0 (black background), camera at
+(0, 2, 0) looking along +z with a 1.0 rad vertical field of view, near 0.1, far 100.
+"Unlit" boxes use unlit materials, so they read their base color exactly. Values are
+read from `s3d::hdr_target()`. The test portal sits at (0, 2, 5) in world 0 with
+half axes (1, 0, 0) and (0, 1.5, 0), arch shape, leading to world 1 at the same place
+and axes. On screen its opening covers columns 128 to 192 and rows 41 to 139; the
+"inner block" is the 48 x 52 block with its top-left pixel at column 137, row 80,
+inside the opening and at least 0.2 m from every edge, so the rim does not touch it.
+World 1's test scene: sky drawn with zenith (0.2, 0.4, 0.8), horizon (0.7, 0.7, 0.7),
+ground (0.2, 0.2, 0.2), an unlit green box of half size 0.5 at (0, 2.1, 8) and an
+unlit orange (1, 0.5, 0) box of half size 0.5 at (-0.7, 1.4, 11). Looking along +z, +x is on the left of the frame. The light and the boxes were
+placed after the first run; the bars are unchanged.
+
+* **P1 world masks.** An unlit red box (worlds 1) and an unlit green box (worlds 2),
+  both of half size 0.5 at (0, 2, 5), a lit white wall (a box of half size 2, 4, 0.05) at (-2.5, 2, 9) (worlds 3)
+  and a point light at (-2, 2, 7) with color (7, 7, 7) and range 7 (worlds 2). In world
+  0 the 8 x 8 block at the frame center reads (1, 0, 0) within 1% per channel and the
+  8 x 8 block centered 40 pixels to its right (on the wall) reads at most 0.001; after
+  `s3d::enter_world(1)` the center reads (0, 1, 0) within 1% and the wall block at
+  least 0.05. Controls: with the green box's mask 1, world 1's center reads at most
+  0.01 green; with the light's mask 3, world 0's wall block reads at least 0.05.
+* **P2 per-world settings kept.** A lit white box of half size 0.5 at (0, 2, 5)
+  (worlds 3). World 0: sky drawn with zenith (0.2, 0.4, 0.8), horizon (0.7, 0.7, 0.7),
+  ground (0.2, 0.2, 0.2), sun color (3, 3, 3), fog off. Frame A0. Then world 1: sky
+  zenith (0.05, 0.05, 0.1), horizon (0.1, 0.05, 0.2), sun color 0, fog on with density
+  0.05. Frame A1. Back to world 0, frame B0; back to world 1, frame B1. Every channel
+  of B0 is within 0.001 of A0, and fog is off; in world 1 fog is on with density 0.05.
+  B1 matches A1 within 0.002 mean absolute difference. Control: A1 against A0 differs by at least
+  0.1 mean absolute difference.
+* **P3 the pane shows world 1.** World 0 empty, the test portal. Frame P with
+  `portal::frame` called; frame D is a direct render of world 1 from the same camera
+  with no portal. Over the inner block the PSNR of P against D (red, green and blue,
+  peak 1) is at least 50 dB. Control: with the portal's `dest` moved 1 m along +x, it
+  is below 30 dB.
+* **P4 the near plane is clipped at the opening.** P3 plus an unlit blue box of half
+  size 0.4 at (0, 2, 3) in world 1 (between the carried camera and the opening). The
+  8 x 8 block at the frame center reads (0, 1, 0) within 1% per channel. Control: with
+  the side view's clip plane zeroed (no clip) it reads at most 0.01 green.
+* **P5 crossing and carrying.** No GPU. The test portal in world 0. `portal::step`
+  from (0, 2, 4.9) to (0, 2, 5.1) returns 0; from (2, 2, 4.9) to (2, 2, 5.1) (beside the
+  opening) returns -1; from (0.9, 3.4, 4.9) to (0.9, 3.4, 5.1) (past the arch's round
+  top) returns -1; from (0, 3.4, 4.9) to (0, 3.4, 5.1) (under the round top) returns 0.
+  With the destination at (10, 2, 0) and axes (0, 0, -1) and (0, 1, 0) (turned a
+  quarter turn), `portal::enter` from a camera at (0, 2, 4) aimed at (0, 2, 10) leaves
+  `s3d::world` at 1 and returns the eye at (9, 2, 0) and the target at (15, 2, 0), each
+  within 1e-5. Control: with shape 0 (rectangle) the move past the round top returns 0.
+* **P6 the main view is unchanged outside the pane.** World 0: a lit white floor of
+  half size 20 at height 0 (worlds 1), sky drawn as in P2, sun color (3, 3, 3) with
+  shadows on; the test portal and world 1's test scene. Frames with and without
+  `portal::frame`: over columns 0 to 99 and 220 to 319 every channel agrees within
+  0.002. The same after 8 frames with temporal on (TAA), each run started with
+  `temporal_reset` and `s3d::frames` at 0. Control: the inner block's mean absolute difference between the
+  two frames is at least 0.1.
+* **P7 off-screen portals cost nothing.** The test portal with the camera aimed along
+  -z: after `portal::frame` and `s3d::render`, `portal::views` and `s3d::side_count`
+  are unchanged. Control: aimed along +z, both rise by 1.
+
 ### Path tracer bars (gfx.pathtrace, registered before its first GPU run)
 
 `gfx.pathtrace` path traces a scene on `gfx.hwrt` with the engine's own material model:
@@ -5274,6 +5358,12 @@ frames per second (1,061 KB for 30 frames).
 
 ## Known gaps
 
+* Portals: side views draw no fog, sea or clouds, and they render at the main view's
+  internal size. A pane does not show other portals (no portals seen through portals).
+  Effect emitters have no world mask. TAA motion vectors on a pane follow the pane, not
+  what is seen through it, so fast camera moves smear the view through a portal for a
+  few frames. A light in several worlds can reuse its local shadow cache from another
+  world.
 * Hardware ray tracing (`gfx.hwrt`) runs on its own Vulkan device for offline reference
   renders only: SDL's GPU API cannot hold acceleration structures, so the realtime
   renderer stays on the software BVH until Helium has its own Vulkan backend. One TLAS a
