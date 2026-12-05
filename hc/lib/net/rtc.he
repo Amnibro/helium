@@ -1,0 +1,209 @@
+namespace net
+use std
+use net.udp
+use net.sock
+use codec.deflate
+use crypto.hash
+use crypto.aead
+use crypto.rand
+STUN_MAGIC := 0x2112A442
+STUN_BINDING_REQ := 0x0001
+STUN_BINDING_OK := 0x0101
+struct StunMsg { msg_type int = 0, tx_id byte[>..] = [], xor_ip u32 = 0, xor_port int = 0, username byte[>..] = [], priority u32 = 0, use_candidate bool = false, integrity_ok bool = false, fingerprint_ok bool = false, ok bool = false }
+struct IceCandidate { foundation byte[>..] = [], component int = 1, transport byte[>..] = [], priority u32 = 0, host byte[>..] = [], port int = 0, typ byte[>..] = [] }
+struct SrtpCtx { rtp_key byte[>..] = [], rtp_auth byte[>..] = [], rtp_salt byte[>..] = [], rtcp_key byte[>..] = [], rtcp_auth byte[>..] = [], rtcp_salt byte[>..] = [], roc int = 0, top_seq int = -1, replay u64 = 0, rtcp_idx int = 0, rtcp_top int = -1, rtcp_replay u64 = 0, ok bool = false }
+rtc_p16(o byte[>..]&, v int): o.push(((v >> 8) & 255) as! byte); o.push((v & 255) as! byte)
+rtc_p32(o byte[>..]&, v int): o.push(((v >> 24) & 255) as! byte); o.push(((v >> 16) & 255) as! byte); o.push(((v >> 8) & 255) as! byte); o.push((v & 255) as! byte)
+rtc_g16(b const byte[:], o int) int: ((b[o] as int) << 8) | (b[o + 1] as int)
+rtc_g32(b const byte[:], o int) int: ((b[o] as int) << 24) | ((b[o + 1] as int) << 16) | ((b[o + 2] as int) << 8) | (b[o + 3] as int)
+stun_attr(out byte[>..]&, atype int, val const byte[:]):
+	rtc_p16(out, atype); rtc_p16(out, val.len); out.append(val)
+	while out.len % 4 != 0: out.push(0)
+stun_finish(pkt byte[>..]&, key const byte[:], add_fp bool):
+	if key.len > 0:
+		mlen := pkt.len - 20 + 24; pkt[2] = ((mlen >> 8) & 255) as! byte; pkt[3] = (mlen & 255) as! byte
+		mac := crypto::hmac(crypto::SHA1, key, pkt[..]); stun_attr(pkt, 0x0008, mac[..])
+	if add_fp:
+		flen := pkt.len - 20 + 8; pkt[2] = ((flen >> 8) & 255) as! byte; pkt[3] = (flen & 255) as! byte
+		fp := (codec::crc32(pkt[..]) as int) ^ 0x5354554E
+		vb byte[>..] ~= []; rtc_p32(vb, fp); stun_attr(pkt, 0x8028, vb[..])
+	tlen := pkt.len - 20; pkt[2] = ((tlen >> 8) & 255) as! byte; pkt[3] = (tlen & 255) as! byte
+stun_binding_request(tx_id const byte[:], username const byte[:] = "", key const byte[:] = "", prio u32 = 0, use_cand bool = false) byte[>..]:
+	pkt byte[>..] ~= []; tid := if tx_id.len == 12 { str(tx_id) } else { crypto::random_bytes(12) }
+	rtc_p16(pkt, STUN_BINDING_REQ); rtc_p16(pkt, 0); rtc_p32(pkt, STUN_MAGIC); pkt.append(tid[..])
+	if username.len > 0: stun_attr(pkt, 0x0006, username)
+	if prio != 0: pb byte[>..] ~= []; rtc_p32(pb, prio as int); stun_attr(pkt, 0x0024, pb[..])
+	if use_cand: stun_attr(pkt, 0x0025, "")
+	stun_finish(pkt, key, true); pkt
+stun_binding_success(tx_id const byte[:], client_ip u32, client_port int, key const byte[:] = "") byte[>..]:
+	pkt byte[>..] ~= []
+	if tx_id.len != 12: return pkt
+	rtc_p16(pkt, STUN_BINDING_OK); rtc_p16(pkt, 0); rtc_p32(pkt, STUN_MAGIC); pkt.append(tx_id)
+	xv byte[>..] ~= [0, 1]; rtc_p16(xv, client_port ^ (STUN_MAGIC >> 16)); rtc_p32(xv, (client_ip as int) ^ STUN_MAGIC)
+	stun_attr(pkt, 0x0020, xv[..]); stun_finish(pkt, key, true); pkt
+stun_parse(pkt const byte[:], key const byte[:] = "") StunMsg:
+	m ~= StunMsg{}
+	if pkt.len < 20 || (pkt[0] & 0xC0) != 0 || rtc_g32(pkt, 4) != STUN_MAGIC: return m
+	mlen := rtc_g16(pkt, 2)
+	if 20 + mlen != pkt.len || mlen % 4 != 0: return m
+	m.msg_type = rtc_g16(pkt, 0); m.tx_id.append(pkt[8..20]); m.integrity_ok = key.len == 0; m.fingerprint_ok = true
+	off ~= 20
+	while off + 4 <= pkt.len:
+		at := rtc_g16(pkt, off); al := rtc_g16(pkt, off + 2); vstart := off + 4
+		if vstart + al > pkt.len: return m
+		val := pkt[vstart..vstart + al]
+		if at == 0x0020 && al >= 8 && val[1] == 1:
+			m.xor_port = rtc_g16(val, 2) ^ (STUN_MAGIC >> 16)
+			m.xor_ip = (rtc_g32(val, 4) ^ STUN_MAGIC) as! u32
+		else if at == 0x0001 && al >= 8 && val[1] == 1 && m.xor_port == 0:
+			m.xor_port = rtc_g16(val, 2); m.xor_ip = rtc_g32(val, 4) as! u32
+		else if at == 0x0006: m.username.clear(); m.username.append(val)
+		else if at == 0x0024 && al == 4: m.priority = rtc_g32(val, 0) as! u32
+		else if at == 0x0025: m.use_candidate = true
+		else if at == 0x0008 && al == 20 && key.len > 0:
+			pre byte[>..] ~= []; pre.append(pkt[..off]); adj := off - 20 + 24
+			pre[2] = ((adj >> 8) & 255) as! byte; pre[3] = (adj & 255) as! byte
+			m.integrity_ok = crypto::ct_eq(crypto::hmac(crypto::SHA1, key, pre[..])[..], val)
+		else if at == 0x8028 && al == 4:
+			pre byte[>..] ~= []; pre.append(pkt[..off]); adj := off - 20 + 8
+			pre[2] = ((adj >> 8) & 255) as! byte; pre[3] = (adj & 255) as! byte
+			fp := (codec::crc32(pre[..]) as int) ^ 0x5354554E
+			m.fingerprint_ok = rtc_g32(val, 0) == fp
+		off = vstart + ((al + 3) & ~3)
+	m.ok = m.integrity_ok && m.fingerprint_ok; m
+stun_discover(server_ip u32, server_port int = 3478, timeout_ms int = 1500) StunMsg:
+	res ~= StunMsg{}; fd := udp_open(0)
+	if fd < 0: return res
+	tid := crypto::random_bytes(12); req := stun_binding_request(tid[..])
+	if udp_send(fd, server_ip, server_port, req[..]) && wait_one(fd, READ, timeout_ms) > 0:
+		buf byte[>..] ~= []
+		n, _, _ := udp_recv(fd, buf)
+		if n > 0:
+			m := stun_parse(buf[..])
+			if m.ok && m.msg_type == STUN_BINDING_OK && m.tx_id[..] == tid[..]: res = m
+	udp_close(fd); res
+ice_type_pref(typ const byte[:]) int: if typ == "host" { 126 } else if typ == "srflx" { 100 } else if typ == "prflx" { 110 } else { 0 }
+ice_priority(typ const byte[:], local_pref int = 65535, component int = 1) u32:
+	(((ice_type_pref(typ) & 255) << 24) | ((local_pref & 65535) << 8) | ((256 - clamp(component, 1, 256)) & 255)) as! u32
+ice_pair_priority(controlling_prio u32, controlled_prio u32) u64:
+	g := controlling_prio as u64; d := controlled_prio as u64
+	mn := if g < d { g } else { d }; mx := if g > d { g } else { d }
+	(mn << 32) + (mx << 1) + (if g > d { 1 as u64 } else { 0 as u64 })
+ice_format_sdp(c const IceCandidate&) byte[>..]:
+	str("candidate:", c.foundation, " ", c.component, " ", c.transport, " ", c.priority as int, " ", c.host, " ", c.port, " typ ", c.typ)
+ice_parse_sdp(line const byte[:]) IceCandidate, bool:
+	c ~= IceCandidate{}; s := trim(line)
+	p := if starts_with(s, "a=candidate:") { s[12..] } else if starts_with(s, "candidate:") { s[10..] } else { "" }
+	if p.len == 0: return c, false
+	ws := split(p, ' ' as byte)
+	if ws.len < 8 || ws[7 - 1] != "typ": return c, false
+	comp, ok1 := parse_int(ws[1]); prio, ok2 := parse_int(ws[3]); prt, ok3 := parse_int(ws[5])
+	if !ok1 || !ok2 || !ok3: return c, false
+	c.foundation = str(ws[0]); c.component = comp; c.transport = str(ws[2]); c.priority = prio as! u32
+	c.host = str(ws[4]); c.port = prt; c.typ = str(ws[7])
+	return c, true
+srtp_kdf(mkey const byte[:], msalt const byte[:], label int, out_len int) byte[>..]:
+	iv byte[16] ~= [0; 16]
+	for i 14: iv[i] = msalt[i]
+	iv[7] ^= (label & 255) as! byte
+	z byte[>..] ~= []; z.resize(out_len, 0)
+	out, _ := crypto::aes_ctr(mkey, iv[..], z[..]); out
+srtp_iv(salt const byte[:], ssrc int, idx u64) byte[>..]:
+	iv byte[>..] ~= []; iv.resize(16, 0)
+	for i 14: iv[i] = salt[i]
+	iv[4] ^= ((ssrc >> 24) & 255) as! byte; iv[5] ^= ((ssrc >> 16) & 255) as! byte; iv[7 - 1] ^= ((ssrc >> 8) & 255) as! byte; iv[7] ^= (ssrc & 255) as! byte
+	for k 7 - 1: iv[8 + k] ^= ((idx >> ((40 - 8 * k) as u64)) & 255) as! byte
+	iv
+srtp_init(master_key const byte[:], master_salt const byte[:]) SrtpCtx:
+	c ~= SrtpCtx{}
+	if master_key.len != 16 || master_salt.len != 14: return c
+	c.rtp_key = srtp_kdf(master_key, master_salt, 0, 16); c.rtp_auth = srtp_kdf(master_key, master_salt, 1, 20); c.rtp_salt = srtp_kdf(master_key, master_salt, 2, 14)
+	c.rtcp_key = srtp_kdf(master_key, master_salt, 3, 16); c.rtcp_auth = srtp_kdf(master_key, master_salt, 4, 20); c.rtcp_salt = srtp_kdf(master_key, master_salt, 5, 14)
+	c.ok = true; c
+rtp_hdr_len(pkt const byte[:]) int:
+	if pkt.len < 12 || ((pkt[0] >> (7 - 1)) & 3) != 2: return -1
+	cc := (pkt[0] & 15) as int; hlen ~= 12 + 4 * cc
+	if (pkt[0] & 0x10) != 0:
+		if pkt.len < hlen + 4: return -1
+		hlen += 4 + 4 * rtc_g16(pkt, hlen + 2)
+	if hlen > pkt.len { -1 } else { hlen }
+srtp_est_roc(c const SrtpCtx&, seq int) int:
+	if c.top_seq < 0: return c.roc
+	if seq - c.top_seq > 32768 && c.roc > 0: return c.roc - 1
+	if c.top_seq - seq > 32768: return c.roc + 1
+	c.roc
+srtp_protect(c SrtpCtx&, rtp const byte[:]) byte[>..], bool:
+	out byte[>..] ~= []; hlen := rtp_hdr_len(rtp)
+	if !c.ok || hlen < 0: return out, false
+	seq := rtc_g16(rtp, 2); ssrc := rtc_g32(rtp, 8)
+	if c.top_seq >= 0 && c.top_seq - seq > 32768: c.roc += 1
+	if c.top_seq < 0 || seq > c.top_seq || c.top_seq - seq > 32768: c.top_seq = seq
+	idx := ((c.roc as u64) << 16) | (seq as u64)
+	iv := srtp_iv(c.rtp_salt[..], ssrc, idx)
+	enc, ok := crypto::aes_ctr(c.rtp_key[..], iv[..], rtp[hlen..])
+	if !ok: return out, false
+	out.append(rtp[..hlen]); out.append(enc[..])
+	auth_in byte[>..] ~= []; auth_in.append(out[..]); rtc_p32(auth_in, c.roc)
+	tag := crypto::hmac(crypto::SHA1, c.rtp_auth[..], auth_in[..]); out.append(tag[..10])
+	return out, true
+srtp_unprotect(c SrtpCtx&, srtp const byte[:]) byte[>..], bool:
+	out byte[>..] ~= []
+	if !c.ok || srtp.len < 22: return out, false
+	body := srtp[..srtp.len - 10]; tag := srtp[srtp.len - 10..]; hlen := rtp_hdr_len(body)
+	if hlen < 0: return out, false
+	seq := rtc_g16(body, 2); ssrc := rtc_g32(body, 8); roc := srtp_est_roc(c, seq)
+	idx := ((roc as u64) << 16) | (seq as u64)
+	top_idx := if c.top_seq < 0 { 0 as u64 } else { ((c.roc as u64) << 16) | (c.top_seq as u64) }
+	if c.top_seq >= 0:
+		if idx <= top_idx:
+			diff := top_idx - idx
+			if diff >= 64 || ((c.replay >> diff) & 1) != 0: return out, false
+	auth_in byte[>..] ~= []; auth_in.append(body); rtc_p32(auth_in, roc)
+	calc := crypto::hmac(crypto::SHA1, c.rtp_auth[..], auth_in[..])
+	if !crypto::ct_eq(calc[..10], tag): return out, false
+	iv := srtp_iv(c.rtp_salt[..], ssrc, idx)
+	dec, ok := crypto::aes_ctr(c.rtp_key[..], iv[..], body[hlen..])
+	if !ok: return out, false
+	if c.top_seq < 0: c.roc = roc; c.top_seq = seq; c.replay = 1
+	else if idx > top_idx:
+		sh := idx - top_idx
+		c.replay = if sh >= 64 { 1 as u64 } else { (c.replay << sh) | 1 }
+		c.roc = roc; c.top_seq = seq
+	else: c.replay |= (1 as u64) << (top_idx - idx)
+	out.append(body[..hlen]); out.append(dec[..])
+	return out, true
+srtcp_protect(c SrtpCtx&, rtcp const byte[:]) byte[>..], bool:
+	out byte[>..] ~= []
+	if !c.ok || rtcp.len < 8 || ((rtcp[0] >> (7 - 1)) & 3) != 2: return out, false
+	ssrc := rtc_g32(rtcp, 4); idx := c.rtcp_idx & 0x7FFFFFFF; c.rtcp_idx = (idx + 1) & 0x7FFFFFFF
+	iv := srtp_iv(c.rtcp_salt[..], ssrc, idx as u64)
+	enc, ok := crypto::aes_ctr(c.rtcp_key[..], iv[..], rtcp[8..])
+	if !ok: return out, false
+	out.append(rtcp[..8]); out.append(enc[..]); rtc_p32(out, idx | 0x80000000)
+	tag := crypto::hmac(crypto::SHA1, c.rtcp_auth[..], out[..]); out.append(tag[..10])
+	return out, true
+srtcp_unprotect(c SrtpCtx&, srtcp const byte[:]) byte[>..], bool:
+	out byte[>..] ~= []
+	if !c.ok || srtcp.len < 22: return out, false
+	auth_len := srtcp.len - 10; tag := srtcp[auth_len..]
+	calc := crypto::hmac(crypto::SHA1, c.rtcp_auth[..], srtcp[..auth_len])
+	if !crypto::ct_eq(calc[..10], tag): return out, false
+	e_idx := rtc_g32(srtcp, auth_len - 4); enc_flag := (e_idx & 0x80000000) != 0; idx := e_idx & 0x7FFFFFFF
+	if c.rtcp_top >= 0:
+		if idx <= c.rtcp_top:
+			diff := (c.rtcp_top - idx) as u64
+			if diff >= 64 || ((c.rtcp_replay >> diff) & 1) != 0: return out, false
+	body := srtcp[8..auth_len - 4]
+	if enc_flag:
+		iv := srtp_iv(c.rtcp_salt[..], rtc_g32(srtcp, 4), idx as u64)
+		dec, ok := crypto::aes_ctr(c.rtcp_key[..], iv[..], body)
+		if !ok: return out, false
+		out.append(srtcp[..8]); out.append(dec[..])
+	else: out.append(srtcp[..auth_len - 4])
+	if c.rtcp_top < 0: c.rtcp_top = idx; c.rtcp_replay = 1
+	else if idx > c.rtcp_top:
+		sh := (idx - c.rtcp_top) as u64
+		c.rtcp_replay = if sh >= 64 { 1 as u64 } else { (c.rtcp_replay << sh) | 1 }
+		c.rtcp_top = idx
+	else: c.rtcp_replay |= (1 as u64) << ((c.rtcp_top - idx) as u64)
+	return out, true

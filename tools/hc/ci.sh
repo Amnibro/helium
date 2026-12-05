@@ -46,6 +46,7 @@ step db sh -c 'HC_LIB=hc/lib "$0" build hc/test/db/db_test.he -o "$1/db_t" 2>/de
 step fmt sh -c 'HC_LIB=hc/lib "$0" build hc/test/fmt/fmt_test.he -o "$1/fmt_t" 2>/dev/null && "$1/fmt_t" | cmp -s - hc/test/fmt/fmt_test.out' "$HN" "$W"
 step crypto env HC="$HN" tools/crypto/check.sh
 step crypto_depth sh -c 'HC_LIB=hc/lib "$0" build hc/test/crypto_depth/crypto_depth_test.he -o "$1/cd_t" 2>/dev/null && "$1/cd_t" | cmp -s - hc/test/crypto_depth/crypto_depth_test.out' "$HN" "$W"
+step codec_audio sh -c 'HC_LIB=hc/lib "$0" build hc/test/codec_audio/audio_rtc_test.he -o "$1/ar_t" 2>/dev/null && "$1/ar_t" | cmp -s - hc/test/codec_audio/audio_rtc_test.out' "$HN" "$W"
 step gf sh -c 'for v in HC_VK HC_NOVK HC_NOA64; do for t in gf/gf_dot hex_vk words_vk ord_vk; do env "$v=1" HC_LIB=hc/lib "$0" build hc/test/$t.he -o "$1/gf" 2>/dev/null && "$1/gf" $v | cmp -s - hc/test/$t.out || exit 1; done; done' "$HN" "$W"
 [ -n "${HELIUM_QUIC_INTEROP:-}" ] && step quic_interop sh -c 'HC_LIB=hc/lib "$0" build hc/test/net_quic/interop.he -o "$1/interop" 2>/dev/null && "$1/interop" "$1/interop.d" | cmp -s - hc/test/net_quic/interop.out' "$HN" "$W"
 [ -n "${HELIUM_GFX_TEST:-}" ] && step gfx env GFX_OUT="${GFX_OUT:-$W/gfx}" tools/hc/gfxtest.sh "$HN"
