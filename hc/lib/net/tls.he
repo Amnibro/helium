@@ -8,12 +8,14 @@ use crypto.ecc
 use crypto.rsa
 use crypto.x509
 use crypto.rand
+use crypto.pqc
 use net.tcp
 TLS_ERR := -1
 TLS_HANDSHAKE := 1
 TLS_OPEN := 2
 TLS_CLOSED := 3
-struct Tls { fd int = -1, host byte[>..] = [], st int = 0, err byte[>..] = [], suite int = 0, hk int = 0, alg int = 0, kl int = 0, rbuf byte[>..] = [], hs byte[>..] = [], tr byte[>..] = [], wbuf byte[>..] = [], rk byte[>..] = [], riv byte[>..] = [], rseq u64 = 0, wk byte[>..] = [], wiv byte[>..] = [], wseq u64 = 0, renc bool = false, wenc bool = false, xpriv byte[>..] = [], ppriv byte[>..] = [], crand byte[>..] = [], sid byte[>..] = [], hsec byte[>..] = [], cs byte[>..] = [], ss byte[>..] = [], cap byte[>..] = [], hrr bool = false, group int = 0, cookie byte[>..] = [], certs crypto::Cert[>..] = [], verify int = -1, pin byte[>..] = [], creq bool = false, crctx byte[>..] = [], app byte[>..] = [], alpn byte[>..] = [], ccs bool = false, addrs byte[>..][>..] = [], ai int = 0, v12 bool = false, srand byte[>..] = [], ems bool = false, ecs bool = false, pms byte[>..] = [], kpub byte[>..] = [], ms byte[>..] = [], plain bool = false, kx int = 0, srv bool = false, quic bool = false, cert byte[>..] = [], key byte[>..] = [], sel byte[>..] = [], want byte[>..] = [], only int = 0, alert int = 0, tp byte[>..] = [], ptp byte[>..] = [], qo byte[>..][>..] = [], qs byte[>..][>..] = [], wl int = 0, rl int = 0, nx byte[>..] = [], req_cl bool = false, cl_certs byte[>..][>..] = [], cl_kalg int = 0, cl_kcurve int = 0, cl_priv byte[>..] = [], srv_alpn byte[>..][>..] = [], cl_roots crypto::Cert[>..] = [], cn_sent bool = false }
+TLS_GROUP_X25519_MLKEM768 := 0x11EC
+struct Tls { fd int = -1, host byte[>..] = [], st int = 0, err byte[>..] = [], suite int = 0, hk int = 0, alg int = 0, kl int = 0, rbuf byte[>..] = [], hs byte[>..] = [], tr byte[>..] = [], wbuf byte[>..] = [], rk byte[>..] = [], riv byte[>..] = [], rseq u64 = 0, wk byte[>..] = [], wiv byte[>..] = [], wseq u64 = 0, renc bool = false, wenc bool = false, xpriv byte[>..] = [], ppriv byte[>..] = [], pqpriv byte[>..] = [], pqpub byte[>..] = [], crand byte[>..] = [], sid byte[>..] = [], hsec byte[>..] = [], cs byte[>..] = [], ss byte[>..] = [], cap byte[>..] = [], hrr bool = false, group int = 0, cookie byte[>..] = [], certs crypto::Cert[>..] = [], verify int = -1, pin byte[>..] = [], creq bool = false, crctx byte[>..] = [], app byte[>..] = [], alpn byte[>..] = [], ccs bool = false, addrs byte[>..][>..] = [], ai int = 0, v12 bool = false, srand byte[>..] = [], ems bool = false, ecs bool = false, pms byte[>..] = [], kpub byte[>..] = [], ms byte[>..] = [], plain bool = false, kx int = 0, srv bool = false, quic bool = false, cert byte[>..] = [], key byte[>..] = [], sel byte[>..] = [], want byte[>..] = [], only int = 0, alert int = 0, tp byte[>..] = [], ptp byte[>..] = [], qo byte[>..][>..] = [], qs byte[>..][>..] = [], wl int = 0, rl int = 0, nx byte[>..] = [], req_cl bool = false, cl_certs byte[>..][>..] = [], cl_kalg int = 0, cl_kcurve int = 0, cl_priv byte[>..] = [], srv_alpn byte[>..][>..] = [], cl_roots crypto::Cert[>..] = [], cn_sent bool = false }
 struct TlsSrvCfg { certs byte[>..][>..] = [], kalg int = 0, kcurve int = 0, priv byte[>..] = [], alpn byte[>..][>..] = [], client_roots crypto::Cert[>..] = [], require_client bool = false }
 var ROOTS crypto::Cert[>..]
 var PINS byte[>..][>..]
@@ -116,12 +118,15 @@ tls_sign_cv(kalg int, kcurve int, priv const byte[:], srv_role bool, th const by
 		return 0x0503, if ok { crypto::ecdsa_der(raw[..]) } else { empty }, ok
 	return 0, empty, false
 send_ch(t Tls&):
-	if t.crand.len == 0: t.crand = crypto::random_bytes(32); t.sid = crypto::random_bytes(if t.quic { 0 } else { 32 }); t.xpriv = crypto::random_bytes(32); t.ppriv = crypto::ec_generate(crypto::P256)
+	if t.crand.len == 0:
+		t.crand = crypto::random_bytes(32); t.sid = crypto::random_bytes(if t.quic { 0 } else { 32 }); t.xpriv = crypto::random_bytes(32); t.ppriv = crypto::ec_generate(crypto::P256)
+		if !t.quic: pqk, pqs := crypto::x25519_mlkem768_client_keygen(); t.pqpub = pqk; t.pqpriv = pqs
 	b byte[>..] ~= [3, 3]; b.append(t.crand[..]); b.push(t.sid.len as! byte); b.append(t.sid[..]); sn0 := if t.only != 0 { 2 } else if t.quic { 6 } else { 18 }; cl byte[>..] ~= [0x13, 3, 0x13, 1, 0x13, 2, 0xCC, 0xA9, 0xCC, 0xA8, 0xC0, 0x2B, 0xC0, 0x2F, 0xC0, 0x2C, 0xC0, 0x30]; if t.only != 0 { cl[0] = (t.only >> 8) as! byte; cl[1] = (t.only & 255) as! byte } p16(b, sn0); b.append(cl[..sn0]); b.push(1); b.push(0); e byte[>..] ~= []
 	sn byte[>..] ~= []; p16(sn, t.host.len + 3); sn.push(0); p16(sn, t.host.len); sn.append(t.host[..]); tl_ext(e, 0, sn[..])
-	tl_ext(e, 10, [0 as byte, 6, 0, 0x1D, 0, 0x17, 0, 0x18][..]); tl_ext(e, 11, [1 as byte, 0][..])
+	tl_ext(e, 10, if t.quic { [0 as byte, 6, 0, 0x1D, 0, 0x17, 0, 0x18][..] } else { [0 as byte, 8, 0x11, 0xEC, 0, 0x1D, 0, 0x17, 0, 0x18][..] }); tl_ext(e, 11, [1 as byte, 0][..])
 	tl_ext(e, 13, [0 as byte, 18, 4, 3, 5, 3, 8, 4, 8, 5, 8, 6, 8, 7, 4, 1, 5, 1, 6, 1][..]); sv byte[>..] ~= [2, 3, 4]; if !t.quic { sv[0] = 4; sv.push(3); sv.push(3) } tl_ext(e, 43, sv[..]); tl_ext(e, 23, []); tl_ext(e, 0xFF01, [0 as byte][..]); tl_ext(e, 45, [1 as byte, 1][..])
 	ks byte[>..] ~= []
+	if !t.quic && (t.group == 0 || t.group == 0x11EC): p16(ks, 0x11EC); p16(ks, 1216); ks.append(t.pqpub[..])
 	if t.group == 0 || t.group == 0x1D: p16(ks, 0x1D); p16(ks, 32); ks.append(crypto::x25519_base(t.xpriv)[..])
 	if t.group == 0 || t.group == 0x17: p16(ks, 0x17); p16(ks, 65); pk, ok := crypto::ec_public(crypto::P256, t.ppriv); ks.append(pk[..])
 	if t.group == 0x18: pk, ok := crypto::ec_public(crypto::P384, t.ppriv); p16(ks, 0x18); p16(ks, 97); ks.append(pk[..])
@@ -236,14 +241,16 @@ on_sh(t Tls&, b const byte[:], raw const byte[:]) int:
 	if cs >= 0xC000 || t.only != 0 && cs != t.only: return tl_fail(t, "TLS 1.2 suite with TLS 1.3")
 	isr byte[>..] ~= []; hex_encode(isr, b[2..34]); suite13(t, cs)
 	if isr[..] == HRR_RAND:
-		if t.hrr || grp != 0x17 && grp != 0x18 && grp != 0x1D: return tl_fail(t, "bad HelloRetryRequest")
+		if t.hrr || grp != 0x11EC && grp != 0x17 && grp != 0x18 && grp != 0x1D: return tl_fail(t, "bad HelloRetryRequest")
 		h := crypto::digest(t.hk, t.tr[..t.tr.len - raw.len]); nt byte[>..] ~= [254, 0, 0, h.len as! byte]; nt.append(h[..]); nt.append(raw); t.tr = nt; t.hrr = true; t.group = grp; t.cookie = ck
 		if grp == 0x18: t.ppriv = crypto::ec_generate(crypto::P384)
+		if grp == 0x11EC && t.pqpub.len == 0: pqk, pqs := crypto::x25519_mlkem768_client_keygen(); t.pqpub = pqk; t.pqpriv = pqs
 		send_ch(t); return TLS_HANDSHAKE
 	if t.group != 0 && grp != t.group || key.len == 0: return tl_fail(t, "ServerHello key share")
 	t.kx = grp
 	sh byte[>..] ~= []; ok ~= false
-	if grp == 0x1D: sh = crypto::x25519(t.xpriv, key[..]); z ~= 0 as byte; for c sh { z |= c } ok = key.len == 32 && z != 0
+	if grp == 0x11EC: sh4, ok4 := crypto::x25519_mlkem768_client_finish(t.pqpriv, key[..]); sh = sh4; ok = ok4
+	else if grp == 0x1D: sh = crypto::x25519(t.xpriv, key[..]); z ~= 0 as byte; for c sh { z |= c } ok = key.len == 32 && z != 0
 	else if grp == 0x17 && t.group != 0x18: sh2, ok2 := crypto::ecdh(crypto::P256, t.ppriv, key[..]); sh = sh2; ok = ok2
 	else if grp == 0x18: sh3, ok3 := crypto::ecdh(crypto::P384, t.ppriv, key[..]); sh = sh3; ok = ok3
 	if !ok: return tl_fail(t, "key exchange failed")
