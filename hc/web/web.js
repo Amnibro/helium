@@ -6,6 +6,7 @@ export async function start(o = {}) {
   hix.delete(null);
   let nid = 1, nfd = 3, G = null, jspi = false, px = {};
   const files = o.files instanceof Map ? o.files : new Map(Object.entries(o.files || {})), fds = new Map(), fb = v => v instanceof Uint8Array ? v : new Uint8Array(v.buffer || v);
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k?.startsWith('he_pref:')) { const v = localStorage.getItem(k); if (v != null) Map.prototype.set.call(files, k.slice(8), te.encode(v)); } } } catch {}
   const nh = v => { if (v == null) return 0; const k = hix.get(v); if (k) return k; const i = free.length ? free.pop() : H.length; H[i] = v; hix.set(v, i); return i; };
   const rel = i => { if (i > 4 && H[i] !== undefined) { hix.delete(H[i]); H[i] = undefined; free.push(i); } };
   const u8 = () => new Uint8Array(mem.buffer), dv = () => new DataView(mem.buffer);
@@ -29,11 +30,11 @@ export async function start(o = {}) {
       case 0: { const f = fds.get(N(a)); if (!f?.b) return -9n; const k = Math.min(N(c), f.b.length - f.o); u8().set(f.b.subarray(f.o, f.o + k), N(b)); f.o += k; return BigInt(k); }
       case 1: { const fd = N(a), f = fds.get(fd); if (f?.w) { f.w.push(B(N(b), N(c)).slice()); return c; } if (fd !== 1 && fd !== 2) return -9n; out(td.decode(B(N(b), N(c))), fd === 2); return c; }
       case 2: { const p = cz(N(a)), fl = N(b); if (fl & 0x10000 || !(fl & 3) && !files.has(p)) return -2n; fds.set(nfd, fl & 3 ? { p, w: fl & 0x400 && files.has(p) ? [fb(files.get(p))] : [] } : { b: fb(files.get(p)), o: 0 }); return BigInt(nfd++); }
-      case 3: { const f = fds.get(N(a)); if (!f) return -9n; if (f.w) { const t = new Uint8Array(f.w.reduce((k, x) => k + x.length, 0)); let k = 0; for (const x of f.w) { t.set(x, k); k += x.length; } files.set(f.p, t); o.onsave?.(f.p); } fds.delete(N(a)); return 0n; }
+      case 3: { const f = fds.get(N(a)); if (!f) return -9n; if (f.w) { const t = new Uint8Array(f.w.reduce((k, x) => k + x.length, 0)); let k = 0; for (const x of f.w) { t.set(x, k); k += x.length; } files.set(f.p, t); if (f.p.startsWith('/pref/')) try { localStorage.setItem('he_pref:' + f.p, td.decode(t)); } catch {} o.onsave?.(f.p); } fds.delete(N(a)); return 0n; }
       case 4: { const p = cz(N(a)); if (!files.has(p)) return -2n; wst(N(b), fb(files.get(p)).length); return 0n; }
       case 5: { const f = fds.get(N(a)); if (!f) return -9n; wst(N(b), f.b ? f.b.length : 0); return 0n; }
       case 8: { const f = fds.get(N(a)); if (!f?.b) return -9n; f.o = Math.max(0, Math.min(N(b), f.b.length)); return BigInt(f.o); }
-      case 87: return files.delete(cz(N(a))) ? 0n : -2n;
+      case 87: { const p = cz(N(a)); if (p.startsWith('/pref/')) try { localStorage.removeItem('he_pref:' + p); } catch {} return files.delete(p) ? 0n : -2n; }
       case 9: return BigInt(mmap(N(b)));
       case 11: unmap(N(a), N(b)); return 0n;
       case 28: { if (N(c) === 4) u8().fill(0, N(a), N(a) + N(b)); return 0n; }

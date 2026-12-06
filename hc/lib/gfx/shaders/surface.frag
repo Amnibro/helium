@@ -797,12 +797,18 @@ vec3 env_lobe(vec3 nn, vec3 v, float rough, vec3 gn, vec3 oc, vec4 sr, vec4 rr) 
 }
 vec3 env_ef(vec3 f0, float f90, vec2 eb, vec3 ms) { return ms * (f0 * (eb.x - eb.y) + f90 * eb.y); }
 vec3 transmitted(vec3 n, vec3 v, float rough, vec3 tint, vec3 ef, ExtS x) {
+	vec2 sz = vec2(textureSize(tex_trans, 0));
+	vec2 suv = clamp((floor(gl_FragCoord.xy) + vec2(0.5)) / sz, vec2(0.0), vec2(1.0));
+	float zw = dot(in_world - eye.xyz, view_dir.xyz);
 	vec3 ray = refract(-v, n, 1.0 / x_ior.x) * x.thick * misc.w;
 	vec4 c = vp * vec4(in_world + ray, 1.0);
-	vec2 uv = clamp(vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5), vec2(0.0), vec2(1.0));
-	float lw = log2(float(textureSize(tex_trans, 0).x));
-	float lod = min(lw * rough * clamp(x_ior.x * 2.0 - 2.0, 0.0, 1.0), lw - 4.0);
-	vec3 att = x_trans.z > 0.0 ? exp(log(max(x_atten.rgb, vec3(1e-4))) / x_trans.z * length(ray)) : vec3(1.0);
+	vec2 ruv = clamp(vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5), vec2(0.0), vec2(1.0));
+	float zs = texelFetch(tex_trans, ivec2(clamp(ruv * sz, vec2(0.0), sz - vec2(1.0))), 0).a;
+	bool fg = zs > 0.0 && zs < zw - 0.03;
+	vec2 uv = fg ? suv : ruv;
+	float lw = log2(sz.x);
+	float lod = fg ? 0.0 : min(lw * rough * clamp(x_ior.x * 2.0 - 2.0, 0.0, 1.0), lw - 4.0);
+	vec3 att = x_trans.z > 0.0 ? exp(log(max(x_atten.rgb, vec3(1e-4))) / x_trans.z * length(fg ? vec3(0.0) : ray)) : vec3(1.0);
 	return (1.0 - ef) * textureLod(tex_trans, uv, lod).rgb * att * tint;
 }
 vec3 sea_px(vec3 p) {
@@ -828,7 +834,9 @@ vec4 sea_trace(vec3 ro, vec3 rd) {
 		if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) break;
 		float zs = texelFetch(tex_trans, ivec2(uv * sz), 0).a;
 		float zr = z0 + dz * t;
-		float zt = zs > 0.0 && zr >= zs ? zs : (zp > 0.0 && zr >= zp ? zp : 0.0);
+		float zr0 = z0 + dz * tp;
+		bool front = zs > 0.0 && zs < min(zr0, zr) - 0.05;
+		float zt = !front && zs > 0.0 && zr >= zs ? zs : (zp > 0.0 && zr >= zp ? zp : 0.0);
 		if (zt > 0.0 && abs(dz) > 1e-5) {
 			float th = t;
 			vec3 q = vec3(uv, zs);
@@ -838,20 +846,20 @@ vec4 sea_trace(vec3 ro, vec3 rd) {
 				if (q.z <= 0.0) break;
 				zt = q.z;
 			}
-			bool ok = q.z > 0.0 && abs(z0 + dz * th - q.z) < 0.002 * q.z + 0.004;
-			if (!ok && zs > 0.0 && zr >= zs) {
+			bool ok = q.z > 0.0 && q.z >= min(z0, z0 + dz * th) - 0.05 && abs(z0 + dz * th - q.z) < 0.002 * q.z + 0.004;
+			if (!ok && !front && zs > 0.0 && zr >= zs) {
 				float lo = tp;
 				float hi = t;
 				float zl = zp;
 				for (int k = 0; k < 8; k++) {
 					th = 0.5 * (lo + hi);
 					q = sea_px(ro + rd * th);
-					if (q.z > 0.0 && z0 + dz * th >= q.z) hi = th; else { lo = th; zl = q.z; }
+					if (q.z > 0.0 && q.z >= min(z0, z0 + dz * th) - 0.05 && z0 + dz * th >= q.z) hi = th; else { lo = th; zl = q.z; }
 				}
 				q = sea_px(ro + rd * hi);
 				vec2 dp = (uv - pu) * sz;
 				float z2 = texelFetch(tex_trans, ivec2(clamp(floor(q.xy * sz) + vec2(0.5) + dp / max(max(abs(dp.x), abs(dp.y)), 1e-4), vec2(0.0), sz - vec2(1.0))), 0).a;
-				ok = q.z > 0.0 && abs(z0 + dz * hi - q.z) < 0.002 * q.z + 0.004 + 2.0 * (hi - lo) + (zl > 0.0 && z2 > 0.0 ? min(abs(q.z - zl), 2.0 * abs(z2 - q.z)) : 0.0);
+				ok = q.z > 0.0 && q.z >= min(z0, z0 + dz * hi) - 0.05 && abs(z0 + dz * hi - q.z) < 0.002 * q.z + 0.004 + 2.0 * (hi - lo) + (zl > 0.0 && z2 > 0.0 ? min(abs(q.z - zl), 2.0 * abs(z2 - q.z)) : 0.0);
 			}
 			if (ok) {
 				vec2 e = smoothstep(vec2(0.0), vec2(0.05), q.xy) * (vec2(1.0) - smoothstep(vec2(0.95), vec2(1.0), q.xy));
@@ -860,7 +868,7 @@ vec4 sea_trace(vec3 ro, vec3 rd) {
 		}
 		tp = t;
 		pu = uv;
-		zp = zs > 0.0 && zr < zs ? zs : 0.0;
+		zp = !front && zs > 0.0 && zr < zs ? zs : 0.0;
 	}
 	return vec4(0.0);
 }
@@ -1470,11 +1478,14 @@ void main() {
 		rd.y = abs(rd.y);
 		vec4 h = sea_trace(in_world, rd);
 		if (h.a > 0.0) x.rr = vec4(h.rgb, 3.0 + h.a);
+		vec2 sz = vec2(textureSize(tex_trans, 0));
 		vec4 wc = vp * vec4(in_world, 1.0);
 		vec2 wuv = vec2(wc.x / wc.w * 0.5 + 0.5, 0.5 - wc.y / wc.w * 0.5);
 		float zw = dot(in_world - eye.xyz, view_dir.xyz);
-		float zs = textureLod(tex_trans, clamp(wuv + n.xz * 0.02, vec2(0.0), vec2(1.0)), 0.0).a;
-		wdz = zs > 0.0 ? max(zs - zw, 0.0) : 7.0;
+		vec2 puv = clamp(wuv + n.xz * 0.02, vec2(0.0), vec2(1.0));
+		float zs = texelFetch(tex_trans, ivec2(clamp(puv * sz, vec2(0.0), sz - vec2(1.0))), 0).a;
+		zs = zs > 0.0 && zs < zw - 0.03 ? texelFetch(tex_trans, ivec2(clamp(floor(gl_FragCoord.xy), vec2(0.0), sz - vec2(1.0))), 0).a : zs;
+		wdz = zs > 0.0 ? (zs < zw - 0.03 ? 1.5 : max(zs - zw, 0.0)) : 7.0;
 		wdz = mix(wdz, 0.35, wfall_st());
 		x.thick = min(wdz, 2.0);
 		tint.rgb = exp(-shade_a.rgb * max(wdz, 0.02));
