@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 D="$(cd "$(dirname "$0")" && pwd)" R="$(cd "$(dirname "$0")/../.." && pwd)" W=$(mktemp -d); PIDS=(); fail=0; n=0
-NM="${HAVEN_NODE_MODULES:-$HOME/ai/Haven/node_modules}"
+NM="${HAVEN_NODE_MODULES:-$HOME/ai/Communication/Haven/web/node_modules}"
 cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$W"; }; trap cleanup EXIT
 HC_LIB="$R/hc/lib" "$R/build/hc" build "$D/client.he" -o "$W/nc" || exit 1
 cd "$W"; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout self.key -out self.pem -days 7 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1
