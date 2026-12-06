@@ -13,7 +13,7 @@ usesb(op int) bool:
 	op == I_BIN || op == I_CMP || op == I_FBIN || op == I_FCMP || op == I_FUN || op == I_BCHK || op == I_SEL || op == I_ADC || op == I_SBB
 opnds(i int):
 	OU.clear(); OD.clear(); x := IR[i]; op := x.op; d := x.d; a := x.a; b := x.b
-	if op == I_VEC: if x.c == 5 || x.c == 14 || x.c == 29 { for j VLN { OU.push(ARGL[a + j]) } } else { if x.c != 13 { OU.push(a) } if x.c < 4 || x.c >= 20 && x.c <= 22 { OU.push(b) } } OD.push(d); return
+	if op == I_VEC: if x.c == 5 || x.c == 14 || x.c == 29 { for j VLN { OU.push(ARGL[a + j]) } } else { if x.c != 13 { OU.push(a) } if x.c < 4 || x.c == 15 || x.c == 17 || x.c >= 20 && x.c <= 22 { OU.push(b) } } OD.push(d); return
 	if op == I_CALL || op == I_CALLR || op == I_SYS || op == I_VLOOP: for j b { OU.push(ARGL[a + j]) } if op == I_CALLR { OU.push(x.c) } if d >= 0 { OD.push(d) } if op == I_CALL && x.l >= 0 { OD.push(x.l) } return
 	if op == I_ZERO || op == I_COPY || op == I_ST || op == I_RET || op == I_BZ || op == I_BNZ: if op == I_ZERO || op == I_COPY { OU.push(d) } if a >= 0 && op != I_ZERO { OU.push(a) } if b >= 0 { OU.push(b) } return
 	if op == I_LBL || op == I_JMP || op == I_DSS || op == I_DSR || op == I_NOP: return
@@ -107,8 +107,9 @@ VLN ~= 4
 # and horizontal-sum groups in slp stay 4-lane only and are skipped when VLN != 4.
 
 uaj(fi int):
-	if NOUJ || !V3 && !UJS || WEB: return
-	for _ 64 { if !uaj1(fi) { break } }
+	if NOUJ || WEB: return
+	if VLN <= 4 { mvec(fi) }
+	for _ 32 * 2 { if !uaj1(fi) { break } }
 uaj1(fi int) bool:
 	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv ~= f.nv as int; n0 := nv
 	if i1 - i0 < 16: return false
@@ -193,8 +194,8 @@ uaj1(fi int) bool:
 		cst(v i64) int: t := nv; nv++; ot.push(Ir{I_IMM as u8, 3, t as i32, -1, -1, v, -1}); t
 		bi(o int, a int, b int) int: t := nv; nv++; ot.push(Ir{I_BIN as u8, 3, t as i32, a as i32, b as i32, o as i64, -1}); t
 		cmpb(a int, b int, br int, lb int): t := nv; nv++; ot.push(Ir{I_CMP as u8, 3, t as i32, a as i32, b as i32, CC_L as i64, -1}); ot.push(Ir{br as u8, 3, -1, t as i32, -1, lb as i64, -1})
-		la := IR[h].c as int
-		cmpb(nn, cst(VLN as i64), I_BNZ, la)
+		la := IR[h].c as int; jf := max(VLN, 4)
+		cmpb(nn, cst(jf as i64), I_BNZ, la)
 		k8 := cst(8)
 		for q sbs.len:
 			es := bi(B_ADD, sbs[q] as int, bi(B_MUL, nn, k8))
@@ -202,11 +203,11 @@ uaj1(fi int) bool:
 				lk := nlbl(); cmpb(lbs[r] as int, es, I_BZ, lk)
 				el := bi(B_ADD, lbs[r] as int, bi(B_MUL, if lcl[r] == 1 { nn } else { mr }, k8)); cmpb(sbs[q] as int, el, I_BNZ, la)
 				ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, lk as i64, -1})
-		kk := bi(B_SUB, nn, cst((VLN - 1) as i64)); lj := nlbl(); ljb := nlbl(); ljc := nlbl()
+		kk := bi(B_SUB, nn, cst((jf - 1) as i64)); lj := nlbl(); ljb := nlbl(); ljc := nlbl()
 		ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, lj as i64, -1}); cmpb(iv, kk, I_BZ, la)
-		il := nv; nv += VLN; ot.push(Ir{I_MOV as u8, 3, il as i32, iv as i32, -1, 0, -1}); for l 1..VLN { kl := cst(l as i64); ot.push(Ir{I_BIN as u8, 3, (il + l) as i32, iv as i32, kl as i32, B_ADD as i64, -1}) }
+		il := nv; nv += jf; ot.push(Ir{I_MOV as u8, 3, il as i32, iv as i32, -1, 0, -1}); for l 1..jf { kl := cst(l as i64); ot.push(Ir{I_BIN as u8, 3, (il + l) as i32, iv as i32, kl as i32, B_ADD as i64, -1}) }
 		vb i32[>..<] ~= []; vb.resize(nv, -1)
-		for v n0: if bd[v] != 0 { vb[v] = nv as i32; nv += if vr[v] != 0 { VLN } else { 1 } }
+		for v n0: if bd[v] != 0 { vb[v] = nv as i32; nv += if vr[v] != 0 { jf } else { 1 } }
 		mp(v int, l int) int: if v < 0 { v } else { if v == iv { il + l } else { if v < vb.len && vb[v] >= 0 { vb[v] as int + (if vr[v] != 0 { l } else { 0 }) } else { v } } }
 		cp(k int, l int):
 			y ~= IR[k]; o := y.op as int
@@ -219,14 +220,125 @@ uaj1(fi int) bool:
 		for k (e + 1)..lc:
 			if k == hb: ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, ljb as i64, -1}); continue
 			if k == cb || k == eb || k == jb || k == ib: cp(k, 0); continue
-			if vy(k) { for l VLN { cp(k, l) } } else { cp(k, 0) }
+			if vy(k) { for l jf { cp(k, l) } } else { cp(k, 0) }
 		ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, ljc as i64, -1})
-		for l VLN: for k (lc + 1)..inc { if vy(k) || l == 0 { cp(k, l) } }
-		k4 := cst(VLN as i64); ot.push(Ir{I_BIN as u8, 3, iv as i32, iv as i32, k4 as i32, B_ADD as i64, -1}); ot.push(Ir{I_JMP as u8, 3, -1, -1, -1, lj as i64, -1})
+		for l jf: for k (lc + 1)..inc { if vy(k) || l == 0 { cp(k, l) } }
+		k4 := cst(jf as i64); ot.push(Ir{I_BIN as u8, 3, iv as i32, iv as i32, k4 as i32, B_ADD as i64, -1}); ot.push(Ir{I_JMP as u8, 3, -1, -1, -1, lj as i64, -1})
 		ni0 := IR.len; for k i0..h { IR.push(IR[k]) } for y ot { IR.push(y) } for k h..i1 { IR.push(IR[k]) }
 		NFS[fi].i0 = ni0 as i32; NFS[fi].i1 = IR.len as i32; NFS[fi].nv = nv as i32
 		return true
 	false
+mvec(fi int):
+	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv ~= f.nv as int; n0 := nv
+	if i1 - i0 < 20: return
+	nd i32[>..<] ~= []; nd.resize(nv, 0); dp i32[>..<] ~= []; dp.resize(nv, -1)
+	for i i0..i1 { opnds(i); for d OD { nd[d] += 1; dp[d] = i as i32 } }
+	lp i32[>..<] ~= []; lp.resize(LBL.len, -1); lr i32[>..<] ~= []; lr.resize(LBL.len, 0)
+	for i i0..i1 { x := IR[i]; o := x.op as int; if o == I_LBL && x.c >= 0 { lp[x.c] = i as i32 } if (o == I_JMP || o == I_BZ || o == I_BNZ) && x.c >= 0 { lr[x.c] += 1 } }
+	nxi(i int) int: k ~= i; while k < i1 && IR[k].op as int == I_NOP { k++ } k
+	pvi(i int) int: k ~= i; while k > i0 && IR[k].op as int == I_NOP { k-- } k
+	kimm(v int, c i64) bool: v >= 0 && v < n0 && nd[v] == 1 && dp[v] >= 0 && IR[dp[v]].op as int == I_IMM && IR[dp[v]].c == c
+	inv(v int, a int, b int) bool: for q a..b { opnds(q); for d OD { if d == v { return false } } } true
+	h ~= i0
+	while h < i1:
+		if IR[h].op as int != I_LBL || IR[h].c < 0 || lr[IR[h].c] != 1: h++; continue
+		c := nxi(h + 1); e := nxi(c + 1); if e >= i1: h++; continue
+		cm := IR[c]; bz := IR[e]
+		if cm.op as int != I_CMP || cm.w != 3 || cm.c != CC_L as i64 || cm.d < 0 || cm.a < 0 || cm.b < 0 || bz.op as int != I_BZ || bz.a != cm.d || bz.c < 0 || lp[bz.c] <= e as i32 || lr[bz.c] != 1: h++; continue
+		le := lp[bz.c] as int; ja := pvi(le - 1); inc := pvi(ja - 1); jv := cm.a as int; mm := cm.b as int
+		if IR[ja].op as int != I_JMP || IR[ja].c != IR[h].c: h++; continue
+		xi := IR[inc]; if xi.op as int != I_BIN || xi.c != B_ADD as i64 || xi.d as int != jv || xi.a as int != jv || !kimm(xi.b as int, 1) || xi.l >= 0 || !inv(mm, h, ja + 1): h++; continue
+		hb ~= -1; lc ~= -1; nl ~= 0
+		for k (e + 1)..inc { if IR[k].op as int == I_LBL { nl++; if hb < 0 { hb = k } else { lc = k } } }
+		if nl != 2 || hb < 0 || lc <= hb || lr[IR[hb].c] != 1 || lr[IR[lc].c] != 2: h++; continue
+		jb := pvi(lc - 1); ic2 := pvi(jb - 1)
+		if IR[jb].op as int != I_JMP || IR[jb].c != IR[hb].c: h++; continue
+		c1 := nxi(hb + 1); b1 := nxi(c1 + 1); xc := IR[c1]; xb1 := IR[b1]
+		if xc.op as int != I_CMP || xc.w != 3 || xc.c != CC_L as i64 || xc.d < 0 || xc.a < 0 || xc.b < 0 || xb1.op as int != I_BZ || xb1.a != xc.d || xb1.c != IR[lc].c: h++; continue
+		iv2 := xc.a as int; lim2 := xc.b as int
+		xj := IR[ic2]; if xj.op as int != I_BIN || xj.w != 3 || xj.c != B_ADD as i64 || xj.d as int != iv2 || xj.a as int != iv2 || !kimm(xj.b as int, 1) || xj.l >= 0 || !inv(lim2, h, ja + 1): h++; continue
+		cd i32[>..] ~= []; fc1 ~= -1; q ~= nxi(b1 + 1)
+		while q < ic2 && cd.len <= 4:
+			y := IR[q]; o := y.op as int
+			if o == I_FCMP && y.w == 11 && y.c >= 0 && y.c <= 5 && y.d >= 0 && nd[y.d] == 1 { fc1 = q; break }
+			if o == I_FBIN && y.w == 11 && y.c >= 0 && y.c < 3 && y.l < 0 && y.d >= 0 && nd[y.d] == 1 { cd.push(q as i32); q = nxi(q + 1); continue }
+			break
+		if fc1 < 0: h++; continue
+		b2 := nxi(fc1 + 1); if b2 >= ic2 || IR[b2].op as int != I_BZ || IR[b2].a != IR[fc1].d || IR[b2].c != IR[lc].c: h++; continue
+		stv i32[>..] ~= []; sti i64[>..] ~= []; stid i32[>..<] ~= []; stid.resize(n0, -1); pr i32[>..] ~= []; iv2ok ~= false; ok ~= true
+		for k (e + 1)..hb:
+			y := IR[k]; o := y.op as int; if o == I_NOP { continue }
+			if y.d as int == iv2 { if o == I_IMM && y.w == 3 && y.c == 0 && !iv2ok { iv2ok = true } else { ok = false } continue }
+			if o == I_IMM && y.w == 11 && y.d >= 0 && nd[y.d] >= 2 && stid[y.d] < 0 { stid[y.d] = stv.len as i32; stv.push(y.d); sti.push(y.c); continue }
+			if y.d < 0 || nd[y.d] != 1 || !(o == I_IMM || (o == I_MOV || o == I_FBIN && y.l < 0 || o == I_CVT && y.c == 1) && y.w == 11) { ok = false; break }
+			opnds(k); for u OU { if !(u == jv || inv(u, h, ja + 1) || dp[u] > e as i32 && dp[u] < k as i32 && nd[u] == 1) { ok = false } }
+			pr.push(k as i32)
+		if !ok || !iv2ok || stv.len == 0 || stv.len > 8 || nd[iv2] != 2: h++; continue
+		for k (b1 + 1)..ic2:
+			if k == fc1 || k == b2 { continue }
+			y := IR[k]; o := y.op as int; if o == I_NOP { continue }
+			if !(y.w == 11 && y.d >= 0 && (stid[y.d] >= 0 || nd[y.d] == 1) && (o == I_FBIN && y.c >= 0 && y.c < 3 && y.l < 0 || o == I_MOV || o == I_IMM && nd[y.d] == 1)) { ok = false; break }
+		for k (b1 + 1)..ic2:
+			if !ok || k == b2 { break }
+			if IR[k].op as int == I_NOP { continue }
+			opnds(k); for u OU { if !(stid[u] >= 0 || inv(u, h, ja + 1) || dp[u] > e as i32 && dp[u] < hb as i32 && nd[u] == 1 || dp[u] > b1 as i32 && dp[u] < k as i32 && nd[u] == 1) { ok = false } }
+		if !ok: h++; continue
+		ep i32[>..] ~= []; for k (lc + 1)..inc { if IR[k].op as int != I_NOP { ep.push(k as i32) } }
+		if ep.len != cd.len + 3: h++; continue
+		cmap i32[>..<] ~= []; cmap.resize(n0, -1)
+		for z cd.len + 1:
+			p1 := if z < cd.len { cd[z] as int } else { fc1 }; p2 := ep[z] as int; y1 := IR[p1]; y2 := IR[p2]
+			ma := if y1.a >= 0 && cmap[y1.a] >= 0 { cmap[y1.a] } else { y1.a }; mb := if y1.b >= 0 && cmap[y1.b] >= 0 { cmap[y1.b] } else { y1.b }
+			if y1.op != y2.op || y1.w != y2.w || y1.c != y2.c || y2.a != ma || y2.b != mb || y2.d < 0 || nd[y2.d] != 1 { ok = false; break }
+			cmap[y1.d] = y2.d
+		ya := IR[ep[ep.len - 2]]; ys := IR[ep[ep.len - 1]]; acc := ys.d as int
+		if !ok || ys.op as int != I_SEL || ys.w != 3 || acc < 0 || acc >= n0 || ys.a != IR[ep[cd.len]].d || ys.b != ya.d || ys.c != acc as i64 || ya.op as int != I_BIN || ya.w != 3 || ya.c != B_ADD as i64 || ya.l >= 0 || ya.a as int != acc || !kimm(ya.b as int, 1) || nd[ya.d] != 1: h++; continue
+		for k (h + 1)..(ja + 1):
+			if k == ep[ep.len - 2] as int || k == ep[ep.len - 1] as int { continue }
+			opnds(k); for u OU { if u == acc { ok = false } } for d OD { if d == acc || d == jv && k != inc { ok = false } }
+		bd i8[>..<] ~= []; bd.resize(n0, 0); for k (e + 1)..inc { opnds(k); for d OD { if d != acc { bd[d] = 1 } } }
+		for k i0..i1 { if k >= h && k <= ja { continue } opnds(k); for u OU { if u < n0 && bd[u] != 0 { ok = false } } }
+		if !ok: h++; continue
+		ot Ir[>..<] ~= []
+		cst(v i64) int: t := nv; nv++; ot.push(Ir{I_IMM as u8, 3, t as i32, -1, -1, v, -1}); t
+		bi(o int, a int, b int) int: t := nv; nv++; ot.push(Ir{I_BIN as u8, 3, t as i32, a as i32, b as i32, o as i64, -1}); t
+		la := IR[h].c as int; lv := nlbl(); lwh := nlbl(); lwx := nlbl()
+		t0 := nv; nv++; ot.push(Ir{I_CMP as u8, 3, t0 as i32, mm as i32, cst(VLN as i64) as i32, CC_L as i64, -1}); ot.push(Ir{I_BNZ as u8, 3, -1, t0 as i32, -1, la as i64, -1})
+		kk := bi(B_SUB, mm, cst((VLN - 1) as i64)); ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, lv as i64, -1})
+		t1 := nv; nv++; ot.push(Ir{I_CMP as u8, 3, t1 as i32, jv as i32, kk as i32, CC_L as i64, -1}); ot.push(Ir{I_BZ as u8, 3, -1, t1 as i32, -1, la as i64, -1})
+		jl i32[>..<] ~= []; jl.push(jv as i32); for l 1..VLN { jl.push(bi(B_ADD, jv, cst(l as i64)) as i32) }
+		pm i32[>..<] ~= []; pm.resize(n0 * VLN, -1)
+		for l VLN:
+			for pk pr:
+				y ~= IR[pk]; d0 := y.d as int; nd2 := nv; nv++; pm[d0 * VLN + l] = nd2 as i32; y.d = nd2 as i32
+				if y.op as int != I_IMM { y.a = if y.a as int == jv { jl[l] } else { if pm[(y.a as int) * VLN + l] >= 0 { pm[(y.a as int) * VLN + l] } else { y.a } } }
+				if usesb(y.op as int) { y.b = if pm[(y.b as int) * VLN + l] >= 0 { pm[(y.b as int) * VLN + l] } else { y.b } }
+				ot.push(y)
+		vm2 i32[>..<] ~= []; vm2.resize(n0, -1)
+		vget(u int) int:
+			if vm2[u] >= 0: return vm2[u] as int
+			e2 := nv; nv++
+			if pm[u * VLN] >= 0 { a0 := ARGL.len; for l VLN { ARGL.push(pm[u * VLN + l]) } ot.push(Ir{I_VEC as u8, 27, e2 as i32, a0 as i32, VLN as i32, 5, -1}) } else { ot.push(Ir{I_VEC as u8, 27, e2 as i32, u as i32, -1, 4, -1}) }
+			vm2[u] = e2 as i32; e2
+		for z stv.len { s0 := nv; nv++; ot.push(Ir{I_IMM as u8, 11, s0 as i32, -1, -1, sti[z], -1}); sv := nv; nv++; ot.push(Ir{I_VEC as u8, 27, sv as i32, s0 as i32, -1, 4, -1}); vm2[stv[z]] = sv as i32 }
+		m1 := nv; nv++; ot.push(Ir{I_IMM as u8, 11, m1 as i32, -1, -1, -1, -1}); msk := nv; nv++; ot.push(Ir{I_VEC as u8, 27, msk as i32, m1 as i32, -1, 4, -1})
+		ivv := cst(0); ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, lwh as i64, -1})
+		for ck cd { y := IR[ck]; tv := nv; nv++; ot.push(Ir{I_VEC as u8, 27, tv as i32, vget(y.a as int) as i32, vget(y.b as int) as i32, y.c, -1}); vm2[y.d] = tv as i32 }
+		fy := IR[fc1]; sw := fy.c == 3 || fy.c == 5; fa := vget((if sw { fy.b } else { fy.a }) as int); fb := vget((if sw { fy.a } else { fy.b }) as int); fimm := [0, 4, 1, 1, 2, 2][fy.c as int]
+		cv := nv; nv++; ot.push(Ir{I_VEC as u8, 27, cv as i32, fa as i32, fb as i32, 17, fimm as i32})
+		ot.push(Ir{I_VEC as u8, 27, msk as i32, msk as i32, cv as i32, 15, -1})
+		mv := nv; nv++; ot.push(Ir{I_VEC as u8, 3, mv as i32, msk as i32, -1, 18, -1}); ot.push(Ir{I_BZ as u8, 3, -1, mv as i32, -1, lwx as i64, -1})
+		tc := nv; nv++; ot.push(Ir{I_CMP as u8, 3, tc as i32, ivv as i32, lim2 as i32, CC_L as i64, -1}); ot.push(Ir{I_BZ as u8, 3, -1, tc as i32, -1, lwx as i64, -1})
+		for k (b2 + 1)..ic2:
+			y := IR[k]; o := y.op as int; if o == I_NOP { continue }
+			dst := if stid[y.d] >= 0 { vm2[y.d] as int } else { tq := nv; nv++; vm2[y.d] = tq as i32; tq }
+			if o == I_IMM { s0 := nv; nv++; ot.push(Ir{I_IMM as u8, 11, s0 as i32, -1, -1, y.c, -1}); ot.push(Ir{I_VEC as u8, 27, dst as i32, s0 as i32, -1, 4, -1}) } else if o == I_MOV { ot.push(Ir{I_VEC as u8, 27, dst as i32, vget(y.a as int) as i32, -1, 8, -1}) } else { ot.push(Ir{I_VEC as u8, 27, dst as i32, vget(y.a as int) as i32, vget(y.b as int) as i32, y.c, -1}) }
+		ot.push(Ir{I_BIN as u8, 3, ivv as i32, ivv as i32, cst(1) as i32, B_ADD as i64, -1}); ot.push(Ir{I_JMP as u8, 3, -1, -1, -1, lwh as i64, -1}); ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, lwx as i64, -1})
+		cnt := if VLN == 2 { bi(B_ADD, bi(B_AND, mv, cst(1)), bi(B_SHR, mv, cst(1))) } else { u1 := bi(B_ADD, bi(B_AND, mv, cst(5)), bi(B_AND, bi(B_SHR, mv, cst(1)), cst(5))); bi(B_ADD, bi(B_AND, u1, cst(3)), bi(B_SHR, u1, cst(2))) }
+		ot.push(Ir{I_BIN as u8, 3, acc as i32, acc as i32, cnt as i32, B_ADD as i64, -1}); ot.push(Ir{I_BIN as u8, 3, jv as i32, jv as i32, cst(VLN as i64) as i32, B_ADD as i64, -1}); ot.push(Ir{I_JMP as u8, 3, -1, -1, -1, lv as i64, -1})
+		ni0 := IR.len; for k i0..h { IR.push(IR[k]) } for y ot { IR.push(y) } for k h..i1 { IR.push(IR[k]) }
+		NFS[fi].i0 = ni0 as i32; NFS[fi].i1 = IR.len as i32; NFS[fi].nv = nv as i32
+		return
 LANES ~= 4
 # HC_LANES=K (default 4, 0 turns it off): VLIW-style static list scheduling. Each straight-line run
 # of ALU ops and loads (no stores, calls, compares or branches) is reordered as if issued on K fixed
@@ -325,25 +437,20 @@ lscan(ord i32[>..<]&, st i32[>..<]&, en i32[>..<]&, wt i32[>..<]&, regs int[:], 
 			hk ~= -1; for a, q act { if a == h { hk = q } } if hk >= 0: rof[v] = rof[h]; act[hk] = v; continue
 		fi ~= -1; pc := bm & 8 != 0; for r, q free:
 			g := rgrp(r); if g & bm == 0 && (fi < 0 || (if pc { g == 0 && rgrp(free[fi]) != 0 } else { g != 0 && rgrp(free[fi]) == 0 })): fi = q
-		if fi >= 0 && pc && rgrp(free[fi]) != 0 && v < LCX.len && !NOCS:
-			# Opt-in (HC_CS=1). v crosses calls but only a caller-saved register is free, so it would
-			# pay a save and a restore at every call. Take a callee-saved register from an active value
-			# that is cheaper to move into the free register (swap, only if that register was free for
-			# its whole interval) or to keep in memory (spill: single-def values unless HC_CSM=1,
-			# weight scaled by HC_CSK). Off by default: the loop-depth weights overrate the inner
-			# levels of loops made from inlined recursion, so the spill trades fib for matmul.
-			bc ~= 2 * LCX[v]; bj ~= -1; bs ~= false; fr := free[fi]
+		if (fi < 0 || rgrp(free[fi]) != 0) && pc && v < LCX.len && !NOCS:
+			inf := (1 as i64) << 55; bc ~= min(wt[v] as i64, if fi >= 0 { 2 * LCX[v] } else { inf }); bj ~= -1; bs ~= false; fr := if fi >= 0 { free[fi] } else { -1 as i32 }
 			for a, k2 act:
 				if rof[a] < 0 || rgrp(rof[a] as int) != 0 || a >= LCX.len: continue
 				ba := if a < bad.len { bad[a] as int } else { 0 }
-				c1 := if CSM || LND[a] == 1 { CSK * wt[a] as i64 } else { 1 << 60 }; c2 := if rgrp(fr) & ba == 0 && ft[fr] < st[a] { 2 * LCX[a] } else { 1 << 60 }
+				c1 := wt[a] as i64; c2 := if fr >= 0 && rgrp(fr as int) & ba == 0 && ft[fr] < st[a] { 2 * LCX[a] } else { inf }
 				if c2 <= c1 && c2 < bc: bc = c2; bj = k2; bs = true
 				else if c1 < c2 && c1 < bc: bc = c1; bj = k2; bs = false
 			if bj >= 0:
 				a := act[bj]; r := rof[a] as int; CSN++
 				if bs: rof[a] = fr; free[fi] = r as i32
 				else: rof[a] = -1; act[bj] = act[act.len - 1]; act.pop(); free.push(r as i32); ft[r] = st[v]; fi = free.len - 1; if EVR { EVA.push(a); EVP.push(st[v]) }
-		if fi >= 0: rof[v] = free[fi]; free[fi] = free[free.len - 1]; free.pop(); act.push(v); continue
+		if fi >= 0 && !(pc && rgrp(free[fi]) != 0 && v < LCX.len && !NOCS && 2 * LCX[v] >= wt[v] as i64): rof[v] = free[fi]; free[fi] = free[free.len - 1]; free.pop(); act.push(v); continue
+		if pc && v < LCX.len && !NOCS: continue
 		wi ~= -1; bn ~= wt[v] as int; bd ~= (en[v] - st[v] + 1) as int; for a, k2 act:
 			an := wt[a] as int; ad := (en[a] - st[a] + 1) as int; if an * bd < bn * ad && rgrp(rof[a]) & bm == 0: bn = an; bd = ad; wi = k2
 		if wi >= 0: a := act[wi]; rof[v] = rof[a]; rof[a] = -1; act[wi] = v; if EVR { EVA.push(a); EVP.push(st[v]) }
@@ -418,10 +525,10 @@ regalloc(fi int):
 	lpos i32[>..<] ~= []; lpos.resize(LBL.len, -1)
 	for i i0..i1:
 		if IR[i].op as int == I_LBL: lpos[IR[i].c] = (i - i0) as i32
-	lp i32[>..<] ~= []; dep i32[>..<] ~= []; dep.resize(n + 1, 0)
+	dep i32[>..<] ~= []; dep.resize(n + 1, 0)
 	for i i0..i1:
 		op := IR[i].op as int; if op == I_JMP && IR[i].l != -7 || op == I_BZ || op == I_BNZ:
-			p := lpos[IR[i].c] as int; if p >= 0 && p < i - i0: lp.push(p as i32); lp.push((i - i0) as i32); dep[p] += 1; dep[i - i0 + 1] -= 1
+			p := lpos[IR[i].c] as int; if p >= 0 && p < i - i0: dep[p] += 1; dep[i - i0 + 1] -= 1
 	for i 1..n + 1: dep[i] += dep[i - 1]
 	FK.clear(); FK.resize(nv, 0); FB.clear(); FB.resize(nv, -1); FD.clear(); FD.resize(nv, 0); UC.clear(); UC.resize(nv, 0); nau i32[>..<] ~= []; nau.resize(nv, 0); ncm i32[>..<] ~= []; ncm.resize(nv, 0); FI.clear(); FI.resize(nv, -1); FS.clear(); FS.resize(nv, 0); di i32[>..<] ~= []; di.resize(nv, -1)
 	for i i0..i1:
@@ -494,19 +601,16 @@ regalloc(fi int):
 				else:
 					if FK[a] == 0 && (nd[a] == 1 || !NOMB2 && win(i, i, d, a)) && nau[d] < 2: FK[d] = 6; FB[d] = a as i32; FD[d] = FD[x.b]
 	for t nv: if fu[t] > 0 && fu[t] == UC[t] { FK[t] = 8 }
+	srecf ~= false; for i i0..i1 { if IR[i].op as int == I_CALL && IR[i].c == fi as i64 { srecf = true } }
+	dw(d0 int) int: 1 << 2 * min(d0, 4)
 	for i i0..i1:
-		opnds(i); p := (i - i0) as i32; m := 1 << 3 * min(dep[i - i0] as int, 4)
+		opnds(i); p := (i - i0) as i32; m := dw(dep[i - i0] as int)
 		for u0 OU:
 			for q 2: u := if FK[u0] == 9 { if q == 0 { FI[u0] as int } else { -1 } } else { if FK[u0] == 6 || FK[u0] == 7 { if q == 0 { FB[u0] as int } else { if FK[u0] == 7 { FI[u0] as int } else { -1 } } } else { if q == 0 { u0 as int } else { -1 } } }; if u < 0 || FK[u] != 0 { continue } if st[u] < 0 { st[u] = p } en[u] = p; wt[u] += m as i32
 		for d OD: if FK[d] != 0 { continue } if st[d] < 0 { st[d] = p } en[d] = p; wt[d] += (if dep[i - i0] > 0 { DWX } else { 1 }) * m as i32
 	for v VZERO: st[v] = 0
 	xcr i8[>..<] ~= []; live(i0, i1, nv, st, en, xcr); RST.clear(); REN.clear(); for v nv { RST.push(st[v]); REN.push(en[v]) } for v VZERO { RST[v] = 0 } RSTI = fi
 	if !NOFCR:
-		# A compare whose only use is the next branch or select is emitted as flags (FUSEC) and never
-		# written to a register, so it should not take one: at a hot loop's peak it otherwise evicts a
-		# long-lived loop value. Same test as ir.he fusable() with the FK kinds known here (the select
-		# operand kind 6 case depends on registers and is left out; if the emitter still materializes
-		# the value it goes to its stack slot, which is correct, just slower).
 		for i i0..i1:
 			x := IR[i]; d := x.d as int; if x.op as int != I_CMP || d < 0 || UC[d] != 1 || st[d] < 0: continue
 			j ~= i + 1; while j < i1 { y := IR[j]; o := y.op as int; if o == I_NOP || y.d >= 0 && FK[y.d] != 0 && (o == I_IMM || o == I_SLOT || o == I_GADDR || o == I_RADDR || o == I_FADDR || o == I_BIN) { j++ } else { break } }
@@ -517,12 +621,12 @@ regalloc(fi int):
 	ncall i32[>..<] ~= []; ncall.resize(n + 1, 0); nca i32[>..<] ~= []; nca.resize(n + 1, 0); nst i32[>..<] ~= []; nst.resize(n + 1, 0); agv i8[>..<] ~= []; agv.resize(nv, 0);
 	cwt i64[>..<] ~= []; cwt.resize(n + 1, 0); ga i32[>..<] ~= []; ga.resize(n + 1, 0); gb i32[>..<] ~= []; gb.resize(n + 1, 0)
 	for i i0..i1:
-		x := IR[i]; op := x.op as int; w := x.w as int; p := i - i0; isc := op == I_CALL || op == I_CALLR || op == I_SYS || op == I_VLOOP || op == I_CVT && x.c == 5 && NOXF; ncall[p + 1] = ncall[p] + (if isc || op == I_PARAM { 1 } else { 0 }); nca[p + 1] = nca[p] + (if isc || op == I_PARAM && NOFP2 { 1 } else { 0 }); cwt[p + 1] = cwt[p] + (if isc { 1 << 3 * min(dep[p] as int, 4) } else { 0 }); nst[p + 1] = nst[p] + (if op == I_PARAM || op == I_CVT && x.c == 5 && NOXF { 1 } else { 0 }); if op == I_CALL || op == I_CALLR || op == I_SYS || op == I_VLOOP:
+		x := IR[i]; op := x.op as int; w := x.w as int; p := i - i0; isc := op == I_CALL || op == I_CALLR || op == I_SYS || op == I_VLOOP || op == I_CVT && x.c == 5 && NOXF; ncall[p + 1] = ncall[p] + (if isc || op == I_PARAM { 1 } else { 0 }); nca[p + 1] = nca[p] + (if isc || op == I_PARAM && NOFP2 { 1 } else { 0 }); cwt[p + 1] = cwt[p] + (if isc { if srecf && op == I_CALL && x.c == fi as i64 { 1 } else { dw(dep[p] as int) } } else { 0 }); nst[p + 1] = nst[p] + (if op == I_PARAM || op == I_CVT && x.c == 5 && NOXF { 1 } else { 0 }); if op == I_CALL || op == I_CALLR || op == I_SYS || op == I_VLOOP:
 			for q x.b { u := ARGL[x.a as int + q] as int; if u >= 0 && u < nv { if NOGA || FK[u] != 0 || op == I_SYS || op == I_VLOOP || op == I_CALLR && x.l < -1 || op == I_CALL && x.c < XAB.len as i64 && XAB[x.c] != 0 && (PKW[PKO[x.c] + q] as int) & 8 != 0 { agv[u] = 1 } if FK[u] == 6 || FK[u] == 7 { agv[FB[u]] = 1; if FK[u] == 7 { agv[FI[u]] = 1 } } } } if op == I_CALLR && x.c >= 0 && x.c < nv as i64: agv[x.c] = 1
 		ga[p + 1] = ga[p] + (if op == I_COPY || op == I_ZERO { 1 } else { 0 }); gb[p + 1] = gb[p] + (if op == I_FUN && x.c == 5 { 1 } else { 0 })
 		d := x.d as int; if d < 0 || op == I_ZERO || op == I_COPY || op == I_ST || op == I_NOP && !NOXN: continue
 		if op == I_FUN && x.c & 255 == 12 && x.l >= 0: l2 := x.l as int; if XW[l2] == 0 { XW[l2] = 11 } else if XW[l2] != 11 { XW[l2] = -1 }
-		if op == I_VEC: XW[d] = if x.c == 6 || x.c == 10 { 11 } else { 27 }; continue
+		if op == I_VEC: if x.c != 18 { XW[d] = if x.c == 6 || x.c == 10 { 11 } else { 27 } } continue
 		fw := if op == I_PARAM && w & 8 != 0 || op == I_FBIN || op == I_FUN && (x.c < 7 || x.c & 255 == 12 || x.c == 15 || x.c == 16 || x.c == 17) || op == I_CVT && (x.c == 1 || x.c == 2 || x.c == 7) || (op == I_LD || op == I_MOV || op == I_EXT) && w & 8 != 0 { w } else { if op == I_CALL && !NOXR2 && x.c >= 0 && x.c < XRF.len as i64 && XRF[x.c] != 0 { XRF[x.c] as int } else { if op == I_CVT && x.c == 3 { 11 } else { if op == I_CVT && x.c == 4 { 10 } else { -1 } } } }
 		if fw < 0 && (op == I_SEL && !NOFS || ismov(i) && (w == 3 || w == 11) || op == I_IMM): continue
 		if fw < 0 || XW[d] != 0 && XW[d] as int != fw: XW[d] = -1
@@ -536,7 +640,7 @@ regalloc(fi int):
 				a := if sl { if q == 0 { x.b as int } else { x.c as int } } else { x.a as int }; fa := if a >= 0 { XW[a] as int } else { 0 }; if fa < 0 { XW[d] = -1; pc = true; break } if fa == 0 { continue }
 				if XW[d] == 0 { XW[d] = fa as i8; pc = true } else if XW[d] as int != fa { XW[d] = -1; pc = true; break }
 	for v nv:
-		if XW[v] < 0: XW[v] = 0
+		if XW[v] < 0 { XW[v] = 0 } if XW[v] == 27 { FK[v] = 0 }
 	cnt i32[>..<] ~= []; cnt.resize(n + 1, 0); for v nv:
 		if st[v] >= 0: cnt[st[v]] += 1
 	acc ~= 0; for i n + 1: c := cnt[i] as int; cnt[i] = acc as i32; acc += c
@@ -544,7 +648,7 @@ regalloc(fi int):
 		if st[v] >= 0: ord[cnt[st[v]]] = v as i32; cnt[st[v]] += 1
 	xo i32[>..<] ~= []; go i32[>..<] ~= []
 	for v ord:
-		if XW[v] != 0 && (XW[v] != 27 || nca[en[v]] - nca[st[v] + 1] <= 0) && (nca[en[v]] - nca[st[v] + 1] <= 0 || pxc && !NOXX && xcr[v] == 0 && nst[en[v] + 1] - nst[st[v]] == 0 || !NOXS && (!NOFP2 || nst[en[v] + 1] - nst[st[v]] == 0) && XSK * (cwt[en[v]] - cwt[st[v] + 1]) <= wt[v] as int): xo.push(v) else: if XW[v] != 27 { go.push(v) }
+		if XW[v] != 0 && (XW[v] != 27 || VLN == 2 || nca[en[v]] - nca[st[v] + 1] <= 0) && (nca[en[v]] - nca[st[v] + 1] <= 0 || pxc && !NOXX && xcr[v] == 0 && nst[en[v] + 1] - nst[st[v]] == 0 || !NOXS && (!NOFP2 || nst[en[v] + 1] - nst[st[v]] == 0) && XSK * (cwt[en[v]] - cwt[st[v] + 1]) <= wt[v] as int): xo.push(v) else: if XW[v] != 27 { go.push(v) }
 	bad i8[>..<] ~= []; bad.resize(nv, 0)
 	for v nv: if st[v] < 0 { continue } s0 := st[v] as int; e0 := en[v] as int + 1; cl := nst[e0] - nst[s0] > 0 || agv[v] != 0 && ncall[e0] - ncall[s0] > 0; cx := !cl && e0 > s0 + 2 && ncall[e0 - 1] - ncall[s0 + 1] > 0 && (!pxc || xcr[v] != 0); bad[v] = ((if cl || ga[e0] - ga[s0] > 0 { 1 } else { 0 }) | (if cl || gb[e0] - gb[s0] > 0 { 2 } else { 0 }) | (if cl { 4 } else { 0 }) | (if cx { 8 } else { 0 })) as i8
 	rd := !NORD && !WEB; hz i32[>..<] ~= []; hz.resize(n + 1, 0); if rd { for i i0..i1 { hz[i - i0 + 1] = hz[i - i0] + (if rwl(i) { 0 } else { 1 }) } for v nv { if st[v] >= 0 && (bad[v] & 4 != 0 || hz[en[v] + 1] - hz[st[v]] > 0) { bad[v] = bad[v] | 16 } } }
@@ -553,7 +657,7 @@ regalloc(fi int):
 	for i i0..i1:
 		x := IR[i]; op := x.op as int; d := x.d as int; a := x.a as int; if d >= 0 && a >= 0 && nd[d] == 1 && st[d] as int == i - i0 && (op == I_MOV || op == I_EXT || op == I_BIN || op == I_FBIN) && FK[a] == 0 && en[a] as int == i - i0: hn[d] = a as i32
 		if !NOCH && d >= 0 && hn[d] < 0 && nd[d] == 1 && st[d] as int == i - i0 && op == I_BIN && x.l < 0 && (x.c == B_ADD || x.c == B_MUL || x.c == B_AND || x.c == B_OR || x.c == B_XOR) && x.b >= 0 && x.b != x.a && FK[x.b] == 0 && en[x.b] as int == i - i0: hn[d] = x.b
-	for v xo { if XW[v] == 27 && v < SLPK.len && SLPK[v] != 0 { wt[v] = wt[v] * SLPW } }
+	for v xo { if XW[v] == 27 { wt[v] = wt[v] * SLPW } }
 	lscan(xo, st, en, wt, XREGS, XREG, nob, hn)
 	if xo.len > 0:
 		ing i8[>..<] ~= []; ing.resize(nv, 0); for v go { ing[v] = 1 } nx byte[>..] ~= []; xg2 := env("HC_XGPR", nx); for v xo { if XREG[v] < 0 && xg2 { ing[v] = 1 } } go.clear(); for v ord:
@@ -577,11 +681,11 @@ regalloc(fi int):
 				if (m >> r) & 1 != 0 || rgrp(r) & b != 0 || b & 8 != 0 && rgrp(r) != 0 || r == 2 && !rd: continue
 				dh ~= false; if r == 2 { for p s0..e0 + 1 { if rdh(p) { dh = true; break } } } if dh: continue
 				REGOF[v] = r as i32; for p s0..e0 + 1 { oc[p] = oc[p] | (1 << r) as i32 } break
-	RCOST = 0; for v go { if REGOF[v] < 0 { RCOST += wt[v] as int } } for i i0..i1 { x := IR[i]; o := x.op as int; if (o == I_LD || o == I_ST) && x.a >= 0 && FK[x.a] == 2 { RCOST += 1 << 3 * min(dep[i - i0] as int, 4) } }
+	RCOST = 0; for v go { if REGOF[v] < 0 { RCOST += wt[v] as int } } for i i0..i1 { x := IR[i]; o := x.op as int; if (o == I_LD || o == I_ST) && x.a >= 0 && FK[x.a] == 2 { RCOST += dw(dep[i - i0] as int) } }
 	XSV.clear(); XSS.clear(); XSE.clear(); XS1.clear(); XDI.clear(); XDV.clear(); for v xo { if XREG[v] >= 0 && nca[en[v]] - nca[st[v] + 1] > 0 { XSV.push(v as i32); XSS.push(st[v] + i0 as i32); XSE.push(en[v] + i0 as i32); XS1.push(0) } }
 	if XSV.len > 0 && !(NOXS1 && NOXSD):
 		ndf i32[>..<] ~= []; ndf.resize(nv, 0); pdf i32[>..<] ~= []; pdf.resize(nv, -1); for i i0..i1 { opnds(i); for u OD { ndf[u] += 1 } if IR[i].op as int == I_PARAM && IR[i].d >= 0 { pdf[IR[i].d] = i as i32 } }
-		for v, k XSV { if !NOXS1 && ndf[v] == 1 && pdf[v] >= 0 && st[v] + i0 == pdf[v] as int && (nca[en[v]] - nca[st[v] + 1] > 1 || XSK * (cwt[en[v]] - cwt[st[v] + 1]) > 1 << 3 * min(dep[st[v]] as int, 4)) { XS1[k] = 1 } }
+		for v, k XSV { if !NOXS1 && XW[v] != 27 && ndf[v] == 1 && pdf[v] >= 0 && st[v] + i0 == pdf[v] as int && (nca[en[v]] - nca[st[v] + 1] > 1 || XSK * (cwt[en[v]] - cwt[st[v] + 1]) > 1 << 3 * min(dep[st[v]] as int, 4)) { XS1[k] = 1 } }
 		if !NOXSD:
 			for i i0..i1:
 				o := IR[i].op as int; if !(o == I_CALL || o == I_CALLR || o == I_SYS || o == I_VLOOP || o == I_CVT && IR[i].c == 5 && NOXF): continue
@@ -635,12 +739,28 @@ isize(fi int) int:
 cpld(fi int):
 	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv ~= f.nv as int
 	nd i32[>..<] ~= []; nd.resize(nv, 0); dp i32[>..<] ~= []; dp.resize(nv, -1); for i i0..i1 { opnds(i); for d OD { nd[d] += 1; dp[d] = i as i32 } }
-	kw(v int) int: if v < 0 || nd[v] != 1 || dp[v] < 0 || IR[dp[v]].op as int != I_IMM { return -1 } c := IR[dp[v]].c; if c == 8 { 3 } else { if c == 4 { 2 } else { if c == 2 { 1 } else { if c == 1 { 0 } else { -1 } } } }
-	hit ~= false; for i i0..i1 { x := IR[i]; if x.op as int == I_COPY && x.d >= 0 && x.a >= 0 && x.d != x.a && kw(x.b as int) >= 0 { hit = true } } if !hit: return
+	kc0(v int) i64: if v >= 0 && nd[v] == 1 && dp[v] >= 0 && IR[dp[v]].op as int == I_IMM { IR[dp[v]].c } else { -1 }
+	hit ~= false
+	for i i0..i1:
+		x := IR[i]; o := x.op as int; c := kc0(x.b as int)
+		if o == I_COPY && x.d >= 0 && x.a >= 0 && x.d != x.a && c >= 1 && c <= 1 << 4 || o == I_ZERO && x.d >= 0 && (c == 1 || c == 2 || c == 4 || c == 8) { hit = true }
+	if !hit: return
 	ni0 := IR.len
 	for i i0..i1:
-		x := IR[i]; w := if x.op as int == I_COPY && x.d >= 0 && x.a >= 0 && x.d != x.a { kw(x.b as int) } else { -1 }
-		if w < 0 { IR.push(x); continue } t := nv; nv++; IR.push(Ir{I_LD as u8, w as u8, t as i32, x.a, -1, 0, -1}); IR.push(Ir{I_ST as u8, w as u8, -1, x.d, t as i32, 0, -1})
+		x := IR[i]; o := x.op as int; c := kc0(x.b as int)
+		if o == I_ZERO && x.d >= 0 && (c == 1 || c == 2 || c == 4 || c == 8):
+			w := if c == 8 { 3 } else if c == 4 { 4 + 2 } else if c == 2 { 5 } else { 4 }
+			z := nv; nv++; IR.push(Ir{I_IMM as u8, 3, z as i32, -1, -1, 0, -1}); IR.push(Ir{I_ST as u8, w as u8, -1, x.d, z as i32, 0, -1}); continue
+		if !(o == I_COPY && x.d >= 0 && x.a >= 0 && x.d != x.a && c >= 1 && c <= 1 << 4) { IR.push(x); continue }
+		if c == 1 || c == 2 || c == 4 || c == 8:
+			w := if c == 8 { 3 } else if c == 4 { 4 + 2 } else if c == 2 { 5 } else { 4 }
+			t := nv; nv++; IR.push(Ir{I_LD as u8, w as u8, t as i32, x.a, -1, 0, -1}); IR.push(Ir{I_ST as u8, w as u8, -1, x.d, t as i32, 0, -1}); continue
+		w0 := if c == 3 { 5 } else if c < 8 { 4 + 2 } else { 3 }
+		w1 := if c == 3 { 4 } else if c < 8 { 4 + 2 } else { 3 }
+		o1 := if c == 3 { 2 } else if c < 8 { c - 4 } else { c - 8 }
+		t0 := nv; t1 := nv + 1; nv += 2
+		IR.push(Ir{I_LD as u8, w0 as u8, t0 as i32, x.a, -1, 0, -1}); IR.push(Ir{I_LD as u8, w1 as u8, t1 as i32, x.a, -1, o1, -1})
+		IR.push(Ir{I_ST as u8, w0 as u8, -1, x.d, t0 as i32, 0, -1}); IR.push(Ir{I_ST as u8, w1 as u8, -1, x.d, t1 as i32, o1, -1})
 	NFS[fi].i0 = ni0 as i32; NFS[fi].i1 = IR.len as i32; NFS[fi].nv = nv as i32
 rchain(l int, lp i32[>..<]&, out i32[>..<]&) bool:
 	out.clear(); if l < 0 || l >= lp.len || lp[l] < 0: return false
@@ -734,8 +854,12 @@ inline_into(fi int, fsz i32[>..<]&, mx int):
 			if (o == I_JMP || o == I_BZ || o == I_BNZ) && y.c >= 0 && lq[y.c] >= 0 && lq[y.c] < i as i32:
 				h := lq[y.c] as int; for p (h + 1)..i { z := IR[p]; q := z.op as int; if (q == I_BZ || q == I_BNZ) && z.c >= 0 && lq[z.c] > i as i32 && lq[z.c] <= j as i32 { return true } }
 		false
+	inlp(i int) bool:
+		if lq.len == 0: lq.resize(LBL.len, -1); for k (f.i0 as int)..f.i1 as int { if IR[k].op as int == I_LBL { lq[IR[k].c] = k as i32 } }
+		for j (i + 1)..(f.i1 as int) { y := IR[j]; o := y.op as int; if (o == I_JMP || o == I_BZ || o == I_BNZ) && y.c >= 0 && lq[y.c] >= 0 && lq[y.c] < i as i32 { return true } }
+		false
 	kr(c int) bool:
-		g := NFS[c]; q := if g.inst >= 0 { nm(FI_[g.inst].name) } else { "" }; if q == "rt_gf" { return true } if !NOKR && (q.len < 3 || q[..3] != "rt_"): return false
+		g := NFS[c]; q := if g.inst >= 0 { nm(FI_[g.inst].name) } else { "" }; if q == "rt_gf" || q == "rt_grow" || q == "rt_grow0" || q == "rt_taket" || q == "rt_takeg" || q == "rt_mgrow" || q == "rt_mnew" || q == "rt_gen" || q == "rt_ext" || q == "rt_coal" || q == "rt_sqz" || q == "rt_map" || q == "rt_gv1" || q == "rt_gfc" || q == "rt_cut" || q == "rt_rdrop" || q == "rt_rdropz" || q == "rt_flush" || q == "rt_es" || q == "rt_ei" || q == "rt_eu" || q == "rt_die" || q == "rt_fail" || q == "rt_dlx" || q == "args" || q == "format_flt_fixed" || q == "format_flt_big" || q == "big_mul_add" || q == "big_shl" || q == "big_shr1" || q == "big_div_small" || q == "format_uint_gen" || q == "format_int_neg" { return true } if !NOKR && (q.len < 3 || q[..3] != "rt_"): return false
 		for k (g.i0 as int)..g.i1 as int { if IR[k].op as int == I_FUN && (IR[k].c == 10 || IR[k].c == 13 || IR[k].c == 14) { return true } } false
 	pdn := fi < PID.len && PID[fi] != 0; while PID.len <= fi { PID.push(0) } PID[fi] = 1
 	pinl(x Ir) bool:
@@ -776,7 +900,7 @@ inline_into(fi int, fsz i32[>..<]&, mx int):
 		il ~= ex || (!WEB || !NOWSI) && x.op as int == I_CALL && cal >= 0 && cal < NCS.len && NCS[cal] == 1
 		if il && !ex && !NOCI && !WEB && fsz[cal] > mx && hlp(cal) && cold(i): il = false
 		cf ~= false; if !ex && !NOCF2 && x.op as int == I_CALL: q ~= i + 1; while q < f.i1 as int { y := IR[q]; o := y.op as int; if o == I_LBL || o == I_JMP || o == I_BZ || o == I_BNZ || o == I_RET || o == I_RET2 { break } if o == I_CALL && nret(y.c) { cf = true; break } q++ }
-		if cf || !ex && !NONI && !WEB && x.op as int == I_CALL && nret(x.c) || !ex && !NOKI && x.op as int == I_CALL && cal >= 0 && cal < NFS.len && kr(cal) || !(x.op as int == I_CALL && cal >= 0 && (cal != fi && fsz[cal] >= 0 && !SIM || cal == fi && SIM) && fsz[cal] <= (if ex { max(ILX, mx) } else if il { max(if WEB { ILW } else { ILC }, mx) } else { if SIM { max(min(mx + 40 * nk, 3 * mx), if NOHS { 128 } else { HSL }) } else { min(mx + 40 * nk, 3 * mx) } })): if !pinl(x) { IR.push(x) } continue
+		if cf || !ex && !NONI && !WEB && x.op as int == I_CALL && nret(x.c) || !ex && !NOKI && x.op as int == I_CALL && cal >= 0 && cal < NFS.len && kr(cal) || !(x.op as int == I_CALL && cal >= 0 && (cal != fi && fsz[cal] >= 0 && !SIM || cal == fi && SIM) && fsz[cal] <= (if ex { max(ILX, mx) } else if il { max(if WEB { ILW } else { if inlp(i) { 750 } else { ILC } }, mx) } else { if SIM { max(min(mx + 40 * nk, 3 * mx), if NOHS { 128 } else { HSL }) } else { min(mx + 40 * nk, 3 * mx) } })): if !pinl(x) { IR.push(x) } continue
 		g := NFS[cal]; vb := nv; nv += g.nv; if 2 * cal + 1 < SGI.len { q ~= SGI[2 * cal] as int; while q < SGI[2 * cal + 1] as int { v := vb as int + SGP[q] as int; while SGO.len <= v { SGO.push(-1) } SGO[v] = vb as i32 + SGP[q + 1]; q += 2 } } sbase := al(sb, if a64(2) { 64 } else { 32 }); sb = sbase + g.sb; lend := nlbl()
 		lm.clear(); lm.resize(LBL.len, -1); mm i32[>..<] ~= []; mo i32[>..<] ~= []
 		for j (g.i0 as int)..g.i1 as int:
@@ -795,6 +919,69 @@ inline_into(fi int, fsz i32[>..<]&, mx int):
 			IR.push(y)
 		IR.push(Ir{I_LBL as u8, 3, -1, -1, -1, lend as i64, -1})
 	NFS[fi].i0 = ni0; NFS[fi].i1 = IR.len; NFS[fi].nv = nv; NFS[fi].sb = sb
+lsra(fi int) bool:
+	if WEB: return false
+	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv ~= f.nv as int
+	nd i32[>..<] ~= []; nd.resize(nv, 0); dp i32[>..<] ~= []; dp.resize(nv, -1)
+	for i i0..i1 { opnds(i); for d OD { nd[d] += 1; dp[d] = i as i32 } }
+	sb i8[>..<] ~= []; sb.resize(nv, 0); so i64[>..<] ~= []; so.resize(nv, 0); rs i64[>..<] ~= []; rs.resize(nv, 0); rz i64[>..<] ~= []; rz.resize(nv, 0)
+	for i i0..i1:
+		x := IR[i]; o := x.op as int; d := x.d as int; if d < 0 || nd[d] != 1: continue
+		if o == I_SLOT && x.l > 0: sb[d] = 1; so[d] = x.c; rs[d] = x.c; rz[d] = x.l as i64
+		if (o == I_MOV || o == I_EXT && x.w == 3) && x.a >= 0 && sb[x.a] != 0: sb[d] = 1; so[d] = so[x.a]; rs[d] = rs[x.a]; rz[d] = rz[x.a]
+		if o == I_BIN && x.c == B_ADD as i64 && x.l < 0 && x.w == 3 && x.a >= 0 && sb[x.a] != 0 && x.b >= 0 && nd[x.b] == 1 && dp[x.b] >= 0 && IR[dp[x.b]].op as int == I_IMM: sb[d] = 1; so[d] = so[x.a] + IR[dp[x.b]].c; rs[d] = rs[x.a]; rz[d] = rz[x.a]
+	lp i32[>..<] ~= []; lp.resize(LBL.len, -1); lc i32[>..<] ~= []; lc.resize(LBL.len, 0); lmn i32[>..<] ~= []; lmn.resize(LBL.len, 1 << 30); lmx i32[>..<] ~= []; lmx.resize(LBL.len, -1)
+	for i i0..i1 { o := IR[i].op as int; l := IR[i].c as int; if o == I_LBL && l >= 0 { lp[l] = i as i32 } if (o == I_JMP || o == I_BZ || o == I_BNZ) && l >= 0 { lc[l] += 1; lmn[l] = min(lmn[l] as int, i) as i32; lmx[l] = max(lmx[l] as int, i) as i32 } }
+	for j i0..i1:
+		xj := IR[j]; if xj.op as int != I_JMP || xj.c < 0 || lc[xj.c] != 1: continue
+		h := lp[xj.c] as int; if h <= i0 || h >= j: continue
+		e ~= j + 1; ls i32[>..] ~= []; while e < i1 && (IR[e].op as int == I_LBL || IR[e].op as int == I_NOP) { if IR[e].op as int == I_LBL { ls.push(IR[e].c as i32) } e++ }
+		if ls.len == 0 || e >= i1: continue
+		ok ~= true
+		for l ls { if lmn[l] < h as i32 || lmx[l] > j as i32 { ok = false } }
+		po i64[>..] ~= []; pr i64[>..] ~= []; pz i64[>..] ~= []; pw u8[>..] ~= []; wr i8[>..] ~= []; vr i32[>..] ~= []; nw ~= 0
+		for k (h + 1)..j:
+			if !ok: break
+			y := IR[k]; o := y.op as int
+			if o == I_CALL || o == I_CALLR || o == I_SYS || o == I_VLOOP || o == I_COPY || o == I_ZERO || o == I_RET || o == I_RET2 || o == I_DSS || o == I_DSR: ok = false; break
+			if o == I_LBL && (lmn[y.c] < h as i32 || lmx[y.c] > j as i32): ok = false; break
+			if o == I_JMP || o == I_BZ || o == I_BNZ:
+				t := lp[y.c] as int; if t <= k { ok = false; break }
+				if t > j { hit ~= false; for l ls { if l as i64 == y.c { hit = true } } if !hit { ok = false; break } }
+			opnds(k)
+			for u OU:
+				if u >= 0 && sb[u] != 0 && !(o == I_LD && y.a as int == u || o == I_ST && y.a as int == u && y.b as int != u || (o == I_MOV || o == I_EXT || o == I_BIN) && y.d >= 0 && sb[y.d] != 0): ok = false
+			if o == I_LD || o == I_ST:
+				if y.a < 0 || sb[y.a] == 0 || y.w != 3 && y.w != 11 { ok = false; break }
+				p := so[y.a] + y.c; if p < rs[y.a] || p + 8 > rs[y.a] + rz[y.a] { ok = false; break }
+				m ~= -1
+				for q po.len:
+					if po[q] == p { if pw[q] != y.w { ok = false } m = q } else if po[q] < p + 8 && p < po[q] + 8 { ok = false }
+				if !ok: break
+				if m < 0:
+					if po.len >= 48 { ok = false; break }
+					m = po.len; po.push(p); pr.push(rs[y.a]); pz.push(rz[y.a]); pw.push(y.w); wr.push(0)
+				if o == I_ST { wr[m] = 1; nw++ }
+		if !ok || nw == 0: continue
+		for a 1..po.len:
+			q ~= a
+			while q > 0 && po[q - 1] > po[q]:
+				tp := po[q - 1]; po[q - 1] = po[q]; po[q] = tp; tr := pr[q - 1]; pr[q - 1] = pr[q]; pr[q] = tr; tz := pz[q - 1]; pz[q - 1] = pz[q]; pz[q] = tz; tw := pw[q - 1]; pw[q - 1] = pw[q]; pw[q] = tw; twr := wr[q - 1]; wr[q - 1] = wr[q]; wr[q] = twr; q--
+		for _ po.len { vr.push(nv as i32); nv++ }
+		ni0 := IR.len
+		for k i0..i1:
+			if k == h:
+				for m po.len { s := nv; nv++; IR.push(Ir{I_SLOT as u8, 8, s as i32, -1, -1, pr[m], pz[m] as i32}); IR.push(Ir{I_LD as u8, pw[m], vr[m], s as i32, -1, po[m] - pr[m], -1}) }
+			if k == e:
+				for m po.len { if wr[m] != 0 { s := nv; nv++; IR.push(Ir{I_SLOT as u8, 8, s as i32, -1, -1, pr[m], pz[m] as i32}); IR.push(Ir{I_ST as u8, pw[m], -1, s as i32, vr[m], po[m] - pr[m], -1}) } }
+			if k > h && k < j && (IR[k].op as int == I_LD || IR[k].op as int == I_ST):
+				y := IR[k]; p := so[y.a] + y.c; m ~= 0; while po[m] != p { m++ }
+				if y.op as int == I_LD { IR.push(Ir{I_MOV as u8, pw[m], y.d, vr[m], -1, 0, -1}) } else { IR.push(Ir{I_MOV as u8, pw[m], vr[m], y.b, -1, 0, -1}) }
+				continue
+			IR.push(IR[k])
+		NFS[fi].i0 = ni0 as i32; NFS[fi].i1 = IR.len as i32; NFS[fi].nv = nv as i32
+		return true
+	false
 ILC ~= 250
 ILX ~= 4000
 NOCI ~= false; NOWSI ~= false; ILW ~= 1200
@@ -807,10 +994,251 @@ NOFSL ~= false
 NOLC ~= false; NOLCO ~= false; NOIPK ~= false; NORS ~= false; NORSM ~= false
 NOMS ~= false
 NOGA ~= false; NOFX2 ~= false; NOLCR ~= false; NOLPL ~= false; NOHCC ~= false; NOEXD ~= false; NOCK ~= false; NOUM ~= false; NOEM ~= false; NODM ~= false; NOLL ~= false; LLW ~= 0; var SLPK i8[>..<]; var VCP i64[>..<]; var SGO i32[>..<]; var SGP i32[>..<]; var SGI i32[>..<]; NOSLP ~= false; NOH4 ~= false; NOVL ~= false; NOSGO ~= false; NOSCA ~= false; NOKV ~= false; NOSQ ~= false; NOHS ~= false; NORN ~= false; NOLZ ~= false; NOLB ~= false; SLPV ~= false; SLPW ~= 2; NOSCB ~= false; SCMX ~= 3; NOSF ~= false; NOSG ~= false; SFD ~= 40; NOSA ~= false; NOIG ~= false; NOAX ~= false; NOUF ~= false; NOXR2 ~= false; NOSI ~= false; NOXX ~= false; NOXF ~= false; NOFNG ~= false; NOFP2 ~= false; NOFS ~= false; NOPI ~= false; PIMX ~= 96; var GPE i32[>..<]; var PID i8[>..<]; NOMM ~= false; NOXS1 ~= false; NOXSD ~= false; var XS1 i8[>..<]; var XDI i32[>..<]; var XDV i32[>..<]; NOXS ~= false; XSK ~= 1; var XSV i32[>..<]; var XSS i32[>..<]; var XSE i32[>..<]; var VSBF i32[>..<]; NODMX ~= false; NOBFC ~= false; NOHS ~= false; NOKR ~= false; NORA ~= false; NONI ~= false; NORD ~= false; HSL ~= 256
-SIM ~= false; SIR ~= 2; HSL2 ~= 40; DWX ~= 4; NOAF ~= false; NOSIV ~= false; NOSRV ~= false; NOSC ~= false; NOMDV ~= false; NOCF2 ~= false; NOTR ~= false; NOTRX ~= false; NOJA ~= false; NOBT ~= false; NOJK ~= false; NOTB ~= false; NOLH ~= false; NONR ~= false; NOMB2 ~= false; NOSTL ~= false; NOVC ~= false; NOCH ~= false; NOHC ~= false; NOKI ~= false; NOXN ~= false
+SIM ~= false; SIR ~= 3; HSL2 ~= 80; DWX ~= 4; NOAF ~= false; NOSIV ~= false; NOSRV ~= false; NOSC ~= false; NOMDV ~= false; NOCF2 ~= false; NOTR ~= false; NOTRX ~= false; NOJA ~= false; NOBT ~= false; NOJK ~= false; NOTB ~= false; NOLH ~= false; NONR ~= false; NOMB2 ~= false; NOSTL ~= false; NOVC ~= false; NOCH ~= false; NOHC ~= false; NOKI ~= false; NOXN ~= false
 var NCS i32[>..<]
+accfuse(fi int) bool:
+	if WEB: return false
+	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv := f.nv as int
+	nd i32[>..<] ~= []; nd.resize(nv, 0); uc i32[>..<] ~= []; uc.resize(nv, 0); d0 i32[>..<] ~= []; d0.resize(nv, -1)
+	for i i0..i1:
+		opnds(i); for d OD { nd[d] += 1; if d0[d] < 0 { d0[d] = i as i32 } }
+		for u OU { uc[u] += 1 }
+	lp i32[>..<] ~= []; lp.resize(LBL.len, -1); lc i32[>..<] ~= []; lc.resize(LBL.len, 0); lmn i32[>..<] ~= []; lmn.resize(LBL.len, 1 << 30); lmx i32[>..<] ~= []; lmx.resize(LBL.len, -1)
+	for i i0..i1 { o := IR[i].op as int; l := IR[i].c as int; if o == I_LBL && l >= 0 { lp[l] = i as i32 } if (o == I_JMP || o == I_BZ || o == I_BNZ) && l >= 0 { lc[l] += 1; lmn[l] = min(lmn[l] as int, i) as i32; lmx[l] = max(lmx[l] as int, i) as i32 } }
+	nx(p int) int: q ~= p + 1; while q < i1 && (IR[q].op as int == I_NOP || IR[q].op as int == I_LBL && IR[q].c >= 0 && lc[IR[q].c] == 0) { q++ } q
+	for j i0..i1:
+		xj := IR[j]; if xj.op as int != I_JMP || xj.c < 0 || lc[xj.c] != 1: continue
+		h := lp[xj.c] as int; if h <= i0 || h >= j: continue
+		em ~= j + 1; while em < i1 && IR[em].op as int == I_NOP { em++ }
+		if em >= i1 || IR[em].op as int != I_LBL: continue
+		for _ 8:
+			nxj ~= -1; for q (j + 1)..(em + 1) { if IR[q].op as int == I_JMP && IR[q].c >= 0 && lp[IR[q].c] > em as i32 && lp[IR[q].c] <= (j + 20) as i32 { nxj = max(nxj, lp[IR[q].c] as int) } }
+			if nxj > em { em = nxj } else { break }
+		ok ~= true
+		for q (j + 1)..(em + 1):
+			y := IR[q]; o := y.op as int
+			if o == I_LBL && lc[y.c] > 0 && (lmn[y.c] < h as i32 || lmx[y.c] > em as i32) { ok = false; break }
+			if !(o == I_NOP || o == I_LBL || o == I_IMM || o == I_MOV || o == I_JMP && y.c >= 0 && lp[y.c] > q as i32 && lp[y.c] <= em as i32) { ok = false; break }
+		for k (h + 1)..j:
+			y := IR[k]; o := y.op as int
+			if o == I_LBL && lc[y.c] > 0 && (lmn[y.c] < h as i32 || lmx[y.c] > j as i32) { ok = false; break }
+			if o == I_JMP || o == I_BZ || o == I_BNZ { t := lp[y.c] as int; if t < h || t > j && (t <= j || t > em || IR[t].op as int != I_LBL) { ok = false; break } }
+		if !ok: continue
+		u1 := nx(em); if u1 >= i1: continue
+		yu := IR[u1]; if yu.op as int != I_BIN || yu.w != 3 || yu.c != B_ADD as i64 || yu.l >= 0 || yu.a == yu.b || yu.d < 0: continue
+		for sd 2:
+			a2 := (if sd == 0 { yu.a } else { yu.b }) as int; ov := (if sd == 0 { yu.b } else { yu.a }) as int
+			if a2 < 0 || ov < 0 || nd[a2] < 2: continue
+			p0 := d0[a2] as int; if p0 < i0 || p0 >= h || IR[p0].op as int != I_IMM || IR[p0].w != 3 || IR[p0].c != 0: continue
+			ok2 ~= true
+			for q (p0 + 1)..h { y := IR[q]; o := y.op as int; if o == I_LBL && lc[y.c] > 0 || o == I_JMP || o == I_BZ || o == I_BNZ || o == I_RET || o == I_RET2 { ok2 = false; break } }
+			if !ok2: continue
+			m := nd[a2] as int - 1; if uc[a2] as int != m + 1: continue
+			mc ~= 0
+			for k (h + 1)..j:
+				y := IR[k]; if y.op as int != I_NOP && y.d as int == a2:
+					if y.op as int != I_BIN || y.w != 3 || y.c != B_ADD as i64 || y.l >= 0 || (y.a as int != a2 && y.b as int != a2) || y.a == y.b { ok2 = false; break }
+					mc++
+			if !ok2 || mc != m: continue
+			a1 ~= -1; u2 ~= u1; cur ~= yu.d as int
+			if cur == ov: a1 = ov
+			else:
+				for _ 4:
+					if cur < 0 || nd[cur] != 1 || uc[cur] != 1 { break }
+					un := nx(u2); if un >= i1 { break }
+					yw := IR[un]; if yw.op as int != I_BIN || yw.w != 3 || yw.c != B_ADD as i64 || yw.l >= 0 || yw.a as int != cur && yw.b as int != cur || yw.d < 0 || yw.a == yw.b { break }
+					cand := if yw.a as int == cur { yw.b as int } else { yw.a as int }
+					u2 = un
+					if yw.d as int == cand { a1 = cand; break }
+					cur = yw.d as int
+			if a1 < 0 || a1 == a2: continue
+			for k p0..u2 { opnds(k); for u OU { if u == a1 { ok2 = false } } for d OD { if d == a1 { ok2 = false } } }
+			if !ok2: continue
+			IR[p0].op = I_NOP as u8
+			for k (h + 1)..j:
+				y := IR[k]; if y.op as int != I_NOP && y.d as int == a2:
+					xv := if y.a as int == a2 { y.b } else { y.a }
+					IR[k] = Ir{I_BIN as u8, 3, a1 as i32, a1 as i32, xv, B_ADD as i64, -1}
+			if yu.d as int == ov { IR[u1].op = I_NOP as u8 } else { IR[u1] = Ir{I_MOV as u8, 3, yu.d, ov as i32, -1, 0, -1} }
+			return true
+	false
+gcoal(fi int) bool:
+	if WEB: return false
+	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv ~= f.nv as int; ng ~= 0
+	for i i0..i1 { x := IR[i]; if x.op as int == I_CALL && x.b == 3 && x.c >= 0 && NFS[x.c].inst >= 0 && nm(FI_[NFS[x.c].inst].name) == "rt_grow" { ng++ } }
+	if ng < 2: return false
+	nd i32[>..<] ~= []; nd.resize(nv, 0); uc i32[>..<] ~= []; uc.resize(nv, 0); dp i32[>..<] ~= []; dp.resize(nv, -1); lc i32[>..<] ~= []; lc.resize(LBL.len, 0)
+	for i i0..i1 { opnds(i); for d OD { nd[d] += 1; dp[d] = i as i32 } for u OU { uc[u] += 1 } o := IR[i].op as int; if (o == I_JMP || o == I_BZ || o == I_BNZ) && IR[i].c >= 0 { lc[IR[i].c] += 1 } }
+	nx(q int) int: p ~= q; while p < i1 && (IR[p].op as int == I_NOP || IR[p].op as int == I_IMM) { p++ } p
+	kv(v int) i64: if v >= 0 && nd[v] == 1 && dp[v] >= 0 && IR[dp[v]].op as int == I_IMM { IR[dp[v]].c } else { -1 }
+	ge ~= 0; gva ~= 0; gk ~= 0 as i64; ges ~= 0 as i64; glim ~= 0 as i64; gpr ~= 0; gi2 ~= 0; gic ~= 0
+	mg(s int) bool:
+		if s >= i1 || IR[s].op as int != I_LD || IR[s].w != 3 || IR[s].c != 0 || IR[s].l == -3: return false
+		va := IR[s].a as int; b := IR[s].d as int; ix1 := nx(s + 1); if va < 0 || b < 0 || nd[b] != 1 || uc[b] != 2 || ix1 >= i1: return false
+		y1 := IR[ix1]; n := y1.d as int; i2 := nx(ix1 + 1); if y1.op as int != I_LD || y1.w != 3 || y1.a as int != va || y1.c != 8 || y1.l == -3 || n < 0 || nd[n] != 1 || uc[n] != 2 || i2 >= i1: return false
+		y2 := IR[i2]; nn := y2.d as int; k1 := kv(y2.b as int); i3 := nx(i2 + 1); if y2.op as int != I_BIN || y2.w != 3 || y2.c != B_ADD as i64 || y2.l >= 0 || y2.a as int != n || k1 <= 0 || nn < 0 || nd[nn] != 1 || uc[nn] != 2 || i3 >= i1: return false
+		y3 := IR[i3]; ls := y3.c; i4 := nx(i3 + 1); if y3.op as int != I_BZ || y3.a as int != b || ls < 0 || lc[ls] != 2 || i4 >= i1: return false
+		y4 := IR[i4]; cm := y4.d as int; lim := kv(y4.b as int); i5 := nx(i4 + 1); if y4.op as int != I_CMP || y4.w != 3 || y4.a as int != nn || y4.c != CC_LE as i64 || lim <= 0 || cm < 0 || nd[cm] != 1 || uc[cm] != 1 || i5 >= i1: return false
+		y5 := IR[i5]; i7 := nx(i5 + 1); if y5.op as int != I_BZ || y5.a as int != cm || y5.c != ls || i7 >= i1: return false
+		y7 := IR[i7]; ix8 := nx(i7 + 1); if y7.op as int != I_ST || y7.w != 3 || y7.a as int != va || y7.b as int != nn || y7.c != 8 || ix8 >= i1: return false
+		y8 := IR[ix8]; off := y8.d as int; esk := kv(y8.b as int); es := if y8.c == B_MUL as i64 { esk } else if y8.c == B_SHL as i64 && esk >= 0 && esk <= 12 { (1 as i64) << esk } else { -1 }; ix9 := nx(ix8 + 1)
+		if y8.op as int != I_BIN || y8.w != 3 || y8.l >= 0 || y8.a as int != n || es <= 0 || off < 0 || nd[off] != 1 || uc[off] != 1 || ix9 >= i1: return false
+		y9 := IR[ix9]; pf := y9.d as int; ij ~= nx(ix9 + 1); if y9.op as int != I_BIN || y9.w != 3 || y9.c != B_ADD as i64 || y9.l >= 0 || (y9.a as int != b || y9.b as int != off) && (y9.a as int != off || y9.b as int != b) || pf < 0 || ij >= i1: return false
+		pr ~= pf
+		if IR[ij].op as int == I_MOV && IR[ij].a as int == pf && IR[ij].d >= 0 && nd[pf] == 1 && uc[pf] == 1 { pr = IR[ij].d as int; ij = nx(ij + 1) }
+		if ij >= i1 || IR[ij].op as int != I_JMP || IR[ij].c < 0 || lc[IR[ij].c] != 1: return false
+		le := IR[ij].c; ils := nx(ij + 1); if ils >= i1 || IR[ils].op as int != I_LBL || IR[ils].c != ls: return false
+		ic := nx(ils + 1); if ic >= i1 || IR[ic].op as int != I_CALL || IR[ic].b != 3 || IR[ic].c < 0 || NFS[IR[ic].c].inst < 0 || nm(FI_[NFS[IR[ic].c].inst].name) != "rt_grow": return false
+		yc := IR[ic]; ps := yc.d as int; im := nx(ic + 1); if ps < 0 || nd[ps] != 1 || uc[ps] != 1 || ARGL[yc.a] as int != va || kv(ARGL[yc.a + 1] as int) != k1 || kv(ARGL[yc.a + 2] as int) != es || im >= i1: return false
+		ym := IR[im]; ile := nx(im + 1); if ym.op as int != I_MOV || ym.d as int != pr || ym.a as int != ps || ile >= i1 || IR[ile].op as int != I_LBL || IR[ile].c != le: return false
+		ge = ile; gva = va; gk = k1; ges = es; glim = lim; gpr = pr; gi2 = i2; gic = ic; true
+	pof(v0 int, base int) i64:
+		v ~= v0; o ~= 0 as i64
+		for _ 4:
+			if v == base: return o
+			if v < 0 || nd[v] != 1 || dp[v] < 0: return -1
+			z := IR[dp[v]]
+			if z.op as int == I_MOV && z.w == 3 { v = z.a as int; continue }
+			if z.op as int == I_BIN && z.w == 3 && z.c == B_ADD as i64 && z.l < 0 && kv(z.b as int) >= 0 { o += kv(z.b as int); v = z.a as int; continue }
+			return -1
+		if v == base { o } else { -1 }
+	for s1 i0..i1:
+		if !mg(s1): continue
+		e1 := ge; va1 := gva; k1 := gk; es1 := ges; lim1 := glim; p1 := gpr; i2a := gi2; ica := gic; q ~= e1 + 1
+		while q < i1 && q <= e1 + 48:
+			y := IR[q]; o := y.op as int
+			if o == I_LD && y.a as int == va1 && mg(q) && gva == va1 && ges == es1 && glim == lim1 && k1 + gk <= 512:
+				s2 := q; e2 := ge; k2 := gk; p2 := gpr; nk := nv; nv++; bo := nv; nv++; ni0 := IR.len
+				for m i0..i1:
+					if m == s1 { IR.push(Ir{I_IMM as u8, 3, nk as i32, -1, -1, k1 + k2, -1}) }
+					if m == i2a { ym ~= IR[m]; ym.b = nk as i32; IR.push(ym); continue }
+					if m == ica { yc := IR[m]; a0 := ARGL.len; ARGL.push(va1 as i32); ARGL.push(nk as i32); ARGL.push(ARGL[yc.a + 2]); IR.push(Ir{I_CALL as u8, yc.w, yc.d, a0 as i32, 3, yc.c, yc.l}); continue }
+					if m >= s2 && m <= e2 { if IR[m].op as int == I_IMM { IR.push(IR[m]) } if m == e2 { IR.push(Ir{I_IMM as u8, 3, bo as i32, -1, -1, k1 * es1, -1}); IR.push(Ir{I_BIN as u8, 3, p2 as i32, p1 as i32, bo as i32, B_ADD as i64, -1}) } continue }
+					IR.push(IR[m])
+				NFS[fi].i0 = ni0 as i32; NFS[fi].i1 = IR.len as i32; NFS[fi].nv = nv as i32; return true
+			if o == I_NOP { q++; continue }
+			if o == I_ST { bo := pof(y.a as int, p1); if bo < 0 || bo + y.c < 0 || bo + y.c + wsz(y.w as int) as i64 > k1 * es1 || y.b as int == va1 { break } q++; continue }
+			if !(o == I_IMM || o == I_MOV || o == I_EXT || o == I_CMP || o == I_BIN && y.l < 0) || y.d as int == va1 || y.d as int == p1 { break }
+			opnds(q); bd ~= false; for u OU { if u as int == va1 { bd = true } } if bd { break }
+			q++
+	false
+tpeel(fi int) bool:
+	if WEB: return false
+	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv ~= f.nv as int; hb ~= false
+	lp i32[>..<] ~= []; lp.resize(LBL.len, -1); lc i32[>..<] ~= []; lc.resize(LBL.len, 0); lmn i32[>..<] ~= []; lmn.resize(LBL.len, 1 << 30); lmx i32[>..<] ~= []; lmx.resize(LBL.len, -1)
+	for i i0..i1 { o := IR[i].op as int; l := IR[i].c as int; if o == I_LBL && l >= 0 { lp[l] = i as i32 } if (o == I_JMP || o == I_BZ || o == I_BNZ) && l >= 0 { lc[l] += 1; lmn[l] = min(lmn[l] as int, i) as i32; lmx[l] = max(lmx[l] as int, i) as i32; if lp[l] >= i0 as i32 && lp[l] < i as i32 { hb = true } } }
+	if !hb: return false
+	nd i32[>..<] ~= []; nd.resize(nv, 0); uc i32[>..<] ~= []; uc.resize(nv, 0); dp i32[>..<] ~= []; dp.resize(nv, -1)
+	for i i0..i1 { opnds(i); for d OD { nd[d] += 1; dp[d] = i as i32 } for u OU { uc[u] += 1 } }
+	sk(q int) int: p ~= q; while p < i1 && (IR[p].op as int == I_NOP || IR[p].op as int == I_LBL && IR[p].c >= 0 && lc[IR[p].c] == 0) { p++ } p
+	ski(q int) int: p ~= q; while p < i1 && (IR[p].op as int == I_NOP || IR[p].op as int == I_IMM || IR[p].op as int == I_LBL && IR[p].c >= 0 && lc[IR[p].c] == 0) { p++ } p
+	pv(q int) int: p ~= q; while p > i0 && (IR[p].op as int == I_NOP || IR[p].op as int == I_IMM || IR[p].op as int == I_LBL && IR[p].c >= 0 && lc[IR[p].c] == 0) { p-- } p
+	kv(v int) i64: if v >= 0 && nd[v] == 1 && dp[v] >= 0 && IR[dp[v]].op as int == I_IMM && IR[dp[v]].c >= 0 { IR[dp[v]].c } else { -1 }
+	h ~= i1 - 1
+	while h >= i0:
+		if IR[h].op as int != I_LBL { h--; continue }
+		lh := IR[h].c; jbk := if lh >= 0 { lmx[lh] as int } else { -1 }; if lh < 0 || lc[lh] != 1 || jbk <= h || IR[jbk].op as int != I_JMP || IR[jbk].c != lh { h--; continue }
+		c1 := ski(h + 1); if c1 >= jbk || IR[c1].op as int != I_CMP || IR[c1].w != 3 || IR[c1].c != CC_L as i64 || uc[IR[c1].d] != 1 { h--; continue }
+		iv := IR[c1].a as int; b_imm := IR[c1].b as int; B := kv(b_imm); bz1 := sk(c1 + 1)
+		if iv < 0 || B < 0 || B > 32 || bz1 >= jbk || IR[bz1].op as int != I_BZ || IR[bz1].a != IR[c1].d { h--; continue }
+		lbody := IR[bz1].c; lb := if lbody >= 0 { lp[lbody] as int } else { -1 }; if lbody < 0 || lc[lbody] != 1 || lb <= bz1 || lb >= jbk { h--; continue }
+		exm := sk(bz1 + 1); exj := if exm < lb { sk(exm + 1) } else { lb }
+		if exj >= lb || sk(exj + 1) != lb || IR[exm].op as int != I_MOV || IR[exm].w != 3 || IR[exm].a as int != iv || IR[exm].d < 0 || IR[exm].d as int == iv || IR[exj].op as int != I_JMP || IR[exj].c < 0 { h--; continue }
+		ex_v := IR[exm].d as int; lex := IR[exj].c
+		dec := pv(jbk - 1); add := if dec > lb { pv(dec - 1) } else { lb }; lmgi := if add > lb { pv(add - 1) } else { lb }
+		one_v := if dec > lb { kv(IR[dec].b as int) } else { -1 }
+		if lmgi <= lb || IR[dec].op as int != I_BIN || IR[dec].w != 3 || IR[dec].c != B_SUB as i64 || IR[dec].l >= 0 || IR[dec].d as int != iv || IR[dec].a as int != iv || one_v != 1 { h--; continue }
+		if IR[add].op as int != I_BIN || IR[add].w != 3 || IR[add].c != B_ADD as i64 || IR[add].l >= 0 || IR[add].d < 0 || IR[add].d != IR[add].a || IR[add].d as int == iv || IR[add].d as int == ex_v { h--; continue }
+		acc := IR[add].d as int; vr := IR[add].b as int; lmg := IR[lmgi].c; one_imm := IR[dec].b as int
+		if vr < 0 || vr == iv || vr == acc || uc[vr] != 1 || IR[lmgi].op as int != I_LBL || lmg < 0 || lc[lmg] < 1 || lmn[lmg] <= lb as i32 || lmx[lmg] >= lmgi as i32 { h--; continue }
+		s1 := ski(lb + 1); c2 := if s1 < lmgi { ski(s1 + 1) } else { lmgi }; bz2 := if c2 < lmgi { ski(c2 + 1) } else { lmgi }
+		K := if s1 < lmgi { kv(IR[s1].b as int) } else { -1 }; B2 := if c2 < lmgi { kv(IR[c2].b as int) } else { -1 }
+		if bz2 >= lmgi || IR[s1].op as int != I_BIN || IR[s1].w != 3 || IR[s1].c != B_SUB as i64 || IR[s1].l >= 0 || IR[s1].a as int != iv || K < 1 || K > 4 { h--; continue }
+		ts := IR[s1].d as int; k_imm := IR[s1].b as int; bnew := B2 + K; steps := (bnew - B) as int
+		if ts < 0 || ts == iv || ts == acc || ts == ex_v || IR[c2].op as int != I_CMP || IR[c2].w != 3 || IR[c2].a as int != ts || IR[c2].c != CC_L as i64 || uc[IR[c2].d] != 1 || B2 < 0 || B2 > 32 || steps < 1 || steps > 20 { h--; continue }
+		lhv := IR[bz2].c; lhvi := if lhv >= 0 { lp[lhv] as int } else { -1 }
+		if IR[bz2].op as int != I_BZ || IR[bz2].a != IR[c2].d || lhv < 0 || lc[lhv] < 1 || lmn[lhv] < bz2 as i32 || lmx[lhv] >= lmgi as i32 || lhvi <= bz2 || lhvi >= lmgi { h--; continue }
+		jmg := pv(lhvi - 1); if jmg <= bz2 || IR[jmg].op as int != I_JMP || IR[jmg].c != lmg || jmg - bz2 > 48 { h--; continue }
+		ok ~= true; wvr ~= false
+		for q (bz2 + 1)..jmg:
+			y := IR[q]; o := y.op as int
+			if o == I_NOP || o == I_IMM { continue }
+			if !(o == I_MOV || o == I_CMP || o == I_SEL || o == I_BIN && y.l < 0) || y.w != 3 || y.d < 0 || y.d as int == iv || y.d as int == acc || y.d as int == ex_v || y.d as int == ts { ok = false; break }
+			if y.d as int == vr { wvr = true }
+		if !ok || !wvr { h--; continue }
+		for q (h + 1)..jbk:
+			y := IR[q]; o := y.op as int
+			if o == I_LBL && lc[y.c] > 0 && (lmn[y.c] < h as i32 || lmx[y.c] > jbk as i32) { ok = false; break }
+			if q > lhvi && q < lmgi && (o == I_JMP || o == I_BZ || o == I_BNZ) { t := lp[y.c] as int; if y.c != lmg && (t < lhvi || t >= lmgi) { ok = false; break } }
+			if q > lb && q < dec { opnds(q); for d OD { if d as int == iv { ok = false } } }
+			if q > bz2 && q < jmg && o != I_NOP && o != I_IMM { for d2 [IR[q].d] { if d2 >= 0 && d2 != vr as i32 { for u2 (lmgi + 1)..i1 { opnds(u2); for u OU { if u == d2 { ok = false } } } } } }
+		if !ok { h--; continue }
+		evv i64[>..<] ~= []; evk i8[>..<] ~= []
+		evb(ts0 i64) i64, bool:
+			evv.clear(); evv.resize(nv, 0); evk.clear(); evk.resize(nv, 0)
+			for q i0..jbk { if IR[q].op as int == I_IMM && IR[q].d >= 0 && nd[IR[q].d] == 1 { evv[IR[q].d] = IR[q].c; evk[IR[q].d] = 1 } }
+			evv[ts] = ts0; evk[ts] = 1
+			for q (bz2 + 1)..jmg:
+				y := IR[q]; o := y.op as int; if o == I_NOP || o == I_IMM { continue }
+				a := y.a as int; if a < 0 || evk[a] == 0 { return 0, false } va := evv[a]
+				vb := if usesb(o) { if y.b < 0 || evk[y.b] == 0 { return 0, false } evv[y.b] } else { 0 as i64 }
+				r ~= 0 as i64
+				if o == I_MOV { r = va }
+				else if o == I_CMP { r = if y.c == CC_L as i64 { if va < vb { 1 } else { 0 } } else if y.c == CC_GE as i64 { if va >= vb { 1 } else { 0 } } else if y.c == CC_E as i64 { if va == vb { 1 } else { 0 } } else { return 0, false } }
+				else if o == I_SEL { vc := y.c as int; if vc < 0 || evk[vc] == 0 { return 0, false } r = if va != 0 { vb } else { evv[vc] } }
+				else if o == I_BIN { bc := y.c as int; sh := (vb & (32 + 31)) as u64; r = if bc == B_ADD { va + vb } else if bc == B_SUB { va - vb } else if bc == B_AND { va & vb } else if bc == B_SHL { ((va as! u64) << sh) as! i64 } else if bc == B_SHR { ((va as! u64) >> sh) as! i64 } else { return 0, false } }
+				else { return 0, false }
+				evv[y.d] = r; evk[y.d] = 1
+			if evk[vr] == 0 { return 0, false }
+			return evv[vr], true
+		lutw u64[5] ~= [0, 0, 0, 0, 0]; lok ~= B >= 0 && bnew <= 20; rpv ~= 0 as i64
+		if lok:
+			for c (bnew as int):
+				ivc ~= c as i64; sta ~= 0 as i64
+				for _ steps:
+					if ivc >= B { fv, fok := evb(ivc - K); if !fok { lok = false; break } sta += fv; ivc -= 1 }
+				if !lok { break }
+				rv := ivc + sta; if rv < 0 || rv > 0xFFFF { lok = false; break }
+				if c == (bnew as int) - 1 { rpv = rv }
+				lutw[c >> 2] = lutw[c >> 2] | ((rv as u64) << (((c & 3) << 4) as u64))
+		if !lok && (steps > 2 || jmg - bz2 > 14) { h--; continue }
+		ot Ir[>..<] ~= []; mpv i32[>..<] ~= []; mpv.resize(nv, -1)
+		imm0(c i64) int: d := nv; nv++; ot.push(Ir{I_IMM as u8, 3, d as i32, -1, -1, c, -1}); d
+		bi0(c int, a int, b int) int: d := nv; nv++; ot.push(Ir{I_BIN as u8, 3, d as i32, a as i32, b as i32, c as i64, -1}); d
+		cm0(c int, a int, b int) int: d := nv; nv++; ot.push(Ir{I_CMP as u8, 3, d as i32, a as i32, b as i32, c as i64, -1}); d
+		sl0(cd int, t int, e int) int: d := nv; nv++; ot.push(Ir{I_SEL as u8, 3, d as i32, cd as i32, t as i32, e as i64, -1}); d
+		rm(v int) int: if v >= 0 && v < mpv.len && mpv[v] >= 0 { mpv[v] as int } else { v }
+		etail(iv0 int) int:
+			if lok:
+				nw := ((bnew as int) + 3) >> 2; w ~= imm0(lutw[0] as! i64)
+				for kw 1..nw { w = sl0(cm0(CC_GE, iv0, imm0((4 * kw) as i64)), imm0(lutw[kw] as! i64), w) }
+				lv := bi0(B_AND, bi0(B_SHR, w, bi0(B_SHL, bi0(B_AND, iv0, imm0(3)), imm0(4))), imm0(0xFFFF))
+				return sl0(cm0(CC_L, iv0, imm0(0)), iv0, lv)
+			ivc ~= iv0; sta ~= imm0(0)
+			for _ steps:
+				for q (bz2 + 1)..jmg { if IR[q].op as int != I_NOP && IR[q].op as int != I_IMM && IR[q].d >= 0 { mpv[IR[q].d] = -1 } }
+				tc := cm0(CC_GE, ivc, b_imm); tsk := bi0(B_SUB, ivc, k_imm); mpv[ts] = tsk as i32
+				for q (bz2 + 1)..jmg:
+					y ~= IR[q]; o := y.op as int; if o == I_NOP || o == I_IMM { continue }
+					nd2 := nv; nv++; y.a = rm(y.a as int) as i32; if usesb(o) { y.b = rm(y.b as int) as i32 } if o == I_SEL { y.c = rm(y.c as int) as i64 }
+					mpv[IR[q].d] = nd2 as i32; y.d = nd2 as i32; ot.push(y)
+				fv := mpv[vr] as int; sa1 := bi0(B_ADD, sta, fv); sta = sl0(tc, sa1, sta); iv1 := bi0(B_SUB, ivc, one_imm); ivc = sl0(tc, iv1, ivc)
+			bi0(B_ADD, ivc, sta)
+		for q h..jbk { if IR[q].op as int == I_IMM { ot.push(IR[q]) } }
+		kbn := imm0(bnew); lhdo := nlbl(); tc0 := cm0(CC_L, iv, kbn); ot.push(Ir{I_BZ as u8, 3, -1, tc0 as i32, -1, lhdo as i64, -1})
+		rf := etail(iv); ot.push(Ir{I_MOV as u8, 3, ex_v as i32, rf as i32, -1, 0, -1}); ot.push(Ir{I_JMP as u8, 3, -1, -1, -1, lex, -1})
+		ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, lhdo as i64, -1}); ot.push(Ir{I_BIN as u8, 3, ts as i32, iv as i32, k_imm as i32, B_SUB as i64, -1})
+		if lc[lhv] > 1 { ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, lhv, -1}) }
+		for q (lhvi + 1)..lmgi { if IR[q].op as int != I_IMM && IR[q].op as int != I_NOP { ot.push(IR[q]) } }
+		ot.push(Ir{I_LBL as u8, 3, -1, -1, -1, lmg, -1})
+		ot.push(Ir{I_BIN as u8, 3, acc as i32, acc as i32, vr as i32, B_ADD as i64, -1}); ot.push(Ir{I_BIN as u8, 3, iv as i32, iv as i32, one_imm as i32, B_SUB as i64, -1})
+		tbk := cm0(CC_L, iv, kbn); ot.push(Ir{I_BZ as u8, 3, -1, tbk as i32, -1, lhdo as i64, -1})
+		rp := if lok { imm0(rpv) } else { etail(imm0(bnew - 1)) }; ot.push(Ir{I_MOV as u8, 3, ex_v as i32, rp as i32, -1, 0, -1}); ot.push(Ir{I_JMP as u8, 3, -1, -1, -1, lex, -1})
+		ni0 := IR.len; for q i0..h { IR.push(IR[q]) } for y ot { IR.push(y) } for q (jbk + 1)..i1 { IR.push(IR[q]) }
+		NFS[fi].i0 = ni0 as i32; NFS[fi].i1 = IR.len as i32; NFS[fi].nv = nv as i32; return true
+	false
 optimize_all():
-	nlc byte[>..] ~= []; NOGA = env("HC_NOGA", nlc); NOAS = env("HC_NOAS", nlc); NOBT = env("HC_NOBT", nlc); NOFX2 = env("HC_NOFX2", nlc); NOLCR = env("HC_NOLCR", nlc); NOLPL = env("HC_NOLPL", nlc); NOHCC = env("HC_NOHCC", nlc); NOBRC = env("HC_NOBRC", nlc); NOUJ = env("HC_NOUJ", nlc); NOEVD = env("HC_NOEVD", nlc); NOSST = env("HC_NOSST", nlc); NOSSF = env("HC_NOSSF", nlc); SSTV = env("HC_SSTV", nlc); NODVB = env("HC_NODVB", nlc); UJS = env("HC_UJS", nlc); NOEXD = env("HC_NOEXD", nlc); NOFF = env("HC_NOFF", nlc); NOCK = env("HC_NOCK", nlc); NOUM = env("HC_NOUM", nlc); NOSF = env("HC_NOSF", nlc); NOSCB = env("HC_NOSCB", nlc); NOEM = env("HC_NOEM", nlc); NODM = env("HC_NODM", nlc); NOLL = env("HC_NOLL", nlc); NOSLP = env("HC_NOSLP", nlc); NOSQ = env("HC_NOSQ", nlc); NOHS = env("HC_NOHS", nlc); NORN = env("HC_NORN", nlc); NOLZ = env("HC_NOLZ", nlc); NOSGO = env("HC_NOSGO", nlc); NOH4 = env("HC_NOH4", nlc); NOVL = env("HC_NOVL", nlc); NOSCA = env("HC_NOSCA", nlc); NOKV = env("HC_NOKV", nlc); NOLB = env("HC_NOLB", nlc); SLPV = env("HC_SLPV", nlc); if env("HC_SLPW", nlc) { v, ok := parse_int(nlc[..]); if ok { SLPW = v } } llw byte[>..] ~= []; if env("HC_LLW", llw) { v, ok := parse_int(llw[..]); if ok { LLW = v } } scm byte[>..] ~= []; if env("HC_SCMX", scm) { v, ok := parse_int(scm[..]); if ok { SCMX = v } } NOSG = env("HC_NOSG", nlc); sfd byte[>..] ~= []; if env("HC_SFD", sfd) { v, ok := parse_int(sfd[..]); if ok { SFD = v } } NOAB = env("HC_NOAB", nlc); NOSA = env("HC_NOSA", nlc); NOIG = env("HC_NOIG", nlc); NOAX = env("HC_NOAX", nlc); NOUF = env("HC_NOUF", nlc); NOMZ = env("HC_NOMZ", nlc); NOXR2 = env("HC_NOXR2", nlc); NOLC = env("HC_NOLC", nlc); NOLCO = env("HC_NOLCO", nlc); NOIPK = env("HC_NOIPK", nlc); NOMS = env("HC_NOMS", nlc); NOSI = env("HC_NOSI", nlc); NOXF = env("HC_NOXF", nlc); NOFNG = env("HC_NOFNG", nlc); NOFP2 = env("HC_NOFP2", nlc); NOFS = env("HC_NOFS", nlc); NOPI = env("HC_NOPI", nlc); pmx byte[>..] ~= []; if env("HC_PIMX", pmx) { v, ok := parse_int(pmx[..]); if ok { PIMX = v } } NOMM = env("HC_NOMM", nlc); NOXS1 = env("HC_NOXS1", nlc); NOXSD = env("HC_NOXSD", nlc); NOXS = env("HC_NOXS", nlc); if env("HC_XSK", nlc) { v, ok := parse_int(nlc[..]); XSK = v } NOHS = env("HC_NOHS", nlc); NOKR = env("HC_NOKR", nlc); NORA = env("HC_NORA", nlc); NONI = env("HC_NONI", nlc); NORD = env("HC_NORD", nlc); NOCF2 = env("HC_NOFI", nlc); NOTR = env("HC_NOTR", nlc); NOTRX = env("HC_NOTRX", nlc); NOJA = env("HC_NOJA", nlc); NOBT = env("HC_NOBT", nlc); NOJK = env("HC_NOJK", nlc); NOTB = env("HC_NOTB", nlc); NODMX = env("HC_NODMX", nlc); NOXX = env("HC_NOXX", nlc); NOBFC = env("HC_NOBFC", nlc); NOLH = env("HC_NOLH", nlc); NONR = env("HC_NONR", nlc); NOMB2 = env("HC_NOMB2", nlc); NOSTL = env("HC_NOSTL", nlc); NOVC = env("HC_NOVC", nlc); NOCH = env("HC_NOCH", nlc); NOHC = env("HC_NOHC", nlc); NOKI = env("HC_NOKI", nlc); NOXN = env("HC_NOXN", nlc); NOAF = env("HC_NOAF", nlc); NOSIV = env("HC_NOSIV", nlc); NOMDV = env("HC_NOMDV", nlc); NOSE = env("HC_NOSE", nlc); NOFCR = env("HC_NOFCR", nlc); NOCS = !env("HC_CS", nlc); if env("HC_LANES", nlc) { v, ok := parse_int(nlc[..]); LANES = v } CSM = env("HC_CSM", nlc); if env("HC_CSK", nlc) { v, ok := parse_int(nlc[..]); CSK = v } NORS = env("HC_NORS", nlc); NORSM = env("HC_NORSM", nlc); if env("HC_DWX", nlc) { v, ok := parse_int(nlc[..]); DWX = v }; if env("HC_SIR", nlc) { v, ok := parse_int(nlc[..]); if ok { SIR = v } } if env("HC_HSL2", nlc) { v, ok := parse_int(nlc[..]); if ok { HSL2 = v } }
+	nlc byte[>..] ~= []; NOGA = env("HC_NOGA", nlc); NOAS = env("HC_NOAS", nlc); NOBT = env("HC_NOBT", nlc); NOFX2 = env("HC_NOFX2", nlc); NOLCR = env("HC_NOLCR", nlc); NOLPL = env("HC_NOLPL", nlc); NOHCC = env("HC_NOHCC", nlc); NOBRC = env("HC_NOBRC", nlc); NOUJ = env("HC_NOUJ", nlc); NOEVD = env("HC_NOEVD", nlc); NOSST = env("HC_NOSST", nlc); NOSSF = env("HC_NOSSF", nlc); SSTV = env("HC_SSTV", nlc); NODVB = env("HC_NODVB", nlc); UJS = env("HC_UJS", nlc); NOEXD = env("HC_NOEXD", nlc); NOFF = env("HC_NOFF", nlc); NOCK = env("HC_NOCK", nlc); NOUM = env("HC_NOUM", nlc); NOSF = env("HC_NOSF", nlc); NOSCB = env("HC_NOSCB", nlc); NOEM = env("HC_NOEM", nlc); NODM = env("HC_NODM", nlc); NOLL = env("HC_NOLL", nlc); NOSLP = env("HC_NOSLP", nlc); NOSQ = env("HC_NOSQ", nlc); NOHS = env("HC_NOHS", nlc); NORN = env("HC_NORN", nlc); NOLZ = env("HC_NOLZ", nlc); NOSGO = env("HC_NOSGO", nlc); NOH4 = env("HC_NOH4", nlc); NOVL = env("HC_NOVL", nlc); NOSCA = env("HC_NOSCA", nlc); NOKV = env("HC_NOKV", nlc); NOLB = env("HC_NOLB", nlc); SLPV = env("HC_SLPV", nlc); if env("HC_SLPW", nlc) { v, ok := parse_int(nlc[..]); if ok { SLPW = v } } llw byte[>..] ~= []; if env("HC_LLW", llw) { v, ok := parse_int(llw[..]); if ok { LLW = v } } scm byte[>..] ~= []; if env("HC_SCMX", scm) { v, ok := parse_int(scm[..]); if ok { SCMX = v } } NOSG = env("HC_NOSG", nlc); sfd byte[>..] ~= []; if env("HC_SFD", sfd) { v, ok := parse_int(sfd[..]); if ok { SFD = v } } NOAB = env("HC_NOAB", nlc); NOSA = env("HC_NOSA", nlc); NOIG = env("HC_NOIG", nlc); NOAX = env("HC_NOAX", nlc); NOUF = env("HC_NOUF", nlc); NOMZ = env("HC_NOMZ", nlc); NOXR2 = env("HC_NOXR2", nlc); NOLC = env("HC_NOLC", nlc); NOLCO = env("HC_NOLCO", nlc); NOIPK = env("HC_NOIPK", nlc); NOMS = env("HC_NOMS", nlc); NOSI = env("HC_NOSI", nlc); NOXF = env("HC_NOXF", nlc); NOFNG = env("HC_NOFNG", nlc); NOFP2 = env("HC_NOFP2", nlc); NOFS = env("HC_NOFS", nlc); NOPI = env("HC_NOPI", nlc); pmx byte[>..] ~= []; if env("HC_PIMX", pmx) { v, ok := parse_int(pmx[..]); if ok { PIMX = v } } NOMM = env("HC_NOMM", nlc); NOXS1 = env("HC_NOXS1", nlc); NOXSD = env("HC_NOXSD", nlc); NOXS = env("HC_NOXS", nlc); if env("HC_XSK", nlc) { v, ok := parse_int(nlc[..]); XSK = v } NOHS = env("HC_NOHS", nlc); NOKR = env("HC_NOKR", nlc); NORA = env("HC_NORA", nlc); NONI = env("HC_NONI", nlc); NORD = env("HC_NORD", nlc); NOCF2 = env("HC_NOFI", nlc); NOTR = env("HC_NOTR", nlc); NOTRX = env("HC_NOTRX", nlc); NOJA = env("HC_NOJA", nlc); NOBT = env("HC_NOBT", nlc); NOJK = env("HC_NOJK", nlc); NOTB = env("HC_NOTB", nlc); NODMX = env("HC_NODMX", nlc); NOXX = env("HC_NOXX", nlc); NOBFC = env("HC_NOBFC", nlc); NOLH = env("HC_NOLH", nlc); NONR = env("HC_NONR", nlc); NOMB2 = env("HC_NOMB2", nlc); NOSTL = env("HC_NOSTL", nlc); NOVC = env("HC_NOVC", nlc); NOCH = env("HC_NOCH", nlc); NOHC = env("HC_NOHC", nlc); NOKI = env("HC_NOKI", nlc); NOXN = env("HC_NOXN", nlc); NOAF = env("HC_NOAF", nlc); NOSIV = env("HC_NOSIV", nlc); NOMDV = env("HC_NOMDV", nlc); NOSE = env("HC_NOSE", nlc); NOFCR = env("HC_NOFCR", nlc); NOCS = env("HC_NOCS", nlc); if env("HC_LANES", nlc) { v, ok := parse_int(nlc[..]); LANES = v } CSM = env("HC_CSM", nlc); if env("HC_CSK", nlc) { v, ok := parse_int(nlc[..]); CSK = v } NORS = env("HC_NORS", nlc); NORSM = env("HC_NORSM", nlc); if env("HC_DWX", nlc) { v, ok := parse_int(nlc[..]); DWX = v }; if env("HC_SIR", nlc) { v, ok := parse_int(nlc[..]); if ok { SIR = v } } if env("HC_HSL2", nlc) { v, ok := parse_int(nlc[..]); if ok { HSL2 = v } }
 	il0 byte[>..] ~= []; if env("HC_ILC", il0) { v, ok := parse_int(il0[..]); ILC = v } if env("HC_ILX", il0) { v, ok := parse_int(il0[..]); ILX = v } NOCI = env("HC_NOCI", il0); NOWSI = env("HC_NOWSI", il0); if env("HC_ILW", il0) { v, ok := parse_int(il0[..]); ILW = v } NOCVF = env("HC_NOCVF", il0); NOSS = env("HC_NOSS", il0); NODMF = env("HC_NODMF", il0); NODMS = env("HC_NODMS", il0); NOLM2 = env("HC_NOLM2", il0); NOFSL = env("HC_NOFSL", il0); NOSRV = env("HC_NOSRV", il0); NOSC = env("HC_NOSC", il0)
 	lim byte[>..] ~= []; mx := if env("HC_INL", lim) { v, ok := parse_int(lim[..]); v } else { 57 }
 	noi byte[>..] ~= []; inl := !env("HC_NOINL", noi)
@@ -829,14 +1257,18 @@ optimize_all():
 	SGI.clear(); SGI.resize(2 * NFS.len, 0); SGP.clear()
 	for fi order:
 		SGO.clear()
-		for rp SIR + 1:
-			ns0 := if rp >= 1 { nsc(fi) } else { 0 }; if rp >= 1 && !WEB && !NOTR { tre(fi) } ns1 := if rp >= 1 { nsc(fi) } else { 0 }; trd := ns1 < ns0 && !NOTRX; sc := ns1 > 0; brk := rp >= 1 && !(inl && sc && !NOSI && !WEB && (if NOHS { isize(fi) <= 128 } else { if rp >= 2 { hsize(fi) <= HSL2 } else { if NOSTL { hsize(fi) <= HSL } else { hsize(fi) * (1 + ns1) <= 2 * HSL } } })); if brk && !trd { break } SIM = rp >= 1 && !brk; if SIM && !NOHS { fsz[fi] = hsize(fi) as i32 }
+		for rp SIR + 2:
+			ns0 := if rp >= 1 { nsc(fi) } else { 0 }; if rp >= 1 && !WEB && !NOTR { tre(fi) } ns1 := if rp >= 1 { nsc(fi) } else { 0 }; trd := ns1 < ns0 && !NOTRX; sc := ns1 > 0; brk := rp >= 1 && !(inl && sc && !NOSI && !WEB && rp <= SIR && (if NOHS { isize(fi) <= 128 } else { if rp >= 2 { hsize(fi) <= (if rp > SIR { 128 } else { HSL2 }) } else { if NOSTL { hsize(fi) <= HSL } else { hsize(fi) * (1 + ns1) <= 2 * HSL } } })); if brk && !trd { break } SIM = rp >= 1 && !brk; if SIM && !NOHS { fsz[fi] = hsize(fi) as i32 }
 			if inl && !brk { inline_into(fi, fsz, mx) } if !env("HC_NOCPL", noi) { cpld(fi) } tk(0); mem2reg(fi); tk(1); if we { webs(fi) } copyprop(fi); tk(2); constfold(fi); tk(3); sra(fi); cpfwd(fi); if !NOSF { slf(fi) } if !NOSG { srg(fi) } tk(4); if we { webs(fi) } copyprop(fi); tk(2); constfold(fi); tk(3); if !NODMX { dmx(fi) } lvn(fi); tk(5); copyprop(fi); cpfwd(fi); copyprop(fi); constfold(fi); if !NOAX { andx(fi) } if !NOSA { sarm(fi) } copyprop(fi); jthread(fi); lvn(fi); copyprop(fi); rnz(fi); udv(fi); if !env("HC_NOBR", noi) { if !env("HC_NOUMH", noi) { umh(fi) } if !env("HC_NOSCF", noi) { scf(fi) } if !env("HC_NOIFC", noi) { ifc(fi) } if !env("HC_NOBST", noi) { bset(fi) } } if we { webs(fi); copyprop(fi); constfold(fi); copyprop(fi) } licm(fi); lvn(fi); copyprop(fi); if !env("HC_NOSR", noi) { fuse(fi); sred(fi); copyprop(fi) } tk(2); deadcode(fi); tk(6); if inl: fsz[fi] = isize(fi)
 			if vkid(fi) >= 0 { fsz[fi] = -1 }
 			if brk { break }
+		while gcoal(fi) { copyprop(fi); constfold(fi); lvn(fi); copyprop(fi); deadcode(fi) }
+		while accfuse(fi) { copyprop(fi); constfold(fi); deadcode(fi) }
 		if !NOLM2 { mem2reg(fi); copyprop(fi); constfold(fi); deadcode(fi) }
+		if inl && !NOSI { sgd(fi); copyprop(fi); constfold(fi); jthread(fi); lvn(fi); copyprop(fi); deadcode(fi) }
+		for _ 8 { if !tpeel(fi) { break } copyprop(fi); constfold(fi); jthread(fi); lvn(fi); copyprop(fi); constfold(fi); deadcode(fi) }
+		if lsra(fi) { if we { webs(fi) } copyprop(fi); constfold(fi); lvn(fi); copyprop(fi); deadcode(fi) }
 		if inl && !NOLPL { lpl(fi); copyprop(fi); constfold(fi); lvn(fi); copyprop(fi); deadcode(fi) }
-		if inl && !NOSI { sgd(fi); copyprop(fi); constfold(fi); jthread(fi); copyprop(fi); deadcode(fi) }
 		if !NODMS && dmsr(fi) { copyprop(fi); constfold(fi); deadcode(fi) }
 		if !NODMF && dmfuse(fi) { copyprop(fi); constfold(fi); deadcode(fi) }
 		sgs(fi)
@@ -921,11 +1353,16 @@ tre(fi int):
 		x := IR[i]; o := x.op as int
 		if o == I_RET: if rt >= 0 || x.w != 3 || x.a < 0 { return } rt = i; rv = x.a as int
 		if o == I_RET2 || o == I_SLOT || o == I_ZERO || o == I_DSS || o == I_DSR || o == I_VLOOP || o == I_COPY: return
-		if o == I_PARAM: if x.c < 0 || x.c > 16 || x.d < 0 { return } while pv.len <= x.c as int { pv.push(-1); pw.push(3) } pv[x.c] = x.d; pw[x.c] = x.w as i8; np = i + 1
+		if o == I_PARAM: if x.c < 0 || x.c > 1 << 4 || x.d < 0 { return } while pv.len <= x.c as int { pv.push(-1); pw.push(3) } pv[x.c] = x.d; pw[x.c] = x.w as i8; np = i + 1
 	if rt < 0: return
 	for i i0..np: o := IR[i].op as int; if o != I_PARAM && o != I_NOP { return }
 	q ~= rt - 1; while q > np && IR[q].op as int == I_NOP { q-- }
-	rl := if IR[q].op as int == I_LBL { IR[q].c } else { (-1) as i64 }; uc i32[>..<] ~= []; uc.resize(nv, 0); for i i0..i1 { opnds(i); for u OU { uc[u] += 1 } }
+	rl := if IR[q].op as int == I_LBL { IR[q].c } else { (-1) as i64 }; uc i32[>..<] ~= []; uc.resize(nv, 0); nd0 i32[>..<] ~= []; nd0.resize(nv, 0); dp0 i32[>..<] ~= []; dp0.resize(nv, -1)
+	for i i0..i1 { opnds(i); for u OU { uc[u] += 1 } for d OD { nd0[d] += 1; dp0[d] = i as i32 } }
+	pstep(v int) i64:
+		if pv.len != 1 || pv[0] < 0 || v < 0 || nd0[v] != 1 || dp0[v] < np as i32: return 0
+		z := IR[dp0[v]]; if z.op as int != I_BIN || z.l >= 0 || z.w != 3 || z.a != pv[0] || z.b < 0 || nd0[z.b] != 1 || dp0[z.b] < 0 || IR[dp0[z.b]].op as int != I_IMM: return 0
+		k0 := IR[dp0[z.b]].c; if z.c == B_SUB as i64 { k0 } else if z.c == B_ADD as i64 { -k0 } else { 0 }
 	nx(p int) int: k ~= p + 1; while k < i1 && IR[k].op as int == I_NOP { k++ } k
 	lix(c i64) int:
 		for k i0..i1: if IR[k].op as int == I_LBL && IR[k].c == c { return k }
@@ -940,7 +1377,7 @@ tre(fi int):
 			if o == I_MOV && z.w == 3 && z.a as int == cc && z.d >= 0: cc = z.d as int; jj = nx(jj); continue
 			return false
 		false
-	sc i32[>..] ~= []; sx i32[>..] ~= []; sp i32[>..] ~= []; sj i32[>..] ~= []
+	sc i32[>..] ~= []; sx i32[>..] ~= []; sp i32[>..] ~= []; sj i32[>..] ~= []; sw1 ~= -1; sw2 ~= -1; sws ~= 0 as i64
 	for i np..i1:
 		x := IR[i]; if x.op as int != I_CALL || x.c != fi as i64 || x.d < 0 || uc[x.d] != 1 || x.b as int != pv.len: continue
 		p := nx(i); y := IR[p]; X ~= -2
@@ -949,6 +1386,11 @@ tre(fi int):
 		j := nx(p); z := IR[j]; if X == -2: continue
 		dr := y.d as int == rv && (z.op as int == I_JMP || z.op as int == I_LBL) && z.c == rl
 		if !dr && !reach(j, y.d as int): continue
+		if X >= 0 && sc.len == 0 && sw1 < 0 && pv.len == 1 && pv[0] >= 0 && nd0[X] == 1 && dp0[X] >= np as i32 && dp0[X] < i as i32:
+			c1 := dp0[X] as int; y1 := IR[c1]; if y1.op as int == I_CALL && y1.c == fi as i64 && y1.b == 1 && y1.l < 0 && uc[X] == 1:
+				v1 := ARGL[y1.a] as int; s1 := pstep(v1); s2 := pstep(ARGL[x.a] as int); okc ~= s1 > 0 && s2 > s1
+				if okc { for q2 (c1 + 1)..i { if IR[q2].op as int != I_NOP && !pure(q2) { okc = false } opnds(q2); for d2 OD { if d2 == v1 || d2 == pv[0] as int { okc = false } } } }
+				if okc { sw1 = c1; sw2 = i; sws = s1 }
 		sc.push(i as i32); sx.push(X as i32); sp.push(p as i32); sj.push(if z.op as int == I_JMP { j as i32 } else { -1 })
 	if sc.len == 0: return
 	ni0 := IR.len; acc := nv; nv++; lp := nlbl(); rp i32[>..<] ~= []; rp.resize(nv + pv.len, -1)
@@ -957,8 +1399,14 @@ tre(fi int):
 	mr(v i32) i32: if v >= 0 && v < rp.len && rp[v] >= 0 { rp[v] } else { v }
 	IR.push(Ir{I_IMM as u8, 3, acc, -1, -1, 0, -1}); IR.push(Ir{I_LBL as u8, 3, -1, -1, -1, lp as i64, -1}); k ~= 0
 	for i np..i1:
+		if i == sw1: continue
 		x := IR[i]; while k < sc.len && i > sc[k] as int { k++ }
 		if k < sc.len && i == sc[k] as int:
+			if i == sw2:
+				a0 := ARGL.len; ARGL.push(mr(ARGL[x.a])); x2 ~= x; x2.a = a0 as i32; IR.push(x2)
+				IR.push(Ir{I_BIN as u8, 3, acc, acc, x.d, B_ADD as i64, -1})
+				ks := nv; nv++; IR.push(Ir{I_IMM as u8, 3, ks as i32, -1, -1, sws, -1}); IR.push(Ir{I_BIN as u8, 3, rp[pv[0]], rp[pv[0]], ks as i32, B_SUB as i64, -1})
+				IR.push(Ir{I_JMP as u8, 3, -1, -1, -1, lp as i64, -1}); continue
 			if sx[k] >= 0 { IR.push(Ir{I_BIN as u8, 3, acc, acc, mr(sx[k]), B_ADD as i64, -1}) } tm i32[>..] ~= []
 			for v, q pv { t := nv; nv++; tm.push(t as i32); if v >= 0 { IR.push(Ir{I_MOV as u8, pw[q] as u8, t, mr(ARGL[x.a as int + q]), -1, 0, -1}) } }
 			for v, q pv { if v >= 0 { IR.push(Ir{I_MOV as u8, pw[q] as u8, rp[v], tm[q], -1, 0, -1}) } }
@@ -1088,7 +1536,7 @@ lbce(fi int):
 	for i i0..i1 { o := IR[i].op as int; l := IR[i].c as int; if o == I_LBL { lp[l] = i as i32 } if o == I_JMP || o == I_BZ || o == I_BNZ { lc[l] += 1; lmn[l] = min(lmn[l] as int, i) as i32; lmx[l] = max(lmx[l] as int, i) as i32 } }
 	nx(p int) int: q ~= p + 1; while q < i1 && IR[q].op as int == I_NOP { q++ } q
 	pre i32[>..<] ~= []; pre.resize(i1 - i0, -1); kil i8[>..<] ~= []; kil.resize(i1 - i0, 0); nh ~= 0
-	fo i32[>..<] ~= []; fo.resize(nv, -1); la i32[>..<] ~= []; la.resize(nv, -1); vj i32[>..<] ~= []; vj.resize(i1 - i0, -1); vs i32[>..<] ~= []; vs.resize(i1 - i0, -1); vk i8[>..<] ~= []; vk.resize(i1 - i0, 0); nlv byte[>..] ~= []; lv := !env("HC_NOLV", nlv)
+	fo i32[>..<] ~= []; fo.resize(nv, -1); la i32[>..<] ~= []; la.resize(nv, -1); vj i32[>..<] ~= []; vj.resize(i1 - i0, -1); vs i32[>..<] ~= []; vs.resize(i1 - i0, -1); vk i8[>..<] ~= []; vk.resize(i1 - i0, 0); vkc i32[>..<] ~= []; vkc.resize(i1 - i0, 0); nlv byte[>..] ~= []; lv := !env("HC_NOLV", nlv)
 	for i i0..i1 { opnds(i); for u OU { if fo[u] < 0 { fo[u] = i as i32 } la[u] = i as i32 } for d OD { if fo[d] < 0 { fo[d] = i as i32 } la[d] = i as i32 } }
 	inv(v int, h int, j int) bool: for k (h + 1)..j { opnds(k); for d OD { if d == v { return false } } } true
 	vck(h int, j int, iv int, nn int) bool:
@@ -1107,7 +1555,11 @@ lbce(fi int):
 			if y.a as int == iv: sh = 0
 			else:
 				if nd[y.a] == 1 && p > h && p < k:
-					z := IR[p]; if z.op as int == I_MOV && z.a as int == iv { sh = 0 } if z.op as int == I_BIN && (z.c == B_SAR as i64 || z.c == B_SHR as i64) && z.a as int == iv && z.b >= 0 && nd[z.b] == 1 && dp[z.b] >= 0 && IR[dp[z.b]].op as int == I_IMM && IR[dp[z.b]].c >= 0 && IR[dp[z.b]].c < 63 { sh = IR[dp[z.b]].c as int }
+					z := IR[p]; if z.op as int == I_MOV && z.a as int == iv { sh = 0 }
+					if z.op as int == I_BIN && z.l < 0:
+						if (z.c == B_SAR as i64 || z.c == B_SHR as i64) && z.a as int == iv && z.b >= 0 && nd[z.b] == 1 && dp[z.b] >= 0 && IR[dp[z.b]].op as int == I_IMM && IR[dp[z.b]].c >= 0 && IR[dp[z.b]].c < 58 { sh = IR[dp[z.b]].c as int }
+						if z.c == B_ADD as i64 && z.a as int == iv && z.b >= 0 && nd[z.b] == 1 && dp[z.b] >= 0 && IR[dp[z.b]].op as int == I_IMM && IR[dp[z.b]].c > 0 && IR[dp[z.b]].c < 1 << 20 { sh = 71; vkc[k - i0] = IR[dp[z.b]].c as i32 }
+						if z.c == B_SUB as i64 && z.b as int == iv && z.a >= 0 && z.a as int != iv && inv(z.a as int, h, j) { sh = 72; vkc[k - i0] = z.a }
 			if sh >= 0: vk[k - i0] = (sh + 1) as i8; nq++
 		if nq == 0: return false
 		vj[h - i0] = j as i32; vs[h - i0] = if sk { -1 } else { sb as i32 }; true
@@ -1132,13 +1584,39 @@ lbce(fi int):
 		j := vj[h - i0] as int; ls := nlbl(); hf := nlbl(); cm := IR[nx(h)]
 		cst(v i64) int: t := nv; nv++; IR.push(Ir{I_IMM as u8, 3, t as i32, -1, -1, v, -1}); t
 		bi(c int, a int, b int) int: t := nv; nv++; IR.push(Ir{I_BIN as u8, 3, t as i32, a as i32, b as i32, c as i64, -1}); t
-		gu(a int, b int): t := nv; nv++; IR.push(Ir{I_CMP as u8, 3, t as i32, a as i32, b as i32, CC_B as i64, -1}); IR.push(Ir{I_BZ as u8, 3, -1, t as i32, -1, ls as i64, -1})
+		ga0 i32[>..] ~= []; gb0 i32[>..] ~= []
+		gu(a int, b int):
+			for z ga0.len { if ga0[z] == a as i32 && gb0[z] == b as i32 { return } }
+			ga0.push(a as i32); gb0.push(b as i32); t := nv; nv++; IR.push(Ir{I_CMP as u8, 3, t as i32, a as i32, b as i32, CC_B as i64, -1}); IR.push(Ir{I_BZ as u8, 3, -1, t as i32, -1, ls as i64, -1})
+		hlf(kv2 int) bool:
+			mb := cm.b as int; if mb < 0 || nd[mb] != 1 || dp[mb] < 0 { return false }
+			ys := IR[dp[mb]]; if ys.op as int != I_BIN || ys.l >= 0 || ys.c != B_SAR as i64 && ys.c != B_SHR as i64 || ys.b < 0 || nd[ys.b] != 1 || dp[ys.b] < 0 || IR[dp[ys.b]].op as int != I_IMM || IR[dp[ys.b]].c < 1 || IR[dp[ys.b]].c > 32 { return false }
+			if ys.a == kv2 as i32 { return true }
+			if ys.a < 0 || nd[ys.a] != 1 || dp[ys.a] < 0 { return false }
+			ya := IR[dp[ys.a]]; ya.op as int == I_BIN && ya.l < 0 && ya.c == B_ADD as i64 && ya.a == kv2 as i32 && ya.b >= 0 && nd[ya.b] == 1 && dp[ya.b] >= 0 && IR[dp[ya.b]].op as int == I_IMM && (IR[dp[ya.b]].c == 0 || IR[dp[ya.b]].c == 1)
 		rv(v int) int:
 			if v < 0 || v >= rn.len || fo[v] <= h as i32 || la[v] > j as i32: return v
 			if rn[v] < 0: rn[v] = nv as i32; nv++
 			rn[v] as int
-		m62 := cst(1 << 62); gu(cm.a as int, m62); gu(cm.b as int, m62); if vs[h - i0] >= 0 { gu(bi(B_ADD, vs[h - i0] as int, cst(-1)), cst(1 << 40)) }
-		n1 ~= -1; for k (h + 1)..j { if vk[k - i0] > 0 { if n1 < 0 { n1 = bi(B_ADD, cm.b as int, cst(-1)) } gu(if vk[k - i0] > 1 { bi(B_SAR, n1, cst(vk[k - i0] as int - 1)) } else { n1 }, IR[k].b as int) } }
+		ivk ~= false; q0 ~= h - 1
+		while q0 >= i0:
+			yq := IR[q0]; oq := yq.op as int; if oq == I_LBL || oq == I_JMP || oq == I_BZ || oq == I_BNZ || oq == I_CALL { break }
+			if yq.d == cm.a { ivk = oq == I_IMM && yq.c >= 0 && yq.c < (1 as i64) << 55; break }
+			q0--
+		nbk ~= false; hkb ~= -1
+		for k (h + 1)..j:
+			m := vk[k - i0] as int; yb := IR[k].b as int; kbok := yb >= 0 && nd[yb] == 1 && dp[yb] >= 0 && IR[dp[yb]].op as int == I_IMM && IR[dp[yb]].c > 0 && IR[dp[yb]].c <= (1 as i64) << 55
+			if (m == 1 || m == 72 || m == 73 && hlf(vkc[k - i0] as int)) && kbok { nbk = true }
+			if m == 73 && kbok && hlf(vkc[k - i0] as int) { hkb = yb }
+		if !ivk || !(ivk && vs[h - i0] < 0 && nbk) { m58 := cst((1 as i64) << 58); if !ivk { gu(cm.a as int, m58) } if !(ivk && vs[h - i0] < 0 && nbk) { gu(cm.b as int, m58) } }
+		if vs[h - i0] >= 0 { gu(bi(B_ADD, vs[h - i0] as int, cst(-1)), cst(1 << 40)) }
+		n1 ~= -1
+		for k (h + 1)..j:
+			m := vk[k - i0] as int; if m <= 0 { continue }
+			if m == 1 && hkb >= 0 && IR[dp[IR[k].b]].op as int == I_IMM && IR[dp[IR[k].b]].c == IR[dp[hkb]].c { continue }
+			if m == 73 && hkb >= 0 && hlf(vkc[k - i0] as int) && IR[k].b == hkb as i32 { gu(vkc[k - i0] as int, hkb); continue }
+			if n1 < 0 { n1 = bi(B_ADD, cm.b as int, cst(-1)) }
+			if m == 72 { gu(bi(B_ADD, n1, cst(vkc[k - i0] as i64)), IR[k].b as int) } else if m == 73 { kv2 := vkc[k - i0] as int; gu(kv2, IR[k].b as int); t := nv; nv++; IR.push(Ir{I_CMP as u8, 3, t as i32, kv2 as i32, n1 as i32, CC_AE as i64, -1}); IR.push(Ir{I_BZ as u8, 3, -1, t as i32, -1, ls as i64, -1}) } else { gu(if m > 1 { bi(B_SAR, n1, cst((m - 1) as i64)) } else { n1 }, IR[k].b as int) }
 		IR.push(Ir{I_LBL as u8, 3, -1, -1, -1, hf as i64, -1}); for k (h + 1)..j + 1 { if IR[k].op as int == I_LBL { lm[IR[k].c] = nlbl() as i32 } }
 		for k (h + 1)..j + 1:
 			if vk[k - i0] > 0: continue
@@ -1391,7 +1869,8 @@ constfold(fi int):
 	f := NFS[fi]; i0 := f.i0; i1 := f.i1; nv := f.nv
 	nd i32[>..<] ~= []; nd.resize(nv, 0); for i i0..i1:
 		opnds(i); for d OD: nd[d] += 1
-	kn i8[>..<] ~= []; kn.resize(nv, 0); kv i64[>..<] ~= []; kv.resize(nv, 0); ga i64[>..<] ~= []; ga.resize(nv, -1); mk i32[>..<] ~= []; ew i8[>..<] ~= []; ew.resize(nv, -1); nn i8[>..<] ~= []; nn.resize(nv, 0); um i64[>..<] ~= []; um.resize(nv, -1); ig i8[>..<] ~= []; ig.resize(nv, 0); ns i32[>..<] ~= []; ns.resize(nv, -1); qa i32[>..<] ~= []; qa.resize(nv, -1); qk i64[>..<] ~= []; qk.resize(nv, 0); mq i32[>..<] ~= []; mq.resize(nv, -1)
+	kn i8[>..<] ~= []; kn.resize(nv, 0); kv i64[>..<] ~= []; kv.resize(nv, 0); ga i64[>..<] ~= []; ga.resize(nv, -1); mk i32[>..<] ~= []; ew i8[>..<] ~= []; ew.resize(nv, -1); nn i8[>..<] ~= []; nn.resize(nv, 0); um i64[>..<] ~= []; um.resize(nv, -1); ig i8[>..<] ~= []; ig.resize(nv, 0); ns i32[>..<] ~= []; ns.resize(nv, -1); qa i32[>..<] ~= []; qa.resize(nv, -1); qk i64[>..<] ~= []; qk.resize(nv, 0); mq i32[>..<] ~= []; mq.resize(nv, -1); ba i32[>..<] ~= []; ba.resize(nv, -1); bk i64[>..<] ~= []; bk.resize(nv, 0)
+	for v nv { if nd[v] == 1 { ba[v] = v as i32 } }
 	if !NOUM: for i i0..i1: opnds(i); for v OD: if nd[v] > 1 { um[v] = if um[v] == -3 || IR[i].op as int != I_IMM || IR[i].c < 0 { -3 } else { max(um[v], IR[i].c) } }
 	for i i0..i1:
 		x := IR[i]; op := x.op; d := x.d; a := x.a; b := x.b; c := x.c as int; w := x.w
@@ -1400,7 +1879,7 @@ constfold(fi int):
 		ub(v int) i64:
 			if v >= 0 && kn[v] != 0 && kv[v] >= 0 { kv[v] } else { if v >= 0 { um[v] } else { -1 } }
 		if op == I_LBL: for v mk { kn[v] = 0 } mk.clear(); continue
-		if op == I_EXT && w & 8 == 0 && a >= 0 && ew[a] >= 0 && (ew[a] == w || wsz(ew[a]) < wsz(w) && !wsg(ew[a]) && !wsg(w)): IR[i] = Ir{I_MOV as u8, 3, d, a, -1, 0, -1}; if d >= 0 && nd[d] == 1 { ew[d] = ew[a] } if d >= 0 { if kn[a] != 0 { kn[d] = 1; kv[d] = kv[a]; if nd[d] > 1 { mk.push(d) } } else { kn[d] = 0 } } continue
+		if op == I_EXT && w & 8 == 0 && a >= 0 && ew[a] >= 0 && (ew[a] == w || wsz(ew[a]) < wsz(w) && !wsg(ew[a]) && !wsg(w)): IR[i] = Ir{I_MOV as u8, 3, d, a, -1, 0, -1}; if d >= 0 && nd[d] == 1 { ew[d] = ew[a]; if a >= 0 && ba[a] >= 0 { ba[d] = ba[a]; bk[d] = bk[a] } } if d >= 0 { if kn[a] != 0 { kn[d] = 1; kv[d] = kv[a]; if nd[d] > 1 { mk.push(d) } } else { kn[d] = 0 } } continue
 		if d >= 0 && nd[d] == 1 && (op == I_LD || op == I_EXT || op == I_BIN || op == I_UN && c < 2) && w & 8 == 0: ew[d] = w
 		if d >= 0 && nd[d] == 1 && ((op == I_LD || op == I_EXT) && w & 8 == 0 && !wsg(w) && wsz(w) < 8 || op == I_IMM && c >= 0 || op == I_BIN && x.l < 0 && (c == B_SHR && k(b) && kv[b] >= 1 || c == B_AND && (k(b) && kv[b] >= 0 || nn[a] != 0 || nn[b] != 0)) || ismov(i) && nn[a] != 0): nn[d] = 1
 		if op == I_CVT && c == 2 && a >= 0 && nn[a] != 0: IR[i].c = 1
@@ -1415,10 +1894,14 @@ constfold(fi int):
 		if op == I_FBIN && c == B_MUL && w == 11 && x.l < 0 && a >= 0 && b >= 0 && !NOFX2 && (k(b) && kv[b] == 4611686018427387904 || k(a) && kv[a] == 4611686018427387904): o2 := if k(b) && kv[b] == 4611686018427387904 { a } else { b }; IR[i].c = B_ADD as i64; IR[i].a = o2; IR[i].b = o2
 		r ~= 0; ok ~= false
 		if op == I_IMM: ok = true; r = c
+		if op == I_SEL && k(a):
+			s0 := if kv[a] != 0 { b as int } else { c }
+			if k(s0) { ok = true; r = kv[s0] as int } else { IR[i] = Ir{I_MOV as u8, w, d, s0 as i32, -1, 0, -1}; if d >= 0 { kn[d] = 0; if nd[d] == 1 && w == 3 && s0 >= 0 && ba[s0] >= 0 { ba[d] = ba[s0]; bk[d] = bk[s0] } } continue }
 		if (op == I_MOV || op == I_EXT && w & 8 == 0) && k(a): ok = true; r = if op == I_EXT { extw(kv[a] as int, w) } else { kv[a] as int }
 		if op == I_BIN && x.l < 0 && k(a) && k(b) && c != B_DIV && c != B_MOD && c != B_UDIV && c != B_UMOD && c != B_UMULH:
 			p := kv[a] as int; q := kv[b] as int; ok = true
 			r = extw(if c == B_ADD { p + q } else { if c == B_SUB { p - q } else { if c == B_MUL { p * q } else { if c == B_AND { p & q } else { if c == B_OR { p | q } else { if c == B_XOR { p ^ q } else { if c == B_SHL { p << (q & 63) } else { if c == B_SAR { p >> (q & 63) } else { (p as! u64 >> (q & 63) as u64) as! int } } } } } } } }, w)
+		if op == I_BIN && x.l < 0 && !ok && c == B_SUB && a >= 0 && b >= 0 && ba[a] >= 0 && ba[a] == ba[b]: ok = true; r = extw((bk[a] - bk[b]) as int, w)
 		if op == I_CMP && k(a) && k(b): ok = true; r = if ccv(c, kv[a] as int, kv[b] as int) { 1 } else { 0 }
 		if op == I_CVT && c == 7 && k(a) && (w == 10 || w == 11) && !NOFNG: r = (kv[a] as! u64 ^ (if w == 10 { (1 as u64) << 31 } else { (1 as u64) << 63 })) as! int; kn[d] = 1; kv[d] = r as i64; if nd[d] > 1 { mk.push(d) } IR[i] = Ir{I_IMM as u8, 8, d, -1, -1, r as i64, -1}; continue
 		if op == I_CVT && (c == 1 || c == 2) && k(a) && (w == 10 || w == 11) && d >= 0 && !NOCVF: r = ifbits(kv[a], c == 2, w); kn[d] = 1; kv[d] = r as i64; if nd[d] > 1 { mk.push(d) } IR[i] = Ir{I_IMM as u8, 8, d, -1, -1, r as i64, -1}; continue
@@ -1427,8 +1910,11 @@ constfold(fi int):
 			kb := k(b); q := if kb { kv[b] } else { kv[a] }; o := if kb { a } else { b }
 			if (c == B_MUL || c == B_AND) && q == 0 && (kb || c == B_MUL || c == B_AND): ok = true; r = 0
 			else:
-				if q == 1 && c == B_MUL || q == 0 && (c == B_ADD || c == B_OR || c == B_XOR) || kb && q == 0 && (c == B_SUB || c == B_SHL || c == B_SAR || c == B_SHR): IR[i] = Ir{I_EXT as u8, w, d, o, -1, 0, -1}; if d >= 0 { kn[d] = 0 } continue
+				if q == 1 && c == B_MUL || q == 0 && (c == B_ADD || c == B_OR || c == B_XOR) || kb && q == 0 && (c == B_SUB || c == B_SHL || c == B_SAR || c == B_SHR): IR[i] = Ir{I_EXT as u8, w, d, o, -1, 0, -1}; if d >= 0 { kn[d] = 0; if nd[d] == 1 && w == 3 && o >= 0 && ba[o] >= 0 { ba[d] = ba[o]; bk[d] = bk[o] } } continue
 		if ok && d >= 0: kn[d] = 1; kv[d] = r as i64; if nd[d] > 1 { mk.push(d) } if op != I_IMM { IR[i] = Ir{I_IMM as u8, w, d, -1, -1, r as i64, -1} } continue
+		if d >= 0 && nd[d] == 1 && w == 3:
+			if op == I_MOV && a >= 0 && ba[a] >= 0 { ba[d] = ba[a]; bk[d] = bk[a] }
+			if op == I_BIN && x.l < 0 && (c == B_ADD || c == B_SUB) && k(b) && a >= 0 && ba[a] >= 0 { ba[d] = ba[a]; bk[d] = bk[a] + (if c == B_SUB { -kv[b] } else { kv[b] }) }
 		if d >= 0:
 			opnds(i); for v OD:
 				if nd[v] > 1: kn[v] = 0
@@ -1587,7 +2073,7 @@ slpu(i int, v int) bool:
 slpp(x Ir) bool: o := x.op as int; o == I_FBIN && x.l < 0 || o == I_MOV || o == I_IMM || o == I_EXT || o == I_CVT || o == I_CMP || o == I_FCMP || o == I_UN || o == I_NOP || o == I_FUN && x.c != 5 || o == I_BIN && x.l < 0 || o == I_VEC
 slpt(o int) bool: o == I_JMP || o == I_BZ || o == I_BNZ || o == I_RET || o == I_RET2 || o == I_CALL || o == I_CALLR || o == I_SYS || o == I_VLOOP
 slp(fi int) bool:
-	if !V3 || NOSLP || WEB: return false
+	if NOSLP || WEB: return false
 	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv ~= f.nv as int; n := i1 - i0
 	if n < 16: return false
 	bk i32[>..<] ~= []; bk.resize(n + 1, 0); nb ~= 0
@@ -1680,12 +2166,12 @@ slp(fi int) bool:
 		m := dl[ds[v]] as int; y := IR[m]; if y.op as int != I_FBIN || y.c != c as i64 || y.w != 11 || y.l >= 0 || ig[m - i0] >= 0 { return -1 } m
 	hs i32[>..<] ~= []; hm i32[>..<] ~= []
 	for i i0..i1:
-		x := IR[i]; if NOHS || VLN != 4 || x.op as int != I_FBIN || x.c != 0 || x.w != 11 || x.l >= 0 || x.d < 0 || ig[i - i0] >= 0 || pv[x.d] >= 0 || tv[x.d] >= 0 { continue }
+		x := IR[i]; if NOHS || VLN != 4 && VLN != 2 || x.op as int != I_FBIN || x.c != 0 || x.w != 11 || x.l >= 0 || x.d < 0 || ig[i - i0] >= 0 || pv[x.d] >= 0 || tv[x.d] >= 0 { continue }
 		hs.clear(); hm.clear(); hm.push(i as i32); cu ~= i; ok ~= true
 		while ok:
 			y := IR[cu]; ma := ism(y.a as int, 2); mb := ism(y.b as int, 2); aa := ism(y.a as int, 0); ab := ism(y.b as int, 0)
 			if ma >= 0 && mb >= 0 { hs.push(mb as i32); hs.push(ma as i32); break } if aa >= 0 && mb >= 0 { hs.push(mb as i32); hm.push(aa as i32); cu = aa; continue } if ab >= 0 && ma >= 0 { hs.push(ma as i32); hm.push(ab as i32); cu = ab; continue } ok = false
-		if !ok || hs.len < 3 || hs.len > VLN: continue
+		if !ok || hs.len < min(3, VLN) || hs.len > VLN: continue
 		for m hs { if bk[m - i0] != bk[i - i0] { ok = false } } for m hm { if bk[m - i0] != bk[i - i0] { ok = false } }
 		if !ok: continue
 		g := gk.len; for l VLN { gm.push(if l < hs.len { hs[hs.len - 1 - l] } else { -1 }) } for m hs { ig[m - i0] = g as i32 } for m hm { ig[m - i0] = g as i32 } gk.push(4); gc.push(i as i64); gp.push(-1)
@@ -1714,7 +2200,7 @@ slp(fi int) bool:
 			qi++
 	for g gk.len: if gk[g] != 2 { for l VLN { m := gm[VLN * g + l] as int; if m >= 0 { opnds(m); for u OU { for l2 VLN { m2 := gm[VLN * g + l2] as int; if l2 != l && m2 >= 0 && IR[m2].d as int == u { return false } } } } } }
 	sv ~= 0; for g gk.len { sv += if gk[g] == 2 { -5 } else { if gk[g] == 3 { 7 } else { if gk[g] == 4 { 2 } else { 3 } } }; if gk[g] == 0 && gc[g] == 3 && !NODVB { sv += 12 } for s 2 { k := if s == 0 { ok0[g] } else { ok1[g] }; if k == 1 || k == 3 || k == 5 { sv -= 1 } if k == 2 { sv -= 6 } } }
-	sv = sv * VLN / 4
+	sv = if VLN < 4 { sv } else { sv * VLN / 4 }
 	xm i8[>..<] ~= []; xm.resize(nv, 0); for i i0..i1: if IR[i].op as int == I_LBL { for z xm.len { xm[z] = 0 } } if ig[i - i0] < 0 { opnds(i); for u OU { if u >= 0 && u < nv && (pv[u] >= 0 || tv[u] >= 0) && xm[u] == 0 { sv -= 1; xm[u] = 1 } } }
 	if SLPV { hk i32[>..<] ~= []; hk.resize(12, 0); for g gk.len { hk[gk[g]] += 1; if ok0[g] >= 0 { hk[3 + ok0[g]] += 1 } if ok1[g] >= 0 { hk[3 + ok1[g]] += 1 } } write_stderr(str("slp ", if NFS[fi].inst >= 0 { nm(FI_[NFS[fi].inst].name) } else { "?" }, " sv=", sv, " packs=", pb.len, " g=", hk[0], "/", hk[1], "/", hk[2], " op=", hk[3], "/", hk[4], "/", hk[5], "/", hk[6], "/", hk[7], "\n")) }
 	if sv <= 0: return false
@@ -3093,7 +3579,7 @@ sgl(fi int): SGO.clear(); if 2 * fi + 1 < SGI.len { q ~= SGI[2 * fi] as int; whi
 sgs(fi int): if 2 * fi + 1 < SGI.len { SGI[2 * fi] = SGP.len as i32; for c, v SGO { if c >= 0 { SGP.push(v as i32); SGP.push(c) } } SGI[2 * fi + 1] = SGP.len as i32 }
 rot_all():
 	nb byte[>..] ~= []; if WEB || env("HC_NOROT", nb): return
-	nsl byte[>..] ~= []; sl := !env("HC_NOSEL", nsl); wb := !env("HC_NOWB", nsl); for fi NFS.len: sgl(fi); bce(fi); rot(fi); if !NORA { rasc(fi) } if wb { webs(fi); copyprop(fi) } if !env("HC_NOCB", nsl) { cbk(fi) } if !env("HC_NOAC", nsl) { adcc(fi) } sinkc(fi); if !env("HC_NOKZ", nsl) { kzs(fi) } shm(fi); mulp(fi); if !NOBFC { bfc(fi) } if !env("HC_NOEDV", nsl) { exdv(fi) } if sl { selc(fi) } if !NOSST { sstc(fi) } if !env("HC_NOZX", nsl) { zxe(fi); copyprop(fi); if !env("HC_NOZB", nsl) { deadcode(fi) } } if !env("HC_NORL", nsl) { rolf(fi) } if V3 && !env("HC_NOBZ", nsl) { bzh(fi) } if !env("HC_NORC", nsl) { rcp(fi) } if !env("HC_NOBB", nsl) { bsp(fi) } if !env("HC_NOFM", nsl) { fmod(fi) } if !env("HC_NOCD", nsl) { cdup(fi) } if !env("HC_NOSM", nsl) { stmg(fi) } if !env("HC_NOLC2", nsl) { ldcmb(fi) } if !env("HC_NORF", nsl) { rngf(fi) } if !env("HC_NOLB", nsl) { lbce(fi) } if !env("HC_NOBM", nsl) { bmrg(fi) } if !env("HC_NOSC2", nsl) { stcmb(fi) } if !env("HC_NOSC", nsl) { scomp(fi) } if !env("HC_NODC2", nsl) { deadcode(fi) } if !NOJA { jthread(fi); deadcode(fi) } if V3 && !WEB && !env("HC_NOPQ", nsl) { pqs(fi) } if !env("HC_NOLSP", nsl) { LSB = 1 << 40; if !env("HC_NOLSN", nsl) { lsplit(fi, 1) } lsplit(fi, 0) } if !env("HC_NOCO", nsl) { csk(fi) } sgs(fi)
+	nsl byte[>..] ~= []; sl := !env("HC_NOSEL", nsl); wb := !env("HC_NOWB", nsl); for fi NFS.len: sgl(fi); bce(fi); rot(fi); if !NORA { rasc(fi) } if wb { webs(fi); copyprop(fi) } if !env("HC_NOCB", nsl) { cbk(fi) } if !env("HC_NOAC", nsl) { adcc(fi) } sinkc(fi); if !env("HC_NOKZ", nsl) { kzs(fi) } shm(fi); mulp(fi); if !NOBFC { bfc(fi) } if !env("HC_NOEDV", nsl) { exdv(fi) } if sl { selc(fi) } if !NOSST { sstc(fi) } if !env("HC_NOZX", nsl) { zxe(fi); copyprop(fi); if !env("HC_NOZB", nsl) { deadcode(fi) } } if !env("HC_NORL", nsl) { rolf(fi) } if V3 && !env("HC_NOBZ", nsl) { bzh(fi) } if !env("HC_NORC", nsl) { rcp(fi) } if !env("HC_NOBB", nsl) { bsp(fi) } if !env("HC_NOFM", nsl) { fmod(fi) } if !env("HC_NOCD", nsl) { cdup(fi) } if !env("HC_NOSM", nsl) { stmg(fi) } if !env("HC_NOLC2", nsl) { ldcmb(fi) } if !env("HC_NORF", nsl) { rngf(fi) } if !env("HC_NOLB", nsl) { lbce(fi) } if !env("HC_NOBM", nsl) { bmrg(fi) } if !env("HC_NOSC2", nsl) { stcmb(fi) } if !env("HC_NOSC", nsl) { scomp(fi) } if !env("HC_NODC2", nsl) { deadcode(fi) } if !NOJA { jthread(fi); deadcode(fi) } if !WEB && !env("HC_NOPQ", nsl) { pqs(fi) } if !env("HC_NOLSP", nsl) { LSB = 1 << 40; if !env("HC_NOLSN", nsl) { lsplit(fi, 1) } lsplit(fi, 0) } if !env("HC_NOCO", nsl) { csk(fi) } sgs(fi)
 var LSB int
 lsplit(fi int, md int):
 	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv ~= f.nv as int; n0 := nv; n := i1 - i0

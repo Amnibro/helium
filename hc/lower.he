@@ -84,7 +84,8 @@ nf_of(i int) int:
 lslot(v int) int:
 	while LSLOT.len < LVS.len { LSLOT.push(-1) } if LSLOT[v] < 0 { t := LVS[v].ty; LSLOT[v] = slot(tsz(t), tal(t)) } LSLOT[v] as int
 gslot(d int) int:
-	while GOFF.len < GLT.len { GOFF.push(-1) } if GOFF[d] < 0 { t := GLT[d]; BSS = al(BSS, if tsz(t) >= 64 && a64(1) { max(tal(t), 64) } else { tal(t) }); GOFF[d] = BSS; BSS += tsz(t) } GOFF[d] as int
+	if GLT[d] < 0 { global_type(d) }
+	while GOFF.len < GLT.len { GOFF.push(-1) } if GOFF[d] < 0 { t := GLT[d]; BSS = al(BSS, if tsz(t) >= 32 * 2 && a64(1) { max(tal(t), 32 * 2) } else { tal(t) }); GOFF[d] = BSS; BSS += tsz(t) } GOFF[d] as int
 var CAPSL i32[>..<]
 CURI ~= -1; LRF ~= -1; var LRVO i32[>..<]; var LRDO i32[>..<]
 bss(sz int, a int) int:
@@ -165,8 +166,27 @@ gctab(d int):
 	GCS.push(gslot(d)); GCN.push(by.len); GCP.push(GCB.len); for c by: GCB.push(c)
 mut_hook(t int) bool:
 	hk := hook_of(t); if hk < 0 { return false } pt := ptype_of(hk, 1); TY[pt].k == TY_REF && TY[pt].fl & RF_CONST == 0
+HASQ ~= false
+var GROM i32[>..<]
+grom(d int) int:
+	while GROM.len <= d { GROM.push(-1) } if GROM[d] != -1 { return GROM[d] as int }
+	g := DC[d].node; x := ND[g]; t := if d < GLT.len { GLT[d] as int } else { -1 }
+	if x.fl & V_VAR != 0 || x.b < 0 || t < 0 || TY[t].k != TY_ARR || !is_fix(t) || mut_hook(t) { GROM[d] = -2; return -2 }
+	iv := kid(x.b, 0); e := TY[t].a; ek := TY[e].k; z := tsz(e); nel := TY[t].b as int
+	if ND[iv].k as int != N_ARR || ND[iv].a >= 0 || ND[iv].n as int != nel || nel < 1 || z != 1 && z != 2 && z != 4 && z != 8 || ek != TY_INT && ek != TY_FLT && ek != TY_BOOL { GROM[d] = -2; return -2 }
+	b byte[>..] ~= []
+	for i nel:
+		c := kid(iv, i); fv, fo := ckf(c); w ~= 0 as i64
+		if ek == TY_FLT { if !fo { GROM[d] = -2; return -2 } w = if z == 4 { d2f_bits(fv as! u64) as! i64 } else { fv } } else if ek == TY_BOOL { if ND[c].k as int != N_TRUE && ND[c].k as int != N_FALSE { GROM[d] = -2; return -2 } w = if ND[c].k as int == N_TRUE { 1 } else { 0 } } else if ND[c].k as int == N_INT { w = TK[ND[c].t].v } else { iv2, iu2, io := cval(c); if !io || fo { GROM[d] = -2; return -2 } w = iv2 }
+		for q z { b.push((w >> ((q * 8) as i64) & 255) as! byte) }
+	o := rodata(b[..]); GROM[d] = o as i32; o
 gconst(d int, st int) int, bool:
-	g := DC[d].node; x := ND[g]; t := GLT[d]
+	if !WEB && (st < 0 || !isf(st)):
+		gn := nm(DC[d].name)
+		if gn == "RT_TIER" || gn == "RT_MV" || gn == "RT_MVP" || !DBG && gn == "RT_DBG" || !TLSM && !HASQ && gn == "RT_SH": return 0, true
+		if !TLSM && gn == "RT_TID": return -1, true
+	g := DC[d].node; x := ND[g]; t := if d < GLT.len { GLT[d] as int } else { -1 }
+	if t < 0: return 0, false
 	if x.fl & V_VAR != 0 || x.b < 0 || !is_scal(t) || is_vimg(t) || TY[t].k == TY_REF || mut_hook(t): return 0, false
 	iv := kid(x.b, 0); ik := ND[iv].k
 	if isf(t): if ik != N_FLT || !isf(st) || wof(st) != wof(t) { return 0, false } b := flt_bits(tok_text(ND[iv].t)); return (if wof(t) == 10 { d2f_bits(b) } else { b }) as! int, true
@@ -178,7 +198,9 @@ var CROD i32[>..]
 vaddr(n int) int:
 	d := nv(); r := rk(n)
 	if r == R_LOCAL: return lvaddr(rv(n))
-	if r == R_GLOBAL: ir(I_GADDR, 8, d, -1, -1, gslot(rv(n)) - (DA.len - DA.len)); return d
+	if r == R_GLOBAL:
+		if !WEB { ro := grom(rv(n)); if ro >= 0 { ir(I_RADDR, 8, d, -1, -1, ro); return d } }
+		ir(I_GADDR, 8, d, -1, -1, gslot(rv(n))); return d
 	if r == R_CONST: ci := rv(n); while CROD.len <= ci { CROD.push(-1) } if CROD[ci] < 0 { v, u, ok := cval(n); b byte[..8] ~= []; for i 8 { b.push((v >> ((i * 8) as i64) & 255) as! byte) } CROD[ci] = rodata(b[..]) } ir(I_RADDR, 8, d, -1, -1, CROD[ci]); return d
 	m byte[>..] ~= []; format(m, "unsupported variable ", r); lerr(n, m[..]); d
 ldw(a int, off int, w int) int:
@@ -224,7 +246,8 @@ recursive lidx(n int) int:
 	bin(B_ADD, 3, base, bin(B_MUL, 3, i, imm(es), -1), -1)
 boob(ok int, i int, len int, n int): l := nlbl(); ir(I_BNZ, 3, -1, ok, -1, l); s0 := ARGL.len; ARGL.push(i); ARGL.push(len); lc := locs(n); r1 := nv(); ir(I_RADDR, 8, r1, -1, -1, LOCS[2 * lc]); ARGL.push(r1); ARGL.push(imm(LOCS[2 * lc + 1])); ir(I_CALL, 3, -1, s0, 4, rt_fn("rt_oob")); ir(I_LBL, 3, -1, -1, -1, l);
 rt_fn(name const byte[:]) int:
-	d := lookup(intern(name), -1, D_FN); if d < 0 { return -1 } for f, i FI_ { if f.node == DC[d].node && f.st == 2 { return nf_of(i) } } -1
+	d := lookup(intern(name), -1, D_FN); if d < 0 { return -1 } for f, i FI_ { if f.node == DC[d].node && f.st == 2 { return nf_of(i) } }
+	inst := get_inst(DC[d].node, BINDS.len, 0, -1, -1); if inst >= 0 && FI_[inst].st == 2 { nf_of(inst) } else { -1 }
 CFBD ~= 0
 recursive lcfb(n int, mode int) int, int:
 	c := CFBS[rv(n)]
@@ -745,7 +768,7 @@ recursive lx1(n int) int:
 		o := x.op; a := lx(x.a); d := nv(); ut := if at(n) >= 0 && TY[at(n)].k == TY_INT { at(n) } else { t }; if o == T_NOT { ir(I_UN, 4, d, a, -1, 2); return d } if o == T_MINUS { return lneg(a, if isf(t) { atn(n) } else { ut }, n) } if o == T_BITNOT { ir(I_UN, wof(ut), d, a, -1, 1); return d } if o == T_PLUS { return a } if o == T_AND: return laddr(x.a)
 	if k == N_BIN:
 		o := x.op
-		if o == T_ANDAND || o == T_OROR: d := nv(); l := nlbl(); ir(I_MOV, 3, d, lx(x.a), -1, 0); ir(if o == T_ANDAND { I_BZ } else { I_BNZ }, 3, -1, d, -1, l); BRD++; ir(I_MOV, 3, d, lx(x.b), -1, 0); BRD--; ir(I_LBL, 3, -1, -1, -1, l); return d
+		if o == T_ANDAND || o == T_OROR: kb := kbr(x.a); if kb >= 0 && (kb == 0) == (o == T_ANDAND) { return imm(kb) } if kb >= 0 { return lx(x.b) } d := nv(); l := nlbl(); ir(I_MOV, 3, d, lx(x.a), -1, 0); ir(if o == T_ANDAND { I_BZ } else { I_BNZ }, 3, -1, d, -1, l); BRD++; ir(I_MOV, 3, d, lx(x.b), -1, 0); BRD--; ir(I_LBL, 3, -1, -1, -1, l); return d
 		if o == T_DOTEQ || o == T_DOTNEQ: ra := lrefp(x.a); return lcmp(ra, lrefp(x.b), if o == T_DOTEQ { CC_E } else { CC_NE })
 		if o == T_EQ || o == T_NEQ || o == T_LT || o == T_GT || o == T_LTEQ || o == T_GTEQ:
 			if ax(n) == 4: p, q := lsl(x.a); p2, q2 := lsl(x.b); return lcmp(rtcall("rt_strcmp", [p as i32, q as i32, p2 as i32, q2 as i32]), imm(0), cc_of(o, true))
@@ -817,10 +840,41 @@ recursive lcond0(n int, lf int, onf bool):
 	if k == N_BIN && (o == T_ANDAND || o == T_OROR): if o == T_ANDAND == onf { lcond(x.a, lf, onf); lcond(x.b, lf, onf); } else { lt := nlbl(); lcond(x.a, lt, !onf); lcond(x.b, lf, onf); ir(I_LBL, 3, -1, -1, -1, lt); } return
 	if k == N_UN && o == T_NOT: lcond(x.a, lf, !onf); return
 	ir(if onf { I_BZ } else { I_BNZ }, 3, -1, lx(n), -1, lf);
+recursive kbr_i(n int) i64, bool:
+	if n < 0: return 0, false
+	x := ND[n]; k := x.k as int
+	if k == N_INT: v, u, ok := cval(n); return v, ok
+	if k == N_UN && x.op as int == T_MINUS: v, ok := kbr_i(x.a as int); return 0 - v, ok
+	if k == N_ID && rk(n) == R_GLOBAL: v, ok := gconst(rv(n), at(n)); return v as i64, ok
+	return 0, false
+recursive kbr(n int) int:
+	if n < 0: return -1
+	x := ND[n]; k := x.k as int; o := x.op as int
+	if k == N_TRUE: return 1
+	if k == N_FALSE: return 0
+	if k == N_UN && o == T_NOT: r := kbr(x.a as int); return if r < 0 { -1 } else { 1 - r }
+	if k == N_BIN && (o == T_ANDAND || o == T_OROR):
+		a := kbr(x.a as int)
+		if a >= 0 && (a == 0) == (o == T_ANDAND): return a
+		b := kbr(x.b as int)
+		return if a >= 0 { b } else if b >= 0 && (b == 0) == (o == T_ANDAND) && !impure(x.a as int) { b } else { -1 }
+	if k == N_BIN && (o == T_EQ || o == T_NEQ || o == T_LT || o == T_GT || o == T_LTEQ || o == T_GTEQ):
+		va, oa := kbr_i(x.a as int); vb, ob := kbr_i(x.b as int)
+		if oa && ob: return if (if o == T_EQ { va == vb } else if o == T_NEQ { va != vb } else if o == T_LT { va < vb } else if o == T_GT { va > vb } else if o == T_LTEQ { va <= vb } else { va >= vb }) { 1 } else { 0 }
+	-1
+recursive kends(n int) bool:
+	if n < 0 { return false } if ends(n) { return true }
+	x := ND[n]; if x.k as int == N_BLOCK { for i x.n { if kends(kid(n, i)) { return true } } return x.a >= 0 && kends(x.a as int) }
+	if x.k as int != N_IF { return false } kb := kbr(x.a as int)
+	kb == 1 && kends(x.b as int) || kb == 0 && x.c >= 0 && kends(x.c as int)
 recursive lbranch(n int, d int): BRD++; lbranch0(n, d); BRD--
 recursive lbranch0(n int, d int):
 	x := ND[n]; k := x.k
-	if k == N_IF: l1 := nlbl(); l2 := nlbl(); lcond(x.a, l1, true); lbr(x.b, d); ir(I_JMP, 3, -1, -1, -1, l2); ir(I_LBL, 3, -1, -1, -1, l1); if x.c >= 0 { if ND[x.c].k as int == N_IF { lbranch(x.c, d); } else { lbr(x.c, d); } } ir(I_LBL, 3, -1, -1, -1, l2); return
+	if k == N_IF:
+		kb := kbr(x.a as int)
+		if kb == 1 { lbr(x.b, d); return }
+		if kb == 0 { if x.c >= 0 { if ND[x.c].k as int == N_IF { lbranch(x.c, d) } else { lbr(x.c, d) } } return }
+		l1 := nlbl(); l2 := nlbl(); lcond(x.a, l1, true); lbr(x.b, d); ir(I_JMP, 3, -1, -1, -1, l2); ir(I_LBL, 3, -1, -1, -1, l1); if x.c >= 0 { if ND[x.c].k as int == N_IF { lbranch(x.c, d); } else { lbr(x.c, d); } } ir(I_LBL, 3, -1, -1, -1, l2); return
 	if k == N_BLOCK: lblk(n, d); return
 	if k == N_MATCH: lmatch(n, d); return
 	if k == N_EBLOCK: l1 := nlbl(); LOOPH.push(DROPS.len); LSTM.push(STMP.len); LBRK.push(l1); LRV.push(if d == -2 { -2 - SINKA.len } else { d }); lbr(x.a, d); ir(I_LBL, 3, -1, -1, -1, l1); LOOPH.pop(); LSTM.pop(); LBRK.pop(); LRV.pop(); return
@@ -876,8 +930,8 @@ recursive lblk(b int, d int):
 	if x.k as int != N_BLOCK: if d == -2 && !ends(b) { sinkv(b, SINKA.len - 1); } else { if d >= 0 && !ends(b) { ir(I_MOV, 3, d, ltail(b), -1, 0); } else { lstmt(b); } } return
 	h := DROPS.len
 	bm := if !hvimg(fin(b)) && !hvimg(at(b)) { m := newmark(); ir(I_DSS, 3, -1, m, -1, 0); MSTK.push(m); DROPS.push(m); DROPS.push(-2); m } else { -1 }
-	lt := LTREF; LTREF = false; for i x.n { lstmt(kid(b, i)) } LTREF = lt
-	if x.a >= 0 && !dead(x.a):
+	ended ~= false; lt := LTREF; LTREF = false; for i x.n { s := kid(b, i); lstmt(s); if kends(s) { ended = true; break } } LTREF = lt
+	if !ended && x.a >= 0 && !dead(x.a):
 		tl := x.a; if d == -2 && !ends(tl) && at(tl) != T_VOID: sinkv(tl, SINKA.len - 1)
 		else:
 			if d >= 0 && !ends(tl) && at(tl) != T_VOID: ir(I_MOV, 3, d, ltail(tl), -1, 0) else: lstmt(tl)
@@ -1915,7 +1969,7 @@ ginit_body():
 	while GOFF.len < GLT.len: GOFF.push(-1)
 	for d ORDER:
 		di := d; t := GLT[di]; g := DC[di].node; x := ND[g]
-		if const_of(di) >= 0 && TY[t].k == TY_ILIT || GOFF[di] < 0: continue
+		if GOFF[di] < 0 || t < 0 || const_of(di) >= 0 && TY[t].k == TY_ILIT: continue
 		a := nv(); ir(I_GADDR, 8, a, -1, -1, gslot(di)); gctab(di); if WEB && lfxg(di) { stw(a, 40, imm(1), 3) }
 		th := STMP.len
 		if x.b >= 0:
@@ -1925,16 +1979,27 @@ ginit_body():
 		i ~= STMP.len; while i > th { i -= 2; ldrop(tmpa(STMP[i]), STMP[i + 1]) } STMP.resize(th)
 	ir(I_LBL, 3, -1, -1, -1, RETL); ir(I_RET, 3, -1, -1, -1, 0);
 lower_program(out byte[>..]&) bool:
-	BSS = max(BSS, 16); TLSM = TSP.len > 0
+	BSS = max(BSS, 1 << 4); TLSM = TSP.len > 0; HASQ = false
+	for n ND.len: if ND[n].k as int == N_CALL && rk(n) == R_BUILTIN { b := rv(n); if b == B_QPUT || b == B_QGET || b == B_QPOLL || b == B_QLIMIT { HASQ = true } }
 	nar byte[>..] ~= []; NOAR = env("HC_NOAR", nar)
 	md := lookup(intern("main"), -1, D_FN)
 	mi ~= -1; for f, i FI_:
 		if f.node == DC[md].node && f.par < 0 && f.st == 2: mi = i
-	RT_DIE = rt_fn("rt_die"); RT_OOB = rt_fn("rt_oob"); RT_OVF = rt_fn("rt_ovfd"); RT_NARD = rt_fn("rt_nard"); RT_F2I = rt_fn("rt_f2i")
+	RT_DIE = -1; RT_OOB = -1; RT_OVF = if DBG { rt_fn("rt_ovfd") } else { -1 }; RT_NARD = if DBG { rt_fn("rt_nard") } else { -1 }; RT_F2I = -1
 	rm := nf_of(mi)
 	rinit := rt_fn("rt_exit"); rst := rt_fn("rt_start"); rsg := rt_fn("rt_segv")
 	if !drain(): return false
+	for _ 2:
+		ndie ~= false; noob ~= false; nf2i ~= false
+		for x IR { o := x.op as int; if o == I_BCHK { noob = true } if o == I_CHK || (o == I_BIN || o == I_UN) && x.l >= 0 { ndie = true } if o == I_CVT && x.c == 5 { nf2i = true } }
+		if ndie && RT_DIE < 0 { RT_DIE = rt_fn("rt_die") } if noob && RT_OOB < 0 { RT_OOB = rt_fn("rt_oob") } if nf2i && RT_F2I < 0 { RT_F2I = rt_fn("rt_f2i") }
+		if !drain(): return false
 	gi := lower_ginit(); lower_tglob(); if !drain(): return false
+	for _ 2:
+		ndie ~= false; noob ~= false; nf2i ~= false
+		for x IR { o := x.op as int; if o == I_BCHK { noob = true } if o == I_CHK || (o == I_BIN || o == I_UN) && x.l >= 0 { ndie = true } if o == I_CVT && x.c == 5 { nf2i = true } }
+		ch ~= false; if ndie && RT_DIE < 0 { RT_DIE = rt_fn("rt_die"); ch = true } if noob && RT_OOB < 0 { RT_OOB = rt_fn("rt_oob"); ch = true } if nf2i && RT_F2I < 0 { RT_F2I = rt_fn("rt_f2i"); ch = true }
+		if ch && !drain(): return false
 	dlb := if DYN.len > 0 { rt_fn("rt_dlbind") } else { -1 }; if dlb >= 0 && !drain(): return false
 	dlt ~= -1; if dlb >= 0: tb byte[>..] ~= []; eb(tb, DYN.len, 8); eb(tb, DBF.len, 8); sv int[>..] ~= []; for lt DYN { nmb := dl_lib(lt); sp byte[>..] ~= []; dl_spell(nmb, sp); sp.push(0); nz byte[>..] ~= []; nz.append(nmb); nz.push(0); sv.push(rodata(sp[..])); sv.push(rodata(nz[..])) } for o sv { eb(tb, o, 8) } for k DBF.len { sy byte[>..] ~= []; sy.append(dl_sym(DBF[k])); sy.push(0); eb(tb, DBL[k], 8); eb(tb, rodata(sy[..]), 8); eb(tb, DBS[k], 8) } dlt = rodata(tb[..]); DYNG = bss(24, 8)
 	if LERR.len > 0: return false
@@ -1942,14 +2007,50 @@ lower_program(out byte[>..]&) bool:
 	if TLSM: lea_rip(RAX, 3, 0); st(RAX, RAX, 0, 8); mov_ri(RCX, 0); szp = XC.len - 4; st(RCX, RAX, 8, 8); mov_rr(RSI, RAX); mov_ri(RDI, 0x1001); mov_ri(RAX, 158); syscall()
 	rz := hdef("GS_STACK_RESERVE"); rtset("RT_RSZ", if rz >= 0 { rz & -4096 } else { -1 }); rtset("RT_SBUD", hdef("GS_STACK_BUDGET")); rtset("RT_DBG", if DBG { 1 } else { 0 }); rtset("RT_OSS", if hdef("GS_OS_STACK") > 0 { 1 } else { -1 })
 	if dlb >= 0: rtset("RT_DLT", dlt); rtset("RT_DLG", DYNG); rtsetp("RT_DLR", 2); rtsetp("RT_DLB", 3)
-	ad := lookup(intern("RT_AVX2"), -1, D_GLOBAL); if ad >= 0: AVXG = gslot(ad); for b [0xB8, 1, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2, 0x45, 0x31, 0xD2, 0x81, 0xE1, 0, 0, 0, 0x18, 0x81, 0xF9, 0, 0, 0, 0x18, 0x75, 0x21, 0xB8, 7, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2, 0xF6, 0xC3, 0x20, 0x74, 0x13, 0x31, 0xC9, 0x0F, 0x01, 0xD0, 0x83, 0xE0, 6, 0x83, 0xF8, 6, 0x75, 6, 0x41, 0xBA, 1, 0, 0, 0] { xb(b) } lea_g(RCX, AVXG); st(R10, RCX, 0, 8)
+	if V3: ad := lookup(intern("RT_AVX2"), -1, D_GLOBAL); if ad >= 0: AVXG = gslot(ad); for b [0xB8, 1, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2, 0x45, 0x31, 0xD2, 0x81, 0xE1, 0, 0, 0, 0x18, 0x81, 0xF9, 0, 0, 0, 0x18, 0x75, 0x21, 0xB8, 7, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2, 0xF6, 0xC3, 0x20, 0x74, 0x13, 0x31, 0xC9, 0x0F, 0x01, 0xD0, 0x83, 0xE0, 6, 0x83, 0xF8, 6, 0x75, 6, 0x41, 0xBA, 1, 0, 0, 0] { xb(b) } lea_g(RCX, AVXG); st(R10, RCX, 0, 8)
 	mov_rr(RDI, RSP); lea_rip(RSI, 1, rsg); call_f(rst); mov_rr(RSP, RAX); if dlb >= 0 { call_f(dlb) } call_f(gi); call_f(rm); mov_ri(RDI, 0); call_f(rinit); ud2()
 	irw byte[>..] ~= []; dump := env("HC_IR", irw)
 	noi byte[>..] ~= []; opt := !env("HC_NOOPT", noi); if opt: gtag(); optimize_all(); vec_all(); rot_all(); vjl_all(); NOADC = env("HC_NOADC", noi)
+	flive i8[>..<] ~= []; flive.resize(NFS.len, 0); wl i32[>..] ~= []
+	addf(k int): if k >= 0 && k < NFS.len && flive[k] == 0 { flive[k] = 1; wl.push(k as i32) }
+	for r [rm, gi, rst, rsg, rinit, dlb, TGN]: addf(r)
+	for r TWN: addf(r as int)
+	for r CBN: addf(r as int)
+	while wl.len > 0:
+		k := wl.pop() as int; fk := NFS[k]
+		for p (fk.i0 as int)..(fk.i1 as int):
+			x := IR[p]; o := x.op as int
+			if (o == I_CALL || o == I_FADDR) && x.c >= 0: addf(x.c as int)
+			if o == I_BCHK: addf(RT_OOB)
+			if o == I_CVT && x.c == 5: addf(RT_F2I)
+			if o == I_CHK: addf(RT_DIE); addf(RT_NARD)
+			if (o == I_BIN || o == I_UN) && x.l >= 0: addf(RT_DIE); addf(RT_OVF)
+	if opt && dlb < 0 && ROO.len > 0:
+		rl i8[>..<] ~= []; rl.resize(ROO.len, 0); no i32[>..<] ~= []; no.resize(ROO.len, 0)
+		rci(v i64) int: lo ~= 0; hi ~= ROO.len; while lo < hi { m := (lo + hi) >> 1; if (ROO[m] as i64) <= v { lo = m + 1 } else { hi = m } } lo - 1
+		mk(v i64): c := rci(v); if c >= 0 && v <= (ROO[c] + ROL[c]) as i64 { rl[c] = 1 }
+		for fk, k NFS:
+			if flive[k] == 0 { continue }
+			for p (fk.i0 as int)..(fk.i1 as int):
+				x := IR[p]; o := x.op as int
+				if o == I_RADDR { mk(x.c) }
+				if (o == I_BCHK || o == I_CHK || (o == I_BIN || o == I_UN) && x.l >= 0) && x.l >= 0 && 2 * (x.l as int) < LOCS.len { mk(LOCS[2 * (x.l as int)] as i64) }
+		ro2 byte[>..<] ~= []
+		for c ROO.len:
+			if rl[c] == 0 { continue }
+			ro2.resize(al(ro2.len, ROA[c] as int), 0); no[c] = ro2.len as i32; ro2.append(RO[(ROO[c] as int)..(ROO[c] + ROL[c]) as int])
+		for fk, k NFS:
+			if flive[k] == 0 { continue }
+			for p (fk.i0 as int)..(fk.i1 as int):
+				if IR[p].op as int == I_RADDR { c := rci(IR[p].c); if c >= 0 && rl[c] != 0 { IR[p].c = (no[c] as i64) + (IR[p].c - (ROO[c] as i64)) } }
+		lq ~= 0; while lq < LOCS.len { c := rci(LOCS[lq] as i64); if c >= 0 && rl[c] != 0 { LOCS[lq] = no[c] + (LOCS[lq] - ROO[c]) } lq += 2 }
+		RO.clear(); RO.append(ro2[..]); ROO.clear(); ROL.clear(); ROA.clear()
 	if !WEB { xabi_prep() }
-	for f, i NFS: if dump && f.inst >= 0 && nm(FI_[f.inst].name) == irw[..] { ir_dump(i) } if opt { if !NOLCR { lcr(i) } lcol(i); if !NOLL { lls(i) } if !NODM { dmf(i) } vperm(i); evd(i); uaj(i); f9 := NFS[i]; sv ~= slp(i); if sv && V4 && !NOIPK { for _ 4096 { if !ipk(i) { break } } } if sv && !NOVL { licm(i) } if !NOBRC { brcp(i) } if LANES > 0 && !sv { lsched(i) } regalloc(i); if sv && slpbad(i) { NFS[i] = f9; sv = false; regalloc(i) } for _ (if sv { 0 } else { 2 }) { f0 := NFS[i]; c0 := RCOST; if !NORS && rsplit(i) { regalloc(i); if RCOST * 20 > c0 * 19 || c0 - RCOST < 8 { NFS[i] = f0; regalloc(i); break } } } } else { REGOF.clear(); RUSED.clear(); VZERO.clear(); FK.clear(); XREG.clear(); SVR.clear(); } if i == 0 { pb byte[>..] ~= []; pn := (if env("HC_PADA", pb) { 64 } else { 0 }) + (if env("HC_PADB", pb) { 128 } else { 0 }); for _ pn { xb(0x90) } } cg_fn2(i)
+	for f, i NFS:
+		if opt && flive[i] == 0 { FOFF[i] = XC.len; continue }
+		if dump && f.inst >= 0 && nm(FI_[f.inst].name) == irw[..] { ir_dump(i) } if opt { if !NOLCR { lcr(i) } lcol(i); if !NOLL { lls(i) } if !NODM { dmf(i) } vperm(i); evd(i); uaj(i); f9 := NFS[i]; sv ~= slp(i); if sv && V4 && !NOIPK { for _ 4096 { if !ipk(i) { break } } } if sv && !NOVL { licm(i) } if !NOBRC { brcp(i) } if LANES > 0 && !sv { lsched(i) } regalloc(i); if sv && slpbad(i) { NFS[i] = f9; sv = false; regalloc(i) } for _ (if sv { 0 } else { 2 }) { f0 := NFS[i]; c0 := RCOST; if !NORS && rsplit(i) { regalloc(i); if RCOST * 20 > c0 * 19 || c0 - RCOST < 8 { NFS[i] = f0; regalloc(i); break } } } } else { REGOF.clear(); RUSED.clear(); VZERO.clear(); FK.clear(); XREG.clear(); SVR.clear(); } if i == 0 { pb byte[>..] ~= []; pn := (if env("HC_PADA", pb) { 64 } else { 0 }) + (if env("HC_PADB", pb) { 128 } else { 0 }); for _ pn { xb(0x90) } } cg_fn2(i)
 	dbg byte[>..] ~= []; if env("HC_NDEBUG", dbg):
-		for f, i NFS: print(if f.inst >= 0 { nm(FI_[f.inst].name) } else { "<init>" }, " ", 0x400000 + code_off() + FOFF[i] as int, " nv ", f.nv, " sb ", f.sb)
+		for f, i NFS: if !opt || flive[i] != 0 { print(if f.inst >= 0 { nm(FI_[f.inst].name) } else { "<init>" }, " ", 0x400000 + code_off() + FOFF[i] as int, " nv ", f.nv, " sb ", f.sb) }
 	if szp >= 0: put32(szp, DA.len + BSS)
 	o := elf_write(entry)
 	out.append(o[..])
