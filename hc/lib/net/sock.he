@@ -74,7 +74,7 @@ SHUT_WR := 1
 SHUT_RDWR := 2
 struct Addr { ip int, port int }
 POLL_MAX := 1024
-struct Poll { n int = 0, tags int[>..] = [], fds int[>..] = [] }
+struct Poll { n int = 0, tags int[1024] = [0; 1024], fds int[1024] = [0; 1024] }
 var KA byte[>..]
 var KL byte[>..]
 var KB byte[>..]
@@ -245,10 +245,7 @@ recv_from(h int, out byte[>..]&, from Addr&) int:
 clear(p Poll&): p.n = 0;
 add(p Poll&, h int, events int, tag int = 0) bool:
 	if p.n >= POLL_MAX: return false
-	v := h & 0xFFFFFFFF | (events & 0xFFFF) << 32
-	if p.n == p.fds.len: p.fds.push(v); p.tags.push(tag)
-	else: p.fds[p.n] = v; p.tags[p.n] = tag
-	p.n += 1
+	p.fds[p.n] = h & 0xFFFFFFFF | (events & 0xFFFF) << 32; p.tags[p.n] = tag; p.n += 1
 	true
 wait(p Poll&, ms int) int:
 	w := sk_os() == 2; z := if w { 16 } else { 8 }; KP.clear(); KP.resize(p.n * z, 0)
