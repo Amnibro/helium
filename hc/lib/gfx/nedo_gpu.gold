@@ -1,0 +1,11 @@
+into nedo_gpu.he
+namespace nedo_gpu
+lang he
+use std
+use math
+use gfx
+use gfx.nedo
+
+Module state: `PIPE` (`gfx::ComputePipeline`), `READY` bool, cached GPU storage buffers and capacities so `gnn_forward_gpu` and `step_gpu` reuse device allocations across iterations without reallocating when vertex and neighbor counts fit.
+
+`init() bool` compiles `shaders/nedo_gnn.comp` into `PIPE` via `embed_shader` on first use and `shutdown()` releases cached GPU buffers; `gnn_forward_gpu(c int, g, log_s, out_upd, out_logs) real` (g and log_s: read-only real slices; out_upd and out_logs: growable real arrays by reference) uploads weights, 9D features and CSR graph offsets, dispatches stage 0 (`ENC0`, `ENC2`, `LayerNorm1`) and stage 1 (`neighbor_mean`, `PROJ`, `LayerNorm2`, `MLP0`, `GELU`, `MLP2`, `output_norm`, `direction_head`) on the GPU with 128 threads per workgroup, reads back `onorm` and `dir_out`, evaluates the global-mean `scale_head`, and writes candidate displacements and updated 3D `log_scale`; `step_gpu(c int, dt real, wx real, wy real, wz real)` runs the full NeDO+DAT implicit-Euler step with GPU-accelerated GNN iterations.

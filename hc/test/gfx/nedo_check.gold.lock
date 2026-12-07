@@ -1,0 +1,513 @@
+=== -23234f839dfb001e
+use os
+use math
+use gfx
+use gfx.cloth
+use gfx.nedo
+use gfx.nedo_gpu
+use gfx.codec_png
+fmt4(v real) byte[>..]:
+	s byte[>..] ~= []
+	if v < 0.0: s.push('-'); return str(s[..], fmt4(-v)[..])
+	ip := floor(v) as! int; fp := floor((v - ip as real) * 10000.0 + 0.5) as! int
+	carry := if fp >= 10000 { 1 } else { 0 }; rem := if fp >= 10000 { fp - 10000 } else { fp }
+	zpad := if rem < 10 { "000" } else if rem < 100 { "00" } else if rem < 1000 { "0" } else { "" }
+	str(ip + carry, ".", zpad, rem)
+make_grid(n int, w real, x0 real, y0 real, z0 real, horiz bool) f32[>..], u32[>..]:
+	vp f32[>..] ~= []; idx u32[>..] ~= []
+	span := max((n - 1) as real, 1.0)
+	for j n:
+		v := (j as real / span - 0.5) * w
+		for i n:
+			u := (i as real / span - 0.5) * w
+			px := (x0 + u) as f32
+			py := (if horiz { y0 } else { y0 - (j as real / span) * w }) as f32
+			pz := (if horiz { z0 + v } else { z0 }) as f32
+			ny := if horiz { 1.0 as f32 } else { 0.0 as f32 }
+			nz := if horiz { 0.0 as f32 } else { 1.0 as f32 }
+			vp.append([px, py, pz, 0.0, ny, nz])
+	for j n - 1:
+		for i n - 1:
+			a := (j * n + i) as u32; b := a + 1; c := a + n as u32; d := c + 1
+			idx.append([a, c, b, b, c, d])
+	return vp, idx
+make_tet_box(nx int, ny int, nz int, sx real, sy real, sz real, x0 real, y0 real, z0 real) f32[>..], u32[>..]:
+	vp f32[>..] ~= []; ti u32[>..] ~= []
+	for iz nz + 1:
+		fz := iz as real / max(nz as real, 1.0) - 0.5
+		for iy ny + 1:
+			fy := iy as real / max(ny as real, 1.0) - 0.5
+			for ix nx + 1:
+				fx := ix as real / max(nx as real, 1.0) - 0.5
+				vp.append([(x0 + fx * sx) as f32, (y0 + fy * sy) as f32, (z0 + fz * sz) as f32, 0.0, 1.0, 0.0])
+	sx1 := nx + 1; sy1 := ny + 1
+	for iz nz:
+		for iy ny:
+			for ix nx:
+				v000 := ((iz * sy1 + iy) * sx1 + ix) as u32; v100 := v000 + 1
+				v010 := v000 + sx1 as u32; v110 := v010 + 1
+				v001 := v000 + (sy1 * sx1) as u32; v101 := v001 + 1
+				v011 := v001 + sx1 as u32; v111 := v011 + 1
+				if ((ix + iy + iz) & 1) == 0:
+					ti.append([v000, v100, v110, v101, v000, v110, v010, v011, v000, v101, v011, v001, v111, v110, v101, v011, v000, v110, v101, v011])
+				else:
+					ti.append([v100, v000, v010, v001, v100, v010, v110, v111, v100, v001, v111, v101, v011, v010, v001, v111, v100, v010, v001, v111])
+	return vp, ti
+=== -156ee626990e17bf
+check_physics_grads() bool:
+	nedo::reset_all()
+	vp, idx := make_grid(4, 0.4, 0.0, 0.5, 0.0, true)
+	c := nedo::make(vp[..], 3 + 3, 0, 4 * 4, idx[..])
+	nedo::bodies[c].friction = 0.0
+	nedo::pin(c, 0, -0.2, 0.5, -0.2)
+	nedo::stitch(c, 3, 12, 50.0, 0.35)
+	nedo::plastic(c, true, 0.05, 0.25)
+	nedo::floor(0.499)
+	nedo::sphere(0.05, 0.3, 0.02, 0.205)
+	p0 := nedo::bodies[c].p0; np := nedo::bodies[c].np; h := 1.0 / 300.0
+	for li np:
+		i := p0 + li
+		nedo::cur[i * 3] = nedo::pos[i * 3]; nedo::cur[i * 3 + 1] = nedo::pos[i * 3 + 1]; nedo::cur[i * 3 + 2] = nedo::pos[i * 3 + 2]
+		if !nedo::held[i]:
+			nedo::pos[i * 3] += 0.013 * sin((li + 1) as real * 1.7)
+			nedo::pos[i * 3 + 1] += 0.019 * cos((li + 2) as real * 2.3) - 0.0015
+			nedo::pos[i * 3 + 2] += 0.011 * sin((li + 3) as real * 3.1)
+			nedo::ine[i * 3] = nedo::cur[i * 3] + 0.002; nedo::ine[i * 3 + 1] = nedo::cur[i * 3 + 1] - 0.003; nedo::ine[i * 3 + 2] = nedo::cur[i * 3 + 2] + 0.001
+	nedo::detect_contacts(c, nedo::pos[..])
+	ga real[>..] ~= []; dummy real[>..] ~= []
+	_ := nedo::eval_energy_and_grad(c, nedo::pos[..], h, true, ga)
+	eps := 1e-7; max_rel ~= 0.0
+	x_pert real[>..] ~= []; x_pert.append(nedo::pos[..])
+	for li np:
+		i := p0 + li
+		if !nedo::held[i]:
+			for ch 3:
+				orig := x_pert[i * 3 + ch]
+				x_pert[i * 3 + ch] = orig + eps; ep := nedo::eval_energy_and_grad(c, x_pert[..], h, false, dummy)
+				x_pert[i * 3 + ch] = orig - eps; em := nedo::eval_energy_and_grad(c, x_pert[..], h, false, dummy)
+				x_pert[i * 3 + ch] = orig
+				fd := (ep - em) / (2.0 * eps); an := ga[li * 3 + ch]
+				rel := abs(an - fd) / max(max(abs(an), abs(fd)), 1.0)
+				if rel > max_rel { max_rel = rel }
+	fmax_rel ~= 0.0
+	for regime 2:
+		u_in ~= [if regime == 0 { 0.00001 } else { 0.0004 }, -0.00002, if regime == 0 { -0.000015 } else { 0.0003 }]
+		_, fgx, fgy, fgz := nedo::friction_pot(u_in[0], u_in[1], u_in[2], 0.0, 1.0, 0.0, 3.5, 0.0001)
+		fa := [fgx, fgy, fgz]
+		for ch 3:
+			uo := u_in[ch]
+			u_in[ch] = uo + eps; fp, _, _, _ := nedo::friction_pot(u_in[0], u_in[1], u_in[2], 0.0, 1.0, 0.0, 3.5, 0.0001)
+			u_in[ch] = uo - eps; fm, _, _, _ := nedo::friction_pot(u_in[0], u_in[1], u_in[2], 0.0, 1.0, 0.0, 3.5, 0.0001)
+			u_in[ch] = uo
+			fd := (fp - fm) / (2.0 * eps); rel := abs(fa[ch] - fd) / max(max(abs(fa[ch]), abs(fd)), 1e-4)
+			if rel > fmax_rel { fmax_rel = rel }
+	nedo::reset_all()
+	tvp, tidx := make_tet_box(2, 2, 2, 0.2, 0.2, 0.2, 0.0, 0.8, 0.0)
+	tc := nedo::make_tet(tvp[..], 3 + 3, 0, 27, tidx[..])
+	tp0 := nedo::bodies[tc].p0; tnp := nedo::bodies[tc].np
+	for li tnp:
+		i := tp0 + li
+		nedo::cur[i * 3] = nedo::pos[i * 3]; nedo::cur[i * 3 + 1] = nedo::pos[i * 3 + 1]; nedo::cur[i * 3 + 2] = nedo::pos[i * 3 + 2]
+		nedo::pos[i * 3] += 0.008 * sin((li + 1) as real * 1.9)
+		nedo::pos[i * 3 + 1] += 0.009 * cos((li + 1) as real * 2.7)
+		nedo::pos[i * 3 + 2] += 0.007 * sin((li + 2) as real * 1.3)
+		nedo::ine[i * 3] = nedo::cur[i * 3]; nedo::ine[i * 3 + 1] = nedo::cur[i * 3 + 1]; nedo::ine[i * 3 + 2] = nedo::cur[i * 3 + 2]
+	tga real[>..] ~= []
+	_ := nedo::eval_energy_and_grad(tc, nedo::pos[..], h, true, tga)
+	txp real[>..] ~= []; txp.append(nedo::pos[..]); tmax_rel ~= 0.0
+	for li tnp:
+		i := tp0 + li
+		for ch 3:
+			orig := txp[i * 3 + ch]
+			txp[i * 3 + ch] = orig + eps; ep := nedo::eval_energy_and_grad(tc, txp[..], h, false, dummy)
+			txp[i * 3 + ch] = orig - eps; em := nedo::eval_energy_and_grad(tc, txp[..], h, false, dummy)
+			txp[i * 3 + ch] = orig
+			fd := (ep - em) / (2.0 * eps); an := tga[li * 3 + ch]
+			rel := abs(an - fd) / max(max(abs(an), abs(fd)), 1.0)
+			if rel > tmax_rel { tmax_rel = rel }
+	nedo::reset_all()
+	shell_all := max(max_rel, fmax_rel)
+	ok := shell_all < 1e-4 && tmax_rel < 1e-4
+	print("T1 physics grads: shell+plastic+contact+friction+stitch rel_err=", fmt4(shell_all * 1000.0)[..], "e-3, 3D tet rel_err=", fmt4(tmax_rel * 1000.0)[..], "e-3", if ok { " PASS" } else { " FAIL" })
+	ok
+check_gnn_grads() bool:
+	nedo::reset_all()
+	nedo::init_weights(1337)
+	vp, idx := make_grid(3, 0.3, 0.0, 0.5, 0.0, true)
+	c := nedo::make(vp[..], 3 + 3, 0, 9, idx[..])
+	nedo::pin(c, 0, -0.15, 0.5, -0.15)
+	p0 := nedo::bodies[c].p0; np := nedo::bodies[c].np
+	g_in real[>..] ~= []; g_in.resize(np * 3, 0.0)
+	d_upd real[>..] ~= []; d_upd.resize(np * 3, 0.0)
+	for li np:
+		i := p0 + li
+		for ch 3:
+			v := sin((li * 3 + ch + 1) as real * 1.37) * 2.5
+			g_in[li * 3 + ch] = v; nedo::prev_grad[i * 3 + ch] = v * 0.7; nedo::prev_upd[i * 3 + ch] = 0.0002 * cos((li + ch) as real)
+			d_upd[li * 3 + ch] = if nedo::held[i] { 0.0 } else { cos((li * 3 + ch + 2) as real * 0.91) }
+	ls_in := [-8.5, -8.3, -8.7]; d_ls := [0.2, -0.15, 0.1]
+	upd real[>..] ~= []; logs_out real[>..] ~= []
+	for i nedo::W_TOTAL: nedo::WG[i] = 0.0
+	_ := nedo::gnn_forward(c, g_in[..], ls_in[..], upd, logs_out)
+	nedo::gnn_backward_accum(c, d_upd[..], d_ls[..])
+	probes := [nedo::W_ENC0_W + 5, nedo::W_ENC0_B + 3, nedo::W_ENC2_W + 17, nedo::W_NORM1_W + 2, nedo::W_PROJ_W + 29, nedo::W_NORM2_W + 4, nedo::W_MLP0_W + 41, nedo::W_MLP2_W + 53, nedo::W_OUTN_W + 7, nedo::W_DIR0_W + 19, nedo::W_DIR2_W + 1, nedo::W_DIR2_B + 1, nedo::W_SCL0_W + 23, nedo::W_SCL2_W + 2, nedo::W_SCL2_B + 0]
+	eps := 1e-5; max_rel ~= 0.0
+	for idx_w probes:
+		orig := nedo::W[idx_w]
+		nedo::W[idx_w] = orig + eps; _ := nedo::gnn_forward(c, g_in[..], ls_in[..], upd, logs_out)
+		lp ~= logs_out[0] * d_ls[0] + logs_out[1] * d_ls[1] + logs_out[2] * d_ls[2]
+		for k np * 3: lp += upd[k] * d_upd[k]
+		nedo::W[idx_w] = orig - eps; _ := nedo::gnn_forward(c, g_in[..], ls_in[..], upd, logs_out)
+		lm ~= logs_out[0] * d_ls[0] + logs_out[1] * d_ls[1] + logs_out[2] * d_ls[2]
+		for k np * 3: lm += upd[k] * d_upd[k]
+		nedo::W[idx_w] = orig
+		fd := (lp - lm) / (2.0 * eps); an := nedo::WG[idx_w]
+		rel := abs(an - fd) / max(max(abs(an), abs(fd)), 1e-4)
+		if rel > max_rel { max_rel = rel }
+	nedo::reset_all()
+	ok := max_rel < 1e-3
+	print("T2 GNN backward autodiff: 15 layer probes max_rel_err=", fmt4(max_rel * 1000.0)[..], "e-3", if ok { " PASS" } else { " FAIL" })
+	ok
+=== -1de6c69952043741
+check_nedw_and_gpu(ref_nedw const byte[:]) bool:
+	nedo::reset_all()
+	loaded := if file_exists(ref_nedw) { nedo::load_nedw(ref_nedw) } else { nedo::init_weights(4242); true }
+	tmp_w := "nedo_roundtrip_tmp.nedo"
+	saved := nedo::save_nedw(tmp_w)
+	w0 := nedo::W[0]; w_last := nedo::W[nedo::W_TOTAL - 1]
+	nedo::W[0] = 99.0
+	reloaded := nedo::load_nedw(tmp_w)
+	delete_file(tmp_w)
+	rt_ok := loaded && saved && reloaded && abs(nedo::W[0] - w0) < 1e-7 && abs(nedo::W[nedo::W_TOTAL - 1] - w_last) < 1e-7
+	vp, idx := make_grid(17, 0.8, 0.0, 1.0, 0.0, true)
+	c := nedo::make(vp[..], 3 + 3, 0, 17 * 17, idx[..])
+	nedo::pin(c, 0, -0.4, 1.0, -0.4); nedo::pin(c, 8 + 8, 0.4, 1.0, -0.4)
+	nedo::prepare_substep(c, 1.0 / 300.0, 1, 1)
+	g_cur real[>..] ~= []; _ := nedo::eval_energy_and_grad(c, nedo::pos[..], 1.0 / 300.0, true, g_cur)
+	ls := [nedo::bodies[c].log_scale[0], nedo::bodies[c].log_scale[1], nedo::bodies[c].log_scale[2]]
+	u_cpu real[>..] ~= []; l_cpu real[>..] ~= []
+	_ := nedo::gnn_forward(c, g_cur[..], ls[..], u_cpu, l_cpu)
+	gpu_diff ~= 0.0; gpu_ran ~= false
+	if gfx::open_headless(128, 128):
+		u_gpu real[>..] ~= []; l_gpu real[>..] ~= []
+		_ := nedo_gpu::gnn_forward_gpu(c, g_cur[..], ls[..], u_gpu, l_gpu)
+		gpu_ran = nedo_gpu::READY
+		for k u_cpu.len:
+			d := abs(u_cpu[k] - u_gpu[k])
+			if d > gpu_diff { gpu_diff = d }
+		nedo_gpu::shutdown()
+		gfx::close()
+	nedo::reset_all()
+	ok := rt_ok && gpu_ran && gpu_diff < 1e-5
+	print("T3 NEDW + Vulkan GPU: roundtrip=", rt_ok, ", gpu_ran=", gpu_ran, ", max_|cpu-gpu|=", fmt4(gpu_diff * 1000000.0)[..], " um", if ok { " PASS" } else { " FAIL" })
+	ok
+=== 4f95dabdb7123dcf
+check_unsupervised_train(save_path const byte[:]) bool:
+	nedo::reset_all()
+	nedo::init_weights(77777)
+	pool int[>..] ~= []
+	mus := [8.0, 14.0, 22.0, 11.0]; kas := [15.0, 28.0, 44.0, 22.0]; dens := [0.15, 0.24, 0.35, 0.2]
+	h := 1.0 / 300.0; gn := 7; nm1 := gn - 1
+	for p 4:
+		horiz := (p & 1) == 0
+		vp, idx := make_grid(gn, 0.5, (p as real) * 2.0, 1.2, 0.0, horiz)
+		c := nedo::make(vp[..], 3 + 3, 0, gn * gn, idx[..])
+		nedo::bodies[c].tri_mu = mus[p]; nedo::bodies[c].tri_ka = kas[p]; nedo::bodies[c].density = dens[p]; nedo::bodies[c].dat_on = false
+		if horiz:
+			nedo::pin(c, 0, (p as real) * 2.0 - 0.25, 1.2, -0.25); nedo::pin(c, nm1, (p as real) * 2.0 + 0.25, 1.2, -0.25)
+		else:
+			for i gn: nedo::pin(c, i, (p as real) * 2.0 + (i as real / nm1 as real - 0.5) * 0.5, 1.2, 0.0)
+		pool.push(c)
+	t0 := clock(); nsteps := 140; rlen := 14
+	ls_sched := [-9.2, -7.8, -5.0 - 1.5, -5.0]
+	for step_i nsteps:
+		if (step_i % rlen) == 0:
+			ep := (step_i / rlen) as real
+			for p 4:
+				c := pool[p]; p0 := nedo::bodies[c].p0
+				for li gn * gn:
+					id := p0 + li
+					nedo::pos[id * 3] = nedo::rest[id * 3]; nedo::pos[id * 3 + 1] = nedo::rest[id * 3 + 1]; nedo::pos[id * 3 + 2] = nedo::rest[id * 3 + 2]
+					if !nedo::held[id]:
+						amp := 0.008 * (1.0 + 0.3 * sin(ep + p as real))
+						ph := ep * 1.13 + p as real * 0.7
+						nedo::pos[id * 3] += amp * sin((li + 1) as real * 1.7 + ph)
+						nedo::pos[id * 3 + 1] += amp * cos((li + 2) as real * 1.3 + ph)
+						nedo::pos[id * 3 + 2] += amp * sin((li + 3) as real * 2.1 - ph)
+					nedo::vel[id * 3] = 0.0; nedo::vel[id * 3 + 1] = -0.15 * (p as real * 0.3); nedo::vel[id * 3 + 2] = 0.0
+				nedo::prepare_substep(c, h, 1, 1)
+				ls_p := if step_i < 20 { -9.2 } else { ls_sched[(step_i / rlen + p) % 4] }
+				nedo::bodies[c].log_scale = [ls_p, ls_p, ls_p]
+		frac := step_i as real / nsteps as real
+		lr := 0.004 * (0.5 * (1.0 + cos(PI * frac))) + 0.0001
+		_ := nedo::train_step(pool[..], h, lr)
+	train_ms := (clock() - t0) * 1000.0
+	saved := nedo::save_nedw(save_path)
+	nedo::reset_all()
+	vp_t, idx_t := make_grid(13, 0.7, 0.0, 1.5, 0.0, true)
+	c_nedo := nedo::make(vp_t[..], 3 + 3, 0, 13 * 13, idx_t[..])
+	c_gd := nedo::make(vp_t[..], 3 + 3, 0, 13 * 13, idx_t[..])
+	nedo::bodies[c_nedo].dat_on = false; nedo::bodies[c_gd].dat_on = false
+	nedo::pin(c_nedo, 0, -0.35, 1.5, -0.35); nedo::pin(c_nedo, 12, 0.35, 1.5, -0.35)
+	nedo::pin(c_gd, 0, -0.35, 1.5, -0.35); nedo::pin(c_gd, 12, 0.35, 1.5, -0.35)
+	p0n := nedo::bodies[c_nedo].p0; p0g0 := nedo::bodies[c_gd].p0
+	for li 13 * 13:
+		if !nedo::held[p0n + li]:
+			dz := 0.005 * sin((li + 1) as real * 1.9); dy := -0.004 * abs(cos((li + 2) as real * 1.3))
+			nedo::pos[(p0n + li) * 3 + 1] += dy; nedo::pos[(p0n + li) * 3 + 2] += dz
+			nedo::pos[(p0g0 + li) * 3 + 1] += dy; nedo::pos[(p0g0 + li) * 3 + 2] += dz
+	nedo::prepare_substep(c_nedo, h, 1, 1); nedo::prepare_substep(c_gd, h, 1, 1)
+	g0 real[>..] ~= []; _ := nedo::eval_energy_and_grad(c_nedo, nedo::pos[..], h, true, g0)
+	r0 := nedo::free_rms_of(c_nedo, g0[..])
+	upd real[>..] ~= []; logs_out real[>..] ~= []
+	for it 14:
+		_ := nedo::eval_energy_and_grad(c_nedo, nedo::pos[..], h, true, g0)
+		ls := [nedo::bodies[c_nedo].log_scale[0], nedo::bodies[c_nedo].log_scale[1], nedo::bodies[c_nedo].log_scale[2]]
+		_ := nedo::gnn_forward(c_nedo, g0[..], ls[..], upd, logs_out)
+		p0 := nedo::bodies[c_nedo].p0
+		for li nedo::bodies[c_nedo].np:
+			id := p0 + li
+			if !nedo::held[id]:
+				nedo::pos[id * 3] += upd[li * 3]; nedo::pos[id * 3 + 1] += upd[li * 3 + 1]; nedo::pos[id * 3 + 2] += upd[li * 3 + 2]
+				nedo::prev_grad[id * 3] = g0[li * 3]; nedo::prev_grad[id * 3 + 1] = g0[li * 3 + 1]; nedo::prev_grad[id * 3 + 2] = g0[li * 3 + 2]
+				nedo::prev_upd[id * 3] = upd[li * 3]; nedo::prev_upd[id * 3 + 1] = upd[li * 3 + 1]; nedo::prev_upd[id * 3 + 2] = upd[li * 3 + 2]
+		nedo::bodies[c_nedo].log_scale = [logs_out[0], logs_out[1], logs_out[2]]
+		_ := nedo::eval_energy_and_grad(c_gd, nedo::pos[..], h, true, g0)
+		p0g := nedo::bodies[c_gd].p0
+		for li nedo::bodies[c_gd].np:
+			id := p0g + li
+			if !nedo::held[id]: nedo::pos[id * 3] -= 0.00005 * g0[li * 3]; nedo::pos[id * 3 + 1] -= 0.00005 * g0[li * 3 + 1]; nedo::pos[id * 3 + 2] -= 0.00005 * g0[li * 3 + 2]
+	_ := nedo::eval_energy_and_grad(c_nedo, nedo::pos[..], h, true, g0); r_nedo := nedo::free_rms_of(c_nedo, g0[..]) / r0
+	g_gd real[>..] ~= []
+	_ := nedo::eval_energy_and_grad(c_gd, nedo::pos[..], h, true, g_gd); rms_gd := nedo::free_rms_of(c_gd, g_gd[..]); r_gd := rms_gd / r0
+	nedo::reset_all()
+	ok := saved && r_nedo < 0.45 && r_nedo * 2.0 < r_gd
+	print("T4 Helium unsupervised trainer (140 steps in ", fmt4(train_ms)[..], " ms): rel_res=", fmt4(r_nedo)[..], " vs GD=", fmt4(r_gd)[..], if ok { " PASS" } else { " FAIL" })
+	ok
+=== -560f01f7d67d58b2
+var SNAP_DRAPE_P real[>..]
+var SNAP_DRAPE_T int[>..]
+var SNAP_TET_P real[>..]
+var SNAP_TET_T int[>..]
+var SNAP_STITCH_P real[>..]
+var SNAP_STITCH_T int[>..]
+var SNAP_PLAST_P real[>..]
+var SNAP_PLAST_T int[>..]
+save_snap(c int, sp real[>..]&, st int[>..]&):
+	sp.clear(); st.clear()
+	b := nedo::bodies[c]; p0 := b.p0
+	for li b.np: i := p0 + li; sp.append([nedo::pos[i * 3], nedo::pos[i * 3 + 1], nedo::pos[i * 3 + 2]])
+	for ti b.nt: f := b.t0 + ti; st.append([nedo::tris[f * 3] - p0, nedo::tris[f * 3 + 1] - p0, nedo::tris[f * 3 + 2] - p0])
+check_multilayer_and_generalization(ref_nedw const byte[:]) bool:
+	if file_exists(ref_nedw): _ := nedo::load_nedw(ref_nedw)
+	nedo::reset_all()
+	nedo::floor(0.0)
+	nedo::sphere(0.0, 0.35, 0.0, 0.22)
+	m_vp f32[>..] ~= []; m_idx u32[>..] ~= []
+	gn := 15
+	for lay 3:
+		lvp, lidx := make_grid(gn, 0.72, 0.0, 0.59 + (lay as real) * 0.015, 0.0, true)
+		v_off := (m_vp.len / (3 + 3)) as u32
+		m_vp.append(lvp[..])
+		for id lidx: m_idx.push(id + v_off)
+	c_ml := nedo::make(m_vp[..], 3 + 3, 0, m_vp.len / (3 + 3), m_idx[..])
+	nedo::bodies[c_ml].body_r = 0.005; nedo::bodies[c_ml].body_k = 2500.0; nedo::bodies[c_ml].contact_r = 0.003; nedo::bodies[c_ml].contact_k = 1500.0; nedo::bodies[c_ml].damping = 2.0; nedo::bodies[c_ml].substeps = 5; nedo::bodies[c_ml].iters = 9
+	use_gpu := gfx::open_headless(128, 128)
+	t_ml0 := clock()
+	for s 45:
+		if use_gpu { nedo_gpu::step_gpu(c_ml, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0) } else { nedo::step(c_ml, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0) }
+	ml_ms := (clock() - t_ml0) * 1000.0 / 45.0
+	if use_gpu { nedo_gpu::shutdown(); gfx::close() }
+	ml_isect := nedo::self_intersections(c_ml)
+	min_sph ~= 99.0; min_y ~= 99.0; p0m := nedo::bodies[c_ml].p0
+	for li nedo::bodies[c_ml].np:
+		i := p0m + li; x := nedo::pos[i * 3]; y := nedo::pos[i * 3 + 1]; z := nedo::pos[i * 3 + 2]
+		d := sqrt(x * x + (y - 0.35) * (y - 0.35) + z * z)
+		if d < min_sph { min_sph = d }; if y < min_y { min_y = y }
+	morph_out f32[>..] ~= []; morph_out.resize((m_vp.len / (3 + 3)) * (8 + 8), 0.0)
+	nedo::write(c_ml, m_vp[..], 3 + 3, 0, 3, morph_out[..])
+	save_snap(c_ml, SNAP_DRAPE_P, SNAP_DRAPE_T)
+	ml_ok := ml_isect == 0 && min_sph >= 0.215 && min_y >= -0.003
+	print("T5 3-layer sphere drape (45 frames, ", fmt4(ml_ms)[..], " ms/frame): self_isect=", ml_isect, ", min_sphere_r=", fmt4(min_sph)[..], " m", if ml_ok { " PASS" } else { " FAIL" })
+	nedo::reset_all()
+	nedo::floor(0.0)
+	tvp, tidx := make_tet_box(4, 4, 4, 0.28, 0.28, 0.28, 0.0, 0.45, 0.0)
+	c_tet := nedo::make_tet(tvp[..], 3 + 3, 0, 125, tidx[..])
+	nedo::bodies[c_tet].tet_mu = 3571.0; nedo::bodies[c_tet].tet_lam = 17857.0; nedo::bodies[c_tet].damping = 14.0; nedo::bodies[c_tet].dat_on = false; nedo::bodies[c_tet].substeps = 5; nedo::bodies[c_tet].iters = 20; nedo::bodies[c_tet].gravity = 0.0
+	p0t := nedo::bodies[c_tet].p0
+	for li nedo::bodies[c_tet].np: nedo::pos[(p0t + li) * 3 + 1] = 0.45
+	inv_before := nedo::inverted_tets(c_tet)
+	for s 30: nedo::step(c_tet, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0)
+	inv_after := nedo::inverted_tets(c_tet)
+	_, ly_t, _, _, hy_t, _ := nedo::bounds(c_tet)
+	rec_h := hy_t - ly_t
+	nedo::bodies[c_tet].gravity = 9.81; nedo::bodies[c_tet].body_r = 0.005; nedo::bodies[c_tet].body_k = 5000.0; nedo::bodies[c_tet].iters = 10
+	for s 25: nedo::step(c_tet, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0)
+	save_snap(c_tet, SNAP_TET_P, SNAP_TET_T)
+	tet_ok := inv_before == nedo::bodies[c_tet].ntet && inv_after == 0 && rec_h > 0.22 && rec_h < 0.42
+	print("T7a 3D flattened tet recovery: degenerate_start=", inv_before, "/", nedo::bodies[c_tet].ntet, " -> inverted_after=", inv_after, ", height=", fmt4(rec_h)[..], " m", if tet_ok { " PASS" } else { " FAIL" })
+	nedo::reset_all()
+	cloth::clear_colliders()
+	bvp, bidx := make_grid(11, 0.5, 0.0, 1.5, 0.0, false)
+	c_mr := nedo::make(bvp[..], 3 + 3, 0, 121, bidx[..])
+	cl_mr := cloth::make(bvp[..], 3 + 3, 0, 121, bidx[..])
+	nedo::bodies[c_mr].tri_mu = 80.0; nedo::bodies[c_mr].tri_ka = 150.0; nedo::bodies[c_mr].dat_on = false; nedo::bodies[c_mr].substeps = 5; nedo::bodies[c_mr].iters = 7
+	cloth::cloths[cl_mr].limit = false; cloth::cloths[cl_mr].substeps = 5
+	for i 11:
+		px := (i as real / 10.0 - 0.5) * 0.5
+		nedo::pin(c_mr, i, px, 1.5, 0.0); cloth::pin(cl_mr, i, px, 1.5, 0.0)
+	p0b := nedo::bodies[c_mr].p0; cp0 := cloth::cloths[cl_mr].p0
+	for j 11:
+		scale_m := if j >= 7 { 100.0 } else { 1.0 }
+		for i 11:
+			v := j * 11 + i; id := p0b + v; cid := cp0 + v
+			if !nedo::held[id]: nedo::mass[id] *= scale_m; nedo::inv[id] = 1.0 / nedo::mass[id]
+			if !cloth::held[cid]: cloth::inv[cid] /= scale_m
+	for s 30:
+		nedo::step(c_mr, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0)
+		cloth::step(cl_mr, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0)
+	st_nedo := nedo::stretch_now(c_mr); st_xpbd := cloth::stretch_now(cl_mr)
+	mr_ok := st_nedo < st_xpbd && st_nedo < 1.35
+	print("T7b 100:1 mass-ratio hanging beam: NeDO max_stretch=", fmt4(st_nedo)[..], " vs XPBD=", fmt4(st_xpbd)[..], if mr_ok { " PASS" } else { " FAIL" })
+	nedo::reset_all()
+	p1_vp, p1_i := make_grid(9, 0.35, -0.22, 1.2, 0.0, false)
+	p2_vp, p2_i := make_grid(9, 0.35, 0.22, 1.2, 0.0, false)
+	st_vp f32[>..] ~= []; st_i u32[>..] ~= []
+	st_vp.append(p1_vp[..]); st_i.append(p1_i[..])
+	off_p2 := (p1_vp.len / (3 + 3)) as u32
+	st_vp.append(p2_vp[..])
+	for id p2_i: st_i.push(id + off_p2)
+	c_st := nedo::make(st_vp[..], 3 + 3, 0, 81 * 2, st_i[..])
+	for i 9: nedo::pin(c_st, i, -0.22 + (i as real / 8.0 - 0.5) * 0.35, 1.2, 0.0)
+	for j 9: nedo::stitch(c_st, j * 9 + 8, 81 + j * 9, 120.0, 0.02)
+	for s 35: nedo::step(c_st, 1.0 / (12.0 * 5.0), 0.0, 0.0, 2.5)
+	seam_gap ~= 0.0
+	for j 9:
+		a := nedo::particle(c_st, j * 9 + 8); b := nedo::particle(c_st, 81 + j * 9)
+		dx := nedo::pos[b * 3] - nedo::pos[a * 3]; dy := nedo::pos[b * 3 + 1] - nedo::pos[a * 3 + 1]; dz := nedo::pos[b * 3 + 2] - nedo::pos[a * 3 + 2]
+		seam_gap += sqrt(dx * dx + dy * dy + dz * dz) / 9.0
+	save_snap(c_st, SNAP_STITCH_P, SNAP_STITCH_T)
+	st_ok := seam_gap < 0.08
+	print("T7c unseen stitch energy (2 panels in wind): mean_seam_gap=", fmt4(seam_gap)[..], " m", if st_ok { " PASS" } else { " FAIL" })
+	nedo::reset_all()
+	fvp, fidx := make_grid(9, 0.4, 0.0, 0.5, 0.0, true)
+	c_el := nedo::make(fvp[..], 3 + 3, 0, 81, fidx[..])
+	c_pl := nedo::make(fvp[..], 3 + 3, 0, 81, fidx[..])
+	nedo::bodies[c_el].gravity = 0.0; nedo::bodies[c_el].bend_ke = 0.04; nedo::bodies[c_el].damping = 2.0; nedo::bodies[c_el].dat_on = false
+	nedo::bodies[c_pl].gravity = 0.0; nedo::bodies[c_pl].bend_ke = 0.04; nedo::bodies[c_pl].damping = 2.0; nedo::bodies[c_pl].dat_on = false
+	nedo::plastic(c_pl, true, 0.1, 0.05)
+	for s 25:
+		tf := (s + 1) as real / 25.0
+		ang_f := tf * 1.15; rx_f := 0.2 * cos(ang_f); ry_f := 0.5 + 0.2 * sin(ang_f)
+		for j 9:
+			z := (j as real / 8.0 - 0.5) * 0.4
+			nedo::pin(c_el, j * 9 + 4, 0.0, 0.5, z); nedo::pin(c_pl, j * 9 + 4, 0.0, 0.5, z)
+			nedo::pin(c_el, j * 9, -rx_f, ry_f, z); nedo::pin(c_pl, j * 9, -rx_f, ry_f, z)
+			nedo::pin(c_el, j * 9 + 8, rx_f, ry_f, z); nedo::pin(c_pl, j * 9 + 8, rx_f, ry_f, z)
+		nedo::step(c_el, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0); nedo::step(c_pl, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0)
+	nedo::clear_pins(c_el); nedo::clear_pins(c_pl)
+	for j 9:
+		z := (j as real / 8.0 - 0.5) * 0.4
+		nedo::pin(c_el, j * 9 + 4, 0.0, 0.5, z); nedo::pin(c_pl, j * 9 + 4, 0.0, 0.5, z)
+	for s 35: nedo::step(c_el, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0); nedo::step(c_pl, 1.0 / (12.0 * 5.0), 0.0, 0.0, 0.0)
+	_, _, _, _, hy_el, _ := nedo::bounds(c_el); _, _, _, _, hy_pl, _ := nedo::bounds(c_pl)
+	save_snap(c_pl, SNAP_PLAST_P, SNAP_PLAST_T)
+	pl_ok := (hy_pl - 0.5) > (hy_el - 0.5) + 0.02 && (hy_pl - 0.5) < 0.25
+	print("T7d elastoplastic crease retention: plastic_fold_h=", fmt4(hy_pl - 0.5)[..], " m vs elastic_h=", fmt4(hy_el - 0.5)[..], " m", if pl_ok { " PASS" } else { " FAIL" })
+	nedo::reset_all()
+	ml_ok && tet_ok && mr_ok && st_ok && pl_ok
+=== 69577cbbdf0bed80
+render_panel(img byte[:], zbuf real[:], W_IMG int, H_IMG int, x0 int, y0 int, pw int, ph int, pts const real[:], tris const int[:], ex real, ey real, ez real, tx real, ty real, tz real, cr real, cg real, cb real, split_tri int):
+	fx ~= tx - ex; fy ~= ty - ey; fz ~= tz - ez; fl := sqrt(fx * fx + fy * fy + fz * fz); fx /= fl; fy /= fl; fz /= fl
+	rx ~= fz; ry ~= 0.0; rz ~= -fx; rl := sqrt(rx * rx + rz * rz); rx = -rx / rl; rz = -rz / rl
+	ux := ry * fz - rz * fy; uy := rz * fx - rx * fz; uz := rx * fy - ry * fx
+	asp := pw as real / ph as real; fscale := 1.45
+	nt := tris.len / 3
+	for ti nt:
+		i0 := tris[ti * 3]; i1 := tris[ti * 3 + 1]; i2 := tris[ti * 3 + 2]
+		p0x := pts[i0 * 3]; p0y := pts[i0 * 3 + 1]; p0z := pts[i0 * 3 + 2]
+		p1x := pts[i1 * 3]; p1y := pts[i1 * 3 + 1]; p1z := pts[i1 * 3 + 2]
+		p2x := pts[i2 * 3]; p2y := pts[i2 * 3 + 1]; p2z := pts[i2 * 3 + 2]
+		q0z := (p0x - ex) * fx + (p0y - ey) * fy + (p0z - ez) * fz
+		q1z := (p1x - ex) * fx + (p1y - ey) * fy + (p1z - ez) * fz
+		q2z := (p2x - ex) * fx + (p2y - ey) * fy + (p2z - ez) * fz
+		if q0z <= 0.1 || q1z <= 0.1 || q2z <= 0.1: continue
+		q0x := ((p0x - ex) * rx + (p0y - ey) * ry + (p0z - ez) * rz) * fscale / (q0z * asp)
+		q0y := ((p0x - ex) * ux + (p0y - ey) * uy + (p0z - ez) * uz) * fscale / q0z
+		q1x := ((p1x - ex) * rx + (p1y - ey) * ry + (p1z - ez) * rz) * fscale / (q1z * asp)
+		q1y := ((p1x - ex) * ux + (p1y - ey) * uy + (p1z - ez) * uz) * fscale / q1z
+		q2x := ((p2x - ex) * rx + (p2y - ey) * ry + (p2z - ez) * rz) * fscale / (q2z * asp)
+		q2y := ((p2x - ex) * ux + (p2y - ey) * uy + (p2z - ez) * uz) * fscale / q2z
+		sx0 := x0 as real + (q0x * 0.5 + 0.5) * pw as real; sy0 := y0 as real + (0.5 - q0y * 0.5) * ph as real
+		sx1 := x0 as real + (q1x * 0.5 + 0.5) * pw as real; sy1 := y0 as real + (0.5 - q1y * 0.5) * ph as real
+		sx2 := x0 as real + (q2x * 0.5 + 0.5) * pw as real; sy2 := y0 as real + (0.5 - q2y * 0.5) * ph as real
+		area := (sx1 - sx0) * (sy2 - sy0) - (sy1 - sy0) * (sx2 - sx0)
+		if abs(area) <= 1e-5: continue
+		e1x := p1x - p0x; e1y := p1y - p0y; e1z := p1z - p0z
+		e2x := p2x - p0x; e2y := p2y - p0y; e2z := p2z - p0z
+		nx ~= e1y * e2z - e1z * e2y; ny ~= e1z * e2x - e1x * e2z; nz ~= e1x * e2y - e1y * e2x
+		nl := sqrt(nx * nx + ny * ny + nz * nz)
+		if nl > 1e-12 { nx /= nl; ny /= nl; nz /= nl }
+		if nx * fx + ny * fy + nz * fz > 0.0 { nx = -nx; ny = -ny; nz = -nz }
+		ndotl := max(nx * 0.45 + ny * 0.78 + nz * 0.43, 0.0)
+		rim := powi(1.0 - abs(nx * fx + ny * fy + nz * fz), 3)
+		shade := min(0.24 + 0.72 * ndotl + 0.22 * rim, 1.25)
+		mr := if split_tri > 0 && ti >= split_tri * 2 { cb } else if split_tri > 0 && ti >= split_tri { cg } else { cr }
+		mg := if split_tri > 0 && ti >= split_tri * 2 { cr * 0.85 } else if split_tri > 0 && ti >= split_tri { cb } else { cg }
+		mb := if split_tri > 0 && ti >= split_tri * 2 { cg } else if split_tri > 0 && ti >= split_tri { cr } else { cb }
+		lx := max(floor(min(sx0, min(sx1, sx2))) as! int, x0); hx := min(ceil(max(sx0, max(sx1, sx2))) as! int, x0 + pw - 1)
+		ly := max(floor(min(sy0, min(sy1, sy2))) as! int, y0); hy := min(ceil(max(sy0, max(sy1, sy2))) as! int, y0 + ph - 1)
+		inv_a := 1.0 / area
+		for py ly..hy + 1:
+			yc := py as real + 0.5
+			for px lx..hx + 1:
+				xc := px as real + 0.5
+				w0 := ((sx1 - xc) * (sy2 - yc) - (sy1 - yc) * (sx2 - xc)) * inv_a
+				w1 := ((sx2 - xc) * (sy0 - yc) - (sy2 - yc) * (sx0 - xc)) * inv_a
+				w2 := 1.0 - w0 - w1
+				if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0:
+					z := w0 * q0z + w1 * q1z + w2 * q2z; pid := py * W_IMG + px
+					if z < zbuf[pid]:
+						zbuf[pid] = z
+						edge_d := min(w0, min(w1, w2))
+						wire := if edge_d < 0.035 { 0.82 } else { 1.0 }
+						img[pid * 4] = min(max(floor(mr * shade * wire * 255.0), 0.0), 255.0) as! int as byte
+						img[pid * 4 + 1] = min(max(floor(mg * shade * wire * 255.0), 0.0), 255.0) as! int as byte
+						img[pid * 4 + 2] = min(max(floor(mb * shade * wire * 255.0), 0.0), 255.0) as! int as byte
+						img[pid * 4 + 3] = 255
+render_showcase(out_png const byte[:]) bool:
+	W_IMG := 1280; H_IMG := 720; HW := W_IMG / 2; HH := H_IMG / 2
+	img byte[>..] ~= []; img.resize(W_IMG * H_IMG * 4, 0)
+	zbuf real[>..] ~= []; zbuf.resize(W_IMG * H_IMG, 1e9)
+	for y H_IMG:
+		t := (y % HH) as real / HH as real
+		r := floor((22.0 + 18.0 * t)) as! int as byte
+		g := floor((25.0 + 22.0 * t)) as! int as byte
+		b := floor((35.0 + 28.0 * t)) as! int as byte
+		for x W_IMG:
+			sep := x == HW || y == HH
+			o := (y * W_IMG + x) * 4
+			img[o] = if sep { 75 as byte } else { r }
+			img[o + 1] = if sep { 85 as byte } else { g }
+			img[o + 2] = if sep { 105 as byte } else { b }
+			img[o + 3] = 255
+	render_panel(img[..], zbuf[..], W_IMG, H_IMG, 0, 0, HW, HH, SNAP_DRAPE_P[..], SNAP_DRAPE_T[..], 0.88, 0.85, 0.95, 0.0, 0.32, 0.0, 0.92, 0.38, 0.32, (SNAP_DRAPE_T.len / 3) / 3)
+	render_panel(img[..], zbuf[..], W_IMG, H_IMG, HW, 0, HW, HH, SNAP_TET_P[..], SNAP_TET_T[..], 0.55, 0.45, 0.55, 0.0, 0.14, 0.0, 0.28, 0.78, 0.58, 0)
+	render_panel(img[..], zbuf[..], W_IMG, H_IMG, 0, HH, HW, HH, SNAP_STITCH_P[..], SNAP_STITCH_T[..], 0.55, 1.15, 1.15, 0.0, 1.02, 0.08, 0.35, 0.58, 0.95, (SNAP_STITCH_T.len / 3) / 2)
+	render_panel(img[..], zbuf[..], W_IMG, H_IMG, HW, HH, HW, HH, SNAP_PLAST_P[..], SNAP_PLAST_T[..], 0.48, 0.82, 0.55, 0.0, 0.54, 0.0, 0.92, 0.74, 0.28, 0)
+	codec_png::write(out_png, W_IMG, H_IMG, 4, img[..])
+main():
+	av := args()
+	ref_nedw := if av.len > 1 { av[1] } else { "hc/lib/gfx/nedo_9d.nedo" }
+	out_png := if av.len > 2 { av[2] } else { "nedo_showcase.png" }
+	train_out := "nedo_trained_tmp.nedo"
+	t1 := check_physics_grads()
+	t2 := check_gnn_grads()
+	t4 := check_unsupervised_train(train_out)
+	if file_exists(train_out) { delete_file(train_out) }
+	t3 := check_nedw_and_gpu(ref_nedw)
+	t5 := check_multilayer_and_generalization(ref_nedw)
+	t7 := render_showcase(out_png)
+	print("T8 showcase PNG (1280x720 4-panel): ", out_png, if t7 { " PASS" } else { " FAIL" })
+	all_ok := t1 && t2 && t3 && t4 && t5 && t7
+	print("nedo: ", if all_ok { "ALL CHECKS PASSED" } else { "FAILED" })

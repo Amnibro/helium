@@ -1,0 +1,146 @@
+layout(local_size_x = 128) in;
+layout(std430, set = 0, binding = 0) readonly buffer Weights { float w[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Feats { float feat[]; };
+layout(std430, set = 0, binding = 2) readonly buffer NbrOff { int noff[]; };
+layout(std430, set = 0, binding = 3) readonly buffer NbrIdx { int nidx[]; };
+layout(std430, set = 1, binding = 0) buffer BufX0 { float x0[]; };
+layout(std430, set = 1, binding = 1) buffer BufLN1 { float ln1[]; };
+layout(std430, set = 1, binding = 2) buffer BufNorm { float onorm[]; };
+layout(std430, set = 1, binding = 3) buffer BufDir { float dir_out[]; };
+layout(set = 2, binding = 0) uniform U { vec4 info; };
+float th_safe(float x) {
+	float e = exp(-2.0 * abs(x));
+	float r = (1.0 - e) / (1.0 + e);
+	return x < 0.0 ? -r : r;
+}
+float silu_f(float x) { return x / (1.0 + exp(-x)); }
+float erf_f(float x) {
+	float ax = abs(x);
+	if (ax >= 4.5) { return x < 0.0 ? -1.0 : 1.0; }
+	float x2 = ax * ax;
+	float term = ax;
+	float acc = ax;
+	for (int k = 1; k < 32; k++) {
+		term = term * (2.0 * x2) / float(2 * k + 1);
+		acc += term;
+	}
+	float v = min(1.12837917 * exp(-x2) * acc, 1.0);
+	return x < 0.0 ? -v : v;
+}
+float gelu_f(float x) { return 0.5 * x * (1.0 + erf_f(x * sqrt(0.5))); }
+void main() {
+	int v = int(gl_GlobalInvocationID.x);
+	int np = int(info.x + 0.5);
+	if (v >= np) { return; }
+	int cw = 32 * 3;
+	int cm = 128 * 3;
+	int w_enc0_w = 0;
+	int w_enc0_b = w_enc0_w + cw * 9;
+	int w_enc2_w = w_enc0_b + cw;
+	int w_enc2_b = w_enc2_w + cw * cw;
+	int w_norm1_w = w_enc2_b + cw;
+	int w_norm1_b = w_norm1_w + cw;
+	int w_proj_w = w_norm1_b + cw;
+	int w_proj_b = w_proj_w + cw * cw;
+	int w_norm2_w = w_proj_b + cw;
+	int w_norm2_b = w_norm2_w + cw;
+	int w_mlp0_w = w_norm2_b + cw;
+	int w_mlp0_b = w_mlp0_w + cm * cw;
+	int w_mlp2_w = w_mlp0_b + cm;
+	int w_mlp2_b = w_mlp2_w + cw * cm;
+	int w_outn_w = w_mlp2_b + cw;
+	int w_outn_b = w_outn_w + cw;
+	int w_dir0_w = w_outn_b + cw;
+	int w_dir0_b = w_dir0_w + cw * cw;
+	int w_dir2_w = w_dir0_b + cw;
+	int w_dir2_b = w_dir2_w + 3 * cw;
+	float inv_cw = 1.0 / float(cw);
+	int vo = v * cw;
+	if (info.y < 0.5) {
+		float f9[9];
+		int fo = v * 9;
+		for (int k = 0; k < 9; k++) { f9[k] = feat[fo + k]; }
+		float e1[32 * 3];
+		for (int o = 0; o < cw; o++) {
+			int wo = w_enc0_w + o * 9;
+			float acc = w[w_enc0_b + o];
+			for (int k = 0; k < 9; k++) { acc += f9[k] * w[wo + k]; }
+			e1[o] = silu_f(acc);
+		}
+		float xv[32 * 3];
+		float mu = 0.0;
+		for (int o = 0; o < cw; o++) {
+			int wo = w_enc2_w + o * cw;
+			float acc = w[w_enc2_b + o];
+			for (int k = 0; k < cw; k++) { acc += e1[k] * w[wo + k]; }
+			xv[o] = acc;
+			x0[vo + o] = acc;
+			mu += acc;
+		}
+		mu *= inv_cw;
+		float vr = 0.0;
+		for (int o = 0; o < cw; o++) { float d = xv[o] - mu; vr += d * d; }
+		float iv = 1.0 / sqrt(vr * inv_cw + 1e-5);
+		for (int o = 0; o < cw; o++) { ln1[vo + o] = (xv[o] - mu) * iv * w[w_norm1_w + o] + w[w_norm1_b + o]; }
+	} else {
+		float mn[32 * 3];
+		for (int c = 0; c < cw; c++) { mn[c] = 0.0; }
+		int o0 = noff[v];
+		int o1 = noff[v + 1];
+		float inv_d = 1.0 / max(float(o1 - o0), 1.0);
+		for (int u = o0; u < o1; u++) {
+			int jo = nidx[u] * cw;
+			for (int c = 0; c < cw; c++) { mn[c] += ln1[jo + c]; }
+		}
+		for (int c = 0; c < cw; c++) { mn[c] *= inv_d; }
+		float x1v[32 * 3];
+		float mu2 = 0.0;
+		for (int o = 0; o < cw; o++) {
+			int wo = w_proj_w + o * cw;
+			float acc = x0[vo + o] + w[w_proj_b + o];
+			for (int k = 0; k < cw; k++) { acc += mn[k] * w[wo + k]; }
+			x1v[o] = acc;
+			mu2 += acc;
+		}
+		mu2 *= inv_cw;
+		float vr2 = 0.0;
+		for (int o = 0; o < cw; o++) { float d = x1v[o] - mu2; vr2 += d * d; }
+		float iv2 = 1.0 / sqrt(vr2 * inv_cw + 1e-5);
+		float ln2v[32 * 3];
+		for (int o = 0; o < cw; o++) { ln2v[o] = (x1v[o] - mu2) * iv2 * w[w_norm2_w + o] + w[w_norm2_b + o]; }
+		float x2v[32 * 3];
+		for (int o = 0; o < cw; o++) { x2v[o] = x1v[o] + w[w_mlp2_b + o]; }
+		for (int m = 0; m < cm; m++) {
+			int wm0 = w_mlp0_w + m * cw;
+			float acc = w[w_mlp0_b + m];
+			for (int k = 0; k < cw; k++) { acc += ln2v[k] * w[wm0 + k]; }
+			float act = gelu_f(acc);
+			for (int o = 0; o < cw; o++) { x2v[o] += act * w[w_mlp2_w + o * cm + m]; }
+		}
+		float muo = 0.0;
+		for (int o = 0; o < cw; o++) { muo += x2v[o]; }
+		muo *= inv_cw;
+		float vro = 0.0;
+		for (int o = 0; o < cw; o++) { float d = x2v[o] - muo; vro += d * d; }
+		float ivo = 1.0 / sqrt(vro * inv_cw + 1e-5);
+		float nv[32 * 3];
+		for (int o = 0; o < cw; o++) {
+			float val = (x2v[o] - muo) * ivo * w[w_outn_w + o] + w[w_outn_b + o];
+			nv[o] = val;
+			onorm[vo + o] = val;
+		}
+		float dh1[32 * 3];
+		for (int o = 0; o < cw; o++) {
+			int wo = w_dir0_w + o * cw;
+			float acc = w[w_dir0_b + o];
+			for (int k = 0; k < cw; k++) { acc += nv[k] * w[wo + k]; }
+			dh1[o] = silu_f(acc);
+		}
+		for (int ch = 0; ch < 3; ch++) {
+			int wo = w_dir2_w + ch * cw;
+			float acc = w[w_dir2_b + ch];
+			for (int k = 0; k < cw; k++) { acc += dh1[k] * w[wo + k]; }
+			dir_out[v * 3 + ch] = th_safe(acc);
+		}
+	}
+}

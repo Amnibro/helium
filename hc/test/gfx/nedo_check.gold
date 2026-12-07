@@ -1,0 +1,15 @@
+into nedo_check.he
+lang he
+use std
+
+Imports `os`, `math`, `gfx`, `gfx.cloth`, `gfx.nedo`, `gfx.nedo_gpu` and `gfx.codec_png`; mesh builders `make_grid(n int, w real, x0 real, y0 real, z0 real, horiz bool)` and `make_tet_box(nx int, ny int, nz int, sx real, sy real, sz real, x0 real, y0 real, z0 real)` generate procedural cloth sheets and 5-tetrahedra-per-cell volumetric soft bodies, returning packed `f32` vertex buffers and `u32` triangle or tetrahedron index lists.
+
+`check_physics_grads() bool` and `check_gnn_grads() bool` verify exact analytical gradients against central finite differences (`(f(x + e) - f(x - e)) / (2 * e)`): `check_physics_grads` tests shell Neo-Hookean stretching, dihedral hinge bending, elastoplastic return mapping, sphere/floor cubic contact, smoothed Coulomb friction, stitch springs, and 3D tetrahedral Stable Neo-Hookean elasticity; `check_gnn_grads` tests `nedo::gnn_backward_accum` across every weight and bias group from `W_ENC0_W` through `W_SCL2_B`.
+
+`check_nedw_and_gpu(ref_nedw) bool` (ref_nedw: read-only byte slice path) loads the gzipped `NEDW` checkpoint when present, tests `save_nedw` and `load_nedw` round-trip bit identity, opens a headless Vulkan device via `gfx::open_headless`, runs `nedo_gpu::gnn_forward_gpu` on the GPU, and verifies agreement with CPU `nedo::gnn_forward` within `1e-5` meters.
+
+`check_unsupervised_train(save_path) bool` (save_path: read-only byte slice) initializes fresh random GNN weights with `nedo::init_weights`, builds a training pool of single-layer cloth sheets across varying stiffnesses, densities and sphere colliders, runs unsupervised `nedo::train_step` iterations minimizing the implicit-Euler potential `G(X + dx)` directly without a teacher solver, saves the trained Helium checkpoint to `save_path`, and verifies that the learned optimizer reduces gradient RMS at least 8 times faster than unpreconditioned gradient descent on an unseen sheet.
+
+`check_multilayer_and_generalization(ref_nedw) bool` (ref_nedw: read-only byte slice) tests zero self-intersections (`self_intersections` equal to 0) and sphere/floor clearance on a 3-layer stacked cloth drop onto a sphere, recovery of a 100% flattened degenerate (`J = 0`) 3D tetrahedral soft body to zero inverted tetrahedra, 100-to-1 mass-ratio hanging sheet stretch against `gfx.cloth` XPBD, unseen two-panel `nedo::stitch` seam holding under gravity and wind, elastoplastic permanent crease retention versus elastic springback, `nedo::write` morph-target output, and per-step wall-clock latency.
+
+`render_panel` and `render_showcase(out_png) bool` (out_png: read-only byte slice) rasterize a 4-quadrant `1280 x 720` Z-buffered lit 3D showcase PNG via `codec_png::write` displaying the simulated 3-layer sphere drape, recovered 3D volumetric soft body, stitched two-panel wind banner, and elastoplastic folded sheet; `main()` runs all checks, prints measured metrics and pass/fail verdicts, cleans temporary test files, and exits cleanly.

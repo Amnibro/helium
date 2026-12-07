@@ -1,0 +1,1438 @@
+namespace nedo
+use math
+use os
+use binary
+use gfx.zlib
+struct Body { p0 int, np int, e0 int, ne int, ge0 int, nge int, b0 int, nb int, t0 int, nt int, tet0 int, ntet int, s0 int, ns int, v0 int, nv int, volumetric bool = false, density real = 0.2, gravity real = 9.81, damping real = 1.0, tri_mu real = 10.0, tri_ka real = 20.0, bend_ke real = 0.001, tet_mu real = 35000.0, tet_lam real = 70000.0, friction real = 0.7, friction_eps real = 0.01, contact_r real = 0.002, contact_k real = 1000.0, body_r real = 0.002, body_k real = 1000.0, query_r real = 0.02, gamma real = 0.85, substeps int = 5, iters int = 7, dat_on bool = true, plastic_on bool = false, yield_angle real = 0.15, hardening real = 0.2, log_scale real[3] = [-9.21034037197, -9.21034037197, -9.21034037197], keep bool = false, snap_valid bool = false }
+CW := 32 * 3
+CM := 128 * 3
+W_ENC0_W := 0
+W_ENC0_B := W_ENC0_W + CW * 9
+W_ENC2_W := W_ENC0_B + CW
+W_ENC2_B := W_ENC2_W + CW * CW
+W_NORM1_W := W_ENC2_B + CW
+W_NORM1_B := W_NORM1_W + CW
+W_PROJ_W := W_NORM1_B + CW
+W_PROJ_B := W_PROJ_W + CW * CW
+W_NORM2_W := W_PROJ_B + CW
+W_NORM2_B := W_NORM2_W + CW
+W_MLP0_W := W_NORM2_B + CW
+W_MLP0_B := W_MLP0_W + CM * CW
+W_MLP2_W := W_MLP0_B + CM
+W_MLP2_B := W_MLP2_W + CW * CM
+W_OUTN_W := W_MLP2_B + CW
+W_OUTN_B := W_OUTN_W + CW
+W_DIR0_W := W_OUTN_B + CW
+W_DIR0_B := W_DIR0_W + CW * CW
+W_DIR2_W := W_DIR0_B + CW
+W_DIR2_B := W_DIR2_W + 3 * CW
+W_SCL0_W := W_DIR2_B + 3
+W_SCL0_B := W_SCL0_W + CW * CW
+W_SCL2_W := W_SCL0_B + CW
+W_SCL2_B := W_SCL2_W + 3 * CW
+W_TOTAL := W_SCL2_B + 3
+var W real[>..]
+var WM real[>..]
+var WV real[>..]
+var WG real[>..]
+var W_READY = false
+var ADM_STEP = 0
+var CONTACT_SCALE = 1.0
+var INIT_SCALE = 0.0001
+var RNG_STATE uint = 88172345493325252
+var bodies Body[>..]
+var pos real[>..]
+var cur real[>..]
+var ine real[>..]
+var last real[>..]
+var rest real[>..]
+var vel real[>..]
+var nrm real[>..]
+var goal real[>..]
+var from real[>..]
+var push real[>..]
+var grad real[>..]
+var prev_grad real[>..]
+var prev_upd real[>..]
+var ref_pos real[>..]
+var mass real[>..]
+var inv real[>..]
+var held bool[>..]
+var skin_on bool[>..]
+var skin_p real[>..]
+var skin_d real[>..]
+var skin_n real[>..]
+var skin_gap real[>..]
+var tie_on bool[>..]
+var tie_p real[>..]
+var tie_len real[>..]
+var tris int[>..]
+var dm_inv real[>..]
+var tri_area real[>..]
+var edges int[>..]
+var edge_len real[>..]
+var gedges int[>..]
+var hinges int[>..]
+var hinge_w real[>..]
+var hinge_p real[>..]
+var hinge_a real[>..]
+var tets int[>..]
+var tet_dm real[>..]
+var tet_vol real[>..]
+var stitches int[>..]
+var stitch_k real[>..]
+var stitch_len real[>..]
+var vmap int[>..]
+var nbr_off int[>..]
+var nbr_idx int[>..]
+var hop2_keys uint[>..]
+var vt_v int[>..]
+var vt_f int[>..]
+var ee_a int[>..]
+var ee_b int[>..]
+var balls real[>..]
+var pills real[>..]
+var floor_on = false
+var floor_y = 0.0
+var C_FEAT real[>..]
+var C_E0 real[>..]
+var C_X0 real[>..]
+var C_LN1H real[>..]
+var C_LN1S real[>..]
+var C_LN1Y real[>..]
+var C_MEAN real[>..]
+var C_X1 real[>..]
+var C_LN2H real[>..]
+var C_LN2S real[>..]
+var C_LN2Y real[>..]
+var C_M0 real[>..]
+var C_M1 real[>..]
+var C_X2 real[>..]
+var C_ONH real[>..]
+var C_ONS real[>..]
+var C_NORM real[>..]
+var C_DH0 real[>..]
+var C_DH1 real[>..]
+var C_DRAW real[>..]
+var C_DIR real[>..]
+var C_BAR real[>..]
+var C_SH0 real[>..]
+var C_SH1 real[>..]
+var C_SRAW real[>..]
+var C_LOGS real[3]
+erf_exact(x real) real:
+	ax := abs(x)
+	if ax >= 5.5: return if x < 0.0 { -1.0 } else { 1.0 }
+	x2 := ax * ax; term ~= ax; acc ~= ax
+	for k 1..48: term = term * (2.0 * x2) / (2 * k + 1) as real; acc += term
+	v := min((2.0 / sqrt(PI)) * exp(-x2) * acc, 1.0)
+	if x < 0.0 { -v } else { v }
+silu(x real) real: x / (1.0 + exp(-x))
+dsilu(x real) real: s := 1.0 / (1.0 + exp(-x)); s * (1.0 + x * (1.0 - s))
+gelu(x real) real: 0.5 * x * (1.0 + erf_exact(x * sqrt(0.5)))
+dgelu(x real) real: 0.5 * (1.0 + erf_exact(x * sqrt(0.5))) + x * sqrt(0.5 / PI) * exp(-0.5 * x * x)
+soft_clip(x real) real: 10.0 * tanh(x * 0.1)
+dsoft_clip(x real) real: t := tanh(x * 0.1); 1.0 - t * t
+xorshift() real:
+	x ~= RNG_STATE
+	x = x ^ (x << 13); x = x ^ (x >> 7); x = x ^ (x << 17)
+	RNG_STATE = x
+	((x >> 11) as real) * (1.0 / (((1 as uint) << 53) as real)) * 2.0 - 1.0
+next_pow2(n int) int:
+	c ~= 8
+	while c < n: c = c * 2
+	c
+pair_key(a int, b int) uint: lo := min(a, b) as uint; hi := max(a, b) as uint; ((lo << 32) | hi) + 1
+hash_key(k uint) uint:
+	h ~= k * 11400714819323198485
+	h = h ^ (h >> 33); h = h * 14029477373387799777; h ^ (h >> 29)
+hop2_clear(cap int): hop2_keys.clear(); hop2_keys.resize(next_pow2(max(cap, 128)), 0)
+hop2_add(a int, b int):
+	if a == b: return
+	k := pair_key(a, b); mask := (hop2_keys.len - 1) as uint; s ~= (hash_key(k) & mask) as int
+	while true:
+		q := hop2_keys[s]
+		if q == 0 || q == k: hop2_keys[s] = k; return
+		s = (s + 1) & (hop2_keys.len - 1)
+hop2_has(a int, b int) bool:
+	if a == b: return true
+	if hop2_keys.len == 0: return false
+	k := pair_key(a, b); mask := (hop2_keys.len - 1) as uint; s ~= (hash_key(k) & mask) as int
+	while true:
+		q := hop2_keys[s]
+		if q == 0: return false
+		if q == k: return true
+		s = (s + 1) & (hop2_keys.len - 1)
+	false
+fill_kaiming(off int, rows int, cols int, gain real):
+	sc := gain / sqrt(cols as real)
+	for i rows * cols: W[off + i] = xorshift() * sc
+init_weights(seed uint):
+	RNG_STATE = if seed == 0 { 88172345493325252 } else { seed }
+	W.clear(); W.resize(W_TOTAL, 0.0)
+	WM.clear(); WM.resize(W_TOTAL, 0.0)
+	WV.clear(); WV.resize(W_TOTAL, 0.0)
+	WG.clear(); WG.resize(W_TOTAL, 0.0)
+	fill_kaiming(W_ENC0_W, CW, 9, 1.0)
+	fill_kaiming(W_ENC2_W, CW, CW, 1.0)
+	fill_kaiming(W_PROJ_W, CW, CW, 1.0)
+	fill_kaiming(W_MLP0_W, CM, CW, 1.0)
+	fill_kaiming(W_MLP2_W, CW, CM, 1.0)
+	fill_kaiming(W_DIR0_W, CW, CW, 1.0)
+	fill_kaiming(W_DIR2_W, 3, CW, 0.1)
+	fill_kaiming(W_SCL0_W, CW, CW, 1.0)
+	fill_kaiming(W_SCL2_W, 3, CW, 0.05)
+	for c CW: W[W_NORM1_W + c] = 1.0; W[W_NORM2_W + c] = 1.0; W[W_OUTN_W + c] = 1.0
+	l3 := log(3.0)
+	for c 3: W[W_SCL2_B + c] = l3
+	ADM_STEP = 0; W_READY = true
+ensure_weights(): if !W_READY || W.len != W_TOTAL { init_weights(88172345493325252) }
+half_to_real(h u16) real:
+	u := h as int; sg := if (u & (1 << 15)) != 0 { -1.0 } else { 1.0 }
+	ex := (u >> 10) & 31; mn := u & 1023
+	if ex == 0: return if mn == 0 { 0.0 } else { sg * (mn as real) * (1.0 / 1024.0) * (1.0 / (128.0 * 128.0)) }
+	if ex == 31: return 0.0
+	b := (((u & (1 << 15)) << (8 + 8)) | ((ex + 112) << 23) | (mn << 13)) as! u32
+	binary::f32_from_bits(b) as real
+load_nedw_bytes(raw const byte[:]) bool:
+	buf byte[>..] ~= []; gz ~= false
+	if raw.len >= 18 && raw[0] == 0x1f && raw[1] == 0x8b && raw[2] == 8:
+		flg := raw[3] as int; p ~= 10
+		if (flg & 4) != 0 && p + 2 <= raw.len { xlen, _ := binary::read_u16le(raw, p); p += 2 + xlen as int }
+		if (flg & 8) != 0 { while p < raw.len && raw[p] != 0 { p += 1 }; p += 1 }
+		if (flg & (8 + 8)) != 0 { while p < raw.len && raw[p] != 0 { p += 1 }; p += 1 }
+		if (flg & 2) != 0 { p += 2 }
+		if p >= raw.len - 8 || !zlib::inflate_raw(raw[p..raw.len - 8], buf): return false
+		gz = true
+	src := if gz { buf[..] } else { raw }
+	if src.len < 20 || src[..4] != "NEDW": return false
+	ver, _ := binary::read_u32le(src, 4); cnt, _ := binary::read_u32le(src, 8)
+	cs, _ := binary::read_f32le(src, 12); isc, _ := binary::read_f32le(src, 8 + 8)
+	stride := if ver == 1 { 4 } else if ver == 2 { 2 } else { 0 }
+	if stride == 0 || cnt as int != W_TOTAL || src.len != 20 + W_TOTAL * stride: return false
+	ensure_weights()
+	CONTACT_SCALE = cs as real; INIT_SCALE = max(isc as real, 1e-12)
+	for i W_TOTAL:
+		W[i] = if ver == 1 { v, _ := binary::read_f32le(src, 20 + i * 4); v as real } else { h, _ := binary::read_u16le(src, 20 + i * 2); half_to_real(h) }
+	W_READY = true; true
+load_nedw(path const byte[:]) bool:
+	raw byte[>..] ~= []
+	if !read_file(path, raw) { false } else { load_nedw_bytes(raw[..]) }
+push_u32le(out byte[>..]&, v u32):
+	for k 4: out.push(((v >> ((k * 8) as u32)) & 255) as byte)
+save_nedw(path const byte[:]) bool:
+	ensure_weights()
+	out byte[>..] ~= []
+	out.append("NEDW")
+	push_u32le(out, 1); push_u32le(out, W_TOTAL as u32)
+	push_u32le(out, binary::f32_bits(CONTACT_SCALE as f32)); push_u32le(out, binary::f32_bits(INIT_SCALE as f32))
+	for i W_TOTAL: push_u32le(out, binary::f32_bits(W[i] as f32))
+	write_file(path, out[..])
+add3(arr real[>..]&, x real, y real, z real): arr.push(x); arr.push(y); arr.push(z)
+weld_particles(p const f32[:], stride int, at int, nv int) int, int, int:
+	p0 := pos.len / 3; v0 := vmap.len; cap := next_pow2(nv * 2 + 2)
+	tab int[>..] ~= []; tab.resize(cap, -1); mask := (cap - 1) as uint
+	for v nv:
+		base := v * stride + at; x := p[base]; y := p[base + 1]; z := p[base + 2]
+		key f32[3] ~= [x + 0.0, y + 0.0, z + 0.0]; h uint ~= 1479598103934775703
+		for b bytes_of(key): h = (h ^ b as uint) * 1099511728211
+		h = h ^ (h >> 32); s ~= (h & mask) as int; found ~= -1
+		while found < 0:
+			q := tab[s]
+			if q < 0:
+				found = pos.len / 3; tab[s] = found
+				rx := x as real; ry := y as real; rz := z as real
+				add3(pos, rx, ry, rz); add3(cur, rx, ry, rz); add3(ine, rx, ry, rz); add3(last, rx, ry, rz)
+				add3(rest, rx, ry, rz); add3(goal, rx, ry, rz); add3(from, rx, ry, rz); add3(ref_pos, rx, ry, rz)
+				add3(skin_p, rx, ry, rz); add3(tie_p, rx, ry, rz)
+				add3(vel, 0.0, 0.0, 0.0); add3(push, 0.0, 0.0, 0.0); add3(grad, 0.0, 0.0, 0.0)
+				add3(prev_grad, 0.0, 0.0, 0.0); add3(prev_upd, 0.0, 0.0, 0.0); add3(skin_d, 0.0, 0.0, 0.0)
+				add3(nrm, 0.0, 1.0, 0.0); add3(skin_n, 0.0, 1.0, 0.0)
+				mass.push(0.0); inv.push(0.0); held.push(false); skin_on.push(false); skin_gap.push(0.0); tie_on.push(false); tie_len.push(0.0)
+			else if pos[q * 3] == x as real && pos[q * 3 + 1] == y as real && pos[q * 3 + 2] == z as real: found = q
+			else: s = (s + 1) % cap
+		vmap.push(found)
+	return p0, pos.len / 3 - p0, v0
+build_graph_and_hops(p0 int, np int, ge0 int, nge int):
+	if nbr_off.len == 0: nbr_off.push(0)
+	cnt int[>..] ~= []; cnt.resize(np, 1)
+	for e ge0..ge0 + nge:
+		a := gedges[e * 2] - p0; b := gedges[e * 2 + 1] - p0
+		if a >= 0 && a < np && b >= 0 && b < np && a != b: cnt[a] += 1; cnt[b] += 1
+	base := nbr_idx.len
+	for i np: nbr_off.push(nbr_off[p0 + i] + cnt[i])
+	nbr_idx.resize(nbr_off[p0 + np], 0)
+	cur_w int[>..] ~= []; cur_w.resize(np, 0)
+	for i np: o := nbr_off[p0 + i]; nbr_idx[o] = p0 + i; cur_w[i] = o + 1
+	for e ge0..ge0 + nge:
+		a := gedges[e * 2] - p0; b := gedges[e * 2 + 1] - p0
+		if a >= 0 && a < np && b >= 0 && b < np && a != b:
+			nbr_idx[cur_w[a]] = p0 + b; cur_w[a] += 1
+			nbr_idx[cur_w[b]] = p0 + a; cur_w[b] += 1
+	need := (p0 + np) * 48
+	if hop2_keys.len < need:
+		old uint[>..] ~= []; old.append(hop2_keys[..]); hop2_clear(need * 2)
+		for q old:
+			if q != 0:
+				mask := (hop2_keys.len - 1) as uint; s ~= (hash_key(q) & mask) as int
+				while hop2_keys[s] != 0 && hop2_keys[s] != q: s = (s + 1) & (hop2_keys.len - 1)
+				hop2_keys[s] = q
+	for i p0..p0 + np:
+		o0 := nbr_off[i]; o1 := nbr_off[i + 1]
+		for u o0..o1:
+			nb := nbr_idx[u]; hop2_add(i, nb)
+			p0n := nbr_off[nb]; p1n := nbr_off[nb + 1]
+			for w p0n..p1n: hop2_add(i, nbr_idx[w])
+make(p const f32[:], stride int, at int, nv int, indices const u32[:]) int:
+	ensure_weights()
+	p0, np, v0 := weld_particles(p, stride, at, nv)
+	t0 := tris.len / 3; e0 := edges.len / 2; ge0 := gedges.len / 2; b0 := hinges.len / 4
+	ecap := next_pow2(max(indices.len * 2 + 8, 32))
+	ekey uint[>..] ~= []; ekey.resize(ecap, 0)
+	eid int[>..] ~= []; eid.resize(ecap, -1)
+	eopp0 int[>..] ~= []; eopp0.resize(ecap, -1)
+	eopp1 int[>..] ~= []; eopp1.resize(ecap, -1)
+	ek0 int[>..] ~= []; ek0.resize(ecap, -1)
+	el0 int[>..] ~= []; el0.resize(ecap, -1)
+	ecnt int[>..] ~= []; ecnt.resize(ecap, 0)
+	emask := (ecap - 1) as uint
+	for t indices.len / 3:
+		a := vmap[v0 + indices[t * 3] as int]; b := vmap[v0 + indices[t * 3 + 1] as int]; d := vmap[v0 + indices[t * 3 + 2] as int]
+		if a == b || b == d || a == d: continue
+		e1x := rest[b * 3] - rest[a * 3]; e1y := rest[b * 3 + 1] - rest[a * 3 + 1]; e1z := rest[b * 3 + 2] - rest[a * 3 + 2]
+		e2x := rest[d * 3] - rest[a * 3]; e2y := rest[d * 3 + 1] - rest[a * 3 + 1]; e2z := rest[d * 3 + 2] - rest[a * 3 + 2]
+		cx := e1y * e2z - e1z * e2y; cy := e1z * e2x - e1x * e2z; cz := e1x * e2y - e1y * e2x
+		cl := sqrt(cx * cx + cy * cy + cz * cz); l1 := sqrt(e1x * e1x + e1y * e1y + e1z * e1z)
+		if cl <= 1e-12 || l1 <= 1e-12: continue
+		area := 0.5 * cl
+		tris.push(a); tris.push(b); tris.push(d); tri_area.push(area)
+		b0x := e1x / l1; b0y := e1y / l1; b0z := e1z / l1
+		dot02 := b0x * e2x + b0y * e2y + b0z * e2z
+		dm_inv.push(1.0 / l1); dm_inv.push(-dot02 / cl); dm_inv.push(0.0); dm_inv.push(l1 / cl)
+		m3 := area * 0.2 / 3.0; mass[a] += m3; mass[b] += m3; mass[d] += m3
+		tri_v := [a, b, d]
+		for corner 3:
+			opp := tri_v[corner]; uk := tri_v[(corner + 1) % 3]; ul := tri_v[(corner + 2) % 3]
+			k := pair_key(uk, ul); s ~= (hash_key(k) & emask) as int
+			while ekey[s] != 0 && ekey[s] != k: s = (s + 1) & (ecap - 1)
+			if ekey[s] == 0:
+				ekey[s] = k; eid[s] = edges.len / 2
+				dx := rest[ul * 3] - rest[uk * 3]; dy := rest[ul * 3 + 1] - rest[uk * 3 + 1]; dz := rest[ul * 3 + 2] - rest[uk * 3 + 2]
+				edges.push(uk); edges.push(ul); edge_len.push(sqrt(dx * dx + dy * dy + dz * dz))
+				gedges.push(uk); gedges.push(ul)
+				eopp0[s] = opp; ek0[s] = uk; el0[s] = ul; ecnt[s] = 1
+			else:
+				if ecnt[s] == 1 { eopp1[s] = opp }
+				ecnt[s] += 1
+	for s ecap:
+		if ecnt[s] == 2 && eopp0[s] != eopp1[s]:
+			ei := eid[s]; hinges.push(eopp0[s]); hinges.push(eopp1[s]); hinges.push(ek0[s]); hinges.push(el0[s])
+			hinge_w.push(0.001 * edge_len[ei]); hinge_p.push(0.0); hinge_a.push(0.0)
+	for i p0..p0 + np: m := max(mass[i], 1e-9); mass[i] = m; inv[i] = 1.0 / m
+	ne := edges.len / 2 - e0; nge := gedges.len / 2 - ge0; nb := hinges.len / 4 - b0; nt := tris.len / 3 - t0
+	build_graph_and_hops(p0, np, ge0, nge)
+	ls := log(INIT_SCALE)
+	bodies.push(Body { p0: p0, np: np, e0: e0, ne: ne, ge0: ge0, nge: nge, b0: b0, nb: nb, t0: t0, nt: nt, tet0: tets.len / 4, ntet: 0, s0: stitches.len / 2, ns: 0, v0: v0, nv: nv, log_scale: [ls, ls, ls], .. })
+	normals(bodies.len - 1)
+	bodies.len - 1
+tri_sort_key(a int, b int, c int) uint:
+	x ~= a; y ~= b; z ~= c
+	if x > y { t := x; x = y; y = t }
+	if y > z { t := y; y = z; z = t }
+	if x > y { t := x; x = y; y = t }
+	(((x as uint) * 2097152 + (y as uint)) * 2097152 + (z as uint)) + 1
+make_tet(p const f32[:], stride int, at int, nv int, tet_idx const u32[:]) int:
+	ensure_weights()
+	p0, np, v0 := weld_particles(p, stride, at, nv)
+	t0 := tris.len / 3; e0 := edges.len / 2; ge0 := gedges.len / 2; b0 := hinges.len / 4; tet0 := tets.len / 4
+	nt_in := tet_idx.len / 4
+	fcap := next_pow2(max(nt_in * 8 + 8, 32))
+	fkey uint[>..] ~= []; fkey.resize(fcap, 0); fcnt int[>..] ~= []; fcnt.resize(fcap, 0)
+	fa int[>..] ~= []; fa.resize(fcap, 0); fb int[>..] ~= []; fb.resize(fcap, 0); fc int[>..] ~= []; fc.resize(fcap, 0)
+	fmask := (fcap - 1) as uint
+	gcap := next_pow2(max(nt_in * 14 + 8, 32))
+	gkey uint[>..] ~= []; gkey.resize(gcap, 0); gmask := (gcap - 1) as uint
+	for ti nt_in:
+		i0 := vmap[v0 + tet_idx[ti * 4] as int]; i1 := vmap[v0 + tet_idx[ti * 4 + 1] as int]
+		i2 ~= vmap[v0 + tet_idx[ti * 4 + 2] as int]; i3 ~= vmap[v0 + tet_idx[ti * 4 + 3] as int]
+		if i0 == i1 || i0 == i2 || i0 == i3 || i1 == i2 || i1 == i3 || i2 == i3: continue
+		d0x := rest[i1 * 3] - rest[i0 * 3]; d0y := rest[i1 * 3 + 1] - rest[i0 * 3 + 1]; d0z := rest[i1 * 3 + 2] - rest[i0 * 3 + 2]
+		d1x ~= rest[i2 * 3] - rest[i0 * 3]; d1y ~= rest[i2 * 3 + 1] - rest[i0 * 3 + 1]; d1z ~= rest[i2 * 3 + 2] - rest[i0 * 3 + 2]
+		d2x ~= rest[i3 * 3] - rest[i0 * 3]; d2y ~= rest[i3 * 3 + 1] - rest[i0 * 3 + 1]; d2z ~= rest[i3 * 3 + 2] - rest[i0 * 3 + 2]
+		det ~= d0x * (d1y * d2z - d1z * d2y) + d1x * (d2y * d0z - d2z * d0y) + d2x * (d0y * d1z - d0z * d1y)
+		if abs(det) <= 1e-18: continue
+		if det < 0.0:
+			sw := i2; i2 = i3; i3 = sw; det = -det
+			tx := d1x; ty := d1y; tz := d1z; d1x = d2x; d1y = d2y; d1z = d2z; d2x = tx; d2y = ty; d2z = tz
+		vol := det / (2.0 * 3.0); idet := 1.0 / det
+		tets.push(i0); tets.push(i1); tets.push(i2); tets.push(i3); tet_vol.push(vol)
+		tet_dm.push((d1y * d2z - d1z * d2y) * idet); tet_dm.push((d2x * d1z - d1x * d2z) * idet); tet_dm.push((d1x * d2y - d2x * d1y) * idet)
+		tet_dm.push((d2y * d0z - d2z * d0y) * idet); tet_dm.push((d0x * d2z - d2x * d0z) * idet); tet_dm.push((d2x * d0y - d0x * d2y) * idet)
+		tet_dm.push((d0y * d1z - d0z * d1y) * idet); tet_dm.push((d1x * d0z - d0x * d1z) * idet); tet_dm.push((d0x * d1y - d1x * d0y) * idet)
+		mv := vol * 1000.0 * 0.25; mass[i0] += mv; mass[i1] += mv; mass[i2] += mv; mass[i3] += mv
+		tv := [i0, i1, i2, i3]
+		for u 4:
+			for w u + 1..4:
+				gk := pair_key(tv[u], tv[w]); gs ~= (hash_key(gk) & gmask) as int
+				while gkey[gs] != 0 && gkey[gs] != gk: gs = (gs + 1) & (gcap - 1)
+				if gkey[gs] == 0: gkey[gs] = gk; gedges.push(tv[u]); gedges.push(tv[w])
+		bf := [i0, i2, i1, i0, i3, i2, i0, i1, i3, i1, i2, i3]
+		for f 4:
+			u0 := bf[f * 3]; u1 := bf[f * 3 + 1]; u2 := bf[f * 3 + 2]
+			fk := tri_sort_key(u0, u1, u2); fs ~= (hash_key(fk) & fmask) as int
+			while fkey[fs] != 0 && fkey[fs] != fk: fs = (fs + 1) & (fcap - 1)
+			if fkey[fs] == 0 { fkey[fs] = fk; fa[fs] = u0; fb[fs] = u1; fc[fs] = u2; fcnt[fs] = 1 } else { fcnt[fs] += 1 }
+	ecap := next_pow2(max(fcap, 32))
+	ekey uint[>..] ~= []; ekey.resize(ecap, 0); emask := (ecap - 1) as uint
+	for fs fcap:
+		if fcnt[fs] == 1:
+			u0 := fa[fs]; u1 := fb[fs]; u2 := fc[fs]
+			tris.push(u0); tris.push(u1); tris.push(u2); tri_area.push(0.0)
+			dm_inv.push(1.0); dm_inv.push(0.0); dm_inv.push(0.0); dm_inv.push(1.0)
+			fv := [u0, u1, u2]
+			for c 3:
+				ea := fv[c]; eb := fv[(c + 1) % 3]; ek := pair_key(ea, eb); es ~= (hash_key(ek) & emask) as int
+				while ekey[es] != 0 && ekey[es] != ek: es = (es + 1) & (ecap - 1)
+				if ekey[es] == 0:
+					ekey[es] = ek; edges.push(ea); edges.push(eb)
+					dx := rest[eb * 3] - rest[ea * 3]; dy := rest[eb * 3 + 1] - rest[ea * 3 + 1]; dz := rest[eb * 3 + 2] - rest[ea * 3 + 2]
+					edge_len.push(sqrt(dx * dx + dy * dy + dz * dz))
+	for i p0..p0 + np: m := max(mass[i], 1e-9); mass[i] = m; inv[i] = 1.0 / m
+	ne := edges.len / 2 - e0; nge := gedges.len / 2 - ge0; nt := tris.len / 3 - t0; ntet := tets.len / 4 - tet0
+	build_graph_and_hops(p0, np, ge0, nge)
+	ls := log(INIT_SCALE)
+	bodies.push(Body { p0: p0, np: np, e0: e0, ne: ne, ge0: ge0, nge: nge, b0: b0, nb: 0, t0: t0, nt: nt, tet0: tet0, ntet: ntet, s0: stitches.len / 2, ns: 0, v0: v0, nv: nv, volumetric: true, density: 1000.0, log_scale: [ls, ls, ls], .. })
+	normals(bodies.len - 1)
+	bodies.len - 1
+pin(c int, vertex int, x real, y real, z real):
+	if c < 0 || c >= bodies.len || vertex < 0 || vertex >= bodies[c].nv: return
+	i := vmap[bodies[c].v0 + vertex]; goal[i * 3] = x; goal[i * 3 + 1] = y; goal[i * 3 + 2] = z
+	if !held[i]:
+		held[i] = true; inv[i] = 0.0
+		from[i * 3] = pos[i * 3]; from[i * 3 + 1] = pos[i * 3 + 1]; from[i * 3 + 2] = pos[i * 3 + 2]
+		vel[i * 3] = 0.0; vel[i * 3 + 1] = 0.0; vel[i * 3 + 2] = 0.0
+unpin(c int, vertex int):
+	if c < 0 || c >= bodies.len || vertex < 0 || vertex >= bodies[c].nv: return
+	i := vmap[bodies[c].v0 + vertex]
+	if held[i]: held[i] = false; inv[i] = 1.0 / max(mass[i], 1e-9)
+clear_pins(c int):
+	if c < 0 || c >= bodies.len: return
+	for i bodies[c].p0..bodies[c].p0 + bodies[c].np:
+		if held[i]: held[i] = false; inv[i] = 1.0 / max(mass[i], 1e-9)
+sphere(x real, y real, z real, r real): balls.push(x); balls.push(y); balls.push(z); balls.push(r)
+capsule(ax real, ay real, az real, bx real, by real, bz real, r real):
+	pills.push(ax); pills.push(ay); pills.push(az); pills.push(bx); pills.push(by); pills.push(bz); pills.push(r)
+floor(y real): floor_on = true; floor_y = y
+clear_colliders(): balls.clear(); pills.clear(); floor_on = false
+skin(c int, vertex int, px real, py real, pz real, nx real, ny real, nz real, gap real):
+	if c < 0 || c >= bodies.len || vertex < 0 || vertex >= bodies[c].nv: return
+	i := vmap[bodies[c].v0 + vertex]; l := sqrt(nx * nx + ny * ny + nz * nz)
+	if l <= 1e-12: return
+	if skin_on[i] { skin_d[i * 3] = px - skin_p[i * 3]; skin_d[i * 3 + 1] = py - skin_p[i * 3 + 1]; skin_d[i * 3 + 2] = pz - skin_p[i * 3 + 2] } else { skin_d[i * 3] = 0.0; skin_d[i * 3 + 1] = 0.0; skin_d[i * 3 + 2] = 0.0 }
+	skin_on[i] = true; skin_p[i * 3] = px; skin_p[i * 3 + 1] = py; skin_p[i * 3 + 2] = pz
+	skin_n[i * 3] = nx / l; skin_n[i * 3 + 1] = ny / l; skin_n[i * 3 + 2] = nz / l; skin_gap[i] = gap
+clear_skin(c int):
+	if c < 0 || c >= bodies.len: return
+	for i bodies[c].p0..bodies[c].p0 + bodies[c].np: skin_on[i] = false; skin_d[i * 3] = 0.0; skin_d[i * 3 + 1] = 0.0; skin_d[i * 3 + 2] = 0.0
+tie(c int, vertex int, x real, y real, z real, length real):
+	if c < 0 || c >= bodies.len || vertex < 0 || vertex >= bodies[c].nv: return
+	i := vmap[bodies[c].v0 + vertex]; tie_on[i] = true; tie_p[i * 3] = x; tie_p[i * 3 + 1] = y; tie_p[i * 3 + 2] = z; tie_len[i] = length
+clear_ties(c int):
+	if c < 0 || c >= bodies.len: return
+	for i bodies[c].p0..bodies[c].p0 + bodies[c].np: tie_on[i] = false
+stitch(c int, va int, vb int, k real, rest_l real):
+	if c < 0 || c >= bodies.len || va < 0 || va >= bodies[c].nv || vb < 0 || vb >= bodies[c].nv: return
+	ia := vmap[bodies[c].v0 + va]; ib := vmap[bodies[c].v0 + vb]
+	if ia == ib: return
+	if bodies[c].ns == 0: bodies[c].s0 = stitches.len / 2
+	stitches.push(ia); stitches.push(ib); stitch_k.push(k); stitch_len.push(max(rest_l, 0.0)); bodies[c].ns += 1
+	hop2_add(ia, ib)
+clear_stitches(c int): if c >= 0 && c < bodies.len { bodies[c].ns = 0 }
+plastic(c int, on bool, yield_a real, hard real):
+	if c < 0 || c >= bodies.len: return
+	bodies[c].plastic_on = on; bodies[c].yield_angle = yield_a; bodies[c].hardening = hard
+reset_all():
+	bodies.clear(); pos.clear(); cur.clear(); ine.clear(); last.clear(); rest.clear(); vel.clear(); nrm.clear()
+	goal.clear(); from.clear(); push.clear(); grad.clear(); prev_grad.clear(); prev_upd.clear(); ref_pos.clear()
+	mass.clear(); inv.clear(); held.clear(); skin_on.clear(); skin_p.clear(); skin_d.clear(); skin_n.clear(); skin_gap.clear()
+	tie_on.clear(); tie_p.clear(); tie_len.clear(); tris.clear(); dm_inv.clear(); tri_area.clear(); edges.clear(); edge_len.clear()
+	gedges.clear(); hinges.clear(); hinge_w.clear(); hinge_p.clear(); hinge_a.clear(); tets.clear(); tet_dm.clear(); tet_vol.clear()
+	stitches.clear(); stitch_k.clear(); stitch_len.clear(); vmap.clear(); nbr_off.clear(); nbr_idx.clear(); hop2_keys.clear()
+	vt_v.clear(); vt_f.clear(); ee_a.clear(); ee_b.clear(); clear_colliders()
+sep_eps(scale real) real: max(1e-5, 4.77e-7 * max(scale, 1.0))
+closest_seg(px real, py real, pz real, ax real, ay real, az real, bx real, by real, bz real) real, real, real:
+	dx := bx - ax; dy := by - ay; dz := bz - az; d2 := dx * dx + dy * dy + dz * dz
+	if d2 <= 1e-18: return ax, ay, az
+	t := min(max(((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / d2, 0.0), 1.0)
+	return ax + t * dx, ay + t * dy, az + t * dz
+closest_tri(ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real, px real, py real, pz real) real, real, real, real, real, real:
+	abx := bx - ax; aby := by - ay; abz := bz - az
+	acx := cx - ax; acy := cy - ay; acz := cz - az
+	apx := px - ax; apy := py - ay; apz := pz - az
+	d1 := abx * apx + aby * apy + abz * apz; d2 := acx * apx + acy * apy + acz * apz
+	if d1 <= 0.0 && d2 <= 0.0: return ax, ay, az, 1.0, 0.0, 0.0
+	bpx := px - bx; bpy := py - by; bpz := pz - bz
+	d3 := abx * bpx + aby * bpy + abz * bpz; d4 := acx * bpx + acy * bpy + acz * bpz
+	if d3 >= 0.0 && d4 <= d3: return bx, by, bz, 0.0, 1.0, 0.0
+	vc := d1 * d4 - d3 * d2
+	if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0:
+		v := d1 / (d1 - d3); return ax + v * abx, ay + v * aby, az + v * abz, 1.0 - v, v, 0.0
+	cpx := px - cx; cpy := py - cy; cpz := pz - cz
+	d5 := abx * cpx + aby * cpy + abz * cpz; d7 := acx * cpx + acy * cpy + acz * cpz
+	if d7 >= 0.0 && d5 <= d7: return cx, cy, cz, 0.0, 0.0, 1.0
+	vb := d5 * d2 - d1 * d7
+	if vb <= 0.0 && d2 >= 0.0 && d7 <= 0.0:
+		w := d2 / (d2 - d7); return ax + w * acx, ay + w * acy, az + w * acz, 1.0 - w, 0.0, w
+	va := d3 * d7 - d5 * d4
+	if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d7) >= 0.0:
+		w := (d4 - d3) / ((d4 - d3) + (d5 - d7))
+		return bx + w * (cx - bx), by + w * (cy - by), bz + w * (cz - bz), 0.0, 1.0 - w, w
+	denom := 1.0 / max(va + vb + vc, 1e-30); v := vb * denom; w := vc * denom; u := 1.0 - v - w
+	return ax + abx * v + acx * w, ay + aby * v + acy * w, az + abz * v + acz * w, u, v, w
+closest_ee(ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real, dx real, dy real, dz real) real, real:
+	ux := bx - ax; uy := by - ay; uz := bz - az
+	vx := dx - cx; vy := dy - cy; vz := dz - cz
+	rx := ax - cx; ry := ay - cy; rz := az - cz
+	a := ux * ux + uy * uy + uz * uz; e := vx * vx + vy * vy + vz * vz; f := vx * rx + vy * ry + vz * rz
+	if a <= 1e-18 && e <= 1e-18: return 0.0, 0.0
+	if a <= 1e-18: return 0.0, min(max(f / e, 0.0), 1.0)
+	c := ux * rx + uy * ry + uz * rz
+	if e <= 1e-18: return min(max(-c / a, 0.0), 1.0), 0.0
+	b := ux * vx + uy * vy + uz * vz; denom := a * e - b * b
+	s0 := if denom > 1e-18 { min(max((b * f - c * e) / denom, 0.0), 1.0) } else { 0.0 }
+	cs := [s0, 0.0, 1.0, min(max(-c / a, 0.0), 1.0), min(max((b - c) / a, 0.0), 1.0)]
+	ct := [min(max((b * s0 + f) / e, 0.0), 1.0), min(max(f / e, 0.0), 1.0), min(max((b + f) / e, 0.0), 1.0), 0.0, 1.0]
+	bs ~= cs[0]; bt ~= ct[0]; bd ~= 1e30
+	for k 5:
+		ex := rx + cs[k] * ux - ct[k] * vx; ey := ry + cs[k] * uy - ct[k] * vy; ez := rz + cs[k] * uz - ct[k] * vz
+		d2 := ex * ex + ey * ey + ez * ez
+		if d2 < bd { bd = d2; bs = cs[k]; bt = ct[k] }
+	return bs, bt
+certify_sep(ax real, ay real, az real, pos_v const real[:], pn int, neg_v const real[:], nn int) bool, real, real, real, real, real, real, real:
+	l := sqrt(ax * ax + ay * ay + az * az)
+	if l <= 1e-9: return false, 0.0, 0.0, 0.0, neg_v[0], neg_v[1], neg_v[2], 0.0
+	nx := ax / l; ny := ay / l; nz := az / l
+	ox := neg_v[0]; oy := neg_v[1]; oz := neg_v[2]
+	pmin ~= nx * (pos_v[0] - ox) + ny * (pos_v[1] - oy) + nz * (pos_v[2] - oz)
+	for i 1..pn:
+		pr := nx * (pos_v[i * 3] - ox) + ny * (pos_v[i * 3 + 1] - oy) + nz * (pos_v[i * 3 + 2] - oz)
+		if pr < pmin { pmin = pr }
+	sx ~= ox; sy ~= oy; sz ~= oz; nmax ~= 0.0
+	for i 1..nn:
+		vx := neg_v[i * 3]; vy := neg_v[i * 3 + 1]; vz := neg_v[i * 3 + 2]
+		pr := nx * (vx - ox) + ny * (vy - oy) + nz * (vz - oz)
+		if pr > nmax { nmax = pr; sx = vx; sy = vy; sz = vz }
+	gap := pmin - nmax
+	if gap > 0.0: return true, nx, ny, nz, sx, sy, sz, gap
+	pmin2 ~= -nx * (pos_v[0] - ox) - ny * (pos_v[1] - oy) - nz * (pos_v[2] - oz)
+	for i 1..pn:
+		pr := -nx * (pos_v[i * 3] - ox) - ny * (pos_v[i * 3 + 1] - oy) - nz * (pos_v[i * 3 + 2] - oz)
+		if pr < pmin2 { pmin2 = pr }
+	sx2 ~= ox; sy2 ~= oy; sz2 ~= oz; nmax2 ~= 0.0
+	for i 1..nn:
+		vx := neg_v[i * 3]; vy := neg_v[i * 3 + 1]; vz := neg_v[i * 3 + 2]
+		pr := -nx * (vx - ox) - ny * (vy - oy) - nz * (vz - oz)
+		if pr > nmax2 { nmax2 = pr; sx2 = vx; sy2 = vy; sz2 = vz }
+	gap2 := pmin2 - nmax2
+	return gap2 > 0.0, -nx, -ny, -nz, sx2, sy2, sz2, gap2
+div_plane(nx real, ny real, nz real, sx real, sy real, sz real, gap real, pa real, na real, eps real) real, real, real:
+	tot := pa + na
+	r0 := if gap >= 2.0 * eps && tot > 0.0 { na / tot } else { 0.5 }
+	lo := if gap >= 2.0 * eps { max(0.05, eps / gap) } else { 0.5 }
+	r := min(max(r0, lo), 1.0 - lo)
+	return sx + r * gap * nx, sy + r * gap * ny, sz + r * gap * nz
+vt_sep_plane(vx real, vy real, vz real, dvx real, dvy real, dvz real, x0 real, y0 real, z0 real, dx0 real, dy0 real, dz0 real, x1 real, y1 real, z1 real, dx1 real, dy1 real, dz1 real, x2 real, y2 real, z2 real, dx2 real, dy2 real, dz2 real) bool, real, real, real, real, real, real, real:
+	sc := max(1.0, max(max(abs(vx), abs(vy)), max(abs(vz), max(abs(x0), max(abs(x1), abs(x2))))))
+	eps := sep_eps(sc)
+	pv := [vx, vy, vz]; tv := [x0, y0, z0, x1, y1, z1, x2, y2, z2]
+	qx, qy, qz, _, _, _ := closest_tri(x0, y0, z0, x1, y1, z1, x2, y2, z2, vx, vy, vz)
+	ok, bnx, bny, bnz, bsx, bsy, bsz, bgap := certify_sep(vx - qx, vy - qy, vz - qz, pv[..], 1, tv[..], 3)
+	best_n := [if ok { bnx } else { 0.0 }, if ok { bny } else { 0.0 }, if ok { bnz } else { 0.0 }]
+	best_s := [if ok { bsx } else { x0 }, if ok { bsy } else { y0 }, if ok { bsz } else { z0 }]
+	best_g ~= if ok { bgap } else { 0.0 }
+	if !ok || best_g < 2.0 * eps:
+		fnx := (y1 - y0) * (z2 - z0) - (z1 - z0) * (y2 - y0)
+		fny := (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0)
+		fnz := (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+		ok2, nx2, ny2, nz2, sx2, sy2, sz2, g2 := certify_sep(fnx, fny, fnz, pv[..], 1, tv[..], 3)
+		if ok2 && g2 > best_g { best_n[0] = nx2; best_n[1] = ny2; best_n[2] = nz2; best_s[0] = sx2; best_s[1] = sy2; best_s[2] = sz2; best_g = g2 }
+	if best_g <= 0.0: return false, 0.0, 0.0, 0.0, vx, vy, vz, eps
+	nx := best_n[0]; ny := best_n[1]; nz := best_n[2]
+	va := max(-(nx * dvx + ny * dvy + nz * dvz), 0.0)
+	ta := max(max(nx * dx0 + ny * dy0 + nz * dz0, nx * dx1 + ny * dy1 + nz * dz1), max(nx * dx2 + ny * dy2 + nz * dz2, 0.0))
+	px, py, pz := div_plane(nx, ny, nz, best_s[0], best_s[1], best_s[2], best_g, va, ta, eps)
+	return true, nx, ny, nz, px, py, pz, eps
+ee_sep_plane(a0x real, a0y real, a0z real, da0x real, da0y real, da0z real, a1x real, a1y real, a1z real, da1x real, da1y real, da1z real, b0x real, b0y real, b0z real, db0x real, db0y real, db0z real, b1x real, b1y real, b1z real, db1x real, db1y real, db1z real) bool, real, real, real, real, real, real, real:
+	sc := max(1.0, max(max(abs(a0x), abs(a1x)), max(abs(b0x), abs(b1x))))
+	eps := sep_eps(sc)
+	ea := [a0x, a0y, a0z, a1x, a1y, a1z]; eb := [b0x, b0y, b0z, b1x, b1y, b1z]
+	s, t := closest_ee(a0x, a0y, a0z, a1x, a1y, a1z, b0x, b0y, b0z, b1x, b1y, b1z)
+	ax0 := (a0x + s * (a1x - a0x)) - (b0x + t * (b1x - b0x))
+	ay0 := (a0y + s * (a1y - a0y)) - (b0y + t * (b1y - b0y))
+	az0 := (a0z + s * (a1z - a0z)) - (b0z + t * (b1z - b0z))
+	ok, bnx, bny, bnz, bsx, bsy, bsz, bgap := certify_sep(ax0, ay0, az0, ea[..], 2, eb[..], 2)
+	best_n := [if ok { bnx } else { 0.0 }, if ok { bny } else { 0.0 }, if ok { bnz } else { 0.0 }]
+	best_s := [if ok { bsx } else { b0x }, if ok { bsy } else { b0y }, if ok { bsz } else { b0z }]
+	best_g ~= if ok { bgap } else { 0.0 }
+	if !ok || best_g < 2.0 * eps:
+		ux := a1x - a0x; uy := a1y - a0y; uz := a1z - a0z
+		vx := b1x - b0x; vy := b1y - b0y; vz := b1z - b0z
+		ok2, nx2, ny2, nz2, sx2, sy2, sz2, g2 := certify_sep(vy * uz - vz * uy, vz * ux - vx * uz, vx * uy - vy * ux, ea[..], 2, eb[..], 2)
+		if ok2 && g2 > best_g { best_n[0] = nx2; best_n[1] = ny2; best_n[2] = nz2; best_s[0] = sx2; best_s[1] = sy2; best_s[2] = sz2; best_g = g2 }
+	if best_g <= 0.0: return false, 0.0, 0.0, 0.0, a0x, a0y, a0z, eps
+	nx := best_n[0]; ny := best_n[1]; nz := best_n[2]
+	aa := max(max(-(nx * da0x + ny * da0y + nz * da0z), -(nx * da1x + ny * da1y + nz * da1z)), 0.0)
+	ba := max(max(nx * db0x + ny * db0y + nz * db0z, nx * db1x + ny * db1y + nz * db1z), 0.0)
+	px, py, pz := div_plane(nx, ny, nz, best_s[0], best_s[1], best_s[2], best_g, aa, ba, eps)
+	return true, nx, ny, nz, px, py, pz, eps
+plane_clip_t(vx real, vy real, vz real, dvx real, dvy real, dvz real, nx real, ny real, nz real, dx real, dy real, dz real, gamma real, min_d real) real:
+	s0 := nx * (vx - dx) + ny * (vy - dy) + nz * (vz - dz) - min_d
+	s1 := s0 + nx * dvx + ny * dvy + nz * dvz
+	if s0 < 0.0 { if s1 >= s0 { 1.0 } else { 0.0 } } else if s1 >= 0.0 { 1.0 } else { min(max((s0 / (s0 - s1)) * gamma, 0.0), 1.0) }
+cell_hash(ix int, iy int, iz int, mask uint) int:
+	h := ((ix as! uint) * 73857093) ^ ((iy as! uint) * 19349773) ^ ((iz as! uint) * 83492791)
+	((h ^ (h >> 17)) & mask) as int
+detect_contacts(c int, ref_x const real[:]):
+	vt_v.clear(); vt_f.clear(); ee_a.clear(); ee_b.clear()
+	if c < 0 || c >= bodies.len: return
+	b := bodies[c]; qr := max(b.query_r, 0.004); cs := max(qr, 0.008); inv_cs := 1.0 / cs
+	if b.contact_k <= 0.0 && !b.dat_on: return
+	nbuck := next_pow2(max((b.np + b.ne) * 4, 128 * 2)); bmask := (nbuck - 1) as uint
+	vhead int[>..] ~= []; vhead.resize(nbuck, -1); vnext int[>..] ~= []; vnext.resize(b.np, -1)
+	for i b.np:
+		p := b.p0 + i; ix := std_floor(ref_x[p * 3] * inv_cs) as! int; iy := std_floor(ref_x[p * 3 + 1] * inv_cs) as! int; iz := std_floor(ref_x[p * 3 + 2] * inv_cs) as! int
+		slot := cell_hash(ix, iy, iz, bmask); vnext[i] = vhead[slot]; vhead[slot] = p
+	vmark int[>..] ~= []; vmark.resize(b.np, -1)
+	for ti b.nt:
+		f := b.t0 + ti; t0 := tris[f * 3]; t1 := tris[f * 3 + 1]; t2 := tris[f * 3 + 2]
+		lox := min(ref_x[t0 * 3], min(ref_x[t1 * 3], ref_x[t2 * 3])) - qr; hix := max(ref_x[t0 * 3], max(ref_x[t1 * 3], ref_x[t2 * 3])) + qr
+		loy := min(ref_x[t0 * 3 + 1], min(ref_x[t1 * 3 + 1], ref_x[t2 * 3 + 1])) - qr; hiy := max(ref_x[t0 * 3 + 1], max(ref_x[t1 * 3 + 1], ref_x[t2 * 3 + 1])) + qr
+		loz := min(ref_x[t0 * 3 + 2], min(ref_x[t1 * 3 + 2], ref_x[t2 * 3 + 2])) - qr; hiz := max(ref_x[t0 * 3 + 2], max(ref_x[t1 * 3 + 2], ref_x[t2 * 3 + 2])) + qr
+		x0 := std_floor(lox * inv_cs) as! int; x1 := min(std_floor(hix * inv_cs) as! int, x0 + 12)
+		y0 := std_floor(loy * inv_cs) as! int; y1 := min(std_floor(hiy * inv_cs) as! int, y0 + 12)
+		z0 := std_floor(loz * inv_cs) as! int; z1 := min(std_floor(hiz * inv_cs) as! int, z0 + 12)
+		for ix x0..x1 + 1:
+			for iy y0..y1 + 1:
+				for iz z0..z1 + 1:
+					q ~= vhead[cell_hash(ix, iy, iz, bmask)]
+					while q >= 0:
+						li := q - b.p0
+						if vmark[li] != f:
+							vmark[li] = f
+							vx := ref_x[q * 3]; vy := ref_x[q * 3 + 1]; vz := ref_x[q * 3 + 2]
+							if vx >= lox && vx <= hix && vy >= loy && vy <= hiy && vz >= loz && vz <= hiz && !hop2_has(q, t0) && !hop2_has(q, t1) && !hop2_has(q, t2):
+								qx, qy, qz, _, _, _ := closest_tri(ref_x[t0 * 3], ref_x[t0 * 3 + 1], ref_x[t0 * 3 + 2], ref_x[t1 * 3], ref_x[t1 * 3 + 1], ref_x[t1 * 3 + 2], ref_x[t2 * 3], ref_x[t2 * 3 + 1], ref_x[t2 * 3 + 2], vx, vy, vz)
+								dx := vx - qx; dy := vy - qy; dz := vz - qz
+								if dx * dx + dy * dy + dz * dz <= qr * qr: vt_v.push(q); vt_f.push(f)
+						q = vnext[li]
+	ehead int[>..] ~= []; ehead.resize(nbuck, -1); enext int[>..] ~= []; eid_pool int[>..] ~= []
+	emark int[>..] ~= []; emark.resize(b.ne, -1)
+	for ei b.ne:
+		ea := b.e0 + ei; a0 := edges[ea * 2]; a1 := edges[ea * 2 + 1]
+		lox := min(ref_x[a0 * 3], ref_x[a1 * 3]) - qr; hix := max(ref_x[a0 * 3], ref_x[a1 * 3]) + qr
+		loy := min(ref_x[a0 * 3 + 1], ref_x[a1 * 3 + 1]) - qr; hiy := max(ref_x[a0 * 3 + 1], ref_x[a1 * 3 + 1]) + qr
+		loz := min(ref_x[a0 * 3 + 2], ref_x[a1 * 3 + 2]) - qr; hiz := max(ref_x[a0 * 3 + 2], ref_x[a1 * 3 + 2]) + qr
+		x0 := std_floor(lox * inv_cs) as! int; x1 := min(std_floor(hix * inv_cs) as! int, x0 + 12)
+		y0 := std_floor(loy * inv_cs) as! int; y1 := min(std_floor(hiy * inv_cs) as! int, y0 + 12)
+		z0 := std_floor(loz * inv_cs) as! int; z1 := min(std_floor(hiz * inv_cs) as! int, z0 + 12)
+		for ix x0..x1 + 1:
+			for iy y0..y1 + 1:
+				for iz z0..z1 + 1:
+					slot := cell_hash(ix, iy, iz, bmask); nd ~= ehead[slot]
+					while nd >= 0:
+						eb := eid_pool[nd]; li := eb - b.e0
+						if emark[li] != ea:
+							emark[li] = ea; b0 := edges[eb * 2]; b1 := edges[eb * 2 + 1]
+							if !hop2_has(a0, b0) && !hop2_has(a0, b1) && !hop2_has(a1, b0) && !hop2_has(a1, b1):
+								s, t := closest_ee(ref_x[a0 * 3], ref_x[a0 * 3 + 1], ref_x[a0 * 3 + 2], ref_x[a1 * 3], ref_x[a1 * 3 + 1], ref_x[a1 * 3 + 2], ref_x[b0 * 3], ref_x[b0 * 3 + 1], ref_x[b0 * 3 + 2], ref_x[b1 * 3], ref_x[b1 * 3 + 1], ref_x[b1 * 3 + 2])
+								dx := (ref_x[a0 * 3] + s * (ref_x[a1 * 3] - ref_x[a0 * 3])) - (ref_x[b0 * 3] + t * (ref_x[b1 * 3] - ref_x[b0 * 3]))
+								dy := (ref_x[a0 * 3 + 1] + s * (ref_x[a1 * 3 + 1] - ref_x[a0 * 3 + 1])) - (ref_x[b0 * 3 + 1] + t * (ref_x[b1 * 3 + 1] - ref_x[b0 * 3 + 1]))
+								dz := (ref_x[a0 * 3 + 2] + s * (ref_x[a1 * 3 + 2] - ref_x[a0 * 3 + 2])) - (ref_x[b0 * 3 + 2] + t * (ref_x[b1 * 3 + 2] - ref_x[b0 * 3 + 2]))
+								if dx * dx + dy * dy + dz * dz <= qr * qr: ee_a.push(eb); ee_b.push(ea)
+						nd = enext[nd]
+		ax0 := std_floor(min(ref_x[a0 * 3], ref_x[a1 * 3]) * inv_cs) as! int; ax1 := min(std_floor(max(ref_x[a0 * 3], ref_x[a1 * 3]) * inv_cs) as! int, ax0 + 12)
+		ay0 := std_floor(min(ref_x[a0 * 3 + 1], ref_x[a1 * 3 + 1]) * inv_cs) as! int; ay1 := min(std_floor(max(ref_x[a0 * 3 + 1], ref_x[a1 * 3 + 1]) * inv_cs) as! int, ay0 + 12)
+		az0 := std_floor(min(ref_x[a0 * 3 + 2], ref_x[a1 * 3 + 2]) * inv_cs) as! int; az1 := min(std_floor(max(ref_x[a0 * 3 + 2], ref_x[a1 * 3 + 2]) * inv_cs) as! int, az0 + 12)
+		for ix ax0..ax1 + 1:
+			for iy ay0..ay1 + 1:
+				for iz az0..az1 + 1:
+					slot := cell_hash(ix, iy, iz, bmask); idx := eid_pool.len
+					eid_pool.push(ea); enext.push(ehead[slot]); ehead[slot] = idx
+contact_pot(dist real, rad real, stiff real) real, real:
+	pen := max(rad - dist, 0.0); load := stiff * (pen / max(rad, 1e-12)) * pen
+	return load * pen / 3.0, load
+friction_pot(rx real, ry real, rz real, nx real, ny real, nz real, mu_load real, eps real) real, real, real, real:
+	dn := rx * nx + ry * ny + rz * nz
+	tx := rx - dn * nx; ty := ry - dn * ny; tz := rz - dn * nz
+	d := sqrt(tx * tx + ty * ty + tz * tz)
+	if mu_load <= 0.0 || eps <= 1e-15: return 0.0, 0.0, 0.0, 0.0
+	r := min(d / eps, 1.0)
+	val := if d < eps { mu_load * d * r * (1.0 - r / 3.0) } else { mu_load * (d - eps / 3.0) }
+	der := if d < eps { mu_load * r * (2.0 - r) } else { mu_load }
+	if d <= 1e-15: return val, 0.0, 0.0, 0.0
+	gx ~= der * (tx / d); gy ~= der * (ty / d); gz ~= der * (tz / d)
+	gn := gx * nx + gy * ny + gz * nz
+	return val, gx - gn * nx, gy - gn * ny, gz - gn * nz
+nrm_deriv(nx real, ny real, nz real, l real, gx real, gy real, gz real) real, real, real:
+	dt := nx * gx + ny * gy + nz * gz
+	return (gx - nx * dt) / l, (gy - ny * dt) / l, (gz - nz * dt) / l
+wrap_pi(a real) real: atan2(sin(a), cos(a))
+hinge_angle(x const real[:], i0 int, i1 int, i2 int, i3 int) bool, real, real, real, real, real, real, real, real, real, real, real, real, real:
+	ax := x[i2 * 3] - x[i0 * 3]; ay := x[i2 * 3 + 1] - x[i0 * 3 + 1]; az := x[i2 * 3 + 2] - x[i0 * 3 + 2]
+	bx := x[i3 * 3] - x[i0 * 3]; by := x[i3 * 3 + 1] - x[i0 * 3 + 1]; bz := x[i3 * 3 + 2] - x[i0 * 3 + 2]
+	cx := x[i3 * 3] - x[i1 * 3]; cy := x[i3 * 3 + 1] - x[i1 * 3 + 1]; cz := x[i3 * 3 + 2] - x[i1 * 3 + 2]
+	dx := x[i2 * 3] - x[i1 * 3]; dy := x[i2 * 3 + 1] - x[i1 * 3 + 1]; dz := x[i2 * 3 + 2] - x[i1 * 3 + 2]
+	f1x := ay * bz - az * by; f1y := az * bx - ax * bz; f1z := ax * by - ay * bx
+	f2x := cy * dz - cz * dy; f2y := cz * dx - cx * dz; f2z := cx * dy - cy * dx
+	ex := x[i3 * 3] - x[i2 * 3]; ey := x[i3 * 3 + 1] - x[i2 * 3 + 1]; ez := x[i3 * 3 + 2] - x[i2 * 3 + 2]
+	al := sqrt(f1x * f1x + f1y * f1y + f1z * f1z); bl := sqrt(f2x * f2x + f2y * f2y + f2z * f2z); el := sqrt(ex * ex + ey * ey + ez * ez)
+	if al < 1e-7 || bl < 1e-7 || el < 1e-7: return false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+	n1x := f1x / al; n1y := f1y / al; n1z := f1z / al
+	n2x := f2x / bl; n2y := f2y / bl; n2z := f2z / bl
+	tx := ex / el; ty := ey / el; tz := ez / el
+	crx := n1y * n2z - n1z * n2y; cry := n1z * n2x - n1x * n2z; crz := n1x * n2y - n1y * n2x
+	cs := n1x * n2x + n1y * n2y + n1z * n2z; sn := tx * crx + ty * cry + tz * crz
+	ang := atan2(sn, cs); denom := max(cs * cs + sn * sn, 1e-20)
+	dc := -sn / denom; ds := cs / denom
+	g1x, g1y, g1z := nrm_deriv(n1x, n1y, n1z, al, dc * n2x + ds * (n2y * tz - n2z * ty), dc * n2y + ds * (n2z * tx - n2x * tz), dc * n2z + ds * (n2x * ty - n2y * tx))
+	g2x, g2y, g2z := nrm_deriv(n2x, n2y, n2z, bl, dc * n1x + ds * (ty * n1z - tz * n1y), dc * n1y + ds * (tz * n1x - tx * n1z), dc * n1z + ds * (tx * n1y - ty * n1x))
+	gex, gey, gez := nrm_deriv(tx, ty, tz, el, ds * crx, ds * cry, ds * crz)
+	gax := by * g1z - bz * g1y; gay := bz * g1x - bx * g1z; gaz := bx * g1y - by * g1x
+	gbx := g1y * az - g1z * ay; gby := g1z * ax - g1x * az; gbz := g1x * ay - g1y * ax
+	gcx := dy * g2z - dz * g2y; gcy := dz * g2x - dx * g2z; gcz := dx * g2y - dy * g2x
+	gdx := g2y * cz - g2z * cy; gdy := g2z * cx - g2x * cz; gdz := g2x * cy - g2y * cx
+	return true, ang, -gax - gbx, -gay - gby, -gaz - gbz, -gcx - gdx, -gcy - gdy, -gcz - gdz, gax + gdx - gex, gay + gdy - gey, gaz + gdz - gez, gbx + gcx + gex, gby + gcy + gey, gbz + gcz + gez
+eval_energy_and_grad(c int, x const real[:], h real, want_grad bool, out_g real[>..]&) real:
+	if c < 0 || c >= bodies.len: return 0.0
+	b := bodies[c]; p0 := b.p0; np := b.np; inv_h2 := 1.0 / max(h * h, 1e-18)
+	if want_grad:
+		out_g.resize(np * 3, 0.0)
+		for k np * 3: out_g[k] = 0.0
+	tot ~= 0.0; feps := max(b.friction_eps * h, 1e-9)
+	bk := b.body_k * CONTACT_SCALE; ck := b.contact_k * CONTACT_SCALE
+	for li np:
+		i := p0 + li; m := mass[i]
+		dx := x[i * 3] - ine[i * 3]; dy := x[i * 3 + 1] - ine[i * 3 + 1]; dz := x[i * 3 + 2] - ine[i * 3 + 2]
+		tot += 0.5 * m * (dx * dx + dy * dy + dz * dz) * inv_h2 + m * (b.gravity * x[i * 3 + 1] - (push[i * 3] * x[i * 3] + push[i * 3 + 1] * x[i * 3 + 1] + push[i * 3 + 2] * x[i * 3 + 2]))
+		gx ~= m * dx * inv_h2 - m * push[i * 3]
+		gy ~= m * dy * inv_h2 + m * (b.gravity - push[i * 3 + 1])
+		gz ~= m * dz * inv_h2 - m * push[i * 3 + 2]
+		px := x[i * 3]; py := x[i * 3 + 1]; pz := x[i * 3 + 2]
+		ux := px - cur[i * 3]; uy := py - cur[i * 3 + 1]; uz := pz - cur[i * 3 + 2]
+		if floor_on:
+			gap := py - floor_y
+			ec, ld := contact_pot(gap, b.body_r, bk)
+			if ld > 0.0:
+				ef, fx, fy, fz := friction_pot(ux, uy, uz, 0.0, 1.0, 0.0, b.friction * ld, feps)
+				tot += ec + ef; gx += fx; gy += fy - ld; gz += fz
+		for si balls.len / 4:
+			sx := px - balls[si * 4]; sy := py - balls[si * 4 + 1]; sz := pz - balls[si * 4 + 2]; sr := balls[si * 4 + 3]
+			dl := sqrt(sx * sx + sy * sy + sz * sz); gap := dl - sr
+			ec, ld := contact_pot(gap, b.body_r, bk)
+			if ld > 0.0 && dl > 1e-12:
+				nx := sx / dl; ny := sy / dl; nz := sz / dl
+				ef, fx, fy, fz := friction_pot(ux, uy, uz, nx, ny, nz, b.friction * ld, feps)
+				tot += ec + ef; gx += fx - ld * nx; gy += fy - ld * ny; gz += fz - ld * nz
+		for pi pills.len / 7:
+			qx, qy, qz := closest_seg(px, py, pz, pills[pi * 7], pills[pi * 7 + 1], pills[pi * 7 + 2], pills[pi * 7 + 3], pills[pi * 7 + 4], pills[pi * 7 + 5])
+			sx := px - qx; sy := py - qy; sz := pz - qz; dl := sqrt(sx * sx + sy * sy + sz * sz); gap := dl - pills[pi * 7 + 5 + 1]
+			ec, ld := contact_pot(gap, b.body_r, bk)
+			if ld > 0.0 && dl > 1e-12:
+				nx := sx / dl; ny := sy / dl; nz := sz / dl
+				ef, fx, fy, fz := friction_pot(ux, uy, uz, nx, ny, nz, b.friction * ld, feps)
+				tot += ec + ef; gx += fx - ld * nx; gy += fy - ld * ny; gz += fz - ld * nz
+		if skin_on[i]:
+			nx := skin_n[i * 3]; ny := skin_n[i * 3 + 1]; nz := skin_n[i * 3 + 2]
+			gap := (px - skin_p[i * 3]) * nx + (py - skin_p[i * 3 + 1]) * ny + (pz - skin_p[i * 3 + 2]) * nz - skin_gap[i]
+			ec, ld := contact_pot(gap, b.body_r, bk)
+			if ld > 0.0:
+				ef, fx, fy, fz := friction_pot(ux - skin_d[i * 3], uy - skin_d[i * 3 + 1], uz - skin_d[i * 3 + 2], nx, ny, nz, b.friction * ld, feps)
+				tot += ec + ef; gx += fx - ld * nx; gy += fy - ld * ny; gz += fz - ld * nz
+		if tie_on[i]:
+			tx := px - tie_p[i * 3]; ty := py - tie_p[i * 3 + 1]; tz := pz - tie_p[i * 3 + 2]; tl := sqrt(tx * tx + ty * ty + tz * tz)
+			ex := tl - tie_len[i]
+			if ex > 0.0 && tl > 1e-12:
+				tk := bk * ex; tot += 0.5 * bk * ex * ex
+				gx += tk * (tx / tl); gy += tk * (ty / tl); gz += tk * (tz / tl)
+		if want_grad && !held[i]: out_g[li * 3] += gx; out_g[li * 3 + 1] += gy; out_g[li * 3 + 2] += gz
+	if !b.volumetric:
+		mu := b.tri_mu; bulk := b.tri_ka + mu; slope := (bulk * (1e-10 - 1.0) - mu) / 2e-10
+		for ti b.nt:
+			f := b.t0 + ti; i0 := tris[f * 3]; i1 := tris[f * 3 + 1]; i2 := tris[f * 3 + 2]; area := tri_area[f]
+			d00 := dm_inv[f * 4]; d01 := dm_inv[f * 4 + 1]; d10 := dm_inv[f * 4 + 2]; d11 := dm_inv[f * 4 + 3]
+			ax := x[i1 * 3] - x[i0 * 3]; ay := x[i1 * 3 + 1] - x[i0 * 3 + 1]; az := x[i1 * 3 + 2] - x[i0 * 3 + 2]
+			bx := x[i2 * 3] - x[i0 * 3]; by := x[i2 * 3 + 1] - x[i0 * 3 + 1]; bz := x[i2 * 3 + 2] - x[i0 * 3 + 2]
+			f0x := ax * d00 + bx * d10; f0y := ay * d00 + by * d10; f0z := az * d00 + bz * d10
+			f1x := ax * d01 + bx * d11; f1y := ay * d01 + by * d11; f1z := az * d01 + bz * d11
+			crx := f0y * f1z - f0z * f1y; cry := f0z * f1x - f0x * f1z; crz := f0x * f1y - f0y * f1x
+			det := crx * crx + cry * cry + crz * crz; ratio := sqrt(max(det, 1e-20))
+			inv_tr := f0x * f0x + f0y * f0y + f0z * f0z + f1x * f1x + f1y * f1y + f1z * f1z
+			dens ~= 0.5 * mu * (inv_tr - 2.0 * ratio) + 0.5 * bulk * (ratio - 1.0) * (ratio - 1.0)
+			if det < 1e-20 { dens += slope * (det - 1e-20) }
+			tot += area * dens
+			if want_grad:
+				der := if det < 1e-20 { slope } else { (bulk * (ratio - 1.0) - mu) / (2.0 * ratio) }
+				c1cx := f1y * crz - f1z * cry; c1cy := f1z * crx - f1x * crz; c1cz := f1x * cry - f1y * crx
+				cc0x := cry * f0z - crz * f0y; cc0y := crz * f0x - crx * f0z; cc0z := crx * f0y - cry * f0x
+				p0x := area * (mu * f0x + 2.0 * der * c1cx); p0y := area * (mu * f0y + 2.0 * der * c1cy); p0z := area * (mu * f0z + 2.0 * der * c1cz)
+				p1x := area * (mu * f1x + 2.0 * der * cc0x); p1y := area * (mu * f1y + 2.0 * der * cc0y); p1z := area * (mu * f1z + 2.0 * der * cc0z)
+				g1x := p0x * d00 + p1x * d01; g1y := p0y * d00 + p1y * d01; g1z := p0z * d00 + p1z * d01
+				g2x := p0x * d10 + p1x * d11; g2y := p0y * d10 + p1y * d11; g2z := p0z * d10 + p1z * d11
+				if !held[i0] { l0 := (i0 - p0) * 3; out_g[l0] -= g1x + g2x; out_g[l0 + 1] -= g1y + g2y; out_g[l0 + 2] -= g1z + g2z }
+				if !held[i1] { l1 := (i1 - p0) * 3; out_g[l1] += g1x; out_g[l1 + 1] += g1y; out_g[l1 + 2] += g1z }
+				if !held[i2] { l2 := (i2 - p0) * 3; out_g[l2] += g2x; out_g[l2 + 1] += g2y; out_g[l2 + 2] += g2z }
+		bscale := if b.bend_ke > 0.0 { b.bend_ke / 0.001 } else { 0.0 }
+		for hi b.nb:
+			hb := b.b0 + hi; w := hinge_w[hb] * bscale
+			if w <= 0.0: continue
+			i0 := hinges[hb * 4]; i1 := hinges[hb * 4 + 1]; i2 := hinges[hb * 4 + 2]; i3 := hinges[hb * 4 + 3]
+			ok, ang, g0x, g0y, g0z, g1x, g1y, g1z, g2x, g2y, g2z, g3x, g3y, g3z := hinge_angle(x, i0, i1, i2, i3)
+			if !ok: continue
+			xi := wrap_pi(ang - hinge_p[hb])
+			if b.plastic_on:
+				ax := abs(xi); tau := b.yield_angle + b.hardening * hinge_a[hb]
+				dp := if ax > tau { (if xi < 0.0 { -1.0 } else { 1.0 }) * (ax - tau) / (1.0 + b.hardening) } else { 0.0 }
+				adp := abs(dp); el_a := xi - dp
+				tot += 0.5 * w * el_a * el_a + 0.5 * w * b.hardening * (hinge_a[hb] + adp) * (hinge_a[hb] + adp) + w * b.yield_angle * adp
+				dphi := w * el_a
+				if want_grad:
+					if !held[i0] { o := (i0 - p0) * 3; out_g[o] += dphi * g0x; out_g[o + 1] += dphi * g0y; out_g[o + 2] += dphi * g0z }
+					if !held[i1] { o := (i1 - p0) * 3; out_g[o] += dphi * g1x; out_g[o + 1] += dphi * g1y; out_g[o + 2] += dphi * g1z }
+					if !held[i2] { o := (i2 - p0) * 3; out_g[o] += dphi * g2x; out_g[o + 1] += dphi * g2y; out_g[o + 2] += dphi * g2z }
+					if !held[i3] { o := (i3 - p0) * 3; out_g[o] += dphi * g3x; out_g[o + 1] += dphi * g3y; out_g[o + 2] += dphi * g3z }
+			else:
+				tot += 0.5 * w * xi * xi; dphi := w * xi
+				if want_grad:
+					if !held[i0] { o := (i0 - p0) * 3; out_g[o] += dphi * g0x; out_g[o + 1] += dphi * g0y; out_g[o + 2] += dphi * g0z }
+					if !held[i1] { o := (i1 - p0) * 3; out_g[o] += dphi * g1x; out_g[o + 1] += dphi * g1y; out_g[o + 2] += dphi * g1z }
+					if !held[i2] { o := (i2 - p0) * 3; out_g[o] += dphi * g2x; out_g[o + 1] += dphi * g2y; out_g[o + 2] += dphi * g2z }
+					if !held[i3] { o := (i3 - p0) * 3; out_g[o] += dphi * g3x; out_g[o + 1] += dphi * g3y; out_g[o + 2] += dphi * g3z }
+	else:
+		mu := b.tet_mu; lam := max(b.tet_lam, 1e-3); alpha := 1.0 + mu / lam
+		for ti b.ntet:
+			t := b.tet0 + ti; i0 := tets[t * 4]; i1 := tets[t * 4 + 1]; i2 := tets[t * 4 + 2]; i3 := tets[t * 4 + 3]; vol := tet_vol[t]
+			d0x := x[i1 * 3] - x[i0 * 3]; d0y := x[i1 * 3 + 1] - x[i0 * 3 + 1]; d0z := x[i1 * 3 + 2] - x[i0 * 3 + 2]
+			d1x := x[i2 * 3] - x[i0 * 3]; d1y := x[i2 * 3 + 1] - x[i0 * 3 + 1]; d1z := x[i2 * 3 + 2] - x[i0 * 3 + 2]
+			d2x := x[i3 * 3] - x[i0 * 3]; d2y := x[i3 * 3 + 1] - x[i0 * 3 + 1]; d2z := x[i3 * 3 + 2] - x[i0 * 3 + 2]
+			mo := t * 9
+			m00 := tet_dm[mo]; m01 := tet_dm[mo + 1]; m02 := tet_dm[mo + 2]
+			m10 := tet_dm[mo + 3]; m11 := tet_dm[mo + 4]; m12 := tet_dm[mo + 5]
+			m20 := tet_dm[mo + 6]; m21 := tet_dm[mo + 7]; m22 := tet_dm[mo + 8]
+			f0x := d0x * m00 + d1x * m10 + d2x * m20; f0y := d0y * m00 + d1y * m10 + d2y * m20; f0z := d0z * m00 + d1z * m10 + d2z * m20
+			f1x := d0x * m01 + d1x * m11 + d2x * m21; f1y := d0y * m01 + d1y * m11 + d2y * m21; f1z := d0z * m01 + d1z * m11 + d2z * m21
+			f2x := d0x * m02 + d1x * m12 + d2x * m22; f2y := d0y * m02 + d1y * m12 + d2y * m22; f2z := d0z * m02 + d1z * m12 + d2z * m22
+			c0x := f1y * f2z - f1z * f2y; c0y := f1z * f2x - f1x * f2z; c0z := f1x * f2y - f1y * f2x
+			c1x := f2y * f0z - f2z * f0y; c1y := f2z * f0x - f2x * f0z; c1z := f2x * f0y - f2y * f0x
+			c2x := f0y * f1z - f0z * f1y; c2y := f0z * f1x - f0x * f1z; c2z := f0x * f1y - f0y * f1x
+			j_det := f0x * c0x + f0y * c0y + f0z * c0z; str_v := j_det - alpha
+			i_tr := f0x * f0x + f0y * f0y + f0z * f0z + f1x * f1x + f1y * f1y + f1z * f1z + f2x * f2x + f2y * f2y + f2z * f2z
+			tot += vol * (0.5 * mu * (i_tr - 3.0) + 0.5 * lam * str_v * str_v - 0.5 * mu * mu / lam)
+			if want_grad:
+				pr := lam * str_v
+				p0x := mu * f0x + pr * c0x; p0y := mu * f0y + pr * c0y; p0z := mu * f0z + pr * c0z
+				p1x := mu * f1x + pr * c1x; p1y := mu * f1y + pr * c1y; p1z := mu * f1z + pr * c1z
+				p2x := mu * f2x + pr * c2x; p2y := mu * f2y + pr * c2y; p2z := mu * f2z + pr * c2z
+				g1x := vol * (p0x * m00 + p1x * m01 + p2x * m02); g1y := vol * (p0y * m00 + p1y * m01 + p2y * m02); g1z := vol * (p0z * m00 + p1z * m01 + p2z * m02)
+				g2x := vol * (p0x * m10 + p1x * m11 + p2x * m12); g2y := vol * (p0y * m10 + p1y * m11 + p2y * m12); g2z := vol * (p0z * m10 + p1z * m11 + p2z * m12)
+				g3x := vol * (p0x * m20 + p1x * m21 + p2x * m22); g3y := vol * (p0y * m20 + p1y * m21 + p2y * m22); g3z := vol * (p0z * m20 + p1z * m21 + p2z * m22)
+				if !held[i0] { o := (i0 - p0) * 3; out_g[o] -= g1x + g2x + g3x; out_g[o + 1] -= g1y + g2y + g3y; out_g[o + 2] -= g1z + g2z + g3z }
+				if !held[i1] { o := (i1 - p0) * 3; out_g[o] += g1x; out_g[o + 1] += g1y; out_g[o + 2] += g1z }
+				if !held[i2] { o := (i2 - p0) * 3; out_g[o] += g2x; out_g[o + 1] += g2y; out_g[o + 2] += g2z }
+				if !held[i3] { o := (i3 - p0) * 3; out_g[o] += g3x; out_g[o + 1] += g3y; out_g[o + 2] += g3z }
+	for si b.ns:
+		st := b.s0 + si; ia := stitches[st * 2]; ib := stitches[st * 2 + 1]; sk := stitch_k[st]; rl := stitch_len[st]
+		dx := x[ib * 3] - x[ia * 3]; dy := x[ib * 3 + 1] - x[ia * 3 + 1]; dz := x[ib * 3 + 2] - x[ia * 3 + 2]
+		dl := sqrt(dx * dx + dy * dy + dz * dz); df := dl - rl
+		tot += 0.5 * sk * df * df
+		if want_grad && dl > 1e-12:
+			f := sk * df / dl; fx := f * dx; fy := f * dy; fz := f * dz
+			if !held[ia] && ia >= p0 && ia < p0 + np { o := (ia - p0) * 3; out_g[o] -= fx; out_g[o + 1] -= fy; out_g[o + 2] -= fz }
+			if !held[ib] && ib >= p0 && ib < p0 + np { o := (ib - p0) * 3; out_g[o] += fx; out_g[o + 1] += fy; out_g[o + 2] += fz }
+	if ck > 0.0:
+		rc := b.contact_r
+		for pi vt_v.len:
+			v := vt_v[pi]; f := vt_f[pi]; t0 := tris[f * 3]; t1 := tris[f * 3 + 1]; t2 := tris[f * 3 + 2]
+			qx, qy, qz, w0, w1, w2 := closest_tri(x[t0 * 3], x[t0 * 3 + 1], x[t0 * 3 + 2], x[t1 * 3], x[t1 * 3 + 1], x[t1 * 3 + 2], x[t2 * 3], x[t2 * 3 + 1], x[t2 * 3 + 2], x[v * 3], x[v * 3 + 1], x[v * 3 + 2])
+			sx := x[v * 3] - qx; sy := x[v * 3 + 1] - qy; sz := x[v * 3 + 2] - qz; dl := sqrt(sx * sx + sy * sy + sz * sz)
+			if dl > 1e-12 && dl < rc:
+				ec, ld := contact_pot(dl, rc, ck); nx := sx / dl; ny := sy / dl; nz := sz / dl
+				ids := [v, t0, t1, t2]; wts := [1.0, -w0, -w1, -w2]
+				rx ~= 0.0; ry ~= 0.0; rz ~= 0.0
+				for u 4: id := ids[u]; wt := wts[u]; rx += wt * (x[id * 3] - cur[id * 3]); ry += wt * (x[id * 3 + 1] - cur[id * 3 + 1]); rz += wt * (x[id * 3 + 2] - cur[id * 3 + 2])
+				ef, fx, fy, fz := friction_pot(rx, ry, rz, nx, ny, nz, b.friction * ld, feps)
+				tot += ec + ef
+				if want_grad:
+					tx := fx - ld * nx; ty := fy - ld * ny; tz := fz - ld * nz
+					for u 4:
+						id := ids[u]; wt := wts[u]
+						if !held[id] && id >= p0 && id < p0 + np { o := (id - p0) * 3; out_g[o] += wt * tx; out_g[o + 1] += wt * ty; out_g[o + 2] += wt * tz }
+		for pi ee_a.len:
+			ea := ee_a[pi]; eb := ee_b[pi]; a0 := edges[ea * 2]; a1 := edges[ea * 2 + 1]; b0 := edges[eb * 2]; b1 := edges[eb * 2 + 1]
+			s, t := closest_ee(x[a0 * 3], x[a0 * 3 + 1], x[a0 * 3 + 2], x[a1 * 3], x[a1 * 3 + 1], x[a1 * 3 + 2], x[b0 * 3], x[b0 * 3 + 1], x[b0 * 3 + 2], x[b1 * 3], x[b1 * 3 + 1], x[b1 * 3 + 2])
+			sx := (x[a0 * 3] + s * (x[a1 * 3] - x[a0 * 3])) - (x[b0 * 3] + t * (x[b1 * 3] - x[b0 * 3]))
+			sy := (x[a0 * 3 + 1] + s * (x[a1 * 3 + 1] - x[a0 * 3 + 1])) - (x[b0 * 3 + 1] + t * (x[b1 * 3 + 1] - x[b0 * 3 + 1]))
+			sz := (x[a0 * 3 + 2] + s * (x[a1 * 3 + 2] - x[a0 * 3 + 2])) - (x[b0 * 3 + 2] + t * (x[b1 * 3 + 2] - x[b0 * 3 + 2]))
+			dl := sqrt(sx * sx + sy * sy + sz * sz)
+			if dl > 1e-12 && dl < rc:
+				ec, ld := contact_pot(dl, rc, ck); nx := sx / dl; ny := sy / dl; nz := sz / dl
+				ids := [a0, a1, b0, b1]; wts := [1.0 - s, s, t - 1.0, -t]
+				rx ~= 0.0; ry ~= 0.0; rz ~= 0.0
+				for u 4: id := ids[u]; wt := wts[u]; rx += wt * (x[id * 3] - cur[id * 3]); ry += wt * (x[id * 3 + 1] - cur[id * 3 + 1]); rz += wt * (x[id * 3 + 2] - cur[id * 3 + 2])
+				ef, fx, fy, fz := friction_pot(rx, ry, rz, nx, ny, nz, b.friction * ld, feps)
+				tot += ec + ef
+				if want_grad:
+					tx := fx - ld * nx; ty := fy - ld * ny; tz := fz - ld * nz
+					for u 4:
+						id := ids[u]; wt := wts[u]
+						if !held[id] && id >= p0 && id < p0 + np { o := (id - p0) * 3; out_g[o] += wt * tx; out_g[o + 1] += wt * ty; out_g[o + 2] += wt * tz }
+	tot
+dat_project(c int, prop const real[:], orig const real[:], out_x real[>..]&) bool:
+	b := bodies[c]; p0 := b.p0; np := b.np; gm := b.gamma; allow := 0.5 * gm * b.query_r
+	out_x.resize(pos.len, 0.0)
+	for k pos.len: out_x[k] = prop[k]
+	if !b.dat_on: return false
+	frac real[>..] ~= []; frac.resize(np, 1.0)
+	disp real[>..] ~= []; disp.resize(np * 3, 0.0)
+	for li np:
+		i := p0 + li; disp[li * 3] = prop[i * 3] - orig[i * 3]; disp[li * 3 + 1] = prop[i * 3 + 1] - orig[i * 3 + 1]; disp[li * 3 + 2] = prop[i * 3 + 2] - orig[i * 3 + 2]
+	for pi vt_v.len:
+		v := vt_v[pi]; f := vt_f[pi]; t0 := tris[f * 3]; t1 := tris[f * 3 + 1]; t2 := tris[f * 3 + 2]
+		lv := v - p0; l0 := t0 - p0; l1 := t1 - p0; l2 := t2 - p0
+		ok, nx, ny, nz, px, py, pz, eps := vt_sep_plane(orig[v * 3], orig[v * 3 + 1], orig[v * 3 + 2], disp[lv * 3], disp[lv * 3 + 1], disp[lv * 3 + 2], orig[t0 * 3], orig[t0 * 3 + 1], orig[t0 * 3 + 2], disp[l0 * 3], disp[l0 * 3 + 1], disp[l0 * 3 + 2], orig[t1 * 3], orig[t1 * 3 + 1], orig[t1 * 3 + 2], disp[l1 * 3], disp[l1 * 3 + 1], disp[l1 * 3 + 2], orig[t2 * 3], orig[t2 * 3 + 1], orig[t2 * 3 + 2], disp[l2 * 3], disp[l2 * 3 + 1], disp[l2 * 3 + 2])
+		if ok:
+			tv := plane_clip_t(orig[v * 3], orig[v * 3 + 1], orig[v * 3 + 2], disp[lv * 3], disp[lv * 3 + 1], disp[lv * 3 + 2], nx, ny, nz, px, py, pz, gm, eps)
+			if tv < frac[lv] { frac[lv] = tv }
+			tt0 := plane_clip_t(orig[t0 * 3], orig[t0 * 3 + 1], orig[t0 * 3 + 2], disp[l0 * 3], disp[l0 * 3 + 1], disp[l0 * 3 + 2], -nx, -ny, -nz, px, py, pz, gm, eps)
+			if tt0 < frac[l0] { frac[l0] = tt0 }
+			tt1 := plane_clip_t(orig[t1 * 3], orig[t1 * 3 + 1], orig[t1 * 3 + 2], disp[l1 * 3], disp[l1 * 3 + 1], disp[l1 * 3 + 2], -nx, -ny, -nz, px, py, pz, gm, eps)
+			if tt1 < frac[l1] { frac[l1] = tt1 }
+			tt2 := plane_clip_t(orig[t2 * 3], orig[t2 * 3 + 1], orig[t2 * 3 + 2], disp[l2 * 3], disp[l2 * 3 + 1], disp[l2 * 3 + 2], -nx, -ny, -nz, px, py, pz, gm, eps)
+			if tt2 < frac[l2] { frac[l2] = tt2 }
+		else: frac[lv] = 0.0; frac[l0] = 0.0; frac[l1] = 0.0; frac[l2] = 0.0
+	for pi ee_a.len:
+		ea := ee_a[pi]; eb := ee_b[pi]; a0 := edges[ea * 2]; a1 := edges[ea * 2 + 1]; b0 := edges[eb * 2]; b1 := edges[eb * 2 + 1]
+		la0 := a0 - p0; la1 := a1 - p0; lb0 := b0 - p0; lb1 := b1 - p0
+		ok, nx, ny, nz, px, py, pz, eps := ee_sep_plane(orig[a0 * 3], orig[a0 * 3 + 1], orig[a0 * 3 + 2], disp[la0 * 3], disp[la0 * 3 + 1], disp[la0 * 3 + 2], orig[a1 * 3], orig[a1 * 3 + 1], orig[a1 * 3 + 2], disp[la1 * 3], disp[la1 * 3 + 1], disp[la1 * 3 + 2], orig[b0 * 3], orig[b0 * 3 + 1], orig[b0 * 3 + 2], disp[lb0 * 3], disp[lb0 * 3 + 1], disp[lb0 * 3 + 2], orig[b1 * 3], orig[b1 * 3 + 1], orig[b1 * 3 + 2], disp[lb1 * 3], disp[lb1 * 3 + 1], disp[lb1 * 3 + 2])
+		if ok:
+			ta0 := plane_clip_t(orig[a0 * 3], orig[a0 * 3 + 1], orig[a0 * 3 + 2], disp[la0 * 3], disp[la0 * 3 + 1], disp[la0 * 3 + 2], nx, ny, nz, px, py, pz, gm, eps)
+			if ta0 < frac[la0] { frac[la0] = ta0 }
+			ta1 := plane_clip_t(orig[a1 * 3], orig[a1 * 3 + 1], orig[a1 * 3 + 2], disp[la1 * 3], disp[la1 * 3 + 1], disp[la1 * 3 + 2], nx, ny, nz, px, py, pz, gm, eps)
+			if ta1 < frac[la1] { frac[la1] = ta1 }
+			tb0 := plane_clip_t(orig[b0 * 3], orig[b0 * 3 + 1], orig[b0 * 3 + 2], disp[lb0 * 3], disp[lb0 * 3 + 1], disp[lb0 * 3 + 2], -nx, -ny, -nz, px, py, pz, gm, eps)
+			if tb0 < frac[lb0] { frac[lb0] = tb0 }
+			tb1 := plane_clip_t(orig[b1 * 3], orig[b1 * 3 + 1], orig[b1 * 3 + 2], disp[lb1 * 3], disp[lb1 * 3 + 1], disp[lb1 * 3 + 2], -nx, -ny, -nz, px, py, pz, gm, eps)
+			if tb1 < frac[lb1] { frac[lb1] = tb1 }
+		else: frac[la0] = 0.0; frac[la1] = 0.0; frac[lb0] = 0.0; frac[lb1] = 0.0
+	refresh ~= false; r_lim := allow * (1.0 - 1e-5)
+	for li np:
+		i := p0 + li
+		if held[i]:
+			out_x[i * 3] = prop[i * 3]; out_x[i * 3 + 1] = prop[i * 3 + 1]; out_x[i * 3 + 2] = prop[i * 3 + 2]
+			continue
+		dx := disp[li * 3] * frac[li]; dy := disp[li * 3 + 1] * frac[li]; dz := disp[li * 3 + 2] * frac[li]
+		ox := orig[i * 3] - ref_pos[i * 3]; oy := orig[i * 3 + 1] - ref_pos[i * 3 + 1]; oz := orig[i * 3 + 2] - ref_pos[i * 3 + 2]
+		a := dx * dx + dy * dy + dz * dz; bq := 2.0 * (ox * dx + oy * dy + oz * dz); cq := ox * ox + oy * oy + oz * oz - allow * allow
+		nx_off := ox + dx; ny_off := oy + dy; nz_off := oz + dz
+		bud ~= 1.0
+		if nx_off * nx_off + ny_off * ny_off + nz_off * nz_off > allow * allow && a > 0.0:
+			disc := sqrt(max(bq * bq - 4.0 * a * cq, 0.0))
+			rt := if bq >= 0.0 { -2.0 * cq / max(bq + disc, 1e-30) } else { (-bq + disc) / max(2.0 * a, 1e-30) }
+			bud = min(max(rt, 0.0), 1.0)
+		px := orig[i * 3] + dx * bud; py := orig[i * 3 + 1] + dy * bud; pz := orig[i * 3 + 2] + dz * bud
+		out_x[i * 3] = px; out_x[i * 3 + 1] = py; out_x[i * 3 + 2] = pz
+		rx := px - ref_pos[i * 3]; ry := py - ref_pos[i * 3 + 1]; rz := pz - ref_pos[i * 3 + 2]
+		if bud < 1.0 || rx * rx + ry * ry + rz * rz >= r_lim * r_lim: refresh = true
+	refresh
+free_rms_of(c int, g const real[:]) real:
+	b := bodies[c]; p0 := b.p0; np := b.np; peak ~= 0.0; free_n ~= 0
+	for li np:
+		if !held[p0 + li]:
+			free_n += 3
+			for ch 3: a := abs(g[li * 3 + ch]); if a > peak { peak = a }
+	if peak <= 0.0 || free_n == 0: return 1e-30
+	inv_p := 1.0 / peak; sq ~= 0.0
+	for li np:
+		if !held[p0 + li]:
+			for ch 3: u := g[li * 3 + ch] * inv_p; sq += u * u
+	max(peak * sqrt(max(sq / free_n as real, 1e-37)), 1e-30)
+linear_fwd(x const real[:], rows int, in_d int, out_d int, w_off int, b_off int, y real[>..]&):
+	y.resize(rows * out_d, 0.0)
+	for r rows:
+		ro := r * in_d; yo := r * out_d
+		for o out_d:
+			wo := w_off + o * in_d; acc ~= W[b_off + o]
+			for k in_d: acc += x[ro + k] * W[wo + k]
+			y[yo + o] = acc
+linear_bwd(x const real[:], dy const real[:], rows int, in_d int, out_d int, w_off int, b_off int, dx real[>..]&):
+	dx.resize(rows * in_d, 0.0)
+	for k rows * in_d: dx[k] = 0.0
+	for r rows:
+		ro := r * in_d; yo := r * out_d
+		for o out_d:
+			g := dy[yo + o]; WG[b_off + o] += g; wo := w_off + o * in_d
+			for k in_d: WG[wo + k] += g * x[ro + k]; dx[ro + k] += g * W[wo + k]
+ln_fwd(x const real[:], rows int, w_off int, b_off int, xhat real[>..]&, istd real[>..]&, y real[>..]&):
+	xhat.resize(rows * CW, 0.0); istd.resize(rows, 0.0); y.resize(rows * CW, 0.0); inv_c := 1.0 / CW as real
+	for r rows:
+		ro := r * CW; mu ~= 0.0
+		for k CW: mu += x[ro + k]
+		mu *= inv_c; vr ~= 0.0
+		for k CW: d := x[ro + k] - mu; vr += d * d
+		iv := 1.0 / sqrt(vr * inv_c + 1e-5); istd[r] = iv
+		for k CW: xh := (x[ro + k] - mu) * iv; xhat[ro + k] = xh; y[ro + k] = xh * W[w_off + k] + W[b_off + k]
+ln_bwd(dy const real[:], xhat const real[:], istd const real[:], rows int, w_off int, b_off int, dx real[>..]&):
+	dx.resize(rows * CW, 0.0); inv_c := 1.0 / CW as real
+	for r rows:
+		ro := r * CW; s1 ~= 0.0; s2 ~= 0.0
+		for k CW:
+			g := dy[ro + k]; xh := xhat[ro + k]; WG[w_off + k] += g * xh; WG[b_off + k] += g
+			dh := g * W[w_off + k]; s1 += dh; s2 += dh * xh
+		iv := istd[r]
+		for k CW: dh := dy[ro + k] * W[w_off + k]; dx[ro + k] = iv * (dh - (s1 + xhat[ro + k] * s2) * inv_c)
+gnn_forward(c int, g const real[:], log_s const real[:], out_upd real[>..]&, out_logs real[>..]&) real:
+	ensure_weights()
+	b := bodies[c]; p0 := b.p0; np := b.np; grms := free_rms_of(c, g); inv_g := 1.0 / grms
+	s_old := [max(exp(log_s[0]), 1e-30), max(exp(log_s[1]), 1e-30), max(exp(log_s[2]), 1e-30)]
+	C_FEAT.resize(np * 9, 0.0)
+	for li np:
+		i := p0 + li; fo := li * 9
+		if held[i]:
+			for k 9: C_FEAT[fo + k] = 0.0
+		else:
+			for ch 3:
+				C_FEAT[fo + ch] = soft_clip(g[li * 3 + ch] * inv_g)
+				C_FEAT[fo + 3 + ch] = soft_clip(prev_grad[i * 3 + ch] * inv_g)
+				C_FEAT[fo + 3 + 3 + ch] = soft_clip(prev_upd[i * 3 + ch] / s_old[ch])
+	linear_fwd(C_FEAT[..], np, 9, CW, W_ENC0_W, W_ENC0_B, C_E0)
+	e1 real[>..] ~= []; e1.resize(np * CW, 0.0)
+	for k np * CW: e1[k] = silu(C_E0[k])
+	linear_fwd(e1[..], np, CW, CW, W_ENC2_W, W_ENC2_B, C_X0)
+	ln_fwd(C_X0[..], np, W_NORM1_W, W_NORM1_B, C_LN1H, C_LN1S, C_LN1Y)
+	C_MEAN.resize(np * CW, 0.0)
+	for li np:
+		i := p0 + li; o0 := nbr_off[i]; o1 := nbr_off[i + 1]; inv_deg := 1.0 / max((o1 - o0) as real, 1.0); mo := li * CW
+		for k CW: C_MEAN[mo + k] = 0.0
+		for u o0..o1:
+			jo := (nbr_idx[u] - p0) * CW
+			for k CW: C_MEAN[mo + k] += C_LN1Y[jo + k]
+		for k CW: C_MEAN[mo + k] *= inv_deg
+	prj real[>..] ~= []; linear_fwd(C_MEAN[..], np, CW, CW, W_PROJ_W, W_PROJ_B, prj)
+	C_X1.resize(np * CW, 0.0)
+	for k np * CW: C_X1[k] = C_X0[k] + prj[k]
+	ln_fwd(C_X1[..], np, W_NORM2_W, W_NORM2_B, C_LN2H, C_LN2S, C_LN2Y)
+	linear_fwd(C_LN2Y[..], np, CW, CM, W_MLP0_W, W_MLP0_B, C_M0)
+	C_M1.resize(np * CM, 0.0)
+	for k np * CM: C_M1[k] = gelu(C_M0[k])
+	m2 real[>..] ~= []; linear_fwd(C_M1[..], np, CM, CW, W_MLP2_W, W_MLP2_B, m2)
+	C_X2.resize(np * CW, 0.0)
+	for k np * CW: C_X2[k] = C_X1[k] + m2[k]
+	ln_fwd(C_X2[..], np, W_OUTN_W, W_OUTN_B, C_ONH, C_ONS, C_NORM)
+	linear_fwd(C_NORM[..], np, CW, CW, W_DIR0_W, W_DIR0_B, C_DH0)
+	C_DH1.resize(np * CW, 0.0)
+	for k np * CW: C_DH1[k] = silu(C_DH0[k])
+	linear_fwd(C_DH1[..], np, CW, 3, W_DIR2_W, W_DIR2_B, C_DRAW)
+	C_DIR.resize(np * 3, 0.0)
+	for k np * 3: C_DIR[k] = tanh(C_DRAW[k])
+	C_BAR.resize(CW, 0.0); inv_n := 1.0 / max(np as real, 1.0)
+	for k CW: C_BAR[k] = 0.0
+	for li np:
+		no := li * CW
+		for k CW: C_BAR[k] += C_NORM[no + k]
+	for k CW: C_BAR[k] *= inv_n
+	linear_fwd(C_BAR[..], 1, CW, CW, W_SCL0_W, W_SCL0_B, C_SH0)
+	C_SH1.resize(CW, 0.0)
+	for k CW: C_SH1[k] = silu(C_SH0[k])
+	linear_fwd(C_SH1[..], 1, CW, 3, W_SCL2_W, W_SCL2_B, C_SRAW)
+	out_logs.resize(3, 0.0); C_LOGS = [log_s[0], log_s[1], log_s[2]]
+	s_new := [0.0, 0.0, 0.0]
+	for ch 3:
+		ctrl := 2.0 * tanh(0.5 * C_SRAW[ch]) - 1.0
+		ls := min(max(log_s[ch] + ctrl, -20.0), -2.0); out_logs[ch] = ls; s_new[ch] = exp(ls)
+	out_upd.resize(np * 3, 0.0)
+	for li np:
+		i := p0 + li
+		for ch 3: out_upd[li * 3 + ch] = if held[i] { 0.0 } else { s_new[ch] * C_DIR[li * 3 + ch] }
+	grms
+gnn_backward_accum(c int, d_upd const real[:], d_logs_next const real[:]):
+	b := bodies[c]; p0 := b.p0; np := b.np; inv_n := 1.0 / max(np as real, 1.0)
+	s_new := [0.0, 0.0, 0.0]; d_sraw real[>..] ~= []; d_sraw.resize(3, 0.0)
+	for ch 3:
+		th := tanh(0.5 * C_SRAW[ch]); raw_ls := C_LOGS[ch] + 2.0 * th - 1.0; s_new[ch] = exp(min(max(raw_ls, -20.0), -2.0))
+	d_draw real[>..] ~= []; d_draw.resize(np * 3, 0.0)
+	d_s := [0.0, 0.0, 0.0]
+	for li np:
+		i := p0 + li
+		for ch 3:
+			du := if held[i] { 0.0 } else { d_upd[li * 3 + ch] }
+			dr := C_DIR[li * 3 + ch]
+			d_draw[li * 3 + ch] = du * s_new[ch] * (1.0 - dr * dr)
+			d_s[ch] += du * dr
+	for ch 3:
+		th := tanh(0.5 * C_SRAW[ch]); raw_ls := C_LOGS[ch] + 2.0 * th - 1.0
+		d_ls := if raw_ls > -20.0 && raw_ls < -2.0 { d_s[ch] * s_new[ch] + d_logs_next[ch] } else { 0.0 }
+		d_sraw[ch] = d_ls * (1.0 - th * th)
+	d_sh1 real[>..] ~= []; linear_bwd(C_SH1[..], d_sraw[..], 1, CW, 3, W_SCL2_W, W_SCL2_B, d_sh1)
+	d_sh0 real[>..] ~= []; d_sh0.resize(CW, 0.0)
+	for k CW: d_sh0[k] = d_sh1[k] * dsilu(C_SH0[k])
+	d_bar real[>..] ~= []; linear_bwd(C_BAR[..], d_sh0[..], 1, CW, CW, W_SCL0_W, W_SCL0_B, d_bar)
+	d_dh1 real[>..] ~= []; linear_bwd(C_DH1[..], d_draw[..], np, CW, 3, W_DIR2_W, W_DIR2_B, d_dh1)
+	d_dh0 real[>..] ~= []; d_dh0.resize(np * CW, 0.0)
+	for k np * CW: d_dh0[k] = d_dh1[k] * dsilu(C_DH0[k])
+	d_norm real[>..] ~= []; linear_bwd(C_NORM[..], d_dh0[..], np, CW, CW, W_DIR0_W, W_DIR0_B, d_norm)
+	for li np:
+		no := li * CW
+		for k CW: d_norm[no + k] += d_bar[k] * inv_n
+	d_x2 real[>..] ~= []; ln_bwd(d_norm[..], C_ONH[..], C_ONS[..], np, W_OUTN_W, W_OUTN_B, d_x2)
+	d_m1 real[>..] ~= []; linear_bwd(C_M1[..], d_x2[..], np, CM, CW, W_MLP2_W, W_MLP2_B, d_m1)
+	d_m0 real[>..] ~= []; d_m0.resize(np * CM, 0.0)
+	for k np * CM: d_m0[k] = d_m1[k] * dgelu(C_M0[k])
+	d_ln2y real[>..] ~= []; linear_bwd(C_LN2Y[..], d_m0[..], np, CW, CM, W_MLP0_W, W_MLP0_B, d_ln2y)
+	d_x1_m real[>..] ~= []; ln_bwd(d_ln2y[..], C_LN2H[..], C_LN2S[..], np, W_NORM2_W, W_NORM2_B, d_x1_m)
+	d_x1 real[>..] ~= []; d_x1.resize(np * CW, 0.0)
+	for k np * CW: d_x1[k] = d_x2[k] + d_x1_m[k]
+	d_mean real[>..] ~= []; linear_bwd(C_MEAN[..], d_x1[..], np, CW, CW, W_PROJ_W, W_PROJ_B, d_mean)
+	d_ln1y real[>..] ~= []; d_ln1y.resize(np * CW, 0.0)
+	for li np:
+		i := p0 + li; o0 := nbr_off[i]; o1 := nbr_off[i + 1]; inv_deg := 1.0 / max((o1 - o0) as real, 1.0); mo := li * CW
+		for u o0..o1:
+			jo := (nbr_idx[u] - p0) * CW
+			for k CW: d_ln1y[jo + k] += d_mean[mo + k] * inv_deg
+	d_x0_g real[>..] ~= []; ln_bwd(d_ln1y[..], C_LN1H[..], C_LN1S[..], np, W_NORM1_W, W_NORM1_B, d_x0_g)
+	d_x0 real[>..] ~= []; d_x0.resize(np * CW, 0.0)
+	for k np * CW: d_x0[k] = d_x1[k] + d_x0_g[k]
+	e1 real[>..] ~= []; e1.resize(np * CW, 0.0)
+	for k np * CW: e1[k] = silu(C_E0[k])
+	d_e1 real[>..] ~= []; linear_bwd(e1[..], d_x0[..], np, CW, CW, W_ENC2_W, W_ENC2_B, d_e1)
+	d_e0 real[>..] ~= []; d_e0.resize(np * CW, 0.0)
+	for k np * CW: d_e0[k] = d_e1[k] * dsilu(C_E0[k])
+	d_feat real[>..] ~= []; linear_bwd(C_FEAT[..], d_e0[..], np, 9, CW, W_ENC0_W, W_ENC0_B, d_feat)
+adamw_step(lr real, wd real, batch_scale real):
+	ADM_STEP += 1
+	b1 := 0.9; b2 := 0.999
+	bc1 := 1.0 - powi(b1, ADM_STEP); bc2 := 1.0 - powi(b2, ADM_STEP)
+	gnorm2 ~= 0.0
+	for i W_TOTAL: g := WG[i] * batch_scale; gnorm2 += g * g
+	gn := sqrt(gnorm2); clip := if gn > 1.0 { batch_scale / gn } else { batch_scale }
+	for i W_TOTAL:
+		g := WG[i] * clip; WG[i] = 0.0
+		m := b1 * WM[i] + (1.0 - b1) * g; v := b2 * WV[i] + (1.0 - b2) * g * g
+		WM[i] = m; WV[i] = v
+		mh := m / bc1; vh := v / bc2
+		W[i] = W[i] * (1.0 - lr * wd) - lr * mh / (sqrt(vh) + 1e-8)
+prepare_substep(c int, h real, sub_idx int, nsub int):
+	b := bodies[c]; p0 := b.p0; np := b.np; dmp := exp(-b.damping * h)
+	frac := sub_idx as real / max(nsub as real, 1.0)
+	for li np:
+		i := p0 + li
+		cur[i * 3] = pos[i * 3]; cur[i * 3 + 1] = pos[i * 3 + 1]; cur[i * 3 + 2] = pos[i * 3 + 2]
+		if held[i]:
+			gx := if sub_idx == nsub { goal[i * 3] } else { from[i * 3] + frac * (goal[i * 3] - from[i * 3]) }
+			gy := if sub_idx == nsub { goal[i * 3 + 1] } else { from[i * 3 + 1] + frac * (goal[i * 3 + 1] - from[i * 3 + 1]) }
+			gz := if sub_idx == nsub { goal[i * 3 + 2] } else { from[i * 3 + 2] + frac * (goal[i * 3 + 2] - from[i * 3 + 2]) }
+			ine[i * 3] = gx; ine[i * 3 + 1] = gy; ine[i * 3 + 2] = gz
+			pos[i * 3] = gx; pos[i * 3 + 1] = gy; pos[i * 3 + 2] = gz
+			vel[i * 3] = 0.0; vel[i * 3 + 1] = 0.0; vel[i * 3 + 2] = 0.0
+		else:
+			ix := cur[i * 3] + h * dmp * vel[i * 3]; iy := cur[i * 3 + 1] + h * dmp * vel[i * 3 + 1]; iz := cur[i * 3 + 2] + h * dmp * vel[i * 3 + 2]
+			ine[i * 3] = ix; ine[i * 3 + 1] = iy; ine[i * 3 + 2] = iz
+	ls0 := log(INIT_SCALE)
+	bodies[c].log_scale = [ls0, ls0, ls0]
+	for li np:
+		i := p0 + li
+		prev_grad[i * 3] = 0.0; prev_grad[i * 3 + 1] = 0.0; prev_grad[i * 3 + 2] = 0.0
+		prev_upd[i * 3] = 0.0; prev_upd[i * 3 + 1] = 0.0; prev_upd[i * 3 + 2] = 0.0
+		ref_pos[i * 3] = cur[i * 3]; ref_pos[i * 3 + 1] = cur[i * 3 + 1]; ref_pos[i * 3 + 2] = cur[i * 3 + 2]
+	detect_contacts(c, ref_pos[..]); bodies[c].snap_valid = true
+	tgt real[>..] ~= []; tgt.resize(pos.len, 0.0)
+	for k pos.len: tgt[k] = pos[k]
+	for li np:
+		i := p0 + li
+		if !held[i]: tgt[i * 3] = ine[i * 3]; tgt[i * 3 + 1] = ine[i * 3 + 1]; tgt[i * 3 + 2] = ine[i * 3 + 2]
+	if b.dat_on:
+		nxt real[>..] ~= []; ref_need := dat_project(c, tgt[..], cur[..], nxt)
+		for li np: i := p0 + li; pos[i * 3] = nxt[i * 3]; pos[i * 3 + 1] = nxt[i * 3 + 1]; pos[i * 3 + 2] = nxt[i * 3 + 2]
+		if ref_need:
+			for li np: i := p0 + li; ref_pos[i * 3] = pos[i * 3]; ref_pos[i * 3 + 1] = pos[i * 3 + 1]; ref_pos[i * 3 + 2] = pos[i * 3 + 2]
+			detect_contacts(c, ref_pos[..])
+	else:
+		for li np: i := p0 + li; pos[i * 3] = tgt[i * 3]; pos[i * 3 + 1] = tgt[i * 3 + 1]; pos[i * 3 + 2] = tgt[i * 3 + 2]
+train_step(ids const int[:], dt real, lr real) real:
+	ensure_weights()
+	if ids.len == 0 || dt <= 0.0: return 0.0
+	w_acc real[>..] ~= []; w_acc.resize(W_TOTAL, 0.0)
+	loss_sum ~= 0.0; valid ~= 0
+	g0 real[>..] ~= []; g1 real[>..] ~= []; upd real[>..] ~= []; logs_out real[>..] ~= []; x_after real[>..] ~= []; d_upd real[>..] ~= []
+	z3 := [0.0, 0.0, 0.0]
+	for bi ids.len:
+		c := ids[bi]
+		if c < 0 || c >= bodies.len || bodies[c].np == 0: continue
+		p0 := bodies[c].p0; np := bodies[c].np
+		detect_contacts(c, pos[..])
+		_ := eval_energy_and_grad(c, pos[..], dt, true, g0)
+		ls_in := [bodies[c].log_scale[0], bodies[c].log_scale[1], bodies[c].log_scale[2]]
+		_ := gnn_forward(c, g0[..], ls_in[..], upd, logs_out)
+		x_after.resize(pos.len, 0.0)
+		for k pos.len: x_after[k] = pos[k]
+		for li np:
+			i := p0 + li
+			if !held[i]: x_after[i * 3] = pos[i * 3] + upd[li * 3]; x_after[i * 3 + 1] = pos[i * 3 + 1] + upd[li * 3 + 1]; x_after[i * 3 + 2] = pos[i * 3 + 2] + upd[li * 3 + 2]
+		e_after := eval_energy_and_grad(c, x_after[..], dt, true, g1)
+		loss_sum += e_after
+		for i W_TOTAL: WG[i] = 0.0
+		d_upd.resize(np * 3, 0.0)
+		for k np * 3: d_upd[k] = g1[k]
+		gnn_backward_accum(c, d_upd[..], z3[..])
+		gn2 ~= 0.0
+		for i W_TOTAL: gn2 += WG[i] * WG[i]
+		gn := sqrt(gn2)
+		if gn > 1e-30:
+			ig := 1.0 / gn
+			for i W_TOTAL: w_acc[i] += WG[i] * ig
+			valid += 1
+		for li np:
+			i := p0 + li
+			pos[i * 3] = x_after[i * 3]; pos[i * 3 + 1] = x_after[i * 3 + 1]; pos[i * 3 + 2] = x_after[i * 3 + 2]
+			for ch 3:
+				grad[i * 3 + ch] = g1[li * 3 + ch]
+				prev_grad[i * 3 + ch] = if held[i] { 0.0 } else { g0[li * 3 + ch] }
+				prev_upd[i * 3 + ch] = upd[li * 3 + ch]
+		bodies[c].log_scale = [logs_out[0], logs_out[1], logs_out[2]]
+	for i W_TOTAL: WG[i] = w_acc[i]
+	if valid > 0: adamw_step(lr, 1e-4, 1.0 / valid as real)
+	if valid > 0 { loss_sum / valid as real } else { 0.0 }
+normals(c int):
+	if c < 0 || c >= bodies.len: return
+	b := bodies[c]; p0 := b.p0; np := b.np
+	for li np: i := p0 + li; nrm[i * 3] = 0.0; nrm[i * 3 + 1] = 0.0; nrm[i * 3 + 2] = 0.0
+	for ti b.nt:
+		f := b.t0 + ti; i0 := tris[f * 3]; i1 := tris[f * 3 + 1]; i2 := tris[f * 3 + 2]
+		ux := pos[i1 * 3] - pos[i0 * 3]; uy := pos[i1 * 3 + 1] - pos[i0 * 3 + 1]; uz := pos[i1 * 3 + 2] - pos[i0 * 3 + 2]
+		wx := pos[i2 * 3] - pos[i0 * 3]; wy := pos[i2 * 3 + 1] - pos[i0 * 3 + 1]; wz := pos[i2 * 3 + 2] - pos[i0 * 3 + 2]
+		nx := uy * wz - uz * wy; ny := uz * wx - ux * wz; nz := ux * wy - uy * wx
+		nrm[i0 * 3] += nx; nrm[i0 * 3 + 1] += ny; nrm[i0 * 3 + 2] += nz
+		nrm[i1 * 3] += nx; nrm[i1 * 3 + 1] += ny; nrm[i1 * 3 + 2] += nz
+		nrm[i2 * 3] += nx; nrm[i2 * 3 + 1] += ny; nrm[i2 * 3 + 2] += nz
+	for li np:
+		i := p0 + li; nx := nrm[i * 3]; ny := nrm[i * 3 + 1]; nz := nrm[i * 3 + 2]; l := sqrt(nx * nx + ny * ny + nz * nz)
+		if l > 1e-12 { nrm[i * 3] = nx / l; nrm[i * 3 + 1] = ny / l; nrm[i * 3 + 2] = nz / l } else { nrm[i * 3] = 0.0; nrm[i * 3 + 1] = 1.0; nrm[i * 3 + 2] = 0.0 }
+commit_plastic(c int):
+	b := bodies[c]
+	if !b.plastic_on || b.volumetric: return
+	for hi b.nb:
+		hb := b.b0 + hi; i0 := hinges[hb * 4]; i1 := hinges[hb * 4 + 1]; i2 := hinges[hb * 4 + 2]; i3 := hinges[hb * 4 + 3]
+		ok, ang, _, _, _, _, _, _, _, _, _, _, _, _ := hinge_angle(pos[..], i0, i1, i2, i3)
+		if ok:
+			xi := wrap_pi(ang - hinge_p[hb]); ax := abs(xi); tau := b.yield_angle + b.hardening * hinge_a[hb]
+			if ax > tau:
+				dp := (if xi < 0.0 { -1.0 } else { 1.0 }) * (ax - tau) / (1.0 + b.hardening)
+				hinge_p[hb] = wrap_pi(hinge_p[hb] + dp); hinge_a[hb] += abs(dp)
+finish_vel(c int, h real):
+	b := bodies[c]; p0 := b.p0; np := b.np; rel_d := min(max(0.05 * b.damping, 0.0), 0.25)
+	raw_v real[>..] ~= []; raw_v.resize(np * 3, 0.0)
+	for li np:
+		i := p0 + li
+		if !held[i]:
+			nvx ~= (pos[i * 3] - cur[i * 3]) / h; nvy ~= (pos[i * 3 + 1] - cur[i * 3 + 1]) / h; nvz ~= (pos[i * 3 + 2] - cur[i * 3 + 2]) / h
+			pvx := vel[i * 3]; pvy := vel[i * 3 + 1]; pvz := vel[i * 3 + 2]
+			ns2 := nvx * nvx + nvy * nvy + nvz * nvz; ps2 := pvx * pvx + pvy * pvy + pvz * pvz
+			if rel_d > 0.0 && ns2 > 1e-12 && ps2 > 1e-12:
+				cs := (nvx * pvx + nvy * pvy + nvz * pvz) / sqrt(ns2 * ps2)
+				rev := max(0.0, -cs); sc := 1.0 - min(0.45, rel_d * 2.5) * rev
+				nvx *= sc; nvy *= sc; nvz *= sc
+			raw_v[li * 3] = nvx; raw_v[li * 3 + 1] = nvy; raw_v[li * 3 + 2] = nvz
+	for li np:
+		i := p0 + li
+		if held[i]:
+			vel[i * 3] = 0.0; vel[i * 3 + 1] = 0.0; vel[i * 3 + 2] = 0.0
+		else if rel_d > 0.0:
+			o0 := nbr_off[i]; o1 := nbr_off[i + 1]; inv_d := 1.0 / max((o1 - o0) as real, 1.0)
+			ax ~= 0.0; ay ~= 0.0; az ~= 0.0
+			for u o0..o1:
+				jl := (nbr_idx[u] - p0) * 3; ax += raw_v[jl]; ay += raw_v[jl + 1]; az += raw_v[jl + 2]
+			vel[i * 3] = raw_v[li * 3] * (1.0 - rel_d) + (ax * inv_d) * rel_d
+			vel[i * 3 + 1] = raw_v[li * 3 + 1] * (1.0 - rel_d) + (ay * inv_d) * rel_d
+			vel[i * 3 + 2] = raw_v[li * 3 + 2] * (1.0 - rel_d) + (az * inv_d) * rel_d
+		else:
+			vel[i * 3] = raw_v[li * 3]; vel[i * 3 + 1] = raw_v[li * 3 + 1]; vel[i * 3 + 2] = raw_v[li * 3 + 2]
+begin_frame(c int, dt real, wx real, wy real, wz real):
+	ensure_weights()
+	p0 := bodies[c].p0; np := bodies[c].np
+	for li np:
+		i := p0 + li
+		from[i * 3] = pos[i * 3]; from[i * 3 + 1] = pos[i * 3 + 1]; from[i * 3 + 2] = pos[i * 3 + 2]
+		if !bodies[c].keep { last[i * 3] = pos[i * 3]; last[i * 3 + 1] = pos[i * 3 + 1]; last[i * 3 + 2] = pos[i * 3 + 2] }
+		push[i * 3] = 0.0; push[i * 3 + 1] = 0.0; push[i * 3 + 2] = 0.0
+	if wx != 0.0 || wy != 0.0 || wz != 0.0:
+		for ti bodies[c].nt:
+			f := bodies[c].t0 + ti; i0 := tris[f * 3]; i1 := tris[f * 3 + 1]; i2 := tris[f * 3 + 2]
+			ux := pos[i1 * 3] - pos[i0 * 3]; uy := pos[i1 * 3 + 1] - pos[i0 * 3 + 1]; uz := pos[i1 * 3 + 2] - pos[i0 * 3 + 2]
+			vx := pos[i2 * 3] - pos[i0 * 3]; vy := pos[i2 * 3 + 1] - pos[i0 * 3 + 1]; vz := pos[i2 * 3 + 2] - pos[i0 * 3 + 2]
+			cx := uy * vz - uz * vy; cy := uz * vx - ux * vz; cz := ux * vy - uy * vx; cl := sqrt(cx * cx + cy * cy + cz * cz)
+			if cl > 1e-18:
+				area := 0.5 * cl; nx := cx / cl; ny := cy / cl; nz := cz / cl
+				mvx := (vel[i0 * 3] + vel[i1 * 3] + vel[i2 * 3]) / 3.0
+				mvy := (vel[i0 * 3 + 1] + vel[i1 * 3 + 1] + vel[i2 * 3 + 1]) / 3.0
+				mvz := (vel[i0 * 3 + 2] + vel[i1 * 3 + 2] + vel[i2 * 3 + 2]) / 3.0
+				s := (wx - mvx) * nx + (wy - mvy) * ny + (wz - mvz) * nz
+				fmag := min(0.5 * 1.2 * 1.28 * area * s * s, bodies[c].density * area * abs(s) / dt) * (if s < 0.0 { -1.0 } else { 1.0 }) / 3.0
+				for u [i0, i1, i2]: iv := inv[u]; push[u * 3] += fmag * nx * iv; push[u * 3 + 1] += fmag * ny * iv; push[u * 3 + 2] += fmag * nz * iv
+apply_iter_update(c int, g_cur const real[:], upd const real[:], proj const real[:], logs_out const real[:]):
+	p0 := bodies[c].p0; np := bodies[c].np
+	pred_sq ~= [0.0, 0.0, 0.0]; act_sq ~= [0.0, 0.0, 0.0]
+	for li np:
+		i := p0 + li
+		ax := proj[i * 3] - pos[i * 3]; ay := proj[i * 3 + 1] - pos[i * 3 + 1]; az := proj[i * 3 + 2] - pos[i * 3 + 2]
+		pos[i * 3] = proj[i * 3]; pos[i * 3 + 1] = proj[i * 3 + 1]; pos[i * 3 + 2] = proj[i * 3 + 2]
+		grad[i * 3] = g_cur[li * 3]; grad[i * 3 + 1] = g_cur[li * 3 + 1]; grad[i * 3 + 2] = g_cur[li * 3 + 2]
+		prev_grad[i * 3] = if held[i] { 0.0 } else { g_cur[li * 3] }
+		prev_grad[i * 3 + 1] = if held[i] { 0.0 } else { g_cur[li * 3 + 1] }
+		prev_grad[i * 3 + 2] = if held[i] { 0.0 } else { g_cur[li * 3 + 2] }
+		prev_upd[i * 3] = ax; prev_upd[i * 3 + 1] = ay; prev_upd[i * 3 + 2] = az
+		if !held[i]:
+			ux := upd[li * 3]; uy := upd[li * 3 + 1]; uz := upd[li * 3 + 2]
+			pred_sq[0] += ux * ux; pred_sq[1] += uy * uy; pred_sq[2] += uz * uz
+			act_sq[0] += ax * ax; act_sq[1] += ay * ay; act_sq[2] += az * az
+	ls_corr ~= [logs_out[0], logs_out[1], logs_out[2]]
+	for ch 3:
+		if pred_sq[ch] > 1e-24 && act_sq[ch] < pred_sq[ch]:
+			ls_corr[ch] = max(ls_corr[ch] + 0.5 * log(max(act_sq[ch] / pred_sq[ch], 1e-12)), -20.0)
+	bodies[c].log_scale = ls_corr
+step(c int, dt real, wx real, wy real, wz real):
+	if c < 0 || c >= bodies.len || dt <= 0.0 || bodies[c].np == 0: return
+	begin_frame(c, dt, wx, wy, wz)
+	p0 := bodies[c].p0; np := bodies[c].np
+	nsub := max(bodies[c].substeps, 1); h := dt / nsub as real; niter := max(bodies[c].iters, 1)
+	g_cur real[>..] ~= []; upd real[>..] ~= []; logs_out real[>..] ~= []; prop real[>..] ~= []; proj real[>..] ~= []
+	for sub 1..nsub + 1:
+		prepare_substep(c, h, sub, nsub)
+		for it niter:
+			_ := eval_energy_and_grad(c, pos[..], h, true, g_cur)
+			ls_in := [bodies[c].log_scale[0], bodies[c].log_scale[1], bodies[c].log_scale[2]]
+			_ := gnn_forward(c, g_cur[..], ls_in[..], upd, logs_out)
+			prop.resize(pos.len, 0.0)
+			for k pos.len: prop[k] = pos[k]
+			for li np:
+				i := p0 + li
+				if !held[i]: prop[i * 3] = pos[i * 3] + upd[li * 3]; prop[i * 3 + 1] = pos[i * 3 + 1] + upd[li * 3 + 1]; prop[i * 3 + 2] = pos[i * 3 + 2] + upd[li * 3 + 2]
+			ref_need := dat_project(c, prop[..], pos[..], proj)
+			apply_iter_update(c, g_cur[..], upd[..], proj[..], logs_out[..])
+			if ref_need:
+				for li np: i := p0 + li; ref_pos[i * 3] = pos[i * 3]; ref_pos[i * 3 + 1] = pos[i * 3 + 1]; ref_pos[i * 3 + 2] = pos[i * 3 + 2]
+				detect_contacts(c, ref_pos[..])
+		commit_plastic(c)
+		finish_vel(c, h)
+	if bodies[c].np > 0:
+		_ := eval_energy_and_grad(c, pos[..], h, true, g_cur)
+		for li np: i := p0 + li; grad[i * 3] = g_cur[li * 3]; grad[i * 3 + 1] = g_cur[li * 3 + 1]; grad[i * 3 + 2] = g_cur[li * 3 + 2]
+	normals(c)
+write(c int, p const f32[:], stride int, at int, at_n int, out f32[:]):
+	if c < 0 || c >= bodies.len: return
+	nv := bodies[c].nv; v0 := bodies[c].v0
+	if out.len < nv * (8 * 2): return
+	for v nv:
+		i := vmap[v0 + v]; pb := v * stride + at; nb := v * stride + at_n; o1 := v * 8; o2 := (nv + v) * 8
+		out[o1] = (pos[i * 3] - p[pb] as real) as f32; out[o1 + 1] = (pos[i * 3 + 1] - p[pb + 1] as real) as f32; out[o1 + 2] = (pos[i * 3 + 2] - p[pb + 2] as real) as f32; out[o1 + 3] = 0.0
+		out[o1 + 4] = (nrm[i * 3] - p[nb] as real) as f32; out[o1 + 5] = (nrm[i * 3 + 1] - p[nb + 1] as real) as f32; out[o1 + 5 + 1] = (nrm[i * 3 + 2] - p[nb + 2] as real) as f32; out[o1 + 7] = 0.0
+		out[o2] = (last[i * 3] - p[pb] as real) as f32; out[o2 + 1] = (last[i * 3 + 1] - p[pb + 1] as real) as f32; out[o2 + 2] = (last[i * 3 + 2] - p[pb + 2] as real) as f32
+		out[o2 + 3] = 0.0; out[o2 + 4] = 0.0; out[o2 + 5] = 0.0; out[o2 + 5 + 1] = 0.0; out[o2 + 7] = 0.0
+count(c int) int: if c >= 0 && c < bodies.len { bodies[c].np } else { 0 }
+particle(c int, vertex int) int: if c >= 0 && c < bodies.len && vertex >= 0 && vertex < bodies[c].nv { vmap[bodies[c].v0 + vertex] } else { -1 }
+stretch_now(c int) real:
+	if c < 0 || c >= bodies.len || bodies[c].ne == 0: return 1.0
+	top ~= 0.0
+	for ei bodies[c].ne:
+		e := bodies[c].e0 + ei; a := edges[e * 2]; b := edges[e * 2 + 1]; rl := edge_len[e]
+		if rl > 1e-12:
+			dx := pos[b * 3] - pos[a * 3]; dy := pos[b * 3 + 1] - pos[a * 3 + 1]; dz := pos[b * 3 + 2] - pos[a * 3 + 2]
+			r := sqrt(dx * dx + dy * dy + dz * dz) / rl
+			if r > top { top = r }
+	top
+speed(c int) real:
+	if c < 0 || c >= bodies.len || bodies[c].np == 0: return 0.0
+	acc ~= 0.0; p0 := bodies[c].p0; np := bodies[c].np
+	for li np: i := p0 + li; vx := vel[i * 3]; vy := vel[i * 3 + 1]; vz := vel[i * 3 + 2]; acc += sqrt(vx * vx + vy * vy + vz * vz)
+	acc / np as real
+grad_rms(c int) real:
+	if c < 0 || c >= bodies.len || bodies[c].np == 0: return 0.0
+	p0 := bodies[c].p0; np := bodies[c].np; g real[>..] ~= []; g.resize(np * 3, 0.0)
+	for li np: i := p0 + li; g[li * 3] = grad[i * 3]; g[li * 3 + 1] = grad[i * 3 + 1]; g[li * 3 + 2] = grad[i * 3 + 2]
+	free_rms_of(c, g[..])
+vt_count() int: vt_v.len
+ee_count() int: ee_a.len
+edge_pierces_tri(a0 int, a1 int, t0 int, t1 int, t2 int) bool:
+	if a0 == t0 || a0 == t1 || a0 == t2 || a1 == t0 || a1 == t1 || a1 == t2: return false
+	p0x := pos[a0 * 3]; p0y := pos[a0 * 3 + 1]; p0z := pos[a0 * 3 + 2]
+	p1x := pos[a1 * 3]; p1y := pos[a1 * 3 + 1]; p1z := pos[a1 * 3 + 2]
+	v0x := pos[t0 * 3]; v0y := pos[t0 * 3 + 1]; v0z := pos[t0 * 3 + 2]
+	v1x := pos[t1 * 3]; v1y := pos[t1 * 3 + 1]; v1z := pos[t1 * 3 + 2]
+	v2x := pos[t2 * 3]; v2y := pos[t2 * 3 + 1]; v2z := pos[t2 * 3 + 2]
+	e1x := v1x - v0x; e1y := v1y - v0y; e1z := v1z - v0z
+	e2x := v2x - v0x; e2y := v2y - v0y; e2z := v2z - v0z
+	nx := e1y * e2z - e1z * e2y; ny := e1z * e2x - e1x * e2z; nz := e1x * e2y - e1y * e2x
+	s0 := (p0x - v0x) * nx + (p0y - v0y) * ny + (p0z - v0z) * nz
+	s1 := (p1x - v0x) * nx + (p1y - v0y) * ny + (p1z - v0z) * nz
+	if (s0 >= -1e-9 && s1 >= -1e-9) || (s0 <= 1e-9 && s1 <= 1e-9): return false
+	t := s0 / (s0 - s1)
+	ix := p0x + t * (p1x - p0x) - v0x; iy := p0y + t * (p1y - p0y) - v0y; iz := p0z + t * (p1z - p0z) - v0z
+	d00 := e1x * e1x + e1y * e1y + e1z * e1z; d01 := e1x * e2x + e1y * e2y + e1z * e2z; d11 := e2x * e2x + e2y * e2y + e2z * e2z
+	d20 := ix * e1x + iy * e1y + iz * e1z; d21 := ix * e2x + iy * e2y + iz * e2z
+	denom := d00 * d11 - d01 * d01
+	if abs(denom) <= 1e-20: return false
+	bv := (d11 * d20 - d01 * d21) / denom; bw := (d00 * d21 - d01 * d20) / denom
+	bv > 1e-5 && bw > 1e-5 && (bv + bw) < 1.0 - 1e-5
+self_intersections(c int) int:
+	if c < 0 || c >= bodies.len || bodies[c].nt == 0 || bodies[c].ne == 0: return 0
+	b := bodies[c]; cs := max(b.query_r, 0.02); inv_cs := 1.0 / cs
+	nbuck := next_pow2(max(b.ne * 4, 128)); bmask := (nbuck - 1) as uint
+	ehead int[>..] ~= []; ehead.resize(nbuck, -1); enext int[>..] ~= []; eid_pool int[>..] ~= []
+	for ei b.ne:
+		ea := b.e0 + ei; a0 := edges[ea * 2]; a1 := edges[ea * 2 + 1]
+		x0 := std_floor(min(pos[a0 * 3], pos[a1 * 3]) * inv_cs) as! int; x1 := min(std_floor(max(pos[a0 * 3], pos[a1 * 3]) * inv_cs) as! int, x0 + 12)
+		y0 := std_floor(min(pos[a0 * 3 + 1], pos[a1 * 3 + 1]) * inv_cs) as! int; y1 := min(std_floor(max(pos[a0 * 3 + 1], pos[a1 * 3 + 1]) * inv_cs) as! int, y0 + 12)
+		z0 := std_floor(min(pos[a0 * 3 + 2], pos[a1 * 3 + 2]) * inv_cs) as! int; z1 := min(std_floor(max(pos[a0 * 3 + 2], pos[a1 * 3 + 2]) * inv_cs) as! int, z0 + 12)
+		for ix x0..x1 + 1:
+			for iy y0..y1 + 1:
+				for iz z0..z1 + 1:
+					slot := cell_hash(ix, iy, iz, bmask); idx := eid_pool.len
+					eid_pool.push(ea); enext.push(ehead[slot]); ehead[slot] = idx
+	emark int[>..] ~= []; emark.resize(b.ne, -1); hits ~= 0
+	for ti b.nt:
+		f := b.t0 + ti; t0 := tris[f * 3]; t1 := tris[f * 3 + 1]; t2 := tris[f * 3 + 2]
+		lox := min(pos[t0 * 3], min(pos[t1 * 3], pos[t2 * 3])); hix := max(pos[t0 * 3], max(pos[t1 * 3], pos[t2 * 3]))
+		loy := min(pos[t0 * 3 + 1], min(pos[t1 * 3 + 1], pos[t2 * 3 + 1])); hiy := max(pos[t0 * 3 + 1], max(pos[t1 * 3 + 1], pos[t2 * 3 + 1]))
+		loz := min(pos[t0 * 3 + 2], min(pos[t1 * 3 + 2], pos[t2 * 3 + 2])); hiz := max(pos[t0 * 3 + 2], max(pos[t1 * 3 + 2], pos[t2 * 3 + 2]))
+		x0 := std_floor(lox * inv_cs) as! int; x1 := min(std_floor(hix * inv_cs) as! int, x0 + 12)
+		y0 := std_floor(loy * inv_cs) as! int; y1 := min(std_floor(hiy * inv_cs) as! int, y0 + 12)
+		z0 := std_floor(loz * inv_cs) as! int; z1 := min(std_floor(hiz * inv_cs) as! int, z0 + 12)
+		for ix x0..x1 + 1:
+			for iy y0..y1 + 1:
+				for iz z0..z1 + 1:
+					nd ~= ehead[cell_hash(ix, iy, iz, bmask)]
+					while nd >= 0:
+						ea := eid_pool[nd]; li := ea - b.e0
+						if emark[li] != f:
+							emark[li] = f; a0 := edges[ea * 2]; a1 := edges[ea * 2 + 1]
+							if edge_pierces_tri(a0, a1, t0, t1, t2) { hits += 1 }
+						nd = enext[nd]
+	hits
+inverted_tets(c int) int:
+	if c < 0 || c >= bodies.len || !bodies[c].volumetric: return 0
+	bad ~= 0
+	for ti bodies[c].ntet:
+		t := bodies[c].tet0 + ti; i0 := tets[t * 4]; i1 := tets[t * 4 + 1]; i2 := tets[t * 4 + 2]; i3 := tets[t * 4 + 3]
+		d0x := pos[i1 * 3] - pos[i0 * 3]; d0y := pos[i1 * 3 + 1] - pos[i0 * 3 + 1]; d0z := pos[i1 * 3 + 2] - pos[i0 * 3 + 2]
+		d1x := pos[i2 * 3] - pos[i0 * 3]; d1y := pos[i2 * 3 + 1] - pos[i0 * 3 + 1]; d1z := pos[i2 * 3 + 2] - pos[i0 * 3 + 2]
+		d2x := pos[i3 * 3] - pos[i0 * 3]; d2y := pos[i3 * 3 + 1] - pos[i0 * 3 + 1]; d2z := pos[i3 * 3 + 2] - pos[i0 * 3 + 2]
+		det := d0x * (d1y * d2z - d1z * d2y) + d1x * (d2y * d0z - d2z * d0y) + d2x * (d0y * d1z - d0z * d1y)
+		if det <= 0.0 { bad += 1 }
+	bad
+bounds(c int) real, real, real, real, real, real:
+	if c < 0 || c >= bodies.len || bodies[c].np == 0: return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+	p0 := bodies[c].p0; np := bodies[c].np
+	lox ~= pos[p0 * 3]; loy ~= pos[p0 * 3 + 1]; loz ~= pos[p0 * 3 + 2]
+	hix ~= lox; hiy ~= loy; hiz ~= loz
+	for li 1..np:
+		i := p0 + li; x := pos[i * 3]; y := pos[i * 3 + 1]; z := pos[i * 3 + 2]
+		if x < lox { lox = x }; if y < loy { loy = y }; if z < loz { loz = z }
+		if x > hix { hix = x }; if y > hiy { hiy = y }; if z > hiz { hiz = z }
+	return lox, loy, loz, hix, hiy, hiz

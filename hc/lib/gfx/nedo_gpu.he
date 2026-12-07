@@ -1,0 +1,134 @@
+namespace nedo_gpu
+use math
+use gfx
+use gfx.nedo
+var PIPE gfx::ComputePipeline = gfx::ComputePipeline{0}
+var READY = false
+var CAP_NP = 0
+var CAP_NE = 0
+var BUF_W gfx::Buffer = gfx::Buffer{0}
+var BUF_F gfx::Buffer = gfx::Buffer{0}
+var BUF_NO gfx::Buffer = gfx::Buffer{0}
+var BUF_NI gfx::Buffer = gfx::Buffer{0}
+var BUF_X0 gfx::Buffer = gfx::Buffer{0}
+var BUF_LN1 gfx::Buffer = gfx::Buffer{0}
+var BUF_ON gfx::Buffer = gfx::Buffer{0}
+var BUF_DIR gfx::Buffer = gfx::Buffer{0}
+init() bool:
+	if READY: return PIPE.id != 0
+	PIPE = gfx::compute_pipeline(embed_shader("shaders/nedo_gnn.comp"))
+	if PIPE.id == 0: return false
+	ro := gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ
+	z byte[>..] ~= []; z.resize(nedo::W_TOTAL * 4, 0)
+	BUF_W = gfx::buffer(ro, z.len, z[..])
+	READY = BUF_W.id != 0; READY
+shutdown():
+	for b [BUF_W, BUF_F, BUF_NO, BUF_NI, BUF_X0, BUF_LN1, BUF_ON, BUF_DIR]: if b.id != 0 { gfx::release(b) }
+	BUF_W = gfx::Buffer{0}; BUF_F = gfx::Buffer{0}; BUF_NO = gfx::Buffer{0}; BUF_NI = gfx::Buffer{0}
+	BUF_X0 = gfx::Buffer{0}; BUF_LN1 = gfx::Buffer{0}; BUF_ON = gfx::Buffer{0}; BUF_DIR = gfx::Buffer{0}
+	PIPE = gfx::ComputePipeline{0}; CAP_NP = 0; CAP_NE = 0; READY = false
+ensure_cap(np int, ne int) bool:
+	if !init(): return false
+	ro := gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ
+	rw := ro | gfx::BUFFER_COMPUTE_WRITE
+	if np > CAP_NP:
+		for b [BUF_F, BUF_NO, BUF_X0, BUF_LN1, BUF_ON, BUF_DIR]: if b.id != 0 { gfx::release(b) }
+		CAP_NP = max(np, 128)
+		zf byte[>..] ~= []; zf.resize(CAP_NP * nedo::CW * 4, 0)
+		BUF_F = gfx::buffer(ro, CAP_NP * 9 * 4, zf[..CAP_NP * 9 * 4])
+		BUF_NO = gfx::buffer(ro, (CAP_NP + 1) * 4, zf[..(CAP_NP + 1) * 4])
+		BUF_X0 = gfx::buffer(rw, CAP_NP * nedo::CW * 4, zf[..])
+		BUF_LN1 = gfx::buffer(rw, CAP_NP * nedo::CW * 4, zf[..])
+		BUF_ON = gfx::buffer(rw, CAP_NP * nedo::CW * 4, zf[..])
+		BUF_DIR = gfx::buffer(rw, CAP_NP * 3 * 4, zf[..CAP_NP * 3 * 4])
+	if ne > CAP_NE:
+		if BUF_NI.id != 0: gfx::release(BUF_NI)
+		CAP_NE = max(ne, 512)
+		zn byte[>..] ~= []; zn.resize(CAP_NE * 4, 0)
+		BUF_NI = gfx::buffer(ro, CAP_NE * 4, zn[..])
+	BUF_F.id != 0 && BUF_NO.id != 0 && BUF_NI.id != 0 && BUF_X0.id != 0 && BUF_LN1.id != 0 && BUF_ON.id != 0 && BUF_DIR.id != 0
+gnn_forward_gpu(c int, g const real[:], log_s const real[:], out_upd real[>..]&, out_logs real[>..]&) real:
+	nedo::ensure_weights()
+	b := nedo::bodies[c]; p0 := b.p0; np := b.np
+	o_start := nedo::nbr_off[p0]; ne := max(nedo::nbr_off[p0 + np] - o_start, 1)
+	if !ensure_cap(np, ne): return nedo::gnn_forward(c, g, log_s, out_upd, out_logs)
+	grms := nedo::free_rms_of(c, g); inv_g := 1.0 / grms
+	s_old := [max(exp(log_s[0]), 1e-30), max(exp(log_s[1]), 1e-30), max(exp(log_s[2]), 1e-30)]
+	wf f32[>..] ~= []; wf.resize(nedo::W_TOTAL, 0.0)
+	for i nedo::W_TOTAL: wf[i] = nedo::W[i] as f32
+	ff f32[>..] ~= []; ff.resize(np * 9, 0.0)
+	for li np:
+		i := p0 + li; fo := li * 9
+		if !nedo::held[i]:
+			for ch 3:
+				ff[fo + ch] = nedo::soft_clip(g[li * 3 + ch] * inv_g) as f32
+				ff[fo + 3 + ch] = nedo::soft_clip(nedo::prev_grad[i * 3 + ch] * inv_g) as f32
+				ff[fo + 3 + 3 + ch] = nedo::soft_clip(nedo::prev_upd[i * 3 + ch] / s_old[ch]) as f32
+	noff i32[>..] ~= []; noff.resize(np + 1, 0)
+	for li np + 1: noff[li] = (nedo::nbr_off[p0 + li] - o_start) as i32
+	nidx i32[>..] ~= []; nidx.resize(ne, 0)
+	for u nedo::nbr_off[p0 + np] - o_start: nidx[u] = (nedo::nbr_idx[o_start + u] - p0) as i32
+	gfx::update_buffer(BUF_W, 0, bytes_of(wf[..]))
+	gfx::update_buffer(BUF_F, 0, bytes_of(ff[..]))
+	gfx::update_buffer(BUF_NO, 0, bytes_of(noff[..]))
+	gfx::update_buffer(BUF_NI, 0, bytes_of(nidx[..]))
+	groups := (np + 127) / 128
+	for stage 2:
+		if !gfx::begin_compute([BUF_X0, BUF_LN1, BUF_ON, BUF_DIR]): return nedo::gnn_forward(c, g, log_s, out_upd, out_logs)
+		gfx::bind(PIPE)
+		gfx::bind_storage_buffer(gfx::COMPUTE, 0, BUF_W)
+		gfx::bind_storage_buffer(gfx::COMPUTE, 1, BUF_F)
+		gfx::bind_storage_buffer(gfx::COMPUTE, 2, BUF_NO)
+		gfx::bind_storage_buffer(gfx::COMPUTE, 3, BUF_NI)
+		gfx::uniforms(gfx::COMPUTE, 0, float4{np as f32, stage as f32, 0.0, 0.0})
+		gfx::dispatch(groups, 1, 1)
+		gfx::end_compute()
+	on_f f32[>..] ~= []; dir_f f32[>..] ~= []
+	if !gfx::read_buffer(BUF_ON, on_f, np * nedo::CW) || !gfx::read_buffer(BUF_DIR, dir_f, np * 3):
+		return nedo::gnn_forward(c, g, log_s, out_upd, out_logs)
+	bar real[>..] ~= []; bar.resize(nedo::CW, 0.0); inv_n := 1.0 / max(np as real, 1.0)
+	for li np:
+		no := li * nedo::CW
+		for k nedo::CW: bar[k] += on_f[no + k] as real
+	for k nedo::CW: bar[k] *= inv_n
+	sh0 real[>..] ~= []; nedo::linear_fwd(bar[..], 1, nedo::CW, nedo::CW, nedo::W_SCL0_W, nedo::W_SCL0_B, sh0)
+	sh1 real[>..] ~= []; sh1.resize(nedo::CW, 0.0)
+	for k nedo::CW: sh1[k] = nedo::silu(sh0[k])
+	sraw real[>..] ~= []; nedo::linear_fwd(sh1[..], 1, nedo::CW, 3, nedo::W_SCL2_W, nedo::W_SCL2_B, sraw)
+	out_logs.resize(3, 0.0); s_new := [0.0, 0.0, 0.0]
+	for ch 3:
+		ctrl := 2.0 * tanh(0.5 * sraw[ch]) - 1.0
+		ls := min(max(log_s[ch] + ctrl, -20.0), -2.0); out_logs[ch] = ls; s_new[ch] = exp(ls)
+	out_upd.resize(np * 3, 0.0)
+	for li np:
+		i := p0 + li
+		for ch 3: out_upd[li * 3 + ch] = if nedo::held[i] { 0.0 } else { s_new[ch] * (dir_f[li * 3 + ch] as real) }
+	grms
+step_gpu(c int, dt real, wx real, wy real, wz real):
+	if c < 0 || c >= nedo::bodies.len || dt <= 0.0 || nedo::bodies[c].np == 0: return
+	nedo::begin_frame(c, dt, wx, wy, wz)
+	p0 := nedo::bodies[c].p0; np := nedo::bodies[c].np
+	nsub := max(nedo::bodies[c].substeps, 1); h := dt / nsub as real; niter := max(nedo::bodies[c].iters, 1)
+	g_cur real[>..] ~= []; upd real[>..] ~= []; logs_out real[>..] ~= []; prop real[>..] ~= []; proj real[>..] ~= []
+	for sub 1..nsub + 1:
+		nedo::prepare_substep(c, h, sub, nsub)
+		for it niter:
+			_ := nedo::eval_energy_and_grad(c, nedo::pos[..], h, true, g_cur)
+			ls_in := [nedo::bodies[c].log_scale[0], nedo::bodies[c].log_scale[1], nedo::bodies[c].log_scale[2]]
+			_ := gnn_forward_gpu(c, g_cur[..], ls_in[..], upd, logs_out)
+			prop.resize(nedo::pos.len, 0.0)
+			for k nedo::pos.len: prop[k] = nedo::pos[k]
+			for li np:
+				i := p0 + li
+				if !nedo::held[i]: prop[i * 3] = nedo::pos[i * 3] + upd[li * 3]; prop[i * 3 + 1] = nedo::pos[i * 3 + 1] + upd[li * 3 + 1]; prop[i * 3 + 2] = nedo::pos[i * 3 + 2] + upd[li * 3 + 2]
+			ref_need := nedo::dat_project(c, prop[..], nedo::pos[..], proj)
+			nedo::apply_iter_update(c, g_cur[..], upd[..], proj[..], logs_out[..])
+			if ref_need:
+				for li np: i := p0 + li; nedo::ref_pos[i * 3] = nedo::pos[i * 3]; nedo::ref_pos[i * 3 + 1] = nedo::pos[i * 3 + 1]; nedo::ref_pos[i * 3 + 2] = nedo::pos[i * 3 + 2]
+				nedo::detect_contacts(c, nedo::ref_pos[..])
+		nedo::commit_plastic(c)
+		nedo::finish_vel(c, h)
+	if np > 0:
+		_ := nedo::eval_energy_and_grad(c, nedo::pos[..], h, true, g_cur)
+		for li np: i := p0 + li; nedo::grad[i * 3] = g_cur[li * 3]; nedo::grad[i * 3 + 1] = g_cur[li * 3 + 1]; nedo::grad[i * 3 + 2] = g_cur[li * 3 + 2]
+	nedo::normals(c)
