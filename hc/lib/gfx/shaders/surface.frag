@@ -88,7 +88,34 @@ layout(set = 3, binding = 0) uniform Frame {
 	vec4 vsm;
 	vec4 vsm_x;
 	vec4 rain;
+	vec4 ripples_u[8];
 };
+vec3 eval_ripples(vec2 xz, float now) {
+	vec2 grad = vec2(0.0);
+	float foam = 0.0;
+	for (int i = 0; i < 8; i++) {
+		vec4 rp = ripples_u[i];
+		if (rp.w <= 0.0) continue;
+		float age = now - rp.z;
+		if (age < 0.0 || age > 3.4) continue;
+		vec2 d = xz - rp.xy;
+		float r = length(d);
+		float rf = 0.18 + 2.45 * pow(age, 0.82);
+		float hw = 0.28 + 0.37 * age;
+		if (abs(r - rf) < hw) {
+			float u = (r - rf) / hw;
+			float env = (1.0 - u * u) * (1.0 - u * u) * exp(-0.78 * age) / (1.0 + 0.42 * r) * rp.w;
+			float ph = (r - rf) * (21.0 - 4.5 * u) - age * 5.8;
+			grad += (d / max(r, 1e-4)) * (env * cos(ph) * 1.45);
+			foam += env * 0.19 * smoothstep(0.55, 0.98, sin(ph));
+		}
+		if (age < 0.55) {
+			float cr = 0.17 + 1.58 * age;
+			foam += rp.w * (1.0 - age / 0.55) * smoothstep(0.11, 0.0, abs(r - cr)) * 0.24;
+		}
+	}
+	return vec3(grad, foam);
+}
 #include "gi.glsl"
 
 layout(set = 3, binding = 1) uniform Surface {
@@ -1110,14 +1137,17 @@ void main() {
 		t = dot(t, t) > 1e-16 ? normalize(t) : normalize(cross(abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), n));
 		b = cross(n, t) * (dot(cross(n, t), -bv) < 0.0 ? -1.0 : 1.0);
 	}
+	float rip_foam = 0.0;
 	if (is_water) {
 		vec3 ww = sea_wave(in_world.xz, cluster.w, shade_b.xyz);
+		vec3 rip = eval_ripples(in_world.xz, cluster.w);
 		sea_h = ww.z;
 		float wst = wfall_st();
+		rip_foam = rip.z * (1.0 - wst);
 		vec3 ws = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(1e-5, 0.0, 0.0));
 		vec3 wu = cross(n, ws);
 		vec2 wfp = wfall_p();
-		vec2 wg = ww.xy;
+		vec2 wg = ww.xy + rip.xy;
 		vec2 fg = water_grad(wfp, cluster.w * 0.3);
 		n = normalize(n + mix(vec3(-wg.x, 0.0, -wg.y), (wu * fg.y - ws * fg.x) * 0.7, wst));
 		t = normalize(t - n * dot(n, t));
@@ -1337,11 +1367,19 @@ void main() {
 	if (dot(emissive.rgb, vec3(1.0)) > 0.0) rgb += emissive.rgb * smp(tex_emissive, xuv(uv_sets2.x, xm_emi, xo2.xy)).rgb;
 	if (is_water && dot(v, in_nrm) >= 0.0) {
 		vec4 wc = vp * vec4(in_world, 1.0);
-		vec4 bg = textureLod(tex_trans, clamp(vec2(wc.x / wc.w * 0.5 + 0.5, 0.5 - wc.y / wc.w * 0.5) + n.xz * 0.02, vec2(0.0), vec2(1.0)), 0.0);
-		vec3 tw = exp(-shade_a.rgb * max(bg.a > 0.0 ? max(bg.a - dot(in_world - eye.xyz, view_dir.xyz), 0.0) : 7.0, 0.02));
+		vec2 wuv = vec2(wc.x / wc.w * 0.5 + 0.5, 0.5 - wc.y / wc.w * 0.5);
+		float zw = dot(in_world - eye.xyz, view_dir.xyz);
+		vec4 bg = textureLod(tex_trans, clamp(wuv + n.xz * 0.025, vec2(0.0), vec2(1.0)), 0.0);
+		if (bg.a > 0.0 && bg.a < zw - 0.03) bg = textureLod(tex_trans, clamp(wuv, vec2(0.0), vec2(1.0)), 0.0);
+		float wdz = bg.a > 0.0 ? (bg.a < zw - 0.03 ? 1.5 : max(bg.a - zw, 0.0)) : 7.0;
+		vec3 tw = exp(-shade_a.rgb * max(wdz, 0.02));
 		vec3 sk = (env.x > 0.5 ? textureLod(tex_env, vec4(env_dir(vec3(0.0, 1.0, 0.0)), 0.0), env.w).rgb * env.y : sky_color(vec3(0.0, 1.0, 0.0), l, zenith.rgb, horizon.rgb, ground.rgb, vec3(0.0))) + sun_rgb.rgb * max(to_sun.y, 0.0) * 0.318309886;
 		float fw = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
-		rgb = mix(bg.rgb * tw + shade_c.rgb * (vec3(1.0) - tw) * sk, se, fw) + sun_rgb.rgb * sun_visibility(in_world, q.gn) * pow(max(dot(n, normalize(l + v)), 0.0), 400.0) * 3.0;
+		float nz = water_grad(in_world.xz * 3.1, cluster.w * 0.7).x * 7.0 + 0.5;
+		float foam = clamp(shade_b.w * smoothstep(0.28, 0.0, wdz + 0.14 * nz) * (1.0 - wfall_st()) + rip_foam, 0.0, 1.0);
+		vec3 wcol = mix(bg.rgb * tw + shade_c.rgb * (vec3(1.0) - tw) * sk, se, fw) + sun_rgb.rgb * sun_visibility(in_world, q.gn) * pow(max(dot(n, normalize(l + v)), 0.0), 400.0) * 3.0;
+		wcol = mix(wcol, vec3(0.88) * sk, foam);
+		rgb = bg.a > 0.0 ? mix(bg.rgb, wcol, smoothstep(0.0, 0.04, wdz)) : wcol;
 		oa = 1.0;
 	}
 	if (is_puff) { float ed = clamp(dot(normalize(in_nrm), v), 0.0, 1.0); oa *= ed * ed * ed; }
@@ -1528,8 +1566,9 @@ void main() {
 		vec2 wfp = wfall_p();
 		float aer = smoothstep(0.3, 1.0, wv * wv);
 		float fs = water_grad(wfp * vec2(2.7, 0.4 + 1.1 * aer), cluster.w * 0.5).x * 5.0 + 0.55;
-		float foam = max((shade_b.w * smoothstep(0.32, 0.0, wdz + 0.14 * nz) + shade_c.w * smoothstep(0.3, 0.7, sea_h / max(shade_b.y / shade_b.x * 2.94427, 1e-6)) * clamp(0.5 + 0.5 * nz, 0.4, 1.0)) * (1.0 - wst), wst * smoothstep(1.0 - 0.65 * aer, 1.25 - 0.5 * aer, fs) * (0.55 + 0.45 * aer));
+		float foam = max((shade_b.w * smoothstep(0.32, 0.0, wdz + 0.14 * nz) + shade_c.w * smoothstep(0.3, 0.7, sea_h / max(shade_b.y / shade_b.x * 2.94427, 1e-6)) * clamp(0.5 + 0.5 * nz, 0.4, 1.0)) * (1.0 - wst) + rip_foam, wst * smoothstep(1.0 - 0.65 * aer, 1.25 - 0.5 * aer, fs) * (0.55 + 0.45 * aer));
 		rgb = mix(rgb, vec3(0.87) * sea_lit, clamp(foam, 0.0, 1.0));
+		if (wdz < 0.04) { vec4 sb0 = texelFetch(tex_trans, ivec2(clamp(floor(gl_FragCoord.xy), vec2(0.0), vec2(textureSize(tex_trans, 0)) - vec2(1.0))), 0); if (sb0.a > 0.0) rgb = mix(sb0.rgb, rgb, smoothstep(0.0, 0.04, wdz)); }
 	}
 	if (is_puff) { float ed = clamp(dot(normalize(in_nrm), normalize(eye.xyz - in_world)), 0.0, 1.0); oa *= ed * ed * ed; }
 	out_rgba = vec4(rgb, oa);

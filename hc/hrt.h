@@ -28,6 +28,9 @@
 #include <sys/wait.h>
 #include <dlfcn.h>
 #endif
+#if defined(__ANDROID__) && defined(HR_LOGCAT)
+#include <android/log.h>
+#endif
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #include <mach/mach.h>
@@ -115,7 +118,11 @@ static __thread int64_t hr_pls, hr_pd;
 static __thread int hr_lr;
 static void hr_flush(void);
 static __thread jmp_buf *hr_cjb; static __thread char *hr_cmsg; static __thread int64_t hr_tid = -1; static int hr_mt;
-static __attribute__((noreturn, cold)) void hr_die(const char *m, const char *loc) { if (hr_pd > 0 && hr_pls <= hr_ob.n) hr_ob.n = hr_pls; hr_pd = 0; if (hr_cjb) { size_t k = strlen(m) + strlen(loc) + 4; hr_cmsg = malloc(k); snprintf(hr_cmsg, k, "%s (%s)", m, loc); longjmp(*hr_cjb, 1); } hr_flush(); fprintf(stderr, "helium runtime error: %s (%s)\n", m, loc); exit(1); }
+static __attribute__((noreturn, cold)) void hr_die(const char *m, const char *loc) { if (hr_pd > 0 && hr_pls <= hr_ob.n) hr_ob.n = hr_pls; hr_pd = 0; if (hr_cjb) { size_t k = strlen(m) + strlen(loc) + 4; hr_cmsg = malloc(k); snprintf(hr_cmsg, k, "%s (%s)", m, loc); longjmp(*hr_cjb, 1); } hr_flush();
+#if defined(__ANDROID__) && defined(HR_LOGCAT)
+	__android_log_print(ANDROID_LOG_ERROR, "helium", "helium runtime error: %s (%s)", m, loc);
+#endif
+	fprintf(stderr, "helium runtime error: %s (%s)\n", m, loc); exit(1); }
 static inline int64_t hr_rget(void *q, int sz) { return sz == 1 ? *(int8_t*)q : sz == 2 ? *(int16_t*)q : sz == 4 ? *(int32_t*)q : *(int64_t*)q; }
 #if HR_ALIAS
 typedef struct { uint8_t *head; int64_t n; uint8_t **mb; int64_t *mc; } hr_ch;
@@ -187,7 +194,11 @@ static uint8_t *hr_take(void) {
 	if (hr_nfree) return hr_free[--hr_nfree];
 	int64_t s = __atomic_load_n(&hr_rmin, __ATOMIC_RELAXED); void *p;
 	while ((p = mmap(NULL, (size_t)s + 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)) == MAP_FAILED && s > ((int64_t)1 << 24)) s >>= 1;
-	if (p == MAP_FAILED) { fprintf(stderr, "helium runtime error: out of address space\n"); exit(1); }
+	if (p == MAP_FAILED) {
+#if defined(__ANDROID__) && defined(HR_LOGCAT)
+		__android_log_print(ANDROID_LOG_ERROR, "helium", "helium runtime error: out of address space");
+#endif
+		fprintf(stderr, "helium runtime error: out of address space\n"); exit(1); }
 	mprotect((uint8_t *)p + s, 65536, PROT_NONE);
 	if (s < HR_RSZ) { pthread_mutex_lock(&hr_smu); if (hr_sn == hr_sc) { hr_sc = hr_sc ? hr_sc * 2 : 64; hr_sb = realloc(hr_sb, (size_t)hr_sc * sizeof *hr_sb); hr_ss = realloc(hr_ss, (size_t)hr_sc * sizeof *hr_ss); } hr_sb[hr_sn] = p; hr_ss[hr_sn++] = s; if (s < hr_rmin) __atomic_store_n(&hr_rmin, s, __ATOMIC_RELAXED); pthread_mutex_unlock(&hr_smu); }
 	return p;

@@ -3,18 +3,20 @@ import vec;
 import math;
 import gfx;
 import gfx.sdf_font;
-struct Node { parent int, dir int, jus int, ali int, gap f32, pd f32, mar f32, wm int, wv f32, hm int, hv f32, grow f32, shrink f32, basis f32, minw f32, maxw f32, minh f32, maxh f32, abs bool, l f32, t f32, r f32, x f32, y f32, w f32, h f32, dw bool, dh bool, color float4, border float4, bw f32, radius f32, focusable bool, text int, opacity f32, ox f32, oy f32, scale f32, visible bool }
+struct Node { parent int, dir int, jus int, ali int, gap f32, pd f32, mar f32, wm int, wv f32, hm int, hv f32, grow f32, shrink f32, basis f32, minw f32, maxw f32, minh f32, maxh f32, abs bool, l f32, t f32, r f32, x f32, y f32, w f32, h f32, dw bool, dh bool, color float4, border float4, bw f32, radius f32, focusable bool, text int, opacity f32, ox f32, oy f32, scale f32, visible bool, text_len int = 0, first_kid int = -1, last_kid int = -1, next_sib int = -1 }
 let ROW = 0; let COL = 1;
 let START = 0; let END = 1; let CENTER = 2; let BETWEEN = 3; let AROUND = 4; let EVENLY = 5; let STRETCH = 3;
 let AUTO = 0; let PX = 1; let PCT = 2;
 var N Node[>..] = [];
-var KIDS int[>..][>..] = [];
-fn clear() { N.clear(); KIDS.clear(); }
+var TEXT_POOL byte[>..] = [];
+fn clear() { N.clear(); TEXT_POOL.clear(); }
 fn node(parent int) int {
-	N.push(Node { parent: parent, dir: ROW, jus: START, ali: STRETCH, gap: 0.0, pd: 0.0, mar: 0.0, wm: AUTO, wv: 0.0, hm: AUTO, hv: 0.0, grow: 0.0, shrink: 1.0, basis: -1.0, minw: -1.0, maxw: -1.0, minh: -1.0, maxh: -1.0, abs: false, l: -1.0, t: -1.0, r: -1.0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, dw: false, dh: false, color: float4 { 0.0, 0.0, 0.0, 0.0 }, border: float4 { 0.0, 0.0, 0.0, 0.0 }, bw: 0.0, radius: 0.0, focusable: false, text: -1, opacity: 1.0, ox: 0.0, oy: 0.0, scale: 1.0, visible: true });
-	KIDS.push([]);
+	N.push(Node { parent: parent, dir: ROW, jus: START, ali: STRETCH, gap: 0.0, pd: 0.0, mar: 0.0, wm: AUTO, wv: 0.0, hm: AUTO, hv: 0.0, grow: 0.0, shrink: 1.0, basis: -1.0, minw: -1.0, maxw: -1.0, minh: -1.0, maxh: -1.0, abs: false, l: -1.0, t: -1.0, r: -1.0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, dw: false, dh: false, color: float4 { 0.0, 0.0, 0.0, 0.0 }, border: float4 { 0.0, 0.0, 0.0, 0.0 }, bw: 0.0, radius: 0.0, focusable: false, text: -1, opacity: 1.0, ox: 0.0, oy: 0.0, scale: 1.0, visible: true, text_len: 0, first_kid: -1, last_kid: -1, next_sib: -1 });
 	let i = N.len - 1;
-	if parent >= 0 { KIDS[parent].push(i); }
+	if parent >= 0 {
+		if N[parent].last_kid >= 0 { N[N[parent].last_kid].next_sib = i; } else { N[parent].first_kid = i; }
+		N[parent].last_kid = i;
+	}
 	i
 }
 fn lo(n int, ax int) f32 { if ax == 0 { N[n].minw } else { N[n].minh } }
@@ -25,15 +27,19 @@ fn spec(n int, ax int, cb f32, cdef bool) f32 {
 	if m == PX { v } else if m == PCT && cdef { cb * v / 100.0 } else { -1.0 }
 }
 var TEXT_DROP f32 = 0.2;
-fn text_size(n int) float2 { rich(TEXTS[N[n].text][..], 16.0, 0xffffff as u32); var w f32 = 0.0; var hh f32 = 0.0; for i in TXT.len { w += char_w(i); hh = max(hh, CSZ[i]); } float2 { w, hh * 1.55 } }
+fn text_size(n int) float2 { rich(TEXT_POOL[N[n].text..N[n].text + N[n].text_len], 16.0, 0xffffff as u32); var w f32 = 0.0; var hh f32 = 0.0; for i in TXT.len { w += char_w(i); hh = max(hh, CSZ[i]); } float2 { w, hh * 1.55 } }
 fn intrinsic(n int, ax int) f32 {
 	let d = N[n].dir; let p = N[n].pd;
-	if N[n].text >= 0 && KIDS[n].len == 0 { let t = text_size(n); return (if ax == 0 { t.x } else { t.y }) + 2.0 * p; }
+	if N[n].text >= 0 && N[n].first_kid < 0 { let t = text_size(n); return (if ax == 0 { t.x } else { t.y }) + 2.0 * p; }
 	var s f32 = 0.0; var k = 0;
-	for c in KIDS[n] {
-		if N[c].abs { continue; }
-		let v = contrib(c, ax, (ax == 0) == (d == ROW));
-		if (ax == 0) == (d == ROW) { s += v; k += 1; } else { s = max(s, v); }
+	var c = N[n].first_kid;
+	while c >= 0 {
+		let nx = N[c].next_sib;
+		if !N[c].abs {
+			let v = contrib(c, ax, (ax == 0) == (d == ROW));
+			if (ax == 0) == (d == ROW) { s += v; k += 1; } else { s = max(s, v); }
+		}
+		c = nx;
 	}
 	if (ax == 0) == (d == ROW) && k > 1 { s += N[n].gap * (k - 1) as f32; }
 	s + 2.0 * p
@@ -51,7 +57,8 @@ fn lay(n int) {
 	let avail = if d == ROW { cw } else { ch }; let cavail = if d == ROW { ch } else { cw };
 	let mdef = if d == ROW { true } else { N[n].dh }; let cdef = if d == ROW { N[n].dh } else { true };
 	var items int[>..] = [];
-	for c in KIDS[n] { if !N[c].abs { items.push(c); } }
+	var kc = N[n].first_kid;
+	while kc >= 0 { if !N[kc].abs { items.push(kc); } kc = N[kc].next_sib; }
 	let k = items.len;
 	var base f32[>..] = []; var hyp f32[>..] = []; var tgt f32[>..] = []; var frozen byte[>..] = [];
 	var sumh f32 = 0.0;
@@ -123,17 +130,22 @@ fn lay(n int) {
 		if d == ROW { N[c].x = pos + m; N[c].y = N[n].y + pdd + m + off; } else { N[c].y = pos + m; N[c].x = N[n].x + pdd + m + off; }
 		pos += tgt[i] + 2.0 * m + between;
 	}
-	for c in KIDS[n] {
-		if !N[c].abs { continue; }
-		let pw = N[n].w; let ph = N[n].h;
-		let sw = spec(c, 0, pw, true); let sh = spec(c, 1, ph, N[n].dh);
-		var w = if sw >= 0.0 { sw } else if N[c].l >= 0.0 && N[c].r >= 0.0 { pw - N[c].l - N[c].r } else { intrinsic(c, 0) };
-		var h = if sh >= 0.0 { sh } else { intrinsic(c, 1) };
-		w = clampv(c, 0, w); h = clampv(c, 1, h);
-		N[c].w = w; N[c].h = h; N[c].x = N[n].x + max(N[c].l, 0.0); N[c].y = N[n].y + max(N[c].t, 0.0);
-		N[c].dw = sw >= 0.0 || N[c].l >= 0.0 && N[c].r >= 0.0; N[c].dh = sh >= 0.0;
+	var ac = N[n].first_kid;
+	while ac >= 0 {
+		let nx = N[ac].next_sib;
+		if N[ac].abs {
+			let pw = N[n].w; let ph = N[n].h;
+			let sw = spec(ac, 0, pw, true); let sh = spec(ac, 1, ph, N[n].dh);
+			var w = if sw >= 0.0 { sw } else if N[ac].l >= 0.0 && N[ac].r >= 0.0 { pw - N[ac].l - N[ac].r } else { intrinsic(ac, 0) };
+			var h = if sh >= 0.0 { sh } else { intrinsic(ac, 1) };
+			w = clampv(ac, 0, w); h = clampv(ac, 1, h);
+			N[ac].w = w; N[ac].h = h; N[ac].x = N[n].x + max(N[ac].l, 0.0); N[ac].y = N[n].y + max(N[ac].t, 0.0);
+			N[ac].dw = sw >= 0.0 || N[ac].l >= 0.0 && N[ac].r >= 0.0; N[ac].dh = sh >= 0.0;
+		}
+		ac = nx;
 	}
-	for c in KIDS[n] { lay(c); }
+	var lc = N[n].first_kid;
+	while lc >= 0 { let nx = N[lc].next_sib; lay(lc); lc = nx; }
 }
 let LEFT = 0; let UP = 1; let RIGHT = 2; let DOWN = 3;
 fn nav(from int, dir int) int {
@@ -255,8 +267,7 @@ fn tr(key const byte[:], names byte[>..][>..]&, vals byte[>..][>..]&) byte[>..] 
 struct PanVtx { pos float2, loc float2, half float2, rb float2, fill byte[4], edge byte[4] }
 struct HudProj { proj gfx::mat4 }
 var PAN_READY = false; var PAN_PIPE gfx::Pipeline; var PAN_VB gfx::Buffer; var PAN_CAP = 0;
-var TEXTS byte[>..][>..] = [];
-fn set_text(n int, s const byte[:]) { var c byte[>..] = []; c.append(s); TEXTS.push(copy(c)); N[n].text = TEXTS.len - 1; }
+fn set_text(n int, s const byte[:]) { let o = TEXT_POOL.len; TEXT_POOL.append(s); N[n].text = o; N[n].text_len = s.len; }
 fn rgba(c float4, a f32) byte[4] { [(clamp(c.x, 0.0, 1.0) * 255.0 + 0.5) as byte, (clamp(c.y, 0.0, 1.0) * 255.0 + 0.5) as byte, (clamp(c.z, 0.0, 1.0) * 255.0 + 0.5) as byte, (clamp(c.w * a, 0.0, 1.0) * 255.0 + 0.5) as byte] }
 fn alpha_of(n int) f32 { var a f32 = 1.0; var p = n; while p >= 0 { a *= N[p].opacity; p = N[p].parent; } a }
 fn shown(n int) bool { var p = n; while p >= 0 { if !N[p].visible { return false; } p = N[p].parent; } true }
@@ -283,9 +294,9 @@ fn draw(target gfx::Texture, w int, h int, clear bool, bg float4) {
 			vs.append([p0, p1, p2, p0, p2, p3]);
 		}
 		if N[n].text >= 0 {
-			rich(TEXTS[N[n].text][..], 16.0 * s, 0xffffff as u32);
+			rich(TEXT_POOL[N[n].text..N[n].text + N[n].text_len], 16.0 * s, 0xffffff as u32);
 			wrap(N[n].w * s - 2.0 * N[n].pd * s);
-			let mid = N[n].jus == CENTER && KIDS[n].len == 0; var tot f32 = 0.0; var q = 0; while q < LINES.len { var m f32 = 0.0; for i in LINES[q]..LINES[q + 1] { m = max(m, CSZ[i]); } tot += m * 1.25; q += 2; }
+			let mid = N[n].jus == CENTER && N[n].first_kid < 0; var tot f32 = 0.0; var q = 0; while q < LINES.len { var m f32 = 0.0; for i in LINES[q]..LINES[q + 1] { m = max(m, CSZ[i]); } tot += m * 1.25; q += 2; }
 			var ly = if mid { cy - tot * 0.5 } else { cy - hy + N[n].pd * s }; var l = 0;
 			while l < LINES.len {
 				let a0 = LINES[l]; let e0 = LINES[l + 1];

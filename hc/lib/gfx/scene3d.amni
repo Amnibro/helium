@@ -80,7 +80,7 @@ struct FrameU {
 	cascade_mat gfx::mat4[3], cascade_far float4, eye float4, view_dir float4, to_sun float4, sun_rgb float4,
 	zenith float4, horizon float4, ground float4, screen float4, light_pos float4[16], light_rgb float4[16], gi float4, gi_origin float4, gi_step float4, gi_dims float4,
 	light_dir float4[16], light_shd float4[16], refl float4, view_m gfx::mat4, env float4, env_rot float4, vp gfx::mat4, cluster float4, cluster2 float4,
-	probe_n float4, probe_pos float4[8], probe_lo float4[8], probe_hi float4[8], ssgi float4, decal float4, caust float4, caust_w float4, caust_box float4, caust_abs float4, rtr float4, vsm_rot gfx::mat4, vsm_zrow float4, vsm float4, vsm_x float4, rain float4
+	probe_n float4, probe_pos float4[8], probe_lo float4[8], probe_hi float4[8], ssgi float4, decal float4, caust float4, caust_w float4, caust_box float4, caust_abs float4, rtr float4, vsm_rot gfx::mat4, vsm_zrow float4, vsm float4, vsm_x float4, rain float4, ripples_u float4[8]
 }
 struct GiU { origin float4, step float4, dims float4, rot0 float4, rot1 float4, rot2 float4, params float4, to_sun float4, sun_rgb float4, zenith float4, horizon float4, ground float4, light_pos float4[16], light_rgb float4[16], light_dir float4[16], env float4, env_rot float4, fast float4 }
 struct SurfaceU { base float4, emissive float4, params float4, alpha float4, uv_sets float4, uv_sets2 float4, tri float4, top_tint float4, xm_base float4, xm_mr float4, xm_nrm float4, xm_occ float4, xm_emi float4, xo0 float4, xo1 float4, xo2 float4, sheen float4, misc float4, shade_a float4, shade_b float4, shade_c float4, xm_det float4, xo_det float4, top_lay float4, sp_a float4, sp_m float4, sp_n float4, sp_s float4, sp_p float4, sp_t0 float4, sp_t1 float4, sp_t2 float4, sp_t3 float4 }
@@ -558,6 +558,20 @@ var ripples f32 = 0.0;
 var puddles f32 = 0.0;
 var puddle_size f32 = 1.7;
 var world_time f32 = 0.0;
+var water_ripples float4[8] = [float4 { 0.0, 0.0, -99.0, 0.0 }; 8];
+var water_ripple_ix int = 0;
+fn add_ripple(x f32, z f32, strength f32) {
+	if strength <= 0.02 { return; }
+	for i in 8 {
+		let r = water_ripples[i];
+		if r.w > 0.0 && world_time - r.z < 0.09 && (r.x - x) * (r.x - x) + (r.y - z) * (r.y - z) < 0.35 {
+			if strength > r.w { water_ripples[i] = f4(x, z, world_time, min(strength, 2.5)); }
+			return;
+		}
+	}
+	water_ripples[water_ripple_ix] = f4(x, z, world_time, min(strength, 2.5));
+	water_ripple_ix = (water_ripple_ix + 1) % 8;
+}
 var snow f32 = 0.0;
 var shelter = true;
 var shelter_res = 512;
@@ -948,7 +962,7 @@ fn add_probe(pos float3, lo float3, hi float3, fade f32) {
 fn clear_probes() { probes.clear(); probes_dirty = true; }
 fn add_decal(d Decal) int { decals.push(d); decals.len - 1 }
 fn clear_decals() { decals.clear(); }
-fn clear_scene() { items.clear(); cache_key.clear(); item_remap.clear(); batch.clear(); lights.clear(); quads.clear(); decals.clear(); node_ov.clear(); weight_ov.clear(); clear_probes(); clear_instances(); temporal_reset = true; }
+fn clear_scene() { items.clear(); cache_key.clear(); item_remap.clear(); batch.clear(); lights.clear(); quads.clear(); decals.clear(); node_ov.clear(); weight_ov.clear(); clear_probes(); clear_instances(); for i in 8 { water_ripples[i] = f4(0.0, 0.0, -99.0, 0.0); } water_ripple_ix = 0; temporal_reset = true; }
 fn recapture() { probes_dirty = true; }
 fn probe_vol(p Probe) f32 { (p.hi.x - p.lo.x) * (p.hi.y - p.lo.y) * (p.hi.z - p.lo.z) }
 fn add_light(pos float3, rgb float3, range f32) { lights.push(Light { pos, range, rgb, 0, .. }); }
@@ -2897,6 +2911,7 @@ fn fill_frame() {
 	frame_u.cluster = f4(clusters::CX as f32, clusters::CY as f32, clusters::CZ as f32, world_time);
 	frame_u.cluster2 = f4(view.near, clusters::CZ as f32 / linalg::f(log((view.far / view.near) as real)), wet, snow);
 	frame_u.rain = f4(ripples, puddles, max(puddle_size, 0.01), clamp(shadow_taps, 1, 12) as f32);
+	for i in 8 { frame_u.ripples_u[i] = water_ripples[i]; }
 	var cf = caustics.manual;
 	sea_on = cf;
 	if cf { sea_level = caustics.level; sea_lo = caustics.lo; sea_hi = caustics.hi; sea_waves = caustics.waves; sea_absorb = caustics.absorb; sea_scatter = sea.scatter; }
