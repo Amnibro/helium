@@ -1961,6 +1961,21 @@ gtag():
 		x := ND[DC[d].node]; t := GLT[d]; if x.fl & V_VAR == 0 && x.b >= 0 && t >= 0 && !mut_hook(t) && !needs_drop(t) && !is_res(t) && !is_vimg(t) && TY[t].k != TY_REF: ko.push(o as int)
 	if ko.len == 0: return
 	sort(ko[..])
+	for f, fi NFS:
+		if f.inst >= 0: continue
+		constfold(fi); fnv := f.nv as int; fnd i32[>..<] ~= []; fnd.resize(fnv, 0)
+		for i (f.i0 as int)..(f.i1 as int) { opnds(i); for d OD { if d >= 0 && d < fnv { fnd[d] += 1 } } }
+		fga i64[>..<] ~= []; fga.resize(fnv, -1); fkn i8[>..<] ~= []; fkn.resize(fnv, 0); fkv i64[>..<] ~= []; fkv.resize(fnv, 0); ksc i32[>..<] ~= []; ksc.resize(ko.len, 0); ksi i32[>..<] ~= []; ksi.resize(ko.len, -1); brk ~= false
+		for i (f.i0 as int)..(f.i1 as int):
+			x := IR[i]; o := x.op as int; d := x.d as int
+			if o == I_LBL || o == I_JMP || o == I_BZ || o == I_BNZ { brk = true }
+			if d >= 0 && d < fnv && fnd[d] == 1 { if o == I_GADDR { fga[d] = x.c } if o == I_IMM { fkn[d] = 1; fkv[d] = x.c } if o == I_MOV && x.a >= 0 && fkn[x.a] != 0 { fkn[d] = 1; fkv[d] = fkv[x.a] } }
+			if o == I_ST && x.a >= 0 && fga[x.a] >= 0 { ki, hit := binary_search(ko[..], fga[x.a] as int); if hit { ksc[ki] = if brk || x.c != 0 || x.b < 0 || fkn[x.b] == 0 { 2 } else { ksc[ki] + 1 }; ksi[ki] = i as i32 } }
+			if (o == I_COPY || o == I_ZERO) && x.d >= 0 && fga[x.d] >= 0 { ki, hit := binary_search(ko[..], fga[x.d] as int); if hit { ksc[ki] = 2 } }
+		for ki ko.len:
+			if ksc[ki] != 1 { continue }
+			st := IR[ksi[ki]]; z := wsz(st.w as int); _, ex := gcread(ko[ki], z); if ex { continue }
+			v := fkv[st.b]; GCS.push(ko[ki]); GCN.push(z); GCP.push(GCB.len); for j z { GCB.push(((v >> (8 * j)) & 255) as! byte) }
 	for f NFS:
 		if f.inst < 0 { continue } for i (f.i0 as int)..f.i1 as int: if IR[i].op as int == I_GADDR { k, hit := binary_search(ko[..], IR[i].c as int); if hit { IR[i].l = -4 } }
 ginit_body():
@@ -2009,7 +2024,7 @@ lower_program(out byte[>..]&) bool:
 	if dlb >= 0: rtset("RT_DLT", dlt); rtset("RT_DLG", DYNG); rtsetp("RT_DLR", 2); rtsetp("RT_DLB", 3)
 	if V3: ad := lookup(intern("RT_AVX2"), -1, D_GLOBAL); if ad >= 0: AVXG = gslot(ad); for b [0xB8, 1, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2, 0x45, 0x31, 0xD2, 0x81, 0xE1, 0, 0, 0, 0x18, 0x81, 0xF9, 0, 0, 0, 0x18, 0x75, 0x21, 0xB8, 7, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2, 0xF6, 0xC3, 0x20, 0x74, 0x13, 0x31, 0xC9, 0x0F, 0x01, 0xD0, 0x83, 0xE0, 6, 0x83, 0xF8, 6, 0x75, 6, 0x41, 0xBA, 1, 0, 0, 0] { xb(b) } lea_g(RCX, AVXG); st(R10, RCX, 0, 8)
 	mov_rr(RDI, RSP); lea_rip(RSI, 1, rsg); call_f(rst); mov_rr(RSP, RAX); if dlb >= 0 { call_f(dlb) } call_f(gi); call_f(rm); mov_ri(RDI, 0); call_f(rinit); ud2()
-	irw byte[>..] ~= []; dump := env("HC_IR", irw)
+	irw byte[>..] ~= []; dump := env("HC_IR", irw); irx byte[>..] ~= []; dumpx := env("HC_IRX", irx)
 	noi byte[>..] ~= []; opt := !env("HC_NOOPT", noi); if opt: gtag(); optimize_all(); vec_all(); rot_all(); vjl_all(); NOADC = env("HC_NOADC", noi)
 	flive i8[>..<] ~= []; flive.resize(NFS.len, 0); wl i32[>..] ~= []
 	addf(k int): if k >= 0 && k < NFS.len && flive[k] == 0 { flive[k] = 1; wl.push(k as i32) }
@@ -2048,7 +2063,7 @@ lower_program(out byte[>..]&) bool:
 	if !WEB { xabi_prep() }
 	for f, i NFS:
 		if opt && flive[i] == 0 { FOFF[i] = XC.len; continue }
-		if dump && f.inst >= 0 && nm(FI_[f.inst].name) == irw[..] { ir_dump(i) } if opt { if !NOLCR { lcr(i) } lcol(i); if !NOLL { lls(i) } if !NODM { dmf(i) } vperm(i); evd(i); uaj(i); f9 := NFS[i]; sv ~= slp(i); if sv && V4 && !NOIPK { for _ 4096 { if !ipk(i) { break } } } if sv && !NOVL { licm(i) } if !NOBRC { brcp(i) } if LANES > 0 && !sv { lsched(i) } regalloc(i); if sv && slpbad(i) { NFS[i] = f9; sv = false; regalloc(i) } for _ (if sv { 0 } else { 2 }) { f0 := NFS[i]; c0 := RCOST; if !NORS && rsplit(i) { regalloc(i); if RCOST * 20 > c0 * 19 || c0 - RCOST < 8 { NFS[i] = f0; regalloc(i); break } } } } else { REGOF.clear(); RUSED.clear(); VZERO.clear(); FK.clear(); XREG.clear(); SVR.clear(); } if i == 0 { pb byte[>..] ~= []; pn := (if env("HC_PADA", pb) { 64 } else { 0 }) + (if env("HC_PADB", pb) { 128 } else { 0 }); for _ pn { xb(0x90) } } cg_fn2(i)
+		if dump && f.inst >= 0 && nm(FI_[f.inst].name) == irw[..] { ir_dump(i) } if opt { if !NOLCR { lcr(i) } lcol(i); if !NOLL { lls(i) } if !NODM { dmf(i) } vperm(i); evd(i); uaj(i); f9 := NFS[i]; sv ~= slp(i); if sv && V4 && !NOIPK { for _ 4096 { if !ipk(i) { break } } } if sv && !NOVL { licm(i) } if !NOBRC { brcp(i) } if sv && !V3 { pqf(i) } if sv && !NOVH { vdh(i) } if LANES > 0 && !sv { lsched(i) } regalloc(i); if sv && slpbad(i) { NFS[i] = f9; sv = false; regalloc(i) } for _ (if sv { 0 } else { 2 }) { f0 := NFS[i]; c0 := RCOST; if !NORS && rsplit(i) { regalloc(i); if RCOST * 20 > c0 * 19 || c0 - RCOST < 8 { NFS[i] = f0; regalloc(i); break } } } } else { REGOF.clear(); RUSED.clear(); VZERO.clear(); FK.clear(); XREG.clear(); SVR.clear(); } if i == 0 { pb byte[>..] ~= []; pn := (if env("HC_PADA", pb) { 64 } else { 0 }) + (if env("HC_PADB", pb) { 128 } else { 0 }); for _ pn { xb(0x90) } } if dumpx && f.inst >= 0 && nm(FI_[f.inst].name) == irx[..] { DRX = true; ir_dump(i); DRX = false } cg_fn2(i)
 	dbg byte[>..] ~= []; if env("HC_NDEBUG", dbg):
 		for f, i NFS: if !opt || flive[i] != 0 { print(if f.inst >= 0 { nm(FI_[f.inst].name) } else { "<init>" }, " ", 0x400000 + code_off() + FOFF[i] as int, " nv ", f.nv, " sb ", f.sb) }
 	if szp >= 0: put32(szp, DA.len + BSS)
