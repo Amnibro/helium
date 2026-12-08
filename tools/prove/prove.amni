@@ -1,0 +1,674 @@
+import os;
+var SRC byte[>..];
+var POS int = 0;
+var TOK byte[>..];
+var KIND int = 0;
+var NUMV int = 0;
+var FN byte[>..];
+var NK int[>..];
+var NT byte[..255][>..];
+var NV int[>..];
+var NA int[>..];
+var NB int[>..];
+var NC int[>..];
+var NARGS int[..64][>..];
+let K_NUM = 1;
+let K_NAME = 2;
+let K_CALL = 3;
+let K_NEG = 4;
+let K_NOT = 5;
+let K_BIN = 7;
+let K_IF = 8;
+let K_LET = 9;
+var DONE byte[][>..];
+var DONEB bool[>..];
+fn die(msg const byte[:]) {
+	print("prove: ", msg);
+	exit(1);
+}
+fn outside() {
+	die(str(FN, ": outside the provable subset near '", TOK, "'"));
+}
+fn digit_char(c byte) bool { c >= '0' && c <= '9' }
+fn name_start(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+fn hex_value(c byte) int {
+	let d int = c;
+	if c >= '0' && c <= '9' { return d - '0'; }
+	if c >= 'a' && c <= 'f' { return d - 'a' + 10; }
+	if c >= 'A' && c <= 'F' { return d - 'A' + 10; }
+	-1
+}
+fn next() {
+	while POS < SRC.len && (SRC[POS] == ' ' || SRC[POS] == '\t' || SRC[POS] == '\r' || SRC[POS] == '\n') { POS++; }
+	TOK.clear();
+	KIND = 0;
+	NUMV = 0;
+	if POS >= SRC.len { return; }
+	let c = SRC[POS];
+	if digit_char(c) {
+		KIND = 1;
+		if c == '0' && POS + 1 < SRC.len && (SRC[POS + 1] == 'x' || SRC[POS + 1] == 'X') {
+			TOK.push(c);
+			TOK.push(SRC[POS + 1]);
+			POS += 2;
+			var count = 0;
+			while POS < SRC.len && hex_value(SRC[POS]) >= 0 {
+				NUMV = NUMV * 16 + hex_value(SRC[POS]);
+				TOK.push(SRC[POS]);
+				POS++;
+				count++;
+			}
+			if count == 0 { outside(); }
+		} else {
+			while POS < SRC.len && digit_char(SRC[POS]) {
+				NUMV = NUMV * 10 + hex_value(SRC[POS]);
+				TOK.push(SRC[POS]);
+				POS++;
+			}
+		}
+		if POS < SRC.len && (SRC[POS] == '.' || name_start(SRC[POS])) { outside(); }
+		return;
+	}
+	if name_start(c) {
+		KIND = 2;
+		while POS < SRC.len && (name_start(SRC[POS]) || digit_char(SRC[POS])) {
+			TOK.push(SRC[POS]);
+			POS++;
+		}
+		return;
+	}
+	KIND = 3;
+	if POS + 1 < SRC.len {
+		let two = SRC[POS..POS + 2];
+		if two == "<<" || two == ">>" || two == "<=" || two == ">=" || two == "==" || two == "!=" || two == "&&" || two == "||" {
+			TOK.append(two);
+			POS += 2;
+			return;
+		}
+	}
+	TOK.push(c);
+	if c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '<' || c == '>' || c == '!' || c == '&' || c == '(' || c == ')' || c == '{' || c == '}' || c == ',' || c == ';' || c == '=' {
+		POS++;
+		return;
+	}
+	outside();
+}
+fn is(text const byte[:]) bool { (KIND == 2 || KIND == 3) && TOK[..] == text }
+fn want(text const byte[:]) {
+	if !is(text) { outside(); }
+	next();
+}
+fn node(kind int, text const byte[:], value int, a int, b int, c int) int {
+	if text.len > 255 { outside(); }
+	var t byte[..255] = [];
+	t.append(text);
+	var args_list int[..64] = [];
+	NK.push(kind);
+	NT.push(t);
+	NV.push(value);
+	NA.push(a);
+	NB.push(b);
+	NC.push(c);
+	NARGS.push(args_list);
+	NK.len - 1
+}
+fn level(op const byte[:]) int {
+	if op == "*" || op == "/" || op == "%" { return 10; }
+	if op == "+" || op == "-" { return 9; }
+	if op == "<<" || op == ">>" { return 8; }
+	if op == "&" { return 7; }
+	if op == "<" || op == ">" || op == "<=" || op == ">=" { return 4; }
+	if op == "==" || op == "!=" { return 3; }
+	if op == "&&" { return 2; }
+	if op == "||" { return 1; }
+	0
+}
+recursive fn primary() int {
+	if KIND == 1 {
+		let v = NUMV;
+		next();
+		return node(K_NUM, "", v, -1, -1, -1);
+	}
+	if KIND == 2 {
+		if is("if") {
+			next();
+			let cond = binary(1);
+			want("{");
+			let yes = binary(1);
+			want("}");
+			want("else");
+			let no = if is("if") {
+				primary()
+			} else {
+				want("{");
+				let e = binary(1);
+				want("}");
+				e
+			};
+			return node(K_IF, "", 0, cond, yes, no);
+		}
+		if is("true") || is("false") || is("let") || is("var") || is("for") || is("while") || is("return") || is("fn") || is("as") { outside(); }
+		if TOK.len > 255 { outside(); }
+		var name byte[..255] = [];
+		name.append(TOK);
+		next();
+		if is("(") {
+			next();
+			var items int[..64] = [];
+			if !is(")") {
+				loop {
+					if items.len == 64 { outside(); }
+					let e = binary(1);
+					items.push(e);
+					if !is(",") { break; }
+					next();
+				}
+			}
+			want(")");
+			let call = node(K_CALL, name[..], 0, -1, -1, -1);
+			NARGS[call].append(items);
+			return call;
+		}
+		return node(K_NAME, name[..], 0, -1, -1, -1);
+	}
+	if is("(") {
+		next();
+		let inner = binary(1);
+		want(")");
+		return inner;
+	}
+	outside();
+	-1
+}
+recursive fn unary() int {
+	if is("-") {
+		next();
+		let a = unary();
+		return node(K_NEG, "", 0, a, -1, -1);
+	}
+	if is("!") {
+		next();
+		let a = unary();
+		return node(K_NOT, "", 0, a, -1, -1);
+	}
+	primary()
+}
+recursive fn binary(minimum int) int {
+	var left = unary();
+	var used_order = false;
+	var used_equal = false;
+	loop {
+		let lv = if KIND == 3 { level(TOK[..]) } else { 0 };
+		if lv == 0 || lv < minimum { break; }
+		if (lv == 4 && used_order) || (lv == 3 && used_equal) { outside(); }
+		if lv == 4 { used_order = true; }
+		if lv == 3 { used_equal = true; }
+		var op byte[..255] = [];
+		op.append(TOK);
+		next();
+		let right = binary(lv + 1);
+		left = node(K_BIN, op[..], 0, left, right, -1);
+	}
+	left
+}
+recursive fn body() int {
+	if is("let") {
+		next();
+		if KIND != 2 || TOK.len > 255 { outside(); }
+		var name byte[..255] = [];
+		name.append(TOK);
+		next();
+		want("=");
+		let value = binary(1);
+		want(";");
+		let rest = body();
+		return node(K_LET, name[..], 0, value, rest, -1);
+	}
+	if is("if") {
+		let pos = POS;
+		var tok byte[..255] = [];
+		tok.append(TOK);
+		let kind = KIND;
+		let numv = NUMV;
+		next();
+		let cond = binary(1);
+		want("{");
+		if is("return") {
+			next();
+			let e = binary(1);
+			want(";");
+			want("}");
+			let rest = body();
+			return node(K_IF, "", 0, cond, e, rest);
+		}
+		POS = pos;
+		TOK.clear();
+		TOK.append(tok);
+		KIND = kind;
+		NUMV = numv;
+	}
+	if is("return") {
+		next();
+		let e = binary(1);
+		want(";");
+		if !is("}") { outside(); }
+		return e;
+	}
+	let last = binary(1);
+	if !is("}") { outside(); }
+	last
+}
+fn done_at(name const byte[:]) int {
+	for d, i in DONE {
+		if d[..] == name { return i; }
+	}
+	-1
+}
+recursive fn boolish(n int) bool {
+	let k = NK[n];
+	if k == K_NOT { return true; }
+	if k == K_BIN {
+		let lv = level(NT[n][..]);
+		return lv >= 1 && lv <= 4;
+	}
+	if k == K_CALL {
+		let i = done_at(NT[n][..]);
+		if i < 0 { return false; }
+		return DONEB[i];
+	}
+	if k == K_IF || k == K_LET { return boolish(NB[n]); }
+	false
+}
+fn lean_name(name const byte[:]) byte[>..] {
+	var r byte[>..] = [];
+	r.append(name);
+	if name == "at" || name == "from" || name == "in" || name == "do" || name == "end" || name == "fun" || name == "have" || name == "show" || name == "by" || name == "with" || name == "match" || name == "open" || name == "where" || name == "then" || name == "else" || name == "def" || name == "theorem" || name == "instance" {
+		r.push('\'');
+	}
+	r
+}
+fn pow2(n int) int {
+	var r = 1;
+	for i in n { r *= 2; }
+	r
+}
+fn mask_bits(m int) int {
+	var p = 2;
+	for k in 1..63 {
+		if m == p - 1 { return k; }
+		if k < 62 { p *= 2; }
+	}
+	-1
+}
+let U_LE byte[3] = [226, 137, 164];
+let U_GE byte[3] = [226, 137, 165];
+let U_NE byte[3] = [226, 137, 160];
+let U_AND byte[3] = [226, 136, 167];
+let U_OR byte[3] = [226, 136, 168];
+let U_NOT byte[2] = [194, 172];
+let U_TO byte[3] = [226, 134, 146];
+fn op_symbol(op const byte[:], out byte[>..]&) {
+	if op == "<=" {
+		out.append(U_LE);
+	} else if op == ">=" {
+		out.append(U_GE);
+	} else if op == "==" {
+		out.append("=");
+	} else if op == "!=" {
+		out.append(U_NE);
+	} else if op == "&&" {
+		out.append(U_AND);
+	} else if op == "||" {
+		out.append(U_OR);
+	} else {
+		out.append(op);
+	}
+}
+recursive fn val(n int, out byte[>..]&) {
+	let k = NK[n];
+	if k == K_NUM {
+		format(out, NV[n]);
+	} else if k == K_NAME {
+		out.append(lean_name(NT[n][..]));
+	} else if k == K_NEG {
+		out.append("(-");
+		val(NA[n], out);
+		out.append(")");
+	} else if k == K_NOT {
+		out.append("(");
+		out.append(U_NOT);
+		val(NA[n], out);
+		out.append(")");
+	} else if k == K_IF {
+		out.append("(if ");
+		val(NA[n], out);
+		out.append(" then ");
+		val(NB[n], out);
+		out.append(" else ");
+		val(NC[n], out);
+		out.append(")");
+	} else if k == K_LET {
+		if boolish(NA[n]) { die(str(FN, ": a let of a bool is outside the provable subset")); }
+		out.append("(let ");
+		out.append(lean_name(NT[n][..]));
+		out.append(" := ");
+		val(NA[n], out);
+		out.append("; ");
+		val(NB[n], out);
+		out.append(")");
+	} else if k == K_CALL {
+		let argc = NARGS[n].len;
+		if (NT[n][..] == "min" || NT[n][..] == "max") && argc == 2 {
+			let is_min = NT[n][..] == "min";
+			let a = NARGS[n][0];
+			let b = NARGS[n][1];
+			out.append("(if ");
+			val(a, out);
+			out.append(" ");
+			out.append(U_LE);
+			out.append(" ");
+			val(b, out);
+			out.append(" then ");
+			val(if is_min { a } else { b }, out);
+			out.append(" else ");
+			val(if is_min { b } else { a }, out);
+			out.append(")");
+		} else if NT[n][..] == "abs" && argc == 1 {
+			let a = NARGS[n][0];
+			out.append("(if ");
+			val(a, out);
+			out.append(" < 0 then (-");
+			val(a, out);
+			out.append(") else ");
+			val(a, out);
+			out.append(")");
+		} else {
+			if done_at(NT[n][..]) < 0 { die(str(FN, ": calls ", NT[n][..], ", which is not listed before it")); }
+			if argc > 0 { out.append("("); }
+			out.append(NT[n][..]);
+			for i in argc {
+				out.append(" ");
+				val(NARGS[n][i], out);
+			}
+			if argc > 0 { out.append(")"); }
+		}
+	} else {
+		let op = NT[n][..];
+		let a = NA[n];
+		let b = NB[n];
+		if op == "/" || op == "%" {
+			if op == "/" { out.append("(Int.tdiv "); } else { out.append("(Int.tmod "); }
+			val(a, out);
+			out.append(" ");
+			val(b, out);
+			out.append(")");
+		} else if op == ">>" || op == "<<" {
+			out.append("(");
+			val(a, out);
+			if op == ">>" { out.append(" / "); } else { out.append(" * "); }
+			if NK[b] == K_NUM && NV[b] >= 0 && NV[b] <= 62 {
+				format(out, pow2(NV[b]));
+			} else {
+				out.append("2 ^ (Int.toNat ");
+				val(b, out);
+				out.append(")");
+			}
+			out.append(")");
+		} else if op == "&" {
+			if NK[b] != K_NUM || mask_bits(NV[b]) == -1 { die(str(FN, ": outside the provable subset near '&'")); }
+			out.append("(");
+			val(a, out);
+			out.append(" % ");
+			format(out, NV[b] + 1);
+			out.append(")");
+		} else {
+			out.append("(");
+			val(a, out);
+			out.append(" ");
+			op_symbol(op, out);
+			out.append(" ");
+			val(b, out);
+			out.append(")");
+		}
+	}
+}
+fn inr(n int, out byte[>..]&) {
+	out.append("(-9223372036854775808 ");
+	out.append(U_LE);
+	out.append(" ");
+	val(n, out);
+	out.append(" ");
+	out.append(U_AND);
+	out.append(" ");
+	val(n, out);
+	out.append(" ");
+	out.append(U_LE);
+	out.append(" 9223372036854775807)");
+}
+fn put_and(out byte[>..]&) {
+	out.append(" ");
+	out.append(U_AND);
+	out.append(" ");
+}
+fn put_to(out byte[>..]&) {
+	out.append(" ");
+	out.append(U_TO);
+	out.append(" ");
+}
+recursive fn fit(n int, out byte[>..]&) {
+	let k = NK[n];
+	if k == K_NUM || k == K_NAME {
+		out.append("True");
+	} else if k == K_NOT {
+		fit(NA[n], out);
+	} else if k == K_NEG {
+		out.append("(");
+		fit(NA[n], out);
+		put_and(out);
+		inr(n, out);
+		out.append(")");
+	} else if k == K_IF {
+		out.append("(");
+		fit(NA[n], out);
+		put_and(out);
+		out.append("(");
+		val(NA[n], out);
+		put_to(out);
+		fit(NB[n], out);
+		out.append(")");
+		put_and(out);
+		out.append("((");
+		out.append(U_NOT);
+		val(NA[n], out);
+		out.append(")");
+		put_to(out);
+		fit(NC[n], out);
+		out.append("))");
+	} else if k == K_LET {
+		out.append("(");
+		fit(NA[n], out);
+		put_and(out);
+		out.append("(let ");
+		out.append(lean_name(NT[n][..]));
+		out.append(" := ");
+		val(NA[n], out);
+		out.append("; ");
+		fit(NB[n], out);
+		out.append("))");
+	} else if k == K_CALL {
+		let argc = NARGS[n].len;
+		if (NT[n][..] == "min" || NT[n][..] == "max") && argc == 2 {
+			out.append("(");
+			fit(NARGS[n][0], out);
+			put_and(out);
+			fit(NARGS[n][1], out);
+			out.append(")");
+		} else if NT[n][..] == "abs" && argc == 1 {
+			out.append("(");
+			fit(NARGS[n][0], out);
+			put_and(out);
+			out.append("(-9223372036854775808 < ");
+			val(NARGS[n][0], out);
+			out.append("))");
+		} else {
+			out.append("(");
+			for i in argc {
+				fit(NARGS[n][i], out);
+				put_and(out);
+			}
+			out.append("(");
+			out.append(NT[n][..]);
+			out.append("_fits");
+			for i in argc {
+				out.append(" ");
+				val(NARGS[n][i], out);
+			}
+			out.append("))");
+		}
+	} else {
+		let op = NT[n][..];
+		let a = NA[n];
+		let b = NB[n];
+		out.append("(");
+		fit(a, out);
+		put_and(out);
+		if op == "&&" {
+			out.append("(");
+			val(a, out);
+			put_to(out);
+			fit(b, out);
+			out.append(")");
+		} else if op == "||" {
+			out.append("((");
+			out.append(U_NOT);
+			val(a, out);
+			out.append(")");
+			put_to(out);
+			fit(b, out);
+			out.append(")");
+		} else {
+			fit(b, out);
+			if op == "+" || op == "-" || op == "*" {
+				put_and(out);
+				inr(n, out);
+			} else if op == "/" || op == "%" {
+				put_and(out);
+				out.append("(");
+				val(b, out);
+				out.append(" ");
+				out.append(U_NE);
+				out.append(" 0)");
+				put_and(out);
+				inr(n, out);
+			} else if op == "<<" || op == ">>" {
+				put_and(out);
+				out.append("(0 ");
+				out.append(U_LE);
+				out.append(" ");
+				val(b, out);
+				out.append(")");
+				put_and(out);
+				out.append("(");
+				val(b, out);
+				out.append(" < 64)");
+				put_and(out);
+				inr(n, out);
+			}
+		}
+		out.append(")");
+	}
+}
+fn find(name const byte[:]) int {
+	let pat = str("fn ", name, "(");
+	for i in SRC.len {
+		if (i == 0 || SRC[i - 1] == '\n') && starts_with(SRC[i..], pat) { return i + pat.len; }
+	}
+	-1
+}
+fn translate(name const byte[:], out byte[>..]&) {
+	FN.clear();
+	FN.append(name);
+	let at_pos = find(name);
+	if at_pos == -1 { die(str(FN, ": not found at top level")); }
+	POS = at_pos;
+	next();
+	var names byte[>..] = [];
+	while !is(")") {
+		if KIND != 2 { die(str(FN, ": every parameter must be an int")); }
+		names.push(' ');
+		names.append(lean_name(TOK[..]));
+		next();
+		if !is("int") { die(str(FN, ": every parameter must be an int")); }
+		next();
+		if is(",") {
+			next();
+		} else if !is(")") {
+			die(str(FN, ": every parameter must be an int"));
+		}
+	}
+	next();
+	if !is("int") && !is("bool") { die(str(FN, ": the result must be int or bool")); }
+	let is_bool = is("bool");
+	next();
+	want("{");
+	let root = body();
+	var binder byte[>..] = [];
+	if names.len > 0 {
+		binder.append(" (");
+		binder.append(names[1..]);
+		binder.append(" : Int)");
+	}
+	if boolish(root) != is_bool { die(str(FN, ": the body does not match the result type")); }
+	format(out, "def ", name, binder, " : ");
+	if is_bool { out.append("Prop"); } else { out.append("Int"); }
+	out.append(" :=\n  ");
+	val(root, out);
+	out.append("\n");
+	if is_bool {
+		format(out, "instance", binder, " : Decidable (", name, names, ") := by unfold ", name, "; infer_instance\n");
+	}
+	format(out, "def ", name, "_fits", binder, " : Prop :=\n  ");
+	fit(root, out);
+	out.append("\n");
+	DONE.push(name);
+	DONEB.push(is_bool);
+}
+fn has_text(text const byte[:], word const byte[:]) bool {
+	for i in text.len {
+		if starts_with(text[i..], word) { return true; }
+	}
+	false
+}
+fn main() {
+	let av = args();
+	if av.len < 6 { die("usage: prove SOURCE OUT NAMESPACE PROOFS FUNCTION..."); }
+	var src_path byte[..4096] = [];
+	var out_path byte[..4096] = [];
+	var space byte[..4096] = [];
+	var proofs_path byte[..4096] = [];
+	for a, i in av {
+		if i == 1 { src_path.append(a); }
+		if i == 2 { out_path.append(a); }
+		if i == 3 { space.append(a); }
+		if i == 4 { proofs_path.append(a); }
+	}
+	if !read_file(src_path[..], SRC) { die(str("cannot read ", src_path[..])); }
+	var out byte[>..] = [];
+	format(out, "namespace ", space[..], "\n");
+	var count = 0;
+	for a, i in av {
+		if i >= 5 {
+			translate(a[..], out);
+			count++;
+		}
+	}
+	format(out, "end ", space[..], "\n");
+	if proofs_path[..] != "-" {
+		var proofs byte[>..] = [];
+		if !read_file(proofs_path[..], proofs) { die(str("cannot read ", proofs_path[..])); }
+		if has_text(proofs[..], "sorry") || has_text(proofs[..], "admit") || has_text(proofs[..], "axiom") { die("the proofs file uses sorry, admit or axiom"); }
+		out.append(proofs);
+	}
+	if !write_file(out_path[..], out[..]) { die(str("cannot write ", out_path[..])); }
+	print("prove: wrote ", count, " definitions");
+}

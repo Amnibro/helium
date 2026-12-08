@@ -1,0 +1,181 @@
+import math;
+import vec;
+import os;
+import noise.noise;
+import voxel.voxel;
+var FAILS int = 0;
+fn check(name, ok bool) {
+	if !ok {
+		print(name, " FAILED");
+		FAILS += 1;
+	}
+}
+fn ball() voxel::Grid {
+	var g = voxel::make(33, 33, 33, 0.5, double3 { 0.0, 0.0, 0.0 });
+	voxel::sphere(g, double3 { 8.0, 8.0, 8.0 }, 5.0, true);
+	g
+}
+fn closed(m voxel::Mesh&) bool {
+	var keys int[>..] = [];
+	for t in m.idx.len / 3 {
+		for e in 3 {
+			let a = m.idx[t * 3 + e] as int;
+			let b = m.idx[t * 3 + (e + 1) % 3] as int;
+			keys.push(min(a, b) * 1000003 + max(a, b));
+		}
+	}
+	sort(keys) { a, b => a < b };
+	var i = 0;
+	while i < keys.len {
+		var j = i + 1;
+		while j < keys.len && keys[j] == keys[i] { j++; }
+		if j - i != 2 { return false; }
+		i = j;
+	}
+	keys.len > 0
+}
+fn v1() {
+	var g = voxel::make(9, 9, 9, 1.0, double3 { 0.0, 0.0, 0.0 });
+	check("V1 air", voxel::sample(g, double3 { 4.0, 4.0, 4.0 }) == 1.0);
+	voxel::put(g, 4, 4, 4, -1.0);
+	check("V1 put", voxel::get(g, 4, 4, 4) == -1.0);
+	check("V1 trilinear", abs(voxel::sample(g, double3 { 4.5, 4.0, 4.0 })) <= 0.000000001);
+	check("V1 clamp", voxel::get(g, -5, 99, 4) == voxel::get(g, 0, 8, 4));
+}
+fn v2() {
+	var g = ball();
+	check("V2 inside", voxel::solid(g, double3 { 8.0, 8.0, 8.0 }));
+	check("V2 outside", !voxel::solid(g, double3 { 8.0, 14.5, 8.0 }));
+	var count = 0;
+	for z in 33 {
+		for y in 33 {
+			for x in 33 {
+				if voxel::get(g, x, y, z) < 0.0 { count++; }
+			}
+		}
+	}
+	let want = 4.0 / 3.0 * PI * 125.0;
+	check("V2 volume", abs(count * 0.125 - want) <= 0.06 * want);
+	let d = voxel::grad(g, double3 { 8.0, 12.5, 8.0 });
+	check("V2 grad", abs(d.x) <= 0.05 && abs(d.y - 1.0) <= 0.05 && abs(d.z) <= 0.05);
+}
+fn corner(m voxel::Mesh&, i int) double3 {
+	let k = (m.idx[i] as int) * 3;
+	double3 { m.pos[k], m.pos[k + 1], m.pos[k + 2] }
+}
+fn face_normal(m voxel::Mesh&, t int) double3 {
+	let a = corner(m, t * 3);
+	let u = corner(m, t * 3 + 1) - a;
+	let v = corner(m, t * 3 + 2) - a;
+	double3 { u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x }
+}
+fn v3() {
+	var g = ball();
+	var m = voxel::Mesh { .. };
+	voxel::mesh(g, voxel::whole(g), m);
+	let c = double3 { 8.0, 8.0, 8.0 };
+	let tris = m.idx.len / 3;
+	check("V3 some", tris > 1000);
+	var on = true;
+	var normals = true;
+	for i in m.pos.len / 3 {
+		let d = double3 { m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2] } - c;
+		let r = sqrt(dot(d, d));
+		if r < 4.5 || r > 5.5 { on = false; }
+		let n = double3 { m.nrm[i * 3], m.nrm[i * 3 + 1], m.nrm[i * 3 + 2] };
+		if abs(sqrt(dot(n, n)) - 1.0) > 0.000001 || !(dot(n, d) / r > 0.9) { normals = false; }
+	}
+	check("V3 on surface", on);
+	check("V3 closed", closed(m));
+	var outward = true;
+	for t in tris {
+		let sum = corner(m, t * 3) + corner(m, t * 3 + 1) + corner(m, t * 3 + 2);
+		let mid = double3 { sum.x / 3.0, sum.y / 3.0, sum.z / 3.0 };
+		if !(dot(face_normal(m, t), mid - c) > 0.0) { outward = false; }
+	}
+	check("V3 outward", outward);
+	check("V3 normals", normals);
+}
+fn add_box(g voxel::Grid&, lo double3, hi double3) {
+	let cx = (lo.x + hi.x) / 2.0;
+	let cy = (lo.y + hi.y) / 2.0;
+	let cz = (lo.z + hi.z) / 2.0;
+	let hx = (hi.x - lo.x) / 2.0;
+	let hy = (hi.y - lo.y) / 2.0;
+	let hz = (hi.z - lo.z) / 2.0;
+	for z in 33 {
+		for y in 33 {
+			for x in 33 {
+				let qx = abs(x * 0.5 - cx) - hx;
+				let qy = abs(y * 0.5 - cy) - hy;
+				let qz = abs(z * 0.5 - cz) - hz;
+				let ox = max(qx, 0.0);
+				let oy = max(qy, 0.0);
+				let oz = max(qz, 0.0);
+				let d = sqrt(ox * ox + oy * oy + oz * oz) + min(max(qx, max(qy, qz)), 0.0);
+				let old = voxel::get(g, x, y, z);
+				if d < old { voxel::put(g, x, y, z, d); }
+			}
+		}
+	}
+}
+fn v4() {
+	var g = ball();
+	let b = voxel::sphere(g, double3 { 8.0, 13.0, 8.0 }, 2.5, false);
+	check("V4 dug", !voxel::solid(g, double3 { 8.0, 12.5, 8.0 }));
+	check("V4 kept", voxel::solid(g, double3 { 8.0, 8.0, 8.0 }));
+	var m = voxel::Mesh { .. };
+	voxel::mesh(g, voxel::whole(g), m);
+	check("V4 closed", closed(m));
+	add_box(g, double3 { 2.0, 2.0, 2.0 }, double3 { 4.0, 3.0, 4.0 });
+	check("V4 block", voxel::solid(g, double3 { 3.0, 2.5, 3.0 }) && !voxel::solid(g, double3 { 3.0, 3.6, 3.0 }));
+	var dirty bool[>..] = [];
+	voxel::touch(g, 8, b, dirty);
+	check("V4 chunks", voxel::chunk_count(g, 8) == 64);
+	var n = 0;
+	for d in dirty { if d { n++; } }
+	check("V4 dirty some", n >= 1 && n <= 27);
+	let hi = 2 + 4 * (3 + 4 * 2);
+	let high = hi < dirty.len && dirty[hi];
+	let low = dirty.len > 0 && dirty[0];
+	check("V4 dirty right", high && !low);
+}
+fn v5() {
+	var g = ball();
+	let hit, t = voxel::ray(g, double3 { 8.0, 15.5, 8.0 }, double3 { 0.0, -1.0, 0.0 }, 30.0);
+	check("V5 hit", hit && abs(t - 2.5) <= 0.05);
+	let up, tu = voxel::ray(g, double3 { 8.0, 15.5, 8.0 }, double3 { 0.0, 1.0, 0.0 }, 30.0);
+	check("V5 miss", !up);
+	let c = voxel::push_out(g, double3 { 8.0, 12.6, 8.0 }, 1.0);
+	check("V5 push", abs(c.y - 14.0) <= 0.1 && abs(c.x - 8.0) <= 0.05 && abs(c.z - 8.0) <= 0.05);
+}
+fn v6() {
+	var g = voxel::make(33, 33, 33, 1.0, double3 { 0.0, 0.0, 0.0 });
+	var n = noise::make(noise::PERLIN, 7);
+	n.frequency = 0.08;
+	voxel::from_noise(g, n, 16.0, 6.0);
+	check("V6 ground", voxel::solid(g, double3 { 16.0, 2.0, 16.0 }) && !voxel::solid(g, double3 { 16.0, 30.0, 16.0 }));
+	var m = voxel::Mesh { .. };
+	voxel::mesh(g, voxel::whole(g), m);
+	let tris = m.idx.len / 3;
+	check("V6 mesh", tris > 500);
+	var ups = 0;
+	for t in tris {
+		if face_normal(m, t).y > 0.0 { ups++; }
+	}
+	check("V6 up", ups * 2 > tris);
+}
+fn main() {
+	v1();
+	v2();
+	v3();
+	v4();
+	v5();
+	v6();
+	if FAILS == 0 {
+		print("voxel: ok");
+	} else {
+		print("voxel: FAILED ", FAILS);
+		exit(1);
+	}
+}

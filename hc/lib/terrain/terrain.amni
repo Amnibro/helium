@@ -1,0 +1,336 @@
+import math;
+import vec;
+import noise.noise;
+namespace terrain;
+let RAISE = 0;
+let FLATTEN = 1;
+let SMOOTH = 2;
+struct Field { w int, h int, cell real, y f32[>..] }
+struct Patch { pos f32[], nrm f32[], uv f32[], idx u32[] }
+struct Tile { x0 int, z0 int, size int, step int }
+fn make(w int, h int, cell real) Field {
+	var f = Field { w: w, h: h, cell: cell, y: [] };
+	f.y.resize(w * h, 0.0);
+	f
+}
+fn from_noise(n noise::Noise, w int, h int, cell real, amp real) Field {
+	var f = Field { w: w, h: h, cell: cell, y: [] };
+	for iz in h {
+		for ix in w {
+			f.y.push((amp * noise::sample(n, double3 { ix * cell, 0.0, iz * cell })) as f32);
+		}
+	}
+	f
+}
+fn from_gray(px const byte[:], w int, h int, cell real, amp real) Field {
+	var f = Field { w: w, h: h, cell: cell, y: [] };
+	for i in w * h {
+		f.y.push((amp * (px[i] as int) / 255.0) as f32);
+	}
+	f
+}
+fn from_gray16(px const byte[:], w int, h int, cell real, amp real) Field {
+	var f = Field { w: w, h: h, cell: cell, y: [] };
+	for i in w * h {
+		let v = (px[i * 2] as int) + (px[i * 2 + 1] as int) * 256;
+		f.y.push((amp * v / 65535.0) as f32);
+	}
+	f
+}
+fn at(f Field&, ix int, iz int) real {
+	let cx = clamp(ix, 0, f.w - 1);
+	let cz = clamp(iz, 0, f.h - 1);
+	let v real = f.y[cz * f.w + cx];
+	v
+}
+fn put(f Field&, ix int, iz int, v real) {
+	if ix >= 0 && ix < f.w && iz >= 0 && iz < f.h {
+		f.y[iz * f.w + ix] = v as f32;
+	}
+}
+fn height(f Field&, x real, z real) real {
+	let gx = clamp(x / f.cell, 0.0, (f.w - 1) * 1.0);
+	let gz = clamp(z / f.cell, 0.0, (f.h - 1) * 1.0);
+	let i = floor(gx) as int;
+	let k = floor(gz) as int;
+	let tx = gx - i;
+	let tz = gz - k;
+	let near = at(f, i, k) * (1.0 - tx) + at(f, i + 1, k) * tx;
+	let far = at(f, i, k + 1) * (1.0 - tx) + at(f, i + 1, k + 1) * tx;
+	near * (1.0 - tz) + far * tz
+}
+fn grid_height(y const f32[:], w int, h int, cell real, x real, z real) real {
+	let gx = clamp(x / cell, 0.0, (w - 1) * 1.0);
+	let gz = clamp(z / cell, 0.0, (h - 1) * 1.0);
+	let i = floor(gx) as int;
+	let k = floor(gz) as int;
+	let tx = gx - i;
+	let tz = gz - k;
+	let i0 = clamp(i, 0, w - 1);
+	let i1 = clamp(i + 1, 0, w - 1);
+	let k0 = clamp(k, 0, h - 1);
+	let k1 = clamp(k + 1, 0, h - 1);
+	let a real = y[k0 * w + i0];
+	let b real = y[k0 * w + i1];
+	let c real = y[k1 * w + i0];
+	let d real = y[k1 * w + i1];
+	let near = a * (1.0 - tx) + b * tx;
+	let far = c * (1.0 - tx) + d * tx;
+	near * (1.0 - tz) + far * tz
+}
+fn grid_normal(y const f32[:], w int, h int, cell real, x real, z real) double3 {
+	let e = cell;
+	let dx = grid_height(y, w, h, cell, x + e, z) - grid_height(y, w, h, cell, x - e, z);
+	let dz = grid_height(y, w, h, cell, x, z + e) - grid_height(y, w, h, cell, x, z - e);
+	let ny = 2.0 * e;
+	let len = sqrt(dx * dx + ny * ny + dz * dz);
+	double3 { (0.0 - dx) / len, ny / len, (0.0 - dz) / len }
+}
+fn normal(f Field&, x real, z real) double3 {
+	grid_normal(f.y[..], f.w, f.h, f.cell, x, z)
+}
+fn slope(f Field&, x real, z real) real {
+	let c = clamp(grid_normal(f.y[..], f.w, f.h, f.cell, x, z).y, -1.0, 1.0);
+	atan2(sqrt(1.0 - c * c), c)
+}
+fn falloff(t real) real {
+	let u = clamp(t, 0.0, 1.0);
+	1.0 - u * u * (3.0 - 2.0 * u)
+}
+fn brush(f Field&, x real, z real, radius real, amount real, mode int) {
+	let target = grid_height(f.y[..], f.w, f.h, f.cell, x, z);
+	var old f32[>..] = [];
+	if mode == SMOOTH { old.append(f.y[..]); }
+	let blend = clamp(amount, 0.0, 1.0);
+	for iz in f.h {
+		for ix in f.w {
+			let ox = ix * f.cell - x;
+			let oz = iz * f.cell - z;
+			let d = sqrt(ox * ox + oz * oz);
+			if d < radius {
+				let k = falloff(d / radius);
+				let i = iz * f.w + ix;
+				let v real = f.y[i];
+				if mode == RAISE {
+					f.y[i] = (v + amount * k) as f32;
+				} else if mode == FLATTEN {
+					f.y[i] = (v + (target - v) * clamp(k * amount, 0.0, 1.0)) as f32;
+				} else if mode == SMOOTH {
+					var sum = 0.0;
+					for dz in -1..2 {
+						for dx in -1..2 {
+							let sx = clamp(ix + dx, 0, f.w - 1);
+							let sz = clamp(iz + dz, 0, f.h - 1);
+							let s real = old[sz * f.w + sx];
+							sum += s;
+						}
+					}
+					f.y[i] = (v + (sum / 9.0 - v) * clamp(k * amount, 0.0, 1.0)) as f32;
+				}
+			}
+		}
+	}
+}
+fn thermal(f Field&, talus real, rate real, passes int) {
+	var delta real[>..] = [];
+	for pass in passes {
+		delta.clear();
+		delta.resize(f.w * f.h, 0.0);
+		for iz in f.h {
+			for ix in f.w {
+				let i = iz * f.w + ix;
+				let here real = f.y[i];
+				fn spill(j int) {
+					let there real = f.y[j];
+					let drop = here - there - talus * f.cell;
+					if drop > 0.0 {
+						let m = rate * drop / 4.0;
+						delta[i] -= m;
+						delta[j] += m;
+					}
+				}
+				if ix > 0 { spill(i - 1); }
+				if ix + 1 < f.w { spill(i + 1); }
+				if iz > 0 { spill(i - f.w); }
+				if iz + 1 < f.h { spill(i + f.w); }
+			}
+		}
+		for i in f.w * f.h {
+			let v real = f.y[i];
+			f.y[i] = (v + delta[i]) as f32;
+		}
+	}
+}
+fn patch(f Field&, x0 int, z0 int, n int, step int, skirt real) Patch {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var uv f32[>..] = [];
+	var idx u32[>..] = [];
+	for k in n + 1 {
+		for i in n + 1 {
+			let sx = x0 + i * step;
+			let sz = z0 + k * step;
+			let wx = sx * f.cell;
+			let wz = sz * f.cell;
+			let cx = clamp(sx, 0, f.w - 1);
+			let cz = clamp(sz, 0, f.h - 1);
+			let sy = f.y[cz * f.w + cx];
+			pos.push(wx as f32);
+			pos.push(sy);
+			pos.push(wz as f32);
+			let m = grid_normal(f.y[..], f.w, f.h, f.cell, wx, wz);
+			nrm.push(m.x as f32);
+			nrm.push(m.y as f32);
+			nrm.push(m.z as f32);
+			uv.push((i * 1.0 / n) as f32);
+			uv.push((k * 1.0 / n) as f32);
+		}
+	}
+	for k in n {
+		for i in n {
+			let a = k * (n + 1) + i;
+			let b = a + 1;
+			let c = a + n + 1;
+			let d = c + 1;
+			idx.push(a as u32);
+			idx.push(c as u32);
+			idx.push(b as u32);
+			idx.push(b as u32);
+			idx.push(c as u32);
+			idx.push(d as u32);
+		}
+	}
+	if skirt > 0.0 {
+		for side in 4 {
+			fn edge(m int) int {
+				match side {
+					0 => m,
+					1 => n * (n + 1) + n - m,
+					2 => (n - m) * (n + 1),
+					_ => m * (n + 1) + n,
+				}
+			}
+			let first = pos.len / 3;
+			for m in n + 1 {
+				let v = edge(m);
+				let px = pos[v * 3];
+				let py real = pos[v * 3 + 1];
+				let pz = pos[v * 3 + 2];
+				pos.push(px);
+				pos.push((py - skirt) as f32);
+				pos.push(pz);
+				for c in 3 {
+					let q = nrm[v * 3 + c];
+					nrm.push(q);
+				}
+				for c in 2 {
+					let q = uv[v * 2 + c];
+					uv.push(q);
+				}
+			}
+			for m in n {
+				let a = edge(m);
+				let b = edge(m + 1);
+				let c = first + m;
+				let d = c + 1;
+				idx.push(a as u32);
+				idx.push(b as u32);
+				idx.push(c as u32);
+				idx.push(b as u32);
+				idx.push(d as u32);
+				idx.push(c as u32);
+			}
+		}
+	}
+	Patch { pos: copy(pos), nrm: copy(nrm), uv: copy(uv), idx: copy(idx) }
+}
+fn lod_for(dist real, base real, levels int) int {
+	let r = max(dist / base, 1.0);
+	let l = floor(log(r) / log(2.0)) as int;
+	clamp(l, 0, levels - 1)
+}
+recursive fn select_square(y const f32[:], w int, h int, cell real, eye double3, size int, split real, x int, z int, s int, out Tile[>..]&) {
+	if x >= w - 1 || z >= h - 1 { return; }
+	let cx = (x + s * 0.5) * cell;
+	let cz = (z + s * 0.5) * cell;
+	let dx = eye.x - cx;
+	let dy = eye.y - grid_height(y, w, h, cell, cx, cz);
+	let dz = eye.z - cz;
+	if s > size && sqrt(dx * dx + dy * dy + dz * dz) < split * s * cell {
+		let half = s / 2;
+		select_square(y, w, h, cell, eye, size, split, x, z, half, out);
+		select_square(y, w, h, cell, eye, size, split, x + half, z, half, out);
+		select_square(y, w, h, cell, eye, size, split, x, z + half, half, out);
+		select_square(y, w, h, cell, eye, size, split, x + half, z + half, half, out);
+	} else {
+		out.push(Tile { x0: x, z0: z, size: size, step: s / size });
+	}
+}
+fn select(f Field&, eye double3, size int, split real, out Tile[>..]&) {
+	var s = size;
+	while s < f.w - 1 || s < f.h - 1 { s *= 2; }
+	select_square(f.y[..], f.w, f.h, f.cell, eye, size, split, 0, 0, s, out);
+}
+fn layer_step(a real, b real, v real) real {
+	let t = clamp((v - a) / (b - a), 0.0, 1.0);
+	t * t * (3.0 - 2.0 * t)
+}
+fn layers(f Field&, x real, z real, sand_h real, snow_h real, rock_slope real) float4 {
+	let hh = grid_height(f.y[..], f.w, f.h, f.cell, x, z);
+	let c = clamp(grid_normal(f.y[..], f.w, f.h, f.cell, x, z).y, -1.0, 1.0);
+	let s = atan2(sqrt(1.0 - c * c), c);
+	let rock = layer_step(rock_slope - 0.15, rock_slope + 0.15, s);
+	let snow = layer_step(snow_h - 2.0, snow_h + 2.0, hh) * (1.0 - rock);
+	let sand = (1.0 - layer_step(sand_h, sand_h + 1.5, hh)) * (1.0 - rock);
+	let grass = max(0.0, 1.0 - rock - snow - sand);
+	let sum = grass + rock + snow + sand;
+	float4 { (grass / sum) as f32, (rock / sum) as f32, (snow / sum) as f32, (sand / sum) as f32 }
+}
+fn scatter(f Field&, seed u64, x0 real, z0 real, x1 real, z1 real, spacing real, max_slope real, min_h real, max_h real, out double3[>..]&) {
+	let cx0 = floor(x0 / spacing) as int;
+	let cx1 = floor(x1 / spacing) as int;
+	let cz0 = floor(z0 / spacing) as int;
+	let cz1 = floor(z1 / spacing) as int;
+	let wide = (f.w - 1) * f.cell;
+	let deep = (f.h - 1) * f.cell;
+	for cz in cz0..cz1 + 1 {
+		for cx in cx0..cx1 + 1 {
+			let hh = noise::hash3(seed, cx, 0, cz);
+			let jx = ((hh & 65535) as real) / 65536.0;
+			let jz = (((hh >> 16) & 65535) as real) / 65536.0;
+			let x = (cx + jx) * spacing;
+			let z = (cz + jz) * spacing;
+			if x >= x0 && x < x1 && z >= z0 && z < z1 && x >= 0.0 && x <= wide && z >= 0.0 && z <= deep {
+				let y = height(f, x, z);
+				if y >= min_h && y <= max_h && slope(f, x, z) <= max_slope {
+					out.push(double3 { x, y, z });
+				}
+			}
+		}
+	}
+}
+fn ray_under(f Field&, org double3, dir double3, t real) bool {
+	let x = org.x + dir.x * t;
+	let y = org.y + dir.y * t;
+	let z = org.z + dir.z * t;
+	x >= 0.0 && x <= (f.w - 1) * f.cell && z >= 0.0 && z <= (f.h - 1) * f.cell && y < height(f, x, z)
+}
+fn ray(f Field&, org double3, dir double3, maxd real) bool, real {
+	if ray_under(f, org, dir, 0.0) { return true, 0.0; }
+	let step = f.cell * 0.5;
+	var t = 0.0;
+	while t < maxd && step > 0.0 {
+		let next = min(t + step, maxd);
+		if ray_under(f, org, dir, next) {
+			var lo = t;
+			var hi = next;
+			for i in 16 {
+				let mid = (lo + hi) * 0.5;
+				if ray_under(f, org, dir, mid) { hi = mid; } else { lo = mid; }
+			}
+			return true, hi;
+		}
+		t = next;
+	}
+	return false, maxd;
+}

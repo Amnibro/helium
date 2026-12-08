@@ -24,6 +24,12 @@ step physkit sh -c 'for t in mover_test ragdoll_test; do HC_LIB=hc/lib "$0" buil
 step crowd sh -c 'HC_LIB=hc/lib "$0" build hc/test/nav/crowd_test.amni -o "$1/ct" 2>/dev/null && "$1/ct"' "$HN" "$W"
 step meshpack sh -c 'HC_LIB=hc/lib "$0" build hc/test/gfx/meshpack_test.amni -o "$1/mp" 2>/dev/null && "$1/mp"' "$HN" "$W"
 step noise sh -c 'HC_LIB=hc/lib "$0" build hc/test/noise/noise_test.amni -o "$1/nz" 2>/dev/null && "$1/nz"' "$HN" "$W"
+step terrain sh -c 'HC_LIB=hc/lib "$0" build hc/test/terrain/terrain_test.amni -o "$1/tr" 2>/dev/null && "$1/tr"' "$HN" "$W"
+step voxel sh -c 'HC_LIB=hc/lib "$0" build hc/test/voxel/voxel_test.amni -o "$1/vx" 2>/dev/null && "$1/vx"' "$HN" "$W"
+step texgen sh -c 'HC_LIB=hc/lib "$0" build hc/test/texgen/texgen_test.amni -o "$1/tg" 2>/dev/null && "$1/tg"' "$HN" "$W"
+step splat sh -c 'HC_LIB=hc/lib "$0" build hc/test/splat/splat_test.amni -o "$1/sp" 2>/dev/null && "$1/sp"' "$HN" "$W"
+LEAN=${LEAN:-/mnt/data/ai/tools/lean4/lean-4.36.0-linux/bin/lean}
+[ -x "$LEAN" ] && step prove sh -c 'HC_LIB=hc/lib "$0" build tools/prove/prove.amni -o "$1/prove" 2>/dev/null && "$1/prove" hc/lib/gfx/meshopt.amni "$1/Meshopt.lean" Meshopt hc/lib/gfx/meshopt.lean unzig s8 s16 && "$2" "$1/Meshopt.lean" && "$1/prove" hc/lib/splat/splat.amni "$1/Splat.lean" Splat hc/lib/splat/splat.lean stream_total && "$2" "$1/Splat.lean"' "$HN" "$W" "$LEAN"
 step net sh -c 'HC_LIB=hc/lib "$0" build hc/test/net/net_test.amni -o "$1/net" 2>/dev/null && "$1/net"' "$HN" "$W"
 step stream sh -c 'HC_LIB=hc/lib "$0" build hc/test/stream/stream_test.amni -o "$1/st" 2>/dev/null && STREAM_DIR="$1/stream" "$1/st"' "$HN" "$W"
 step audio3d sh -c 'HC_LIB=hc/lib "$0" build hc/test/audio3d/audio3d_test.amni -o "$1/a3" 2>/dev/null && "$1/a3"' "$HN" "$W"
@@ -40,6 +46,7 @@ step net_quic sh -c 'for t in cert tls wire conn link udp speed; do HC_LIB=hc/li
 step gf sh -c 'for v in HC_VK HC_NOVK HC_NOA64; do for t in gf/gf_dot hex_vk words_vk ord_vk; do env "$v=1" HC_LIB=hc/lib "$0" build hc/test/$t.he -o "$1/gf" 2>/dev/null && "$1/gf" $v | cmp -s - hc/test/$t.out || exit 1; done; done' "$HN" "$W"
 [ -n "${HELIUM_QUIC_INTEROP:-}" ] && step quic_interop sh -c 'HC_LIB=hc/lib "$0" build hc/test/net_quic/interop.he -o "$1/interop" 2>/dev/null && "$1/interop" "$1/interop.d" | cmp -s - hc/test/net_quic/interop.out' "$HN" "$W"
 [ -n "${HELIUM_GFX_TEST:-}" ] && step gfx env GFX_OUT="${GFX_OUT:-$W/gfx}" tools/hc/gfxtest.sh "$HN"
+[ -n "${HELIUM_GFX_TEST:-}" ] && step splats sh -c 'HC_LIB=hc/lib "$0" build hc/test/gfx/splats_check.amni -o "$1/sc" 2>/dev/null && "$1/sc" | grep -qx "splats: ok"' "$HN" "$W"
 [ -n "${HELIUM_WGSL_TEST:-}" ] && step wgsl node tools/hc/wgsltest.mjs "$HN"
 [ -n "${HELIUM_WEBGPU_TEST:-}" ] && step webgpu sh -c '${GPU_LOCK:+flock "$GPU_LOCK"} node tools/hc/webgputest.mjs "$0"' "$HN"
 [ $fail -eq 0 ] && echo "ci: ok" || echo "ci: FAILED"; exit $fail

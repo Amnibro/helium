@@ -1,0 +1,243 @@
+=== -433dd85dcc7a9118
+namespace texgen;
+import math;
+import vec;
+import noise.noise;
+=== 1655bfd53f95687c
+let CONST = 0;
+let U = 1;
+let V = 2;
+let NOISE = 3;
+let CELLS = 4;
+let BRICKS = 5;
+let CHECKER = 6;
+let ADD = 7;
+let MUL = 8;
+let MIX = 9;
+let INVERT = 10;
+let POW = 11;
+let STEP = 12;
+let REMAP = 13;
+let WARP = 14;
+let TILE = 15;
+let MAXV = 16;
+let MINV = 17;
+=== 3df22dbbade1b6c1
+struct Node { kind int, a int, b int, c int, p0 real, p1 real, p2 real, p3 real, seed u64 }
+struct Graph { nodes Node[>..] }
+struct Stop { t real, r real, g real, b real }
+struct Set { albedo byte[], normal byte[], orm byte[] }
+=== -4d35831b6e5c94df
+fn node(g Graph&, kind int, a int, b int, c int, p0 real, p1 real, p2 real, p3 real, seed u64) int {
+	g.nodes.push(Node { kind, a, b, c, p0, p1, p2, p3, seed });
+	g.nodes.len - 1
+}
+fn konst(g Graph&, v real) int { node(g, CONST, -1, -1, -1, v, 0.0, 0.0, 0.0, 0) }
+fn noise_node(g Graph&, kind int, freq real, octaves int, seed u64) int { node(g, NOISE, -1, -1, -1, kind as real, freq, octaves as real, 0.0, seed) }
+fn cells(g Graph&, freq real, seed u64) int { node(g, CELLS, -1, -1, -1, freq, 0.0, 0.0, 0.0, seed) }
+fn bricks(g Graph&, cols real, rows real, mortar real, bevel real) int { node(g, BRICKS, -1, -1, -1, cols, rows, mortar, bevel, 0) }
+fn mix(g Graph&, a int, b int, t int) int { node(g, MIX, a, b, t, 0.0, 0.0, 0.0, 0.0, 0) }
+fn warp(g Graph&, src int, by int, amount real) int { node(g, WARP, src, by, -1, amount, 0.0, 0.0, 0.0, 0) }
+=== 78de841daa2b21c8
+fn wrap(x real) real { x - floor(x) }
+fn sat(x real) real { clamp(x, 0.0, 1.0) }
+=== -7b9e9eb6da5f359d
+fn tile_noise(kind int, seed u64, freq real, octaves int, u real, v real) real {
+	var n = noise::make(kind, seed as! int);
+	n.fractal = noise::FBM;
+	n.octaves = octaves;
+	n.frequency = 1.0;
+	fn f(x real, y real) real { noise::sample(n, double3 { x * freq, y * freq, 0.37 }) }
+	let s = wrap(u);
+	let t = wrap(v);
+	let total = f(s, t) * (1.0 - s) * (1.0 - t) + f(s - 1.0, t) * s * (1.0 - t) + f(s, t - 1.0) * (1.0 - s) * t + f(s - 1.0, t - 1.0) * s * t;
+	sat(total * 0.5 + 0.5)
+}
+=== 63badfbd56ad2769
+fn cell_dist(seed u64, freq real, u real, v real) real {
+	let n = max(round(freq) as int, 1);
+	let px = wrap(u) * (n as real);
+	let py = wrap(v) * (n as real);
+	let ix = floor(px) as int;
+	let iy = floor(py) as int;
+	var best = 1.0e30;
+	for dy in -1..2 {
+		for dx in -1..2 {
+			let cx = ix + dx;
+			let cy = iy + dy;
+			let h = noise::hash3(seed, cx % n, cy % n, 0);
+			let fx = (cx as real) + ((h & 65535) as real) / 65536.0;
+			let fy = (cy as real) + (((h >> 16) & 65535) as real) / 65536.0;
+			let ex = fx - px;
+			let ey = fy - py;
+			best = min(best, ex * ex + ey * ey);
+		}
+	}
+	sat(sqrt(best))
+}
+=== -36305854eebe2cab
+fn brick(cols real, rows real, mortar real, bevel real, u real, v real) real {
+	let row = floor(wrap(v) * rows) as int;
+	let x = wrap(u) * cols + (if row % 2 == 1 { 0.5 } else { 0.0 });
+	let fx = wrap(x);
+	let fy = wrap(wrap(v) * rows);
+	let d = min(min(fx, 1.0 - fx), min(fy, 1.0 - fy));
+	if d < mortar { 0.0 } else { sat((d - mortar) / max(bevel, 1.0e-6)) }
+}
+=== 0fc732c7e0701dfb
+recursive fn eval(g Graph&, i int, u real, v real) real {
+	if i < 0 || i >= g.nodes.len { return 0.0; }
+	let n = g.nodes[i];
+	if n.kind == WARP {
+		let ou = eval(g, n.b, u, v);
+		let ov = eval(g, n.b, u + 0.31, v + 0.17);
+		return eval(g, n.a, u + (ou - 0.5) * n.p0, v + (ov - 0.5) * n.p0);
+	}
+	if n.kind == TILE { return eval(g, n.a, u * n.p0, v * n.p0); }
+	let va = eval(g, n.a, u, v);
+	let vb = eval(g, n.b, u, v);
+	let vc = eval(g, n.c, u, v);
+	if n.kind == CONST { return n.p0; }
+	if n.kind == U { return wrap(u); }
+	if n.kind == V { return wrap(v); }
+	if n.kind == NOISE { return tile_noise(n.p0 as int, n.seed, n.p1, n.p2 as int, u, v); }
+	if n.kind == CELLS { return cell_dist(n.seed, n.p0, u, v); }
+	if n.kind == BRICKS { return brick(n.p0, n.p1, n.p2, n.p3, u, v); }
+	if n.kind == CHECKER {
+		let sum = (floor(wrap(u) * n.p0) as int) + (floor(wrap(v) * n.p0) as int);
+		return if sum % 2 == 0 { 1.0 } else { 0.0 };
+	}
+	if n.kind == ADD { return sat(va + vb); }
+	if n.kind == MUL { return va * vb; }
+	if n.kind == MIX { return va + (vb - va) * vc; }
+	if n.kind == INVERT { return 1.0 - va; }
+	if n.kind == POW { return pow(va, n.p0); }
+	if n.kind == STEP {
+		if va < n.p0 - n.p1 { return 0.0; }
+		if va > n.p0 + n.p1 { return 1.0; }
+		if n.p1 > 0.0 {
+			let t = (va - (n.p0 - n.p1)) / (2.0 * n.p1);
+			return t * t * (3.0 - 2.0 * t);
+		}
+		return 1.0;
+	}
+	if n.kind == REMAP { return sat((va - n.p0) / (n.p1 - n.p0)); }
+	if n.kind == MAXV { return max(va, vb); }
+	if n.kind == MINV { return min(va, vb); }
+	return 0.0;
+}
+=== -174168f128fdca7a
+fn bake(g Graph&, i int, w int, h int, out f32[>..]&) {
+	for y in h {
+		for x in w {
+			out.push(eval(g, i, ((x as real) + 0.5) / (w as real), ((y as real) + 0.5) / (h as real)) as f32);
+		}
+	}
+}
+=== 3017157c97e051b5
+fn normal_map(height const f32[:], w int, h int, strength real, out byte[>..]&) {
+	for y in h {
+		for x in w {
+			let right = height[y * w + (x + 1) % w] as real;
+			let left = height[y * w + (x + w - 1) % w] as real;
+			let below = height[((y + 1) % h) * w + x] as real;
+			let above = height[((y + h - 1) % h) * w + x] as real;
+			let nx = 0.0 - (right - left) * strength;
+			let ny = 0.0 - (below - above) * strength;
+			let len = sqrt(nx * nx + ny * ny + 1.0);
+			out.push(floor((nx / len * 0.5 + 0.5) * 255.0 + 0.5) as byte);
+			out.push(floor((ny / len * 0.5 + 0.5) * 255.0 + 0.5) as byte);
+			out.push(floor((1.0 / len * 0.5 + 0.5) * 255.0 + 0.5) as byte);
+			out.push(255);
+		}
+	}
+}
+=== -53b5a1e1053b7e88
+fn ramp(vals const f32[:], stops const Stop[:], out byte[>..]&) {
+	for val in vals {
+		let t = val as real;
+		var c = stops[0];
+		if t > stops[0].t {
+			c = stops[stops.len - 1];
+			if t < c.t {
+				var k = 0;
+				while t > stops[k + 1].t { k++; }
+				let lo = stops[k];
+				let hi = stops[k + 1];
+				let f = (t - lo.t) / (hi.t - lo.t);
+				c = Stop { t, lo.r + (hi.r - lo.r) * f, lo.g + (hi.g - lo.g) * f, lo.b + (hi.b - lo.b) * f };
+			}
+		}
+		out.push(floor(c.r * 255.0 + 0.5) as byte);
+		out.push(floor(c.g * 255.0 + 0.5) as byte);
+		out.push(floor(c.b * 255.0 + 0.5) as byte);
+		out.push(255);
+	}
+}
+=== 641c3d77d217cb07
+fn cavity(height const f32[:], w int, h int, radius int, out f32[>..]&) {
+	let side = 2 * radius + 1;
+	for y in h {
+		for x in w {
+			var sum = 0.0;
+			for dy in -radius..radius + 1 {
+				for dx in -radius..radius + 1 {
+					sum += height[((y + dy) % h) * w + (x + dx) % w] as real;
+				}
+			}
+			let m = sum / ((side * side) as real);
+			out.push(sat(1.0 - 4.0 * max(0.0, m - (height[y * w + x] as real))) as f32);
+		}
+	}
+}
+=== 297b4c4c5716a110
+fn pbr(g Graph&, height_node int, rough_node int, stops const Stop[:], metal real, strength real, w int, h int) Set {
+	var height f32[>..] = [];
+	bake(g, height_node, w, h, height);
+	var albedo byte[>..] = [];
+	ramp(height[..], stops, albedo);
+	var normal byte[>..] = [];
+	normal_map(height[..], w, h, strength, normal);
+	var occ f32[>..] = [];
+	cavity(height[..], w, h, 2, occ);
+	var rough f32[>..] = [];
+	bake(g, rough_node, w, h, rough);
+	var orm byte[>..] = [];
+	for i in w * h {
+		orm.push(floor((occ[i] as real) * 255.0 + 0.5) as byte);
+		orm.push(floor((rough[i] as real) * 255.0 + 0.5) as byte);
+		orm.push(floor(metal * 255.0 + 0.5) as byte);
+		orm.push(255);
+	}
+	return Set { albedo: copy(albedo), normal: copy(normal), orm: copy(orm) };
+}
+=== 7bb55021ce5a0ddb
+fn preset_bricks(g Graph&, seed u64) int {
+	let base = bricks(g, 4.0, 8.0, 0.06, 0.12);
+	let grain = noise_node(g, noise::PERLIN, 6.0, 3, seed);
+	let quarter = konst(g, 0.25);
+	let scaled = node(g, MUL, quarter, grain, -1, 0.0, 0.0, 0.0, 0.0, 0);
+	let floor_level = konst(g, 0.75);
+	let shade = node(g, ADD, floor_level, scaled, -1, 0.0, 0.0, 0.0, 0.0, 0);
+	node(g, MUL, base, shade, -1, 0.0, 0.0, 0.0, 0.0, 0)
+}
+fn preset_rock(g Graph&, seed u64) int {
+	let spots = cells(g, 5.0, seed);
+	let inv = node(g, INVERT, spots, -1, -1, 0.0, 0.0, 0.0, 0.0, 0);
+	let rough = noise_node(g, noise::PERLIN, 4.0, 5, seed + 1);
+	let half = konst(g, 0.5);
+	let blend = mix(g, inv, rough, half);
+	let by = noise_node(g, noise::PERLIN, 3.0, 3, seed + 2);
+	warp(g, blend, by, 0.08)
+}
+fn preset_planks(g Graph&, seed u64) int {
+	let base = bricks(g, 1.0, 6.0, 0.03, 0.05);
+	let grain = noise_node(g, noise::PERLIN, 2.0, 4, seed);
+	let by = noise_node(g, noise::PERLIN, 12.0, 3, seed + 1);
+	let bent = warp(g, grain, by, 0.02);
+	let fifth = konst(g, 0.2);
+	let scaled = node(g, MUL, fifth, bent, -1, 0.0, 0.0, 0.0, 0.0, 0);
+	let floor_level = konst(g, 0.8);
+	let shade = node(g, ADD, floor_level, scaled, -1, 0.0, 0.0, 0.0, 0.0, 0);
+	node(g, MUL, base, shade, -1, 0.0, 0.0, 0.0, 0.0, 0)
+}

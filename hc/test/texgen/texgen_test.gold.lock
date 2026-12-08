@@ -1,0 +1,176 @@
+=== -77eac9ee2129914e
+import math;
+import vec;
+import os;
+import noise.noise;
+import texgen.texgen;
+=== 2f8a4dc489ab622b
+var FAILS int = 0;
+fn check(name const byte[:], ok bool) {
+	if !ok {
+		print(name, " FAILED");
+		FAILS += 1;
+	}
+}
+=== -5bc99ccdf75a0cec
+fn g1() {
+	var g = texgen::Graph { nodes: [] };
+	let c = texgen::konst(g, 0.25);
+	let a = texgen::node(g, texgen::U, 0, 0, 0, 0, 0, 0, 0, 0);
+	let b = texgen::node(g, texgen::V, 0, 0, 0, 0, 0, 0, 0, 0);
+	let s = texgen::node(g, texgen::ADD, a, c, 0, 0, 0, 0, 0, 0);
+	check("G1 const", texgen::eval(g, c, 0.3, 0.9) == 0.25);
+	check("G1 u", abs(texgen::eval(g, a, 1.25, 0.5) - 0.25) <= 1e-12);
+	check("G1 add", abs(texgen::eval(g, s, 0.5, 0.0) - 0.75) <= 1e-12 && texgen::eval(g, s, 0.9, 0.0) == 1.0);
+	check("G1 missing", texgen::eval(g, 99, 0.0, 0.0) == 0.0);
+	let m = texgen::mix(g, a, b, c);
+	check("G1 mix", abs(texgen::eval(g, m, 0.2, 0.6) - 0.3) <= 1e-12);
+}
+=== 237263b35d47cc5b
+fn g2() {
+	var in_range = true;
+	var lo = 1e30;
+	var hi = -1e30;
+	var differ = 0;
+	for k in 64 {
+		for i in 64 {
+			let u = (i + 0.5) / 64.0;
+			let v = (k + 0.5) / 64.0;
+			let x = texgen::tile_noise(noise::PERLIN, 7, 4, 4, u, v);
+			if x < 0.0 || x > 1.0 { in_range = false; }
+			lo = min(lo, x);
+			hi = max(hi, x);
+			if abs(x - texgen::tile_noise(noise::PERLIN, 8, 4, 4, u, v)) > 0.01 { differ += 1; }
+		}
+	}
+	var seam_u = true;
+	var seam_v = true;
+	for j in 64 {
+		let t = (j + 0.5) / 64.0;
+		if abs(texgen::tile_noise(noise::PERLIN, 7, 4, 4, 0.0005, t) - texgen::tile_noise(noise::PERLIN, 7, 4, 4, 0.9995, t)) >= 0.02 { seam_u = false; }
+		if abs(texgen::tile_noise(noise::PERLIN, 7, 4, 4, t, 0.0005) - texgen::tile_noise(noise::PERLIN, 7, 4, 4, t, 0.9995)) >= 0.02 { seam_v = false; }
+	}
+	check("G2 range", in_range);
+	check("G2 varied", hi - lo > 0.2);
+	check("G2 seam u", seam_u);
+	check("G2 seam v", seam_v);
+	check("G2 seeds", differ > 2048);
+}
+=== 500011b958ded69c
+fn g3() {
+	var in_range = true;
+	var lo = 1e30;
+	var zeros = 0;
+	var ones = 0;
+	for k in 64 {
+		for i in 64 {
+			let u = (i + 0.5) / 64.0;
+			let v = (k + 0.5) / 64.0;
+			let d = texgen::cell_dist(3, 6, u, v);
+			if d < 0.0 || d > 1.0 { in_range = false; }
+			lo = min(lo, d);
+			let h = texgen::brick(4, 8, 0.06, 0.12, u, v);
+			if h == 0.0 { zeros += 1; }
+			if h == 1.0 { ones += 1; }
+		}
+	}
+	var seam = true;
+	for j in 64 {
+		let t = (j + 0.5) / 64.0;
+		if abs(texgen::cell_dist(3, 6, 0.0005, t) - texgen::cell_dist(3, 6, 0.9995, t)) >= 0.02 { seam = false; }
+	}
+	check("G3 range", in_range);
+	check("G3 seam", seam);
+	check("G3 near zero", lo < 0.08);
+	let share = zeros / 4096.0;
+	check("G3 mortar", share >= 0.1 && share <= 0.35);
+	check("G3 top", ones / 4096.0 > 0.05);
+	check("G3 offset", texgen::brick(4, 8, 0.06, 0.12, 0.01, 0.0625) == 0.0 && texgen::brick(4, 8, 0.06, 0.12, 0.01, 0.1875) > 0.0);
+}
+=== -3c38d502243a082b
+fn g4() {
+	var g = texgen::Graph { nodes: [] };
+	let h = texgen::preset_bricks(g, 5);
+	var a f32[>..] = [];
+	var b f32[>..] = [];
+	texgen::bake(g, h, 64, 64, a);
+	texgen::bake(g, h, 64, 64, b);
+	check("G4 size", a.len == 4096);
+	check("G4 same", a == b);
+	var in_range = true;
+	for x in a { if x < 0.0 || x > 1.0 { in_range = false; } }
+	check("G4 range", in_range);
+	var flat f32[>..] = [];
+	for i in 256 { flat.push(0.5); }
+	var nm byte[>..] = [];
+	texgen::normal_map(flat, 16, 16, 4.0, nm);
+	var flat_ok = nm.len == 1024;
+	if flat_ok {
+		for i in 256 {
+			if nm[i * 4] != 128 || nm[i * 4 + 1] != 128 || nm[i * 4 + 2] != 255 || nm[i * 4 + 3] != 255 { flat_ok = false; }
+		}
+	}
+	check("G4 flat normal", flat_ok);
+	var vals f32[>..] = [0.0, 0.2, 1.0];
+	var stops texgen::Stop[>..] = [];
+	stops.push(texgen::Stop { 0.0, 0.0, 0.0, 0.0 });
+	stops.push(texgen::Stop { 1.0, 1.0, 0.4, 0.0 });
+	var rb byte[>..] = [];
+	texgen::ramp(vals, stops, rb);
+	let want byte[12] = [0, 0, 0, 255, 51, 20, 0, 255, 255, 102, 0, 255];
+	check("G4 ramp", rb[..] == want[..]);
+	var cav f32[>..] = [];
+	texgen::cavity(flat, 16, 16, 2, cav);
+	var cav_ok = cav.len == 256;
+	for x in cav { if x != 1.0 { cav_ok = false; } }
+	check("G4 cavity", cav_ok);
+}
+=== 71db3107393d85de
+fn g5() {
+	var g = texgen::Graph { nodes: [] };
+	let h = texgen::preset_rock(g, 9);
+	let r = texgen::konst(g, 0.8);
+	var stops texgen::Stop[>..] = [];
+	stops.push(texgen::Stop { 0.0, 0.2, 0.2, 0.22 });
+	stops.push(texgen::Stop { 1.0, 0.7, 0.68, 0.6 });
+	let s = texgen::pbr(g, h, r, stops, 0.0, 6.0, 32, 32);
+	check("G5 sizes", s.albedo.len == 4096 && s.normal.len == 4096 && s.orm.len == 4096);
+	var rough = true;
+	var up = true;
+	var relief = false;
+	for i in s.orm.len / 4 {
+		if s.orm[i * 4 + 1] != 204 || s.orm[i * 4 + 2] != 0 { rough = false; }
+	}
+	for i in s.normal.len / 4 {
+		if s.normal[i * 4 + 2] <= 128 { up = false; }
+		if s.normal[i * 4] != 128 { relief = true; }
+	}
+	check("G5 rough", rough);
+	check("G5 normal up", up);
+	check("G5 relief", relief);
+	var g2 = texgen::Graph { nodes: [] };
+	let h2 = texgen::preset_planks(g2, 4);
+	var p f32[>..] = [];
+	texgen::bake(g2, h2, 32, 32, p);
+	var in_range = p.len == 1024;
+	var varied = false;
+	for x in p {
+		if x < 0.0 || x > 1.0 { in_range = false; }
+		if x != p[0] { varied = true; }
+	}
+	check("G5 planks range", in_range && varied);
+}
+=== 58a3b1b4378020ca
+fn main() {
+	g1();
+	g2();
+	g3();
+	g4();
+	g5();
+	if FAILS == 0 {
+		print("texgen: ok");
+	} else {
+		print("texgen: FAILED ", FAILS);
+		exit(1);
+	}
+}

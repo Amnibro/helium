@@ -1,0 +1,76 @@
+=== -49c6c59279ec90b1
+import os;
+import math;
+import vec;
+import gfx;
+import gfx.splats;
+import splat.splat;
+=== -63d2ec2618ffd4f5
+var SEED int = 7;
+fn rnd() real {
+	SEED = (SEED * 1103515245 + 12345) % 2147483648;
+	SEED / 2147483648.0
+}
+=== -280b3cbfb596b9f2
+fn main() {
+	var path byte[>..] = [];
+	var given = false;
+	for a, i in args() {
+		if i == 1 {
+			path.append(a);
+			given = true;
+		}
+	}
+	if !given {
+		print("usage: splats_shot OUT.png");
+		exit(1);
+	}
+	if !gfx::open_headless(64, 64) {
+		print("splats_shot: no GPU");
+		exit(1);
+	}
+	let W = 960;
+	let H = 540;
+	var cloud = splat::Cloud { n: 0, pos: [..16800], scale: [..16800], rot: [..16800], col: [..16800] };
+	for i in 2800 {
+		let t = 2.0 * PI * (i / 2800.0);
+		let ox = rnd() * 0.24 - 0.12;
+		let oy = rnd() * 0.24 - 0.12;
+		let oz = rnd() * 0.24 - 0.12;
+		let sx = 0.16 * (0.7 + 0.6 * rnd());
+		let sy = 0.05 * (0.7 + 0.6 * rnd());
+		let sz = 0.05 * (0.7 + 0.6 * rnd());
+		let pos = double3 { (sin(t) + 2.0 * sin(2.0 * t)) * 1.5 + ox, (cos(t) - 2.0 * cos(2.0 * t)) * 1.5 + oy, -sin(3.0 * t) * 1.5 + oz };
+		splat::add(cloud, pos, double3 { sx, sy, sz }, cos(1.5 * t), 0.0, 0.0, sin(1.5 * t), 0.5 + 0.5 * sin(t), 0.5 + 0.5 * sin(t + 2.1), 0.5 + 0.5 * sin(t + 4.2), 0.75);
+	}
+	for i in 1000 {
+		let r = 7.0 * sqrt(rnd());
+		let a = 2.0 * PI * rnd();
+		let green = 0.2 + 0.1 * rnd();
+		splat::add(cloud, double3 { r * cos(a), -4.6, r * sin(a) }, double3 { 0.5, 0.04, 0.5 }, 1.0, 0.0, 0.0, 0.0, 0.12, green, 0.32, 0.5);
+	}
+	for i in 400 {
+		let x = rnd() * 16.0 - 8.0;
+		let y = rnd() * 16.0 - 8.0;
+		let z = rnd() * 8.0 - 6.0;
+		let s = 0.03 + 0.04 * rnd();
+		splat::add(cloud, double3 { x, y, z }, double3 { s, s, s }, 1.0, 0.0, 0.0, 0.0, 1.0, 0.9, 0.6, 0.6);
+	}
+	let cam = splat::look(double3 { 0.0, 1.5, 11.0 }, double3 { 0.0, -0.6, 0.0 }, double3 { 0.0, 1.0, 0.0 }, 0.9, W, H);
+	splats::init(4200);
+	splats::show(cloud, cam);
+	let target = gfx::render_target(W, H, gfx::RGBA8);
+	gfx::begin_pass(target, gfx::Texture{0}, float4 { 0.02, 0.025, 0.05, 1.0 });
+	splats::draw(splats::matrix(cam, 0.1, 100.0), false);
+	gfx::end_pass();
+	let saved = gfx::save_png(target, path);
+	gfx::release(target);
+	splats::release();
+	gfx::close();
+	if saved {
+		print("splats_shot: saved");
+	} else {
+		print("splats_shot: FAILED");
+		exit(1);
+	}
+}

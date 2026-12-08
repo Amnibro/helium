@@ -1,0 +1,82 @@
+=== -11c4ede9ba2dfa16
+import gfx;
+import math;
+import vec;
+import splat.splat;
+namespace splats;
+=== -47c18a89b9eca9d3
+struct ViewU { view_proj gfx::mat4, eye float4, right float4, up float4, fwd float4, focal float4 }
+=== -78a0b141939e5461
+var capacity int = 0;
+var count int = 0;
+var buf gfx::Buffer;
+var flat gfx::Pipeline;
+var deep gfx::Pipeline;
+var cam splat::Cam;
+=== -360c04905e34c1d
+fn ready() bool { capacity > 0 }
+=== -171b77e16c3ac8b4
+fn init(n int) bool {
+	if capacity > 0 { return true; }
+	let room = (max(n, 64) + 63) / 64 * 64;
+	var zero byte[>..] = [];
+	zero.resize(room * 64, 0);
+	buf = gfx::buffer(gfx::BUFFER_STORAGE, room * 64, zero[..]);
+	flat = gfx::pipeline(embed_shader("shaders/splat.vert"), embed_shader("shaders/splat.frag"), gfx::PipelineDesc { blend: gfx::BLEND_PREMULTIPLIED });
+	deep = gfx::pipeline(embed_shader("shaders/splat.vert"), embed_shader("shaders/splat.frag"), gfx::PipelineDesc { blend: gfx::BLEND_PREMULTIPLIED, depth_test: true, depth_write: false, depth_compare: gfx::COMPARE_LESS_EQUAL });
+	capacity = room;
+	true
+}
+=== -7421440c1f655271
+fn show(c splat::Cloud&, view splat::Cam) {
+	if capacity == 0 { return; }
+	cam = view;
+	var ids u32[>..] = [];
+	splat::order(c, view, ids);
+	count = min(ids.len, capacity);
+	if count > 0 {
+		var kept u32[>..] = [];
+		for i in ids.len - count..ids.len { kept.push(ids[i]); }
+		var packed f32[>..] = [];
+		splat::pack(c, kept[..], packed);
+		gfx::update_buffer(buf, 0, bytes_of(packed));
+	}
+}
+=== 669e48332d668592
+fn draw(view_proj gfx::mat4, depth bool) {
+	if count == 0 { return; }
+	if depth { gfx::bind(deep); } else { gfx::bind(flat); }
+	gfx::bind_storage_buffer(gfx::VERTEX, 0, buf);
+	let u = ViewU {
+		view_proj: view_proj,
+		eye: float4 { cam.eye.x as f32, cam.eye.y as f32, cam.eye.z as f32, splat::NEAR as f32 },
+		right: float4 { cam.right.x as f32, cam.right.y as f32, cam.right.z as f32, 0.0 },
+		up: float4 { cam.up.x as f32, cam.up.y as f32, cam.up.z as f32, 0.0 },
+		fwd: float4 { cam.fwd.x as f32, cam.fwd.y as f32, cam.fwd.z as f32, 0.0 },
+		focal: float4 { cam.fx as f32, cam.fy as f32, cam.w as f32, cam.h as f32 },
+	};
+	gfx::uniforms(gfx::VERTEX, 0, u);
+	gfx::draw(count * 6);
+}
+=== 009bacf49b85ed07
+fn matrix(view splat::Cam, near f32, far f32) gfx::mat4 {
+	let fovy = (2.0 * atan2(0.5 * (view.h as real) / (view.fy as real), 1.0)) as f32;
+	let aspect = ((view.w as real) / (view.h as real)) as f32;
+	let eye = float3 { view.eye.x as f32, view.eye.y as f32, view.eye.z as f32 };
+	let target = float3 { (view.eye.x + view.fwd.x) as f32, (view.eye.y + view.fwd.y) as f32, (view.eye.z + view.fwd.z) as f32 };
+	let up = float3 { view.up.x as f32, view.up.y as f32, view.up.z as f32 };
+	let proj gfx::mat4 = gfx::perspective(fovy, aspect, near, far);
+	let look gfx::mat4 = gfx::look_at(eye, target, up);
+	gfx::mul(proj, look)
+}
+=== 21ced6ddfbf20aa2
+fn clear() { count = 0; }
+=== 7bd0e6dae15fc44f
+fn release() {
+	if capacity == 0 { return; }
+	gfx::release(buf);
+	gfx::release(flat);
+	gfx::release(deep);
+	capacity = 0;
+	count = 0;
+}

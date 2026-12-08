@@ -1,0 +1,27 @@
+use std
+into voxel_test.amni
+
+A test program for the `voxel` library; imports math, vec, os, noise.noise and voxel.voxel. Already provided and never defined here: everything in namespaces voxel and noise, including `noise::make(kind int, seed int) Noise` and the kind constant `noise::PERLIN`. Library structs that hold lists (fields, grids, meshes, graphs, clouds) are never passed by value: keep each in a named variable and pass that variable, which the library takes by reference.
+
+Module variable `FAILS int` starts at 0. `check(name, ok bool)` prints the name and " FAILED" and adds one to FAILS when ok is false, and prints nothing otherwise.
+
+`ball() voxel::Grid`: g = voxel::make(33, 33, 33, 0.5, double3 of (0, 0, 0)); call voxel::sphere at (8, 8, 8) with radius 5 and add true, which makes a solid ball; give g.
+
+`closed(m voxel::Mesh&) bool` is true when the mesh is watertight: count every undirected edge of every triangle (use a map or a sorted list keyed by the smaller index times 1,000,003 plus the larger) and require each count to be exactly 2, with at least one triangle.
+
+`v1()`: g = voxel::make(9, 9, 9, 1.0, double3 of (0, 0, 0)). Check "V1 air" when sample at (4, 4, 4) is 1. Put -1 at (4, 4, 4): check "V1 put" when get there is -1 and "V1 trilinear" when sample at (4.5, 4, 4) is within 1e-9 of 0. Check "V1 clamp" when get at (-5, 99, 4) equals get at (0, 8, 4).
+
+`v2()`: g = ball(). Check "V2 inside" when solid at (8, 8, 8) and "V2 outside" when not solid at (8, 14.5, 8). Count samples below zero: check "V2 volume" when the count times 0.125 is within 6 percent of four thirds pi times 125. Check "V2 grad" when grad at (8, 12.5, 8) is within 0.05 of (0, 1, 0) on every component.
+
+`v3()`: g = ball(); m from mesh over whole(g). Check "V3 some" when it has more than 1000 triangles; "V3 on surface" when every vertex is between 4.5 and 5.5 from (8, 8, 8); "V3 closed" when closed(m); "V3 outward" when for every triangle the dot of its geometric normal with (its centroid minus (8, 8, 8)) is above 0; "V3 normals" when every vertex normal has length within 1e-6 of 1 and its dot with the unit vector from the center to the vertex is above 0.9.
+
+`v4()`: g = ball(); call voxel::sphere at (8, 13, 8) with radius 2.5 and add false (a dig), keeping the box it returns as b. Check "V4 dug" when not solid at (8, 12.5, 8) and "V4 kept" when solid at (8, 8, 8). m from mesh over whole(g): check "V4 closed" when closed(m). A box brush: call voxel::block from (2, 2, 2) to (4, 3, 4) with add true: check "V4 block" when solid at (3, 2.5, 3) and not solid at (3, 3.6, 3). Dirty list from touch with chunk size 8 and box b: check "V4 chunks" when chunk_count(g, 8) is 64, "V4 dirty some" when between 1 and 27 chunks are dirty, and "V4 dirty right" when the chunk whose box contains sample (16, 26, 16) is dirty and the chunk containing sample (1, 1, 1) is not.
+
+`v5()`: g = ball(). Ray from (8, 15.5, 8) straight down with maxd 30: check "V5 hit" when it hits with t within 0.05 of 2.5. Ray from (8, 15.5, 8) straight up: check "V5 miss" when it does not hit. c = push_out of (8, 12.6, 8) with radius 1: check "V5 push" when c.y is within 0.1 of 14 and c.x and c.z are within 0.05 of 8.
+
+`v6()`: g = voxel::make(33, 33, 33, 1.0, double3 of (0, 0, 0)); n = noise::make(noise::PERLIN, 7) with frequency 0.08; from_noise with ground 16 and amp 6. Check "V6 ground" when solid at (16, 2, 16) and not solid at (16, 30, 16). m from mesh over whole(g): check "V6 mesh" when it has more than 500 triangles and "V6 up" when more than half of its triangles have a geometric normal with y above 0.
+
+`main()`: v1 to v6; print "voxel: ok", or "voxel: FAILED " and the count and exit 1.
+
+expect:
+voxel: ok

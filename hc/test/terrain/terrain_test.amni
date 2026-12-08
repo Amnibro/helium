@@ -1,0 +1,196 @@
+import math;
+import vec;
+import os;
+import noise.noise;
+import terrain.terrain;
+var FAILS int = 0;
+fn check(name const byte[:], ok bool) {
+	if !ok {
+		print(name, " FAILED");
+		FAILS += 1;
+	}
+}
+fn hills() terrain::Field {
+	var n = noise::make(noise::PERLIN, 7);
+	n.frequency = 0.05;
+	terrain::from_noise(n, 65, 65, 1.0, 12.0)
+}
+fn t1() {
+	var f = terrain::make(9, 9, 2.0);
+	terrain::put(f, 4, 4, 5.0);
+	check("T1 sample", abs(terrain::height(f, 8.0, 8.0) - 5.0) <= 0.000000001);
+	check("T1 bilinear", abs(terrain::height(f, 7.0, 8.0) - 2.5) <= 0.000000001);
+	check("T1 clamp", terrain::height(f, -50.0, 900.0) == 0.0);
+	var g = terrain::make(9, 9, 1.0);
+	for iz in 9 { for ix in 9 { terrain::put(g, ix, iz, ix as real); } }
+	let nm = terrain::normal(g, 4.0, 4.0);
+	let h = 1.0 / sqrt(2.0);
+	check("T1 normal", abs(nm.x + h) <= 0.000000001 && abs(nm.y - h) <= 0.000000001 && abs(nm.z) <= 0.000000001);
+	check("T1 slope", abs(terrain::slope(g, 4.0, 4.0) - PI / 4.0) <= 0.000000001);
+}
+fn roughness(g terrain::Field&) real {
+	var sum = 0.0;
+	for iz in 65 {
+		for ix in 64 {
+			let dx = ix - 32;
+			let dz = iz - 32;
+			if dx * dx + dz * dz <= 25 { sum += abs(terrain::height(g, ix as real, iz as real) - terrain::height(g, (ix + 1) as real, iz as real)); }
+		}
+	}
+	sum
+}
+fn t2() {
+	var f = terrain::make(33, 33, 1.0);
+	terrain::brush(f, 16.0, 16.0, 6.0, 3.0, terrain::RAISE);
+	check("T2 raise peak", abs(terrain::height(f, 16.0, 16.0) - 3.0) <= 0.000000001);
+	check("T2 raise edge", terrain::height(f, 16.0, 23.0) == 0.0);
+	let a = terrain::height(f, 16.0, 16.0);
+	let b = terrain::height(f, 16.0, 18.0);
+	let c = terrain::height(f, 16.0, 20.0);
+	let d = terrain::height(f, 16.0, 22.0);
+	check("T2 monotone", a > b && b > c && c > d);
+	let before = terrain::height(f, 16.0, 17.0);
+	terrain::brush(f, 16.0, 16.0, 4.0, 1.0, terrain::FLATTEN);
+	let after = terrain::height(f, 16.0, 17.0);
+	check("T2 flatten", abs(after - 3.0) <= 0.05 && after > before);
+	var g = hills();
+	let r0 = roughness(g);
+	for i in 3 { terrain::brush(g, 32.0, 32.0, 8.0, 1.0, terrain::SMOOTH); }
+	let r1 = roughness(g);
+	check("T2 smooth", r1 < r0);
+}
+fn measure(f terrain::Field&) real, real {
+	var sum = 0.0;
+	var most = 0.0;
+	for iz in 65 {
+		for ix in 65 {
+			let h = terrain::height(f, ix as real, iz as real);
+			sum += h;
+			if ix < 64 { most = max(most, abs(terrain::height(f, (ix + 1) as real, iz as real) - h)); }
+			if iz < 64 { most = max(most, abs(terrain::height(f, ix as real, (iz + 1) as real) - h)); }
+		}
+	}
+	return sum, most;
+}
+fn t3() {
+	var f = hills();
+	let s0, m0 = measure(f);
+	terrain::thermal(f, 0.3, 0.5, 40);
+	let s1, m1 = measure(f);
+	check("T3 mass", abs(s1 - s0) <= 0.001);
+	check("T3 relax", m1 < m0);
+}
+fn t4() {
+	var f = hills();
+	var p = terrain::patch(f, 0, 0, 16, 2, 0.0);
+	let nv = p.pos.len / 3;
+	check("T4 counts", nv == 289 && p.idx.len == 1536);
+	var up = true;
+	var inside = true;
+	for i in p.idx.len { if p.idx[i] as int >= nv { inside = false; } }
+	if inside {
+		for t in p.idx.len / 3 {
+			let a = p.idx[t * 3] as int;
+			let b = p.idx[t * 3 + 1] as int;
+			let c = p.idx[t * 3 + 2] as int;
+			let ux = p.pos[b * 3] - p.pos[a * 3];
+			let uz = p.pos[b * 3 + 2] - p.pos[a * 3 + 2];
+			let vx = p.pos[c * 3] - p.pos[a * 3];
+			let vz = p.pos[c * 3 + 2] - p.pos[a * 3 + 2];
+			if !(uz * vx - ux * vz > 0.0) { up = false; }
+		}
+	}
+	check("T4 up", up);
+	check("T4 index range", inside);
+	var q = terrain::patch(f, 0, 0, 16, 2, 1.5);
+	check("T4 skirt counts", q.pos.len / 3 == 289 + 68 && q.idx.len == 1536 + 384);
+	var z = terrain::make(33, 33, 1.0);
+	var s = terrain::patch(z, 0, 0, 16, 2, 1.5);
+	var low = 0;
+	var flat = 0;
+	for v in s.pos.len / 3 {
+		let y = s.pos[v * 3 + 1] as real;
+		if abs(y + 1.5) <= 0.000001 { low++; } else if y == 0.0 { flat++; }
+	}
+	check("T4 skirt drop", low == 68 && flat == 289);
+	check("T4 lod", terrain::lod_for(5.0, 10.0, 4) == 0 && terrain::lod_for(25.0, 10.0, 4) == 1 && terrain::lod_for(10000.0, 10.0, 4) == 3);
+}
+fn t5() {
+	var f = hills();
+	var tiles terrain::Tile[>..] = [];
+	terrain::select(f, double3 { 10.0, 5.0, 10.0 }, 8, 2.0, tiles);
+	check("T5 some", tiles.len > 4);
+	var area = 0;
+	var quads = true;
+	var fine = false;
+	var coarse = false;
+	for t in tiles {
+		let x = t.x0 as int;
+		let z = t.z0 as int;
+		let w = (t.size * t.step) as int;
+		area += w * w;
+		if t.size != 8 { quads = false; }
+		if 10 >= x && 10 < x + w && 10 >= z && 10 < z + w { fine = t.step == 1; }
+		if 60 >= x && 60 < x + w && 60 >= z && 60 < z + w { coarse = t.step > 1; }
+	}
+	check("T5 cover", area == 64 * 64);
+	check("T5 quads", quads);
+	check("T5 near fine", fine && coarse);
+}
+fn t6() {
+	var f = hills();
+	var sums = true;
+	var ranged = true;
+	for i in 20 {
+		for k in 20 {
+			let w = terrain::layers(f, (3 * i) as real + 1.5, (3 * k) as real + 1.5, -4.0, 6.0, 0.6);
+			if !(abs((w.x + w.y + w.z + w.w) as real - 1.0) <= 0.000001) { sums = false; }
+			if w.x < 0.0 || w.x > 1.0 || w.y < 0.0 || w.y > 1.0 || w.z < 0.0 || w.z > 1.0 || w.w < 0.0 || w.w > 1.0 { ranged = false; }
+		}
+	}
+	check("T6 sum", sums);
+	check("T6 range", ranged);
+	var a double3[>..] = [];
+	var b double3[>..] = [];
+	terrain::scatter(f, 9, 0.0, 0.0, 64.0, 64.0, 2.0, 0.5, -100.0, 100.0, a);
+	terrain::scatter(f, 9, 16.0, 16.0, 48.0, 48.0, 2.0, 0.5, -100.0, 100.0, b);
+	check("T6 scatter some", a.len > 300);
+	var ground = true;
+	var stable = true;
+	var n = 0;
+	for p in a {
+		if !(abs(p.y - terrain::height(f, p.x, p.z)) <= 0.000000001) { ground = false; }
+		if p.x >= 16.0 && p.x < 48.0 && p.z >= 16.0 && p.z < 48.0 {
+			if n >= b.len { stable = false; } else if !(p == b[n]) { stable = false; }
+			n++;
+		}
+	}
+	check("T6 scatter on ground", ground);
+	check("T6 scatter stable", stable && n == b.len);
+}
+fn t7() {
+	var f = terrain::make(33, 33, 1.0);
+	for iz in 33 { for ix in 33 { terrain::put(f, ix, iz, 4.0); } }
+	let hit, t = terrain::ray(f, double3 { 16.0, 20.0, 16.0 }, double3 { 0.0, -1.0, 0.0 }, 100.0);
+	check("T7 hit", hit && abs(t - 16.0) <= 0.001);
+	let hit2, t2v = terrain::ray(f, double3 { 16.0, 20.0, 16.0 }, double3 { 0.0, 1.0, 0.0 }, 100.0);
+	check("T7 miss", !hit2);
+	let h = 1.0 / sqrt(2.0);
+	let hit3, t3v = terrain::ray(f, double3 { 2.0, 10.0, 16.0 }, double3 { h, -h, 0.0 }, 100.0);
+	check("T7 slant", hit3 && abs(t3v - 6.0 * sqrt(2.0)) <= 0.01);
+}
+fn main() {
+	t1();
+	t2();
+	t3();
+	t4();
+	t5();
+	t6();
+	t7();
+	if FAILS == 0 {
+		print("terrain: ok");
+	} else {
+		print("terrain: FAILED ", FAILS);
+		exit(1);
+	}
+}

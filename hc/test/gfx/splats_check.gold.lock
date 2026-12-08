@@ -1,0 +1,164 @@
+=== 54eff7c089fe96e4
+import os;
+import math;
+import vec;
+import gfx;
+import gfx.shapes;
+import gfx.linalg;
+import gfx.scene3d;
+import gfx.splats;
+import splat.splat;
+=== 6d0acdf7724c2e64
+var FAILS int = 0;
+var SEED int = 7;
+fn check(name const byte[:], ok bool) {
+	if !ok {
+		print(name, " FAILED");
+		FAILS += 1;
+	}
+}
+fn rnd() real {
+	SEED = (SEED * 1103515245 + 12345) % 2147483648;
+	SEED as real / 2147483648.0
+}
+=== 16b7d6e894e2abd6
+fn t1() {
+	let W = 200;
+	let H = 100;
+	var cloud = splat::Cloud { .. };
+	for k in 40 {
+		let x = -8.0 + 16.0 * rnd();
+		let y = -4.0 + 8.0 * rnd();
+		let z = -3.0 + 6.0 * rnd();
+		let sx = 0.15 + 0.75 * rnd();
+		let sy = 0.15 + 0.75 * rnd();
+		let sz = 0.15 + 0.75 * rnd();
+		var qw = -1.0 + 2.0 * rnd();
+		var qx = -1.0 + 2.0 * rnd();
+		var qy = -1.0 + 2.0 * rnd();
+		var qz = -1.0 + 2.0 * rnd();
+		if abs(qw) < 0.01 && abs(qx) < 0.01 && abs(qy) < 0.01 && abs(qz) < 0.01 {
+			qw = 1.0;
+			qx = 0.0;
+			qy = 0.0;
+			qz = 0.0;
+		}
+		let red = 0.1 + 0.9 * rnd();
+		let green = 0.1 + 0.9 * rnd();
+		let blue = 0.1 + 0.9 * rnd();
+		let opacity = 0.3 + 0.65 * rnd();
+		splat::add(cloud, double3 { x, y, z }, double3 { sx, sy, sz }, qw, qx, qy, qz, red, green, blue, opacity);
+	}
+	let cam = splat::look(double3 { 0.0, 0.0, 10.0 }, double3 { 0.0, 0.0, 0.0 }, double3 { 0.0, 1.0, 0.0 }, PI / 2.0, W, H);
+	splats::init(64);
+	splats::show(cloud, cam);
+	let target = gfx::render_target(W, H, gfx::RGBA8);
+	let began = gfx::begin_pass(target, gfx::Texture { 0 }, float4 { 0.0, 0.0, 0.0, 0.0 });
+	splats::draw(splats::matrix(cam, 0.1, 100.0), false);
+	gfx::end_pass();
+	let px = gfx::read_pixels(target);
+	var pic f32[>..] = [];
+	splat::raster(cloud, cam, pic);
+	check("T1 pass", began);
+	check("T1 size", px.len == W * H * 4);
+	var covered = 0;
+	for i in pic.len / 4 {
+		if pic[i * 4 + 3] > 0.05 { covered += 1; }
+	}
+	check("T1 covered", covered >= 1000);
+	var worst = 0.0;
+	var total = 0.0;
+	let n = min(px.len, pic.len);
+	for i in n {
+		let e = abs(px[i] as real / 255.0 - pic[i] as real);
+		worst = max(worst, e);
+		total += e;
+	}
+	let mean = total / (W * H * 4) as real;
+	check("T1 worst", worst <= 0.04);
+	check("T1 mean", mean <= 0.004);
+	if !(worst <= 0.04 && mean <= 0.004) { print("T1 worst error ", worst, " mean error ", mean); }
+	gfx::release(target);
+	splats::clear();
+}
+=== -450406d813d497da
+fn t2() {
+	let W = 200;
+	let H = 100;
+	var cloud = splat::Cloud { .. };
+	splat::add(cloud, double3 { 4.0, 2.0, 0.0 }, double3 { 0.5, 0.5, 0.5 }, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.9);
+	let cam = splat::look(double3 { 0.0, 0.0, 5.0 }, double3 { 0.0, 0.0, 0.0 }, double3 { 0.0, 1.0, 0.0 }, PI / 2.0, W, H);
+	splats::init(64);
+	splats::show(cloud, cam);
+	let target = gfx::render_target(W, H, gfx::RGBA8);
+	let began = gfx::begin_pass(target, gfx::Texture { 0 }, float4 { 0.0, 0.0, 0.0, 0.0 });
+	splats::draw(splats::matrix(cam, 0.1, 100.0), false);
+	gfx::end_pass();
+	let px = gfx::read_pixels(target);
+	var best = 0;
+	var at = 0;
+	for i in px.len / 4 {
+		let a = px[i * 4 + 3] as int;
+		if a > best {
+			best = a;
+			at = i;
+		}
+	}
+	check("T2 lit", best > 150);
+	check("T2 right", at % W > W / 2 + 5);
+	check("T2 top", at / W < H / 2 - 5);
+	gfx::release(target);
+	splats::clear();
+}
+=== 296e2de5eda5603c
+fn t3() {
+	let W = 320;
+	let H = 180;
+	s3d::init(W, H);
+	s3d::items.clear();
+	s3d::lights.clear();
+	let floor_id = s3d::add(shapes::plane(30.0, shapes::material(linalg::v3(0.5, 0.5, 0.48), 0.0, 0.8)));
+	s3d::place(floor_id, gfx::mat4_identity);
+	s3d::view.eye = linalg::v3(0.0, 2.0, 8.0);
+	s3d::view.target = linalg::v3(0.0, 1.0, 0.0);
+	s3d::view.up = linalg::v3(0.0, 1.0, 0.0);
+	s3d::view.fov_y = 0.9;
+	s3d::view.near = 0.1;
+	s3d::view.far = 200.0;
+	let target = gfx::render_target(W, H, gfx::RGBA8);
+	for k in 4 { s3d::render(target); }
+	let before = gfx::read_pixels(target);
+	let at = (90 * W + 160) * 4;
+	let r0 = before[at] as int;
+	let g0 = before[at + 1] as int;
+	var cloud = splat::Cloud { .. };
+	splat::add(cloud, double3 { 0.0, 1.0, 0.0 }, double3 { 0.8, 0.8, 0.8 }, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.95);
+	let cam = splat::look(double3 { 0.0, 2.0, 8.0 }, double3 { 0.0, 1.0, 0.0 }, double3 { 0.0, 1.0, 0.0 }, 0.9, W, H);
+	splats::show(cloud, cam);
+	for k in 8 { s3d::render(target); }
+	let after = gfx::read_pixels(target);
+	let r1 = after[at] as int;
+	let g1 = after[at + 1] as int;
+	check("T3 scene", r1 - g1 >= r0 - g0 + 60);
+	if !(r1 - g1 >= r0 - g0 + 60) { print("T3 bytes r0=", r0, " g0=", g0, " r1=", r1, " g1=", g1); }
+	gfx::release(target);
+	splats::clear();
+}
+=== -c6cae2e24bc38a5
+fn main() {
+	if !gfx::open_headless(64, 64) {
+		print("splats: skipped");
+		return;
+	}
+	t1();
+	t2();
+	t3();
+	splats::release();
+	gfx::close();
+	if FAILS == 0 {
+		print("splats: ok");
+	} else {
+		print("splats: FAILED ", FAILS);
+		exit(1);
+	}
+}

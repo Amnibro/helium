@@ -1,0 +1,271 @@
+import math;
+import vec;
+import os;
+import splat.splat;
+var FAILS int = 0;
+fn check(name const byte[:], ok bool) {
+	if !ok {
+		print(name, " FAILED");
+		FAILS += 1;
+	}
+}
+fn near_to(a real, b real, eps real) bool { abs(a - b) <= eps }
+fn put_f32(out byte[>..]&, v real) {
+	var x f32[1] = [v as f32];
+	out.append(bytes_of(x));
+}
+fn put_text(out byte[>..]&, s const byte[:]) { out.append(s); }
+fn cam() splat::Cam { splat::look(double3 { 0.0, 0.0, 10.0 }, double3 { 0.0, 0.0, 0.0 }, double3 { 0.0, 1.0, 0.0 }, PI / 2.0, 200, 100) }
+fn blank() splat::Cloud { splat::Cloud { n: 0, pos: [..1024], scale: [..1024], rot: [..1024], col: [..1024] } }
+fn s1() {
+	var c = blank();
+	splat::add(c, double3 { 1.0, 2.0, 3.0 }, double3 { 0.5, 0.25, 2.0 }, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.8);
+	splat::add(c, double3 { -4.0, 0.0, 9.0 }, double3 { 1.0, 1.0, 1.0 }, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 1.0);
+	check("S1 unit quat", c.rot[4] == 0.0 && c.rot[5] == 0.0 && c.rot[6] == 1.0 && c.rot[7] == 0.0);
+	var bytes byte[>..] = [];
+	splat::save_splat(c, bytes);
+	check("S1 size", bytes.len == 64);
+	var d = blank();
+	splat::load_splat(bytes, d);
+	check("S1 count", d.n == 2);
+	if d.n == 2 {
+		var pos_ok = true;
+		var scale_ok = true;
+		var color_ok = true;
+		var quat_ok = true;
+		for i in 6 {
+			if d.pos[i] != c.pos[i] { pos_ok = false; }
+			if d.scale[i] != c.scale[i] { scale_ok = false; }
+		}
+		for i in 8 {
+			if !near_to(d.col[i], c.col[i], 0.003) { color_ok = false; }
+			if !near_to(d.rot[i], c.rot[i], 0.02) { quat_ok = false; }
+		}
+		check("S1 pos", pos_ok);
+		check("S1 scale", scale_ok);
+		check("S1 color", color_ok);
+		check("S1 quat", quat_ok);
+	}
+	var e = blank();
+	check("S1 bad size", !splat::load_splat(bytes[..31], e));
+}
+fn make_ply(out byte[>..]&, opacity bool, red bool) {
+	put_text(out, "ply\nformat binary_little_endian 1.0\nelement vertex 1\n");
+	let names = "x y z f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3";
+	each_split(names, ' ') {
+		if opacity || it != "opacity" {
+			put_text(out, "property float ");
+			put_text(out, it);
+			put_text(out, "\n");
+		}
+	};
+	if red { put_text(out, "property uchar red\n"); }
+	put_text(out, "end_header\n");
+	let ln2 = 0.6931471805599453;
+	let values = [1.0, 2.0, 3.0, 0.0, 1.0, -5.0, 0.0, ln2, ln2, ln2, 2.0, 0.0, 0.0, 0.0];
+	for v in values { put_f32(out, v); }
+}
+fn s2() {
+	var a byte[>..] = [];
+	make_ply(a, true, false);
+	var c = blank();
+	let ok = splat::load_ply(a, c);
+	check("S2 loads", ok && c.n == 1);
+	if ok && c.n == 1 {
+		check("S2 pos", c.pos[0] == 1.0 && c.pos[1] == 2.0 && c.pos[2] == 3.0);
+		check("S2 color", near_to(c.col[0], 0.5, 0.000001) && near_to(c.col[1], 0.78209479, 0.00001) && c.col[2] == 0.0);
+		check("S2 opacity", near_to(c.col[3], 0.5, 0.000001));
+		check("S2 scale", near_to(c.scale[0], 2.0, 0.00001) && near_to(c.scale[1], 2.0, 0.00001) && near_to(c.scale[2], 2.0, 0.00001));
+		check("S2 quat", c.rot[0] == 1.0 && c.rot[1] == 0.0 && c.rot[2] == 0.0 && c.rot[3] == 0.0);
+	}
+	var b byte[>..] = [];
+	make_ply(b, false, false);
+	var d = blank();
+	check("S2 missing", !splat::load_ply(b, d));
+	var r byte[>..] = [];
+	make_ply(r, true, true);
+	var e = blank();
+	check("S2 type", !splat::load_ply(r, e));
+}
+fn unit_splat(c splat::Cloud&, p double3, col double4) {
+	splat::add(c, p, double3 { 1.0, 1.0, 1.0 }, 1.0, 0.0, 0.0, 0.0, col.x, col.y, col.z, col.w);
+}
+fn make_q(q splat::Cloud&) {
+	let white = double4 { 1.0, 1.0, 1.0, 1.0 };
+	unit_splat(q, double3 { 0.0, 0.0, 0.0 }, white);
+	unit_splat(q, double3 { 1.0, 1.0, 0.0 }, white);
+	unit_splat(q, double3 { 0.0, 0.0, 20.0 }, white);
+}
+fn s3() {
+	let origin = double3 { 0.0, 0.0, 0.0 };
+	let sc = double3 { 1.0, 2.0, 3.0 };
+	var a = blank();
+	splat::add(a, origin, sc, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0);
+	let m = splat::cov3(a, 0);
+	check("S3 cov axis", near_to(m.xx, 1.0, 0.00001) && near_to(m.yy, 4.0, 0.00001) && near_to(m.zz, 9.0, 0.00001) && near_to(m.xy, 0.0, 0.00001) && near_to(m.xz, 0.0, 0.00001) && near_to(m.yz, 0.0, 0.00001));
+	var b = blank();
+	splat::add(b, origin, sc, cos(PI / 4.0), 0.0, 0.0, sin(PI / 4.0), 1.0, 1.0, 1.0, 1.0);
+	let t = splat::cov3(b, 0);
+	check("S3 cov turned", near_to(t.xx, 4.0, 0.0001) && near_to(t.yy, 1.0, 0.0001) && near_to(t.zz, 9.0, 0.0001) && near_to(t.xy, 0.0, 0.0001) && near_to(t.xz, 0.0, 0.0001) && near_to(t.yz, 0.0, 0.0001));
+	var q = blank();
+	make_q(q);
+	let k = cam();
+	let p0 = splat::project(q, 0, k);
+	check("S3 center", p0.ok && near_to(p0.px, 100.0, 0.000000001) && near_to(p0.py, 50.0, 0.000000001) && near_to(p0.depth, 10.0, 0.000000001));
+	let p1 = splat::project(q, 1, k);
+	check("S3 offset", near_to(p1.px, 105.0, 0.000000001) && near_to(p1.py, 45.0, 0.000000001));
+	check("S3 cov2", near_to(p0.a, 25.3, 0.000001) && near_to(p0.c, 25.3, 0.000001) && near_to(p0.b, 0.0, 0.000000001) && near_to(p0.r, 3.0 * sqrt(25.3), 0.000001));
+	let p2 = splat::project(q, 2, k);
+	check("S3 behind", !p2.ok);
+}
+fn s4() {
+	var c = blank();
+	let white = double4 { 1.0, 1.0, 1.0, 1.0 };
+	let zs = [0.0, -5.0, 5.0, 30.0];
+	for z in zs { unit_splat(c, double3 { 0.0, 0.0, z }, white); }
+	var ids u32[>..] = [];
+	splat::order(c, cam(), ids);
+	check("S4 order", ids.len == 3 && ids[0] == 1 && ids[1] == 0 && ids[2] == 2);
+}
+fn s5() {
+	var c = blank();
+	unit_splat(c, double3 { 0.0, 0.0, 0.0 }, double4 { 1.0, 0.0, 0.0, 1.0 });
+	splat::add(c, double3 { 0.0, 0.0, 5.0 }, double3 { 0.2, 0.2, 0.2 }, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0);
+	var img f32[>..] = [];
+	splat::raster(c, cam(), img);
+	check("S5 size", img.len == 80000);
+	if img.len == 80000 {
+		let mid = (50 * 200 + 100) * 4;
+		let side = (50 * 200 + 107) * 4;
+		check("S5 corner", img[0] == 0.0 && img[1] == 0.0 && img[2] == 0.0 && img[3] == 0.0);
+		check("S5 front", img[mid + 2] > 0.9 && img[mid] < 0.1);
+		check("S5 back", img[side] > 0.25 && img[side + 2] < 0.05);
+		check("S5 alpha", img[mid + 3] > 0.98);
+	}
+}
+fn s6() {
+	var c = blank();
+	let white = double4 { 1.0, 1.0, 1.0, 1.0 };
+	unit_splat(c, double3 { 0.0, 0.0, 0.0 }, white);
+	unit_splat(c, double3 { 1.0, 0.0, 0.0 }, white);
+	unit_splat(c, double3 { 5.0, 0.0, 0.0 }, white);
+	let hide = splat::Edit { shape: splat::BALL, c: double3 { 0.0, 0.0, 0.0 }, r: double3 { 0.5, 0.0, 0.0 }, soft: 1.0, mode: splat::HIDE, tr: 0.0, tg: 0.0, tb: 0.0, amount: 1.0 };
+	var d = blank();
+	var one splat::Edit[>..] = [];
+	one.push(hide);
+	splat::edit(c, one, d);
+	check("S6 hide", d.n == 3 && near_to(d.col[3], 0.0, 0.000001) && near_to(d.col[7], 0.5, 0.000001) && near_to(d.col[11], 1.0, 0.000001));
+	check("S6 source", c.col[3] == 1.0 && c.col[7] == 1.0 && c.col[11] == 1.0);
+	let tint = splat::Edit { shape: splat::BOX, c: double3 { 5.0, 0.0, 0.0 }, r: double3 { 1.0, 1.0, 1.0 }, soft: 0.0, mode: splat::TINT, tr: 0.0, tg: 1.0, tb: 0.0, amount: 1.0 };
+	var two splat::Edit[>..] = [];
+	two.push(hide);
+	two.push(tint);
+	var e = blank();
+	splat::edit(c, two, e);
+	check("S6 tint", e.n == 3 && e.col[8] == 0.0 && e.col[9] == 1.0 && e.col[10] == 0.0 && e.col[0] == 1.0 && e.col[1] == 1.0 && e.col[2] == 1.0);
+	check("S6 sdf", near_to(splat::sdf(tint, double3 { 7.0, 0.0, 0.0 }), 1.0, 0.000000001) && near_to(splat::sdf(tint, double3 { 5.0, 0.0, 0.0 }), -1.0, 0.000000001) && near_to(splat::sdf(tint, double3 { 7.0, 2.0, 0.0 }), sqrt(2.0), 0.000000001));
+}
+fn s7() {
+	let white = double4 { 1.0, 1.0, 1.0, 1.0 };
+	var c = blank();
+	unit_splat(c, double3 { 0.0, 0.0, 0.0 }, white);
+	var ix = splat::index(c, 4.0);
+	let hit, at = splat::collide(c, ix, double3 { 0.0, 2.5, 0.0 }, 1.0, 0.1);
+	check("S7 hit", hit && near_to(at.x, 0.0, 0.000001) && near_to(at.y, 3.0, 0.000001) && near_to(at.z, 0.0, 0.000001));
+	let hit2, at2 = splat::collide(c, ix, double3 { 0.0, 3.5, 0.0 }, 1.0, 0.1);
+	check("S7 clear", !hit2);
+	var f = blank();
+	unit_splat(f, double3 { 0.0, 0.0, 0.0 }, double4 { 1.0, 1.0, 1.0, 0.05 });
+	var fx = splat::index(f, 4.0);
+	let hit3, at3 = splat::collide(f, fx, double3 { 0.0, 2.5, 0.0 }, 1.0, 0.1);
+	check("S7 faint", !hit3);
+	var m = blank();
+	for i in 100 { unit_splat(m, double3 { i as real, 0.0, 0.0 }, white); }
+	var mx = splat::index(m, 4.0);
+	var found int[>..] = [];
+	splat::near(mx, double3 { 50.0, 0.0, 0.0 }, 1.0, found);
+	check("S7 near", contains(found, 50) && !contains(found, 0) && !contains(found, 99) && found.len < 20);
+}
+fn s8() {
+	var c = blank();
+	for i in 10 { unit_splat(c, double3 { i as real, 0.0, 0.0 }, double4 { 1.0, 1.0, 1.0, (i + 1) as real / 10.0 }); }
+	var d = blank();
+	splat::thin(c, 0.3, d);
+	check("S8 count", d.n == 3);
+	check("S8 which", d.n == 3 && d.pos[0] == 7.0 && d.pos[3] == 8.0 && d.pos[6] == 9.0);
+	let want = pow(1.0 / 0.3, 1.0 / 3.0);
+	var fill_ok = true;
+	for v in d.scale { if !near_to(v, want, 0.00001) { fill_ok = false; } }
+	check("S8 fill", fill_ok);
+	var e = blank();
+	splat::thin(c, 1.0, e);
+	check("S8 all", e.n == 10);
+}
+fn close3(a double3, b double3) bool { near_to(a.x, b.x, 0.000000001) && near_to(a.y, b.y, 0.000000001) && near_to(a.z, b.z, 0.000000001) }
+fn s9() {
+	let p = splat::Portal { c: double3 { 0.0, 0.0, 0.0 }, r: 4.0, to: 1, dest: double3 { 100.0, 0.0, 0.0 }, yaw: PI / 2.0 };
+	check("S9 inside", splat::inside(p, double3 { 1.0, 0.0, 0.0 }) && !splat::inside(p, double3 { 5.0, 0.0, 0.0 }));
+	check("S9 blend", splat::blend(p, double3 { 4.0, 0.0, 0.0 }) == 0.0 && splat::blend(p, double3 { 2.0, 0.0, 0.0 }) == 1.0 && near_to(splat::blend(p, double3 { 3.0, 0.0, 0.0 }), 0.5, 0.000000001));
+	check("S9 crossed", splat::crossed(p, double3 { 3.0, 0.0, 0.0 }, double3 { 1.0, 0.0, 0.0 }) && !splat::crossed(p, double3 { 1.0, 0.0, 0.0 }, double3 { 0.5, 0.0, 0.0 }));
+	let at, facing = splat::through(p, double3 { 1.0, 0.0, 0.0 }, double3 { 0.0, 0.0, 1.0 });
+	check("S9 through", close3(at, double3 { 100.0, 0.0, -1.0 }) && close3(facing, double3 { 1.0, 0.0, 0.0 }));
+}
+fn s10() {
+	var q = blank();
+	make_q(q);
+	let ids u32[2] = [2, 0];
+	var out f32[>..] = [];
+	splat::pack(q, ids, out);
+	check("S10 size", out.len == 32);
+	if out.len == 32 {
+		check("S10 first", out[0] == 0.0 && out[1] == 0.0 && out[2] == 20.0 && out[3] == 1.0);
+		check("S10 cov", out[4] == 1.0 && out[7] == 1.0 && out[9] == 1.0 && out[5] == 0.0 && out[6] == 0.0 && out[8] == 0.0 && out[10] == 0.0 && out[11] == 0.0);
+		check("S10 color", out[12] == 1.0 && out[13] == 1.0 && out[14] == 1.0);
+	}
+}
+fn s11() {
+	var c = blank();
+	for i in 64 { splat::add(c, double3 { i as real, 0.0, 0.0 }, double3 { 0.1, 0.1, 0.1 }, 1.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, (i + 1) as real / 64.0); }
+	var bytes byte[>..] = [];
+	splat::save_stream(c, 3, bytes);
+	check("S11 size", bytes.len == 2068);
+	if bytes.len == 2068 {
+		check("S11 whole", splat::stream_levels(bytes) == 3);
+		check("S11 first level", splat::stream_levels(bytes[..532]) == 1);
+		check("S11 partial", splat::stream_levels(bytes[..537]) == 1);
+		check("S11 short", splat::stream_levels(bytes[..10]) == 0);
+		var d = blank();
+		let got = splat::load_stream(bytes[..532], 3, d);
+		check("S11 coarse count", got == 1 && d.n == 16);
+		var best = d.n > 0 && near_to(d.pos[0], 63.0, 0.0001);
+		for i in d.n { if !(d.pos[i * 3] > 47.5) { best = false; } }
+		check("S11 coarse best", best);
+		var e = blank();
+		let two = splat::load_stream(bytes, 2, e);
+		check("S11 two levels", two == 2 && e.n == 32);
+		var f = blank();
+		let all = splat::load_stream(bytes, 9, f);
+		check("S11 all", all == 3 && f.n == 64);
+		bytes[0] = 0;
+		check("S11 magic", splat::stream_levels(bytes) == 0);
+	}
+}
+fn main() {
+	s1();
+	s2();
+	s3();
+	s4();
+	s5();
+	s6();
+	s7();
+	s8();
+	s9();
+	s10();
+	s11();
+	if FAILS == 0 {
+		print("splat: ok");
+	} else {
+		print("splat: FAILED ", FAILS);
+		exit(1);
+	}
+}

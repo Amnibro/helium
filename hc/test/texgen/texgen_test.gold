@@ -1,0 +1,21 @@
+use std
+into texgen_test.amni
+
+A test program for the `texgen` library; imports math, vec, os, noise.noise and texgen.texgen. Already provided and never defined here: everything in namespaces texgen and noise, including the kind constant `noise::PERLIN`. Library structs that hold lists (fields, grids, meshes, graphs, clouds) are never passed by value: keep each in a named variable and pass that variable, which the library takes by reference.
+
+Module variable `FAILS int` starts at 0. `check(name, ok bool)` prints the name and " FAILED" and adds one to FAILS when ok is false, and prints nothing otherwise.
+
+`g1()`: an empty graph g; c = konst 0.25; a = node U; b = node V; s = an ADD node of a and c. Check "G1 const" when eval of c at (0.3, 0.9) is 0.25; "G1 u" when eval of a at (1.25, 0.5) is within 1e-12 of 0.25; "G1 add" when eval of s at (0.5, 0) is within 1e-12 of 0.75 and at (0.9, 0) is 1; "G1 missing" when eval of node 99 is 0. m = mix of a and b by c: check "G1 mix" when eval at (0.2, 0.6) is within 1e-12 of 0.3.
+
+`g2()`: over the 4096 points ((i plus 0.5) over 64, (k plus 0.5) over 64): v = tile_noise(noise::PERLIN, 7, 4, 4, u, v). Check "G2 range" when every v is within [0, 1]; "G2 varied" when the largest minus the smallest is above 0.2; "G2 seam u" when for 64 values of v the absolute difference between tile_noise at u = 0.0005 and at u = 0.9995 is under 0.02; "G2 seam v" likewise across v; "G2 seeds" when seeds 7 and 8 differ by more than 0.01 at more than half of the points.
+
+`g3()`: cell_dist with seed 3 and freq 6 over the same 4096 points: check "G3 range" when all are in [0, 1], "G3 seam" when values at u = 0.0005 and u = 0.9995 differ by under 0.02 for 64 values of v, and "G3 near zero" when the smallest value is under 0.08. Bricks: over the 4096 points, h = brick(4, 8, 0.06, 0.12, u, v): check "G3 mortar" when the share of points with h exactly 0 is between 0.1 and 0.35 and "G3 top" when the share with h exactly 1 is above 0.05; "G3 offset" when brick at (0.01, 0.0625) is 0 and at (0.01, 0.1875) is above 0.
+
+`g4()`: g with h = preset_bricks(g, 5); bake at 64 by 64 into list a, again into list b. Check "G4 size" when a has 4096 values; "G4 same" when a and b are equal value for value; "G4 range" when all are in [0, 1]. A flat height list of 256 values 0.5 for 16 by 16: normal_map with strength 4 gives 1024 bytes, check "G4 flat normal" when every pixel is (128, 128, 255, 255). A ramp of the three values 0, 0.2, 1 through stops (0: 0, 0, 0) and (1: 1, 0.4, 0): check "G4 ramp" when the bytes are (0, 0, 0, 255), (51, 20, 0, 255), (255, 102, 0, 255). Cavity of the flat list with radius 2: check "G4 cavity" when all 256 values are 1.
+
+`g5()`: g with h = preset_rock(g, 9) and r = konst 0.8; s = pbr with stops (0: 0.2, 0.2, 0.22) and (1: 0.7, 0.68, 0.6), metal 0, strength 6, 32 by 32. Check "G5 sizes" when albedo, normal and orm each have 4096 bytes; "G5 rough" when every orm green byte is 204 and every blue byte is 0; "G5 normal up" when every normal blue byte is above 128; "G5 relief" when some normal red byte differs from 128. g2 with h2 = preset_planks(g2, 4): bake 32 by 32 and check "G5 planks range" when all are in [0, 1] and not all equal.
+
+`main()`: g1 to g5; print "texgen: ok", or "texgen: FAILED " and the count and exit 1.
+
+expect:
+texgen: ok
