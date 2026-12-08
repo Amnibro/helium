@@ -1,0 +1,69 @@
+import os;
+import gf17;
+lut fn gmul(a byte, b byte) byte { (((a as int) * (b as int)) % 17) as byte }
+fn fill_field(v int, seed int) int { v + seed }
+fn pass_plain(a const byte[:], b const byte[:], o byte[:]) {
+	for i in o.len { o[i] = (((a[i] as int) * (b[i] as int)) % 17) as byte; }
+}
+fn pass_log(a const byte[:], b const byte[:], o byte[:], lg const byte[:], ex const byte[:]) {
+	for i in o.len {
+		let x = a[i];
+		let y = b[i];
+		o[i] = if x == 0 || y == 0 { 0 as byte } else { ex[(lg[x] as int) + (lg[y] as int)] };
+	}
+}
+fn pass_lut(a const byte[:], b const byte[:], o byte[:]) {
+	for i in o.len { o[i] = gmul(a[i], b[i]); }
+}
+fn fill_field(v byte[>..]&, seed int) {
+	var state = seed;
+	for i in v.len {
+		state = (state * 1103515245 + 12345) & 2147483647;
+		v[i] = ((state >> 16) % 17) as byte;
+	}
+}
+fn main() {
+	var mode byte[>..] = [];
+	mode.append("plain");
+	var reps = 1000;
+	for s, i in args() {
+		if i == 1 {
+			mode.clear();
+			mode.append(s);
+		}
+		if i == 2 {
+			let n, ok = parse_int(s);
+			if ok { reps = n; }
+		}
+	}
+	var a byte[>..] = [];
+	var b byte[>..] = [];
+	var o byte[>..] = [];
+	a.resize(65536, 0);
+	b.resize(65536, 0);
+	o.resize(65536, 0);
+	fill_field(a, 1);
+	fill_field(b, 2);
+	var lg byte[17] = [0; 17];
+	var ex byte[32] = [0; 32];
+	var p = 1;
+	for k in 32 {
+		ex[k] = p as byte;
+		if k < 16 { lg[p] = k as byte; }
+		p = (p * 3) % 17;
+	}
+	for r in reps {
+		if mode == "plain" {
+			pass_plain(a[..], b[..], o[..]);
+		} else if mode == "log" {
+			pass_log(a[..], b[..], o[..], lg[..], ex[..]);
+		} else if mode == "lut" {
+			pass_lut(a[..], b[..], o[..]);
+		} else if mode == "kern" {
+			gf17::mul(o[..], a[..], b[..]);
+		}
+	}
+	var total = 0;
+	for x in o { total += x as int; }
+	print(total);
+}

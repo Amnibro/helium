@@ -1,0 +1,144 @@
+import math;
+import vec;
+import gfx;
+import os;
+struct FU { info float4, map float4 }
+fn curve(kind int, d2 f64, alpha f64) f64 {
+	let ir = 1.0 / sqrt(d2);
+	if kind == 0 { return ir * ir * ir; }
+	let x = alpha * d2 * ir;
+	let t = 1.0 / (1.0 + 0.3275911 * x);
+	let ex = exp(0.0 - x * x);
+	let ec = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * ex;
+	(ec * ir + 1.1283791671 * alpha * ex) * ir * ir
+}
+fn pow2(e int) f64 {
+	var v = 1.0;
+	for i in (if e < 0 { 0 - e } else { e }) { v = if e < 0 { v * 0.5 } else { v * 2.0 }; }
+	v
+}
+fn key(d2 f64) int {
+	var e = 0;
+	var m = d2;
+	while m >= 2.0 { m = m * 0.5; e += 1; }
+	while m < 1.0 { m = m * 2.0; e -= 1; }
+	((e + 127) << 11) | (((m - 1.0) * 2048.0) as int)
+}
+fn unkey(k int, half f64) f64 { pow2((k >> 11) - 127) * (1.0 + (((k & 2047) as f64) + half) / 2048.0) }
+fn run(cp gfx::ComputePipeline, v int, pb gfx::Buffer, ab gfx::Buffer, tex gfx::Texture, smp gfx::Sampler, tq gfx::Buffer, u FU, n int, reps int, out f32[>..]&) int {
+	let t0 = clock_ns();
+	let rw = [ab];
+	if !gfx::begin_compute(rw[..]) { return -1; }
+	gfx::bind(cp);
+	if v > 0 && v < 3 { gfx::bind_texture(gfx::COMPUTE, 0, tex, smp); }
+	gfx::bind_storage_buffer(gfx::COMPUTE, 0, pb);
+	if v == 3 { gfx::bind_storage_buffer(gfx::COMPUTE, 1, tq); }
+	gfx::uniforms(gfx::COMPUTE, 0, u);
+	for r in reps { gfx::dispatch((n + 63) / 64, 1, 1); }
+	gfx::end_compute();
+	out.clear();
+	gfx::read_buffer(ab, out, n * 4);
+	clock_ns() - t0
+}
+fn refacc(kind int, pos const f32[:], n int, m int, e2 f64, alpha f64, out f64[>..]&) int {
+	let t0 = clock_ns();
+	for i in m {
+		var ax = 0.0;
+		var ay = 0.0;
+		var az = 0.0;
+		let px = pos[i * 4] as f64;
+		let py = pos[i * 4 + 1] as f64;
+		let pz = pos[i * 4 + 2] as f64;
+		for j in n {
+			let dx = (pos[j * 4] as f64) - px;
+			let dy = (pos[j * 4 + 1] as f64) - py;
+			let dz = (pos[j * 4 + 2] as f64) - pz;
+			let f = (pos[j * 4 + 3] as f64) * curve(kind, dx * dx + dy * dy + dz * dz + e2, alpha);
+			ax += dx * f;
+			ay += dy * f;
+			az += dz * f;
+		}
+		out.push(ax);
+		out.push(ay);
+		out.push(az);
+	}
+	clock_ns() - t0
+}
+fn main() {
+	var n = 16384;
+	var reps = 8;
+	for s, i in args() {
+		if i == 1 { let a, ok = parse_int(s); if ok { n = a; } }
+		if i == 2 { let b, ok = parse_int(s); if ok { reps = b; } }
+	}
+	if !gfx::open_headless(64, 64) { print("forcetex: no device: ", gfx::error()[..]); return; }
+	var pos f32[>..] = [];
+	var st = 12345;
+	for i in n * 4 {
+		st = (st * 1103515245 + 12345) & 2147483647;
+		let r = (((st >> 8) & 65535) as f32) / 65536.0;
+		pos.push(if i % 4 == 3 { 0.5 + r } else { r });
+	}
+	var z byte[>..] = [];
+	z.resize(n * 16, 0);
+	let pb = gfx::buffer(gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ, bytes_of(pos)[..n * 16]);
+	let ab = gfx::buffer(gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ | gfx::BUFFER_COMPUTE_WRITE, n * 16, z[..]);
+	let e2 = 0.0009765625;
+	let alpha = 2.0;
+	let w = 4096;
+	let m = if n < 256 { n } else { 256 };
+	let base = key(e2);
+	let rows = (key(4.0) - base + 256) / 256;
+	let tf = gfx::texture2d(w, 1, gfx::R32F, gfx::SAMPLED);
+	let tb = gfx::texture2d(256, rows, gfx::R32F, gfx::SAMPLED);
+	let sl = gfx::sampler(gfx::LINEAR, gfx::CLAMP);
+	let sn = gfx::sampler(gfx::NEAREST, gfx::CLAMP);
+	let pg = gfx::compute_pipeline(embed_shader("grav.comp"));
+	let pe = gfx::compute_pipeline(embed_shader("ewald.comp"));
+	let pf = gfx::compute_pipeline(embed_shader("filt.comp"));
+	let pk = gfx::compute_pipeline(embed_shader("bits.comp"));
+	let pq = gfx::compute_pipeline(embed_shader("bkey.comp"));
+	var zt byte[>..] = [];
+	zt.resize(rows * 1024, 0);
+	let tq = gfx::buffer(gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ, rows * 1024, zt[..]);
+	let u = FU { float4 { n as f32, e2 as f32, alpha as f32, 0.0 }, float4 { (1.0 / (32768.0 * (w as f64))) as f32, (0.5 / (w as f64)) as f32, base as f32, 0.0 } };
+	print("bodies ", n, " pairs per step ", n * n, " filtered table ", w, " texels, bit table ", rows * 256, " texels");
+	for kind in 2 {
+		var ft f32[>..] = [];
+		var bt f32[>..] = [];
+		for k in w { ft.push(curve(kind, unkey(k * 8 + base, 0.0), alpha) as f32); }
+		for k in rows * 256 { bt.push(curve(kind, unkey(k + base, 0.5), alpha) as f32); }
+		gfx::update_texture(tf, bytes_of(ft)[..w * 4]);
+		gfx::update_texture(tb, bytes_of(bt)[..rows * 1024]);
+		gfx::update_buffer(tq, bytes_of(bt)[..rows * 1024]);
+		var rf f64[>..] = [];
+		let tc = refacc(kind, pos[..], n, m, e2, alpha, rf);
+		print(if kind == 0 { "gravity" } else { "ewald" }, " cpu one core f64: ", (m * n) as f64 * 1000.0 / (tc as f64), " M pairs/s");
+		for v in 4 {
+			let cp = if v == 0 { if kind == 0 { pg } else { pe } } else if v == 1 { pf } else if v == 2 { pk } else { pq };
+			let tx = if v == 2 { tb } else { tf };
+			let sm = if v == 2 { sn } else { sl };
+			var out f32[>..] = [];
+			run(cp, v, pb, ab, tx, sm, tq, u, n, 1, out);
+			let t1 = run(cp, v, pb, ab, tx, sm, tq, u, n, 1, out);
+			let tr = run(cp, v, pb, ab, tx, sm, tq, u, n, reps + 1, out);
+			var worst = 0.0;
+			var mean = 0.0;
+			for i in m {
+				var dd = 0.0;
+				var rr = 0.0;
+				for c in 3 {
+					let d = (out[i * 4 + c] as f64) - rf[i * 3 + c];
+					dd += d * d;
+					rr += rf[i * 3 + c] * rf[i * 3 + c];
+				}
+				let e = sqrt(dd / rr);
+				worst = if e > worst { e } else { worst };
+				mean += e / (m as f64);
+			}
+			let per = ((tr - t1) as f64) / (reps as f64);
+			print("  ", if v == 0 { "shader math " } else if v == 1 { "filtered tex" } else if v == 2 { "bit-key tex " } else { "bit-key buf " }, " ", per / 1000000.0, " ms/step ", (n * n) as f64 * 1000.0 / per, " M pairs/s, error mean ", mean, " worst ", worst);
+		}
+	}
+	gfx::close();
+}

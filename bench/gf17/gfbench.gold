@@ -1,0 +1,17 @@
+use std
+into gfbench.amni
+lang amni
+
+Imports os and gf17.
+
+`gmul` is a table function (`lut fn`) of two bytes giving a byte: the product of the two as integers, modulo 17.
+
+`fill_field(v, seed)` takes a growable byte buffer by reference and an integer seed, and overwrites every entry with a field element. Starting from the seed, each step multiplies the state by 1103515245, adds 12345 and keeps the low 31 bits; the element stored is the state shifted right 16 bits, modulo 17.
+
+`pass_plain(a, b, o)` sets every output byte to the product of the two input bytes at that index, modulo 17.
+
+`pass_log(a, b, o, lg, ex)` sets every output byte to zero when either input byte at that index is zero, otherwise to the entry of `ex` at the sum of the `lg` entries of the two input bytes.
+
+`pass_lut(a, b, o)` sets every output byte to `gmul` of the two input bytes at that index.
+
+`main()` reads the mode word from the first command-line argument (default "plain") and the repeat count from the second via `parse_int` (default 1000); `args()` holds the program name at index 0, so the mode is at index 1 and the count at index 2. It makes three byte buffers of 65536 entries and calls `fill_field` on the first with seed 1 and on the second with seed 2. It builds `lg` (17 bytes) and `ex` (32 bytes) from the generator 3: walking k from 0 below 32, the power starts at 1 and is tripled modulo 17 after each step, `ex` at k is the power, and for k below 16 `lg` at the power is k. It runs the pass named by the mode ("plain", "log" or "lut") the given number of times; the mode "kern" instead calls `gf17::mul` with whole-buffer slices of the output, the first and the second buffer each time, then prints the sum of the output bytes as an integer.

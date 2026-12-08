@@ -1,0 +1,25 @@
+use std
+use os
+use gf17
+ref(op int, a int, b int) int:
+	inv ~= 0
+	for k 17 { if k * b % 17 == 1 { inv = k } }
+	if op == 0 { a * b % 17 } else if op == 1 { a * inv % 17 } else if op == 2 { (a + b) % 17 } else { (a + 17 - b) % 17 }
+apply(op int, o byte[:], a const byte[:], b const byte[:]):
+	if op == 0 { gf17::mul(o, a, b) } else if op == 1 { gf17::div(o, a, b) } else if op == 2 { gf17::add(o, a, b) } else { gf17::sub(o, a, b) }
+main():
+	a byte[289] ~= [0; 289]
+	b byte[289] ~= [0; 289]
+	o byte[289] ~= [0; 289]
+	for i 289 { a[i] = (i / 17) as byte; b[i] = (i % 17) as byte }
+	for op 4:
+		bad ~= 0
+		h ~= 7
+		apply(op, o[..], a[..], b[..])
+		for i 289 { bad += if o[i] as int != ref(op, a[i] as int, b[i] as int) { 1 } else { 0 }; h = (h * 31 + o[i] as int) & 0xFFFFFFF }
+		over ~= 0
+		for n 137:
+			for i 289 { o[i] = 255 }
+			apply(op, o[5..5 + n], a[7..7 + n], b[3..3 + n])
+			for i 289 { w := if i >= 5 && i < 5 + n { ref(op, a[i + 2] as int, b[i - 2] as int) } else { 255 }; over += if o[i] as int != w { 1 } else { 0 } }
+		print("op ", op, " pairs bad ", bad, " lengths bad ", over, " sum ", h)

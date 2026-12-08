@@ -1,0 +1,26 @@
+namespace gf17
+var K = -1
+var TM byte[192]
+var TD byte[192]
+var TA byte[192]
+var TS byte[192]
+init():
+	K = if rt_vk_cpu() == 1 && rt_vk_vbmi() == 1 { 1 } else { 0 }
+	for i 64 { TM[i] = 32; TM[64 + i] = 31; TD[i] = 32; TD[64 + i] = 31; TM[128 + i] = 0; TD[128 + i] = 0; TA[i] = (if i < 17 { i } else { 0 }) as byte; TA[64 + i] = TA[i]; TS[i] = TA[i]; TS[64 + i] = (if i > 0 && i < 17 { 17 - i } else { 0 }) as byte; TA[128 + i] = (if i < 33 { i % 17 } else { 0 }) as byte; TS[128 + i] = TA[128 + i] }
+	p ~= 1; for k 16 { TM[p] = k as byte; TM[64 + p] = k as byte; TD[p] = k as byte; TD[64 + p] = ((16 - k) & 15) as byte; p = p * 3 % 17 }
+	q ~= 1; for s 31 { TM[128 + s] = q as byte; TD[128 + s] = q as byte; q = q * 3 % 17 }
+run(o byte[:], a const byte[:], b const byte[:], t const byte[:]):
+	n := min(o.len, min(a.len, b.len))
+	if K == 1 { rt_vk_tab3(ptr(o), ptr(a), ptr(b), n, ptr(t)) } else { for i n { o[i] = t[128 + ((t[a[i] & 63] as int + t[64 + (b[i] & 63)] as int) & 63)] } }
+mul(o byte[:], a const byte[:], b const byte[:]):
+	if K < 0: init()
+	run(o, a, b, TM[..])
+div(o byte[:], a const byte[:], b const byte[:]):
+	if K < 0: init()
+	run(o, a, b, TD[..])
+add(o byte[:], a const byte[:], b const byte[:]):
+	if K < 0: init()
+	run(o, a, b, TA[..])
+sub(o byte[:], a const byte[:], b const byte[:]):
+	if K < 0: init()
+	run(o, a, b, TS[..])

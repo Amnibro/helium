@@ -1,0 +1,21 @@
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform sampler2D curve;
+layout(std430, set = 0, binding = 1) readonly buffer Pos { vec4 pos[]; };
+layout(std430, set = 1, binding = 0) buffer Acc { vec4 acc[]; };
+layout(set = 2, binding = 0) uniform U { vec4 info; vec4 map; };
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	uint n = uint(info.x);
+	int base = int(map.z);
+	if (i < n) {
+		vec3 p = pos[i].xyz;
+		vec3 a = vec3(0.0);
+		for (uint j = 0u; j < n; j++) {
+			vec4 q = pos[j];
+			vec3 d = q.xyz - p;
+			int k = (floatBitsToInt(dot(d, d) + info.y) >> 12) - base;
+			a += d * (q.w * texelFetch(curve, ivec2(k & 255, k >> 8), 0).r);
+		}
+		acc[i] = vec4(a, 0.0);
+	}
+}
