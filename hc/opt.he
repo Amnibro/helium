@@ -17,7 +17,7 @@ usesb(op int) bool:
 opnds(i int):
 	OU.clear(); OD.clear(); x := IR[i]; op := x.op; d := x.d; a := x.a; b := x.b
 	if op == I_VEC: if x.c == 5 || x.c == 14 || x.c == 29 { for j VLN { OU.push(ARGL[a + j]) } } else { if x.c != 13 { OU.push(a) } if x.c < 4 || x.c == 15 || x.c == 17 || x.c >= 19 && x.c <= 22 { OU.push(b) } } OD.push(d); return
-	if op == I_FUN && x.c & 255 == 18: for j 4 { OU.push(ARGL[a + j]) } OD.push(d); if x.l >= 0 { OD.push(x.l) } return
+	if op == I_FUN && (x.c & 255 == 18 || x.c & 255 == 19): for j b { OU.push(ARGL[a + j]) } OD.push(d); if x.l >= 0 { OD.push(x.l) } return
 	if op == I_CALL || op == I_CALLR || op == I_SYS || op == I_VLOOP: for j b { OU.push(ARGL[a + j]) } if op == I_CALLR { OU.push(x.c) } if d >= 0 { OD.push(d) } if op == I_CALL && x.l >= 0 { OD.push(x.l) } return
 	if op == I_ZERO || op == I_COPY || op == I_ST || op == I_RET || op == I_BZ || op == I_BNZ: if op == I_ZERO || op == I_COPY { OU.push(d) } if a >= 0 && op != I_ZERO { OU.push(a) } if b >= 0 { OU.push(b) } return
 	if op == I_LBL || op == I_JMP || op == I_DSS || op == I_DSR || op == I_NOP: return
@@ -629,6 +629,7 @@ regalloc(fi int):
 			for q x.b { u := ARGL[x.a as int + q] as int; if u >= 0 && u < nv { if NOGA || FK[u] != 0 || op == I_SYS || op == I_VLOOP || op == I_CALLR && x.l < -1 || op == I_CALL && x.c < XAB.len as i64 && XAB[x.c] != 0 && (PKW[PKO[x.c] + q] as int) & 8 != 0 { agv[u] = 1 } if FK[u] == 6 || FK[u] == 7 { agv[FB[u]] = 1; if FK[u] == 7 { agv[FI[u]] = 1 } } } } if op == I_CALLR && x.c >= 0 && x.c < nv as i64: agv[x.c] = 1
 		ga[p + 1] = ga[p] + (if op == I_COPY || op == I_ZERO { 1 } else { 0 }); gb[p + 1] = gb[p] + (if op == I_FUN && x.c == 5 { 1 } else { 0 })
 		d := x.d as int; if d < 0 || op == I_ZERO || op == I_COPY || op == I_ST || op == I_NOP && !NOXN: continue
+		if op == I_FUN && x.c & 255 == 19: XW[d] = 27; if x.l >= 0 { XW[x.l] = 27 } continue
 		if op == I_FUN && (x.c & 255 == 12 || x.c & 255 == 18) && x.l >= 0: l2 := x.l as int; if XW[l2] == 0 { XW[l2] = 11 } else if XW[l2] != 11 { XW[l2] = -1 }
 		if op == I_VEC: if x.c != 18 { XW[d] = if x.c == 6 || x.c == 10 { 11 } else { 27 } } continue
 		fw := if op == I_PARAM && w & 8 != 0 || op == I_FBIN || op == I_FUN && (x.c < 7 || x.c & 255 == 12 || x.c & 255 == 18 || x.c == 15 || x.c == 16 || x.c == 17) || op == I_CVT && (x.c == 1 || x.c == 2 || x.c == 7) || (op == I_LD || op == I_MOV || op == I_EXT) && w & 8 != 0 { w } else { if op == I_CALL && !NOXR2 && x.c >= 0 && x.c < XRF.len as i64 && XRF[x.c] != 0 { XRF[x.c] as int } else { if op == I_CVT && x.c == 3 { 11 } else { if op == I_CVT && x.c == 4 { 10 } else { -1 } } } }
@@ -662,7 +663,11 @@ regalloc(fi int):
 		x := IR[i]; op := x.op as int; d := x.d as int; a := x.a as int; if d >= 0 && a >= 0 && nd[d] == 1 && st[d] as int == i - i0 && (op == I_MOV || op == I_EXT || op == I_BIN || op == I_FBIN || op == I_VEC && (x.c < 5 || x.c >= 6 && x.c <= 8 || x.c == 10 || x.c == 12 || x.c == 15) && XW[d] != 0 && XW[a] != 0) && FK[a] == 0 && en[a] as int == i - i0: hn[d] = a as i32
 		if !NOCH && d >= 0 && hn[d] < 0 && nd[d] == 1 && st[d] as int == i - i0 && (op == I_BIN && x.l < 0 && (x.c == B_ADD || x.c == B_MUL || x.c == B_AND || x.c == B_OR || x.c == B_XOR) || op == I_FBIN && (x.c == B_ADD || x.c == B_MUL) || op == I_VEC && (x.c == 0 || x.c == 2 || x.c == 15) && XW[d] != 0 && x.b >= 0 && XW[x.b] != 0) && x.b >= 0 && x.b != x.a && FK[x.b] == 0 && en[x.b] as int == i - i0: hn[d] = x.b
 	for v xo { if XW[v] == 27 { wt[v] = wt[v] * SLPW } }
-	if PQW > 1: for i i0..i1 { x := IR[i]; if x.op as int == I_FUN && (x.c & 255 == 12 || x.c & 255 == 18) { if x.d >= 0 { wt[x.d] = min(wt[x.d] as int * PQW, 1 << 28) as i32 } if x.l >= 0 { wt[x.l] = min(wt[x.l] as int * PQW, 1 << 28) as i32 } } }
+	if PQW > 1:
+		hl i8[>..<] ~= []; hl.resize(nv, 0)
+		for i i0..i1:
+			x := IR[i]; o := x.op as int; fq := o == I_FUN && (x.c & 255 == 12 || x.c & 255 == 18 || x.c & 255 == 19); fe := o == I_VEC && x.c == 7 - 1 && x.a >= 0 && hl[x.a] != 0
+			if (fq || fe) && x.d >= 0 { wt[x.d] = min(wt[x.d] as int * PQW, 1 << 28) as i32; if fq { hl[x.d] = 1; if x.l >= 0 { hl[x.l] = 1; wt[x.l] = min(wt[x.l] as int * PQW, 1 << 28) as i32 } } }
 	lscan(xo, st, en, wt, XREGS, XREG, nob, hn)
 	if !NOSC && xo.len > 0:
 		xoc i32[>..<] ~= []; xoc.resize(n + 1, 0); xks int[>..] ~= []
@@ -1248,7 +1253,7 @@ tpeel(fi int) bool:
 		NFS[fi].i0 = ni0 as i32; NFS[fi].i1 = IR.len as i32; NFS[fi].nv = nv as i32; return true
 	false
 optimize_all():
-	nlc byte[>..] ~= []; NOGA = env("HC_NOGA", nlc); NOVH = env("HC_NOVH", nlc); NOAS = env("HC_NOAS", nlc); NOBT = env("HC_NOBT", nlc); NOFX2 = env("HC_NOFX2", nlc); NOLCR = env("HC_NOLCR", nlc); NOLPL = env("HC_NOLPL", nlc); NOHCC = env("HC_NOHCC", nlc); NOBRC = env("HC_NOBRC", nlc); NOUJ = env("HC_NOUJ", nlc); NOEVD = env("HC_NOEVD", nlc); NOSST = env("HC_NOSST", nlc); NOSSF = env("HC_NOSSF", nlc); SSTV = env("HC_SSTV", nlc); NODVB = env("HC_NODVB", nlc); UJS = env("HC_UJS", nlc); NOEXD = env("HC_NOEXD", nlc); NOFF = env("HC_NOFF", nlc); NOCK = env("HC_NOCK", nlc); NOUM = env("HC_NOUM", nlc); NOSF = env("HC_NOSF", nlc); NOSCB = env("HC_NOSCB", nlc); NOEM = env("HC_NOEM", nlc); NODM = env("HC_NODM", nlc); NOLL = env("HC_NOLL", nlc); NOSLP = env("HC_NOSLP", nlc); NOSQ = env("HC_NOSQ", nlc); NOHS = env("HC_NOHS", nlc); NORN = env("HC_NORN", nlc); NOLZ = env("HC_NOLZ", nlc); NOSGO = env("HC_NOSGO", nlc); NOH4 = env("HC_NOH4", nlc); NOVL = env("HC_NOVL", nlc); NOSCA = env("HC_NOSCA", nlc); NOKV = env("HC_NOKV", nlc); NOLB = env("HC_NOLB", nlc); SLPV = env("HC_SLPV", nlc); swb byte[>..] ~= []; if env("HC_SLPW", swb) { v, ok := parse_int(swb[..]); if ok { SLPW = v } } pqb byte[>..] ~= []; if env("HC_PQW", pqb) { v, ok := parse_int(pqb[..]); if ok { PQW = v } } llw byte[>..] ~= []; if env("HC_LLW", llw) { v, ok := parse_int(llw[..]); if ok { LLW = v } } scm byte[>..] ~= []; if env("HC_SCMX", scm) { v, ok := parse_int(scm[..]); if ok { SCMX = v } } NOSG = env("HC_NOSG", nlc); sfd byte[>..] ~= []; if env("HC_SFD", sfd) { v, ok := parse_int(sfd[..]); if ok { SFD = v } } NOAB = env("HC_NOAB", nlc); NOSA = env("HC_NOSA", nlc); NOIG = env("HC_NOIG", nlc); NOAX = env("HC_NOAX", nlc); NOUF = env("HC_NOUF", nlc); NOMZ = env("HC_NOMZ", nlc); NOXR2 = env("HC_NOXR2", nlc); NOLC = env("HC_NOLC", nlc); NOLCO = env("HC_NOLCO", nlc); NOIPK = env("HC_NOIPK", nlc); NOMS = env("HC_NOMS", nlc); NOSI = env("HC_NOSI", nlc); NOXF = env("HC_NOXF", nlc); NOFNG = env("HC_NOFNG", nlc); NOFP2 = env("HC_NOFP2", nlc); NOFS = env("HC_NOFS", nlc); NOPI = env("HC_NOPI", nlc); pmx byte[>..] ~= []; if env("HC_PIMX", pmx) { v, ok := parse_int(pmx[..]); if ok { PIMX = v } } NOMM = env("HC_NOMM", nlc); NOXS1 = env("HC_NOXS1", nlc); NOXSD = env("HC_NOXSD", nlc); NOXS = env("HC_NOXS", nlc); if env("HC_XSK", nlc) { v, ok := parse_int(nlc[..]); XSK = v } NOHS = env("HC_NOHS", nlc); NOKR = env("HC_NOKR", nlc); NORA = env("HC_NORA", nlc); NONI = env("HC_NONI", nlc); NORD = env("HC_NORD", nlc); NOCF2 = env("HC_NOFI", nlc); NOTR = env("HC_NOTR", nlc); NOTRX = env("HC_NOTRX", nlc); NOJA = env("HC_NOJA", nlc); NOBT = env("HC_NOBT", nlc); NOJK = env("HC_NOJK", nlc); NOTB = env("HC_NOTB", nlc); NODMX = env("HC_NODMX", nlc); NOXX = env("HC_NOXX", nlc); NOBFC = env("HC_NOBFC", nlc); NOLH = env("HC_NOLH", nlc); NONR = env("HC_NONR", nlc); NOMB2 = env("HC_NOMB2", nlc); NOSTL = env("HC_NOSTL", nlc); NOVC = env("HC_NOVC", nlc); NOCH = env("HC_NOCH", nlc); NOHC = env("HC_NOHC", nlc); NOKI = env("HC_NOKI", nlc); NOXN = env("HC_NOXN", nlc); NOAF = env("HC_NOAF", nlc); NOSIV = env("HC_NOSIV", nlc); NOMDV = env("HC_NOMDV", nlc); NOSE = env("HC_NOSE", nlc); NOFCR = env("HC_NOFCR", nlc); NOCS = env("HC_NOCS", nlc); if env("HC_LANES", nlc) { v, ok := parse_int(nlc[..]); LANES = v } CSM = env("HC_CSM", nlc); if env("HC_CSK", nlc) { v, ok := parse_int(nlc[..]); CSK = v } NORS = env("HC_NORS", nlc); NORSM = env("HC_NORSM", nlc); if env("HC_DWX", nlc) { v, ok := parse_int(nlc[..]); DWX = v }; if env("HC_SIR", nlc) { v, ok := parse_int(nlc[..]); if ok { SIR = v } } if env("HC_HSL2", nlc) { v, ok := parse_int(nlc[..]); if ok { HSL2 = v } }
+	nlc byte[>..] ~= []; NOGA = env("HC_NOGA", nlc); NOVH = env("HC_NOVH", nlc); NONAR = env("HC_NONAR", nlc); NOWQ = env("HC_NOWQ", nlc); NOAS = env("HC_NOAS", nlc); NOBT = env("HC_NOBT", nlc); NOFX2 = env("HC_NOFX2", nlc); NOLCR = env("HC_NOLCR", nlc); NOLPL = env("HC_NOLPL", nlc); NOHCC = env("HC_NOHCC", nlc); NOBRC = env("HC_NOBRC", nlc); NOUJ = env("HC_NOUJ", nlc); NOEVD = env("HC_NOEVD", nlc); NOSST = env("HC_NOSST", nlc); NOSSF = env("HC_NOSSF", nlc); SSTV = env("HC_SSTV", nlc); NODVB = env("HC_NODVB", nlc); UJS = env("HC_UJS", nlc); NOEXD = env("HC_NOEXD", nlc); NOFF = env("HC_NOFF", nlc); NOCK = env("HC_NOCK", nlc); NOUM = env("HC_NOUM", nlc); NOSF = env("HC_NOSF", nlc); NOSCB = env("HC_NOSCB", nlc); NOEM = env("HC_NOEM", nlc); NODM = env("HC_NODM", nlc); NOLL = env("HC_NOLL", nlc); NOSLP = env("HC_NOSLP", nlc); NOSQ = env("HC_NOSQ", nlc); NOHS = env("HC_NOHS", nlc); NORN = env("HC_NORN", nlc); NOLZ = env("HC_NOLZ", nlc); NOSGO = env("HC_NOSGO", nlc); NOH4 = env("HC_NOH4", nlc); NOVL = env("HC_NOVL", nlc); NOSCA = env("HC_NOSCA", nlc); NOKV = env("HC_NOKV", nlc); NOLB = env("HC_NOLB", nlc); SLPV = env("HC_SLPV", nlc); swb byte[>..] ~= []; if env("HC_SLPW", swb) { v, ok := parse_int(swb[..]); if ok { SLPW = v } } pqb byte[>..] ~= []; if env("HC_PQW", pqb) { v, ok := parse_int(pqb[..]); if ok { PQW = v } } llw byte[>..] ~= []; if env("HC_LLW", llw) { v, ok := parse_int(llw[..]); if ok { LLW = v } } scm byte[>..] ~= []; if env("HC_SCMX", scm) { v, ok := parse_int(scm[..]); if ok { SCMX = v } } NOSG = env("HC_NOSG", nlc); sfd byte[>..] ~= []; if env("HC_SFD", sfd) { v, ok := parse_int(sfd[..]); if ok { SFD = v } } NOAB = env("HC_NOAB", nlc); NOSA = env("HC_NOSA", nlc); NOIG = env("HC_NOIG", nlc); NOAX = env("HC_NOAX", nlc); NOUF = env("HC_NOUF", nlc); NOMZ = env("HC_NOMZ", nlc); NOXR2 = env("HC_NOXR2", nlc); NOLC = env("HC_NOLC", nlc); NOLCO = env("HC_NOLCO", nlc); NOIPK = env("HC_NOIPK", nlc); NOMS = env("HC_NOMS", nlc); NOSI = env("HC_NOSI", nlc); NOXF = env("HC_NOXF", nlc); NOFNG = env("HC_NOFNG", nlc); NOFP2 = env("HC_NOFP2", nlc); NOFS = env("HC_NOFS", nlc); NOPI = env("HC_NOPI", nlc); pmx byte[>..] ~= []; if env("HC_PIMX", pmx) { v, ok := parse_int(pmx[..]); if ok { PIMX = v } } NOMM = env("HC_NOMM", nlc); NOXS1 = env("HC_NOXS1", nlc); NOXSD = env("HC_NOXSD", nlc); NOXS = env("HC_NOXS", nlc); if env("HC_XSK", nlc) { v, ok := parse_int(nlc[..]); XSK = v } NOHS = env("HC_NOHS", nlc); NOKR = env("HC_NOKR", nlc); NORA = env("HC_NORA", nlc); NONI = env("HC_NONI", nlc); NORD = env("HC_NORD", nlc); NOCF2 = env("HC_NOFI", nlc); NOTR = env("HC_NOTR", nlc); NOTRX = env("HC_NOTRX", nlc); NOJA = env("HC_NOJA", nlc); NOBT = env("HC_NOBT", nlc); NOJK = env("HC_NOJK", nlc); NOTB = env("HC_NOTB", nlc); NODMX = env("HC_NODMX", nlc); NOXX = env("HC_NOXX", nlc); NOBFC = env("HC_NOBFC", nlc); NOLH = env("HC_NOLH", nlc); NONR = env("HC_NONR", nlc); NOMB2 = env("HC_NOMB2", nlc); NOSTL = env("HC_NOSTL", nlc); NOVC = env("HC_NOVC", nlc); NOCH = env("HC_NOCH", nlc); NOHC = env("HC_NOHC", nlc); NOKI = env("HC_NOKI", nlc); NOXN = env("HC_NOXN", nlc); NOAF = env("HC_NOAF", nlc); NOSIV = env("HC_NOSIV", nlc); NOMDV = env("HC_NOMDV", nlc); NOSE = env("HC_NOSE", nlc); NOFCR = env("HC_NOFCR", nlc); NOCS = env("HC_NOCS", nlc); if env("HC_LANES", nlc) { v, ok := parse_int(nlc[..]); LANES = v } CSM = env("HC_CSM", nlc); if env("HC_CSK", nlc) { v, ok := parse_int(nlc[..]); CSK = v } NORS = env("HC_NORS", nlc); NORSM = env("HC_NORSM", nlc); if env("HC_DWX", nlc) { v, ok := parse_int(nlc[..]); DWX = v }; if env("HC_SIR", nlc) { v, ok := parse_int(nlc[..]); if ok { SIR = v } } if env("HC_HSL2", nlc) { v, ok := parse_int(nlc[..]); if ok { HSL2 = v } }
 	il0 byte[>..] ~= []; if env("HC_ILC", il0) { v, ok := parse_int(il0[..]); ILC = v } if env("HC_ILX", il0) { v, ok := parse_int(il0[..]); ILX = v } NOCI = env("HC_NOCI", il0); NOWSI = env("HC_NOWSI", il0); if env("HC_ILW", il0) { v, ok := parse_int(il0[..]); ILW = v } NOCVF = env("HC_NOCVF", il0); NOSS = env("HC_NOSS", il0); NODMF = env("HC_NODMF", il0); NODMS = env("HC_NODMS", il0); NOLM2 = env("HC_NOLM2", il0); NOFSL = env("HC_NOFSL", il0); NOSRV = env("HC_NOSRV", il0); NOSC = env("HC_NOSC", il0)
 	lim byte[>..] ~= []; mx := if env("HC_INL", lim) { v, ok := parse_int(lim[..]); v } else { 57 }
 	noi byte[>..] ~= []; inl := !env("HC_NOINL", noi)
@@ -1433,7 +1438,7 @@ subst(i int, rp i32[>..<]&):
 		else:
 			v
 	if op == I_VEC: if x.c == 5 || x.c == 14 || x.c == 29 { for j VLN { ARGL[x.a as int + j] = r(ARGL[x.a as int + j]) } } else { if x.c != 13 { x.a = r(x.a) } if x.c < 4 || x.c == 15 || x.c == 17 || x.c >= 19 && x.c <= 22 { x.b = r(x.b) } } IR[i] = x; return
-	if op == I_FUN && x.c & 255 == 18: for j 4 { ARGL[x.a as int + j] = r(ARGL[x.a as int + j]) } IR[i] = x; return
+	if op == I_FUN && (x.c & 255 == 18 || x.c & 255 == 19): for j x.b { ARGL[x.a as int + j] = r(ARGL[x.a as int + j]) } IR[i] = x; return
 	if op == I_CALL || op == I_CALLR || op == I_SYS || op == I_VLOOP: for j x.b { ARGL[x.a as int + j] = r(ARGL[x.a as int + j]) } if op == I_CALLR { x.c = r(x.c) } IR[i] = x; return
 	if op == I_LBL || op == I_JMP || op == I_DSS || op == I_DSR || op == I_NOP || op == I_IMM || op == I_SLOT || op == I_GADDR || op == I_RADDR || op == I_FADDR || op == I_PARAM: return
 	if op == I_ZERO || op == I_COPY: x.d = r(x.d)
@@ -2353,7 +2358,30 @@ pqf(fi int):
 		for k [a0, h0, s0, q0, a1, h1, s1, q1] { IR[k] = nop }
 		ag := ARGL.len; ARGL.push(v0 as i32); ARGL.push(v1 as i32); ARGL.push(z0 as i32); ARGL.push(z1 as i32)
 		IR[i] = Ir{I_FUN as u8, 11, x.d, ag as i32, 4, (x.c & ~255) | 18, x.l}
-NOVH ~= false
+	if PQWD == 0 || NOWQ: return
+	mt i32[>..<] ~= []; mt.resize(i1 - i0 + 1, -1); pu i8[>..<] ~= []; pu.resize(nv, 0); pa ~= -1; ch ~= false
+	drop(): if pa >= 0 { y := IR[pa]; pu[y.d] = 0; if y.l >= 0 { pu[y.l] = 0 } for j 4 { pu[ARGL[y.a + j]] = 0 } pa = -1 }
+	for q i0..i1:
+		x := IR[q]; o := x.op as int
+		if o == I_FUN && x.c & 255 == 18 && x.d >= 0:
+			dep ~= false; for j 4 { if pu[ARGL[x.a + j]] == 1 { dep = true } }
+			if pa >= 0 && !dep && IR[pa].l >= 0 && x.l >= 0 && PQC[IR[pa].c >> 8] == PQC[x.c >> 8] { mt[pa - i0] = q as i32; mt[q - i0] = pa as i32; ch = true; drop(); continue }
+			drop(); pa = q; pu[x.d] = 1; if x.l >= 0 { pu[x.l] = 1 } for j 4 { u := ARGL[x.a + j]; if pu[u] == 0 { pu[u] = 2 } } continue
+		if pa >= 0:
+			br ~= o == I_LBL || o == I_JMP || o == I_BZ || o == I_BNZ || o == I_RET || o == I_RET2 || o == I_CALL || o == I_CALLR || o == I_SYS || o == I_VLOOP; opnds(q)
+			for u OU { if u >= 0 && u < nv && pu[u] == 1 { br = true } } for e OD { if e >= 0 && e < nv && pu[e] != 0 { br = true } }
+			if br { drop() }
+	if !ch: return
+	nv2 ~= nv; ot Ir[>..<] ~= []
+	for q i0..i1:
+		x := IR[q]; m := mt[q - i0] as int
+		if m < 0 { ot.push(x); continue }
+		if m > q { continue }
+		y0 := IR[m]; QL := nv2; QH := nv2 + 1; nv2 += 2; ag := ARGL.len; for j 4 { ARGL.push(ARGL[y0.a + j]) } for j 4 { ARGL.push(ARGL[x.a + j]) }
+		ot.push(Ir{I_FUN as u8, 11, QL as i32, ag as i32, 8, (y0.c & ~255) | 19, QH as i32})
+		ot.push(Ir{I_VEC as u8, 11, y0.d, QL as i32, -1, 7 - 1, 0}); ot.push(Ir{I_VEC as u8, 11, y0.l, QL as i32, -1, 7 - 1, 1}); ot.push(Ir{I_VEC as u8, 11, x.d, QH as i32, -1, 7 - 1, 0}); ot.push(Ir{I_VEC as u8, 11, x.l, QH as i32, -1, 7 - 1, 1})
+	ni0 := IR.len; for y ot { IR.push(y) } NFS[fi].i0 = ni0 as i32; NFS[fi].i1 = IR.len as i32; NFS[fi].nv = nv2 as i32
+NOVH ~= false; NONAR ~= false; PQWD ~= 0; NOWQ ~= false
 vdh(fi int):
 	f := NFS[fi]; i0 := f.i0 as int; i1 := f.i1 as int; nv := f.nv as int; n := i1 - i0
 	nd i32[>..<] ~= []; nd.resize(nv, 0); uc i32[>..<] ~= []; uc.resize(nv, 0); for i i0..i1 { opnds(i); for d OD { if d >= 0 && d < nv { nd[d] += 1 } } for u OU { if u >= 0 && u < nv { uc[u] += 1 } } }
