@@ -26,6 +26,11 @@ var gen int = 0;
 var pipe_copy gfx::Pipeline;
 var clear gfx::Texture;
 var clear_on bool = false;
+var cube_ok int = -1;
+fn cube_array_ok() bool {
+	if cube_ok < 0 { cube_ok = if gfx::cube_array_supported() { 1 } else { 0 }; }
+	cube_ok == 1
+}
 struct CopyU { p float4 }
 struct EnvU { p float4 }
 fn setup() {
@@ -35,7 +40,7 @@ fn setup() {
 	pipe_copy = gfx::pipeline(embed_shader("shaders/screen.vert"), embed_shader("shaders/env_copy.frag"));
 	smp = gfx::sampler(gfx::LINEAR, gfx::CLAMP);
 	smp_wrap = gfx::sampler(gfx::SamplerDesc { min_filter: gfx::LINEAR, mag_filter: gfx::LINEAR, mip_filter: gfx::LINEAR, wrap_u: gfx::REPEAT, wrap_v: gfx::CLAMP, wrap_w: gfx::CLAMP });
-	dummy = gfx::texture(gfx::TextureDesc { kind: gfx::TEXTURE_CUBE_ARRAY, format: gfx::RGBA8, usage: gfx::SAMPLED, width: 1, height: 1, depth: 6 });
+	dummy = gfx::texture(gfx::TextureDesc { kind: if cube_array_ok() { gfx::TEXTURE_CUBE_ARRAY } else { gfx::TEXTURE_CUBE }, format: gfx::RGBA8, usage: gfx::SAMPLED, width: 1, height: 1, depth: 6 });
 	let zeros byte[4] = [0; 4];
 	for f in 0..6 {
 		gfx::update_texture(dummy, gfx::Region { layer: f as i32, w: 1, h: 1, d: 1 }, zeros[..]);
@@ -220,6 +225,7 @@ fn set_sky(to_sun float3, power f32, haze f32, clouds f32, n int, wind_x f32, wi
 }
 fn set_equirect(rgba const f32[:], w int, h int) {
 	setup();
+	guard cube_array_ok() else { return; }
 	var bytes byte[>..] = [];
 	codec_hdr::half_pixels(rgba, bytes);
 	let t = gfx::texture(gfx::TextureDesc { kind: gfx::TEXTURE_2D, format: gfx::RGBA16F, usage: gfx::SAMPLED, width: w as i32, height: h as i32 });
@@ -235,6 +241,7 @@ fn set_equirect(rgba const f32[:], w int, h int) {
 	clear_on = false;
 }
 fn load(path const byte[:]) bool {
+	guard cube_array_ok() else { return false; }
 	var bytes byte[>..] = [];
 	guard read_file(path, bytes) else { return false; }
 	var pix f32[>..] = [];
