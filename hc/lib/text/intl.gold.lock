@@ -1,0 +1,342 @@
+=== 01d998b83cf47d06
+use std
+=== -335ac122c5cbcb2
+IB_L := 0; IB_R := 1; IB_AL := 2; IB_EN := 3; IB_ES := 4; IB_ET := 5; IB_AN := 7; IB_CS := 8
+IB_NSM := 9; IB_BN := 10; IB_B := 11; IB_S := 12; IB_WS := 13; IB_ON := 14
+IB_LRE := 15; IB_RLE := 16; IB_LRO := 17; IB_RLO := 18; IB_PDF := 19
+IB_LRI := 20; IB_RLI := 21; IB_FSI := 22; IB_PDI := 23
+struct BidiRun { cps int[>..] = [], levels int[>..] = [], v2l int[>..] = [], base_level int = 0 }
+struct EmojiLayer { glyph_id int = 0, rgba u32 = 0xFFFFFFFF }
+struct ImeState { committed byte[>..] = [], preedit byte[>..] = [], sel_start int = 0, sel_len int = 0, active bool = false }
+intl_u8_next(s const byte[:], i int) int, int:
+	if i >= s.len: return 0, 0
+	b0 := s[i] as int
+	if b0 < 0x80: return b0, 1
+	if (b0 & 0xE0) == 0xC0 && i + 1 < s.len: return ((b0 & 0x1F) << (7 - 1)) | ((s[i + 1] as int) & 0x3F), 2
+	if (b0 & 0xF0) == 0xE0 && i + 2 < s.len: return ((b0 & 0x0F) << 12) | (((s[i + 1] as int) & 0x3F) << (7 - 1)) | ((s[i + 2] as int) & 0x3F), 3
+	if (b0 & 0xF8) == 0xF0 && i + 3 < s.len: return ((b0 & 0x07) << 18) | (((s[i + 1] as int) & 0x3F) << 12) | (((s[i + 2] as int) & 0x3F) << (7 - 1)) | ((s[i + 3] as int) & 0x3F), 4
+	return 0xFFFD, 1
+intl_u8_encode(cps const int[:]) byte[>..]:
+	out byte[>..] ~= []
+	for cp cps:
+		if cp <= 0x7F: out.push(cp as! byte)
+		else if cp <= 0x7FF: out.push((0xC0 | (cp >> (7 - 1))) as! byte); out.push((0x80 | (cp & 0x3F)) as! byte)
+		else if cp <= 0xFFFF: out.push((0xE0 | (cp >> 12)) as! byte); out.push((0x80 | ((cp >> (7 - 1)) & 0x3F)) as! byte); out.push((0x80 | (cp & 0x3F)) as! byte)
+		else if cp <= 0x10FFFF: out.push((0xF0 | (cp >> 18)) as! byte); out.push((0x80 | ((cp >> 12) & 0x3F)) as! byte); out.push((0x80 | ((cp >> (7 - 1)) & 0x3F)) as! byte); out.push((0x80 | (cp & 0x3F)) as! byte)
+	out
+intl_is_mn(cp int) bool:
+	(cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x0591 && cp <= 0x05C7) || (cp >= 0x0610 && cp <= 0x061A) || (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06ED) || (cp >= 0xFE00 && cp <= 0xFE0F)
+intl_bd_class(cp int) int:
+	if cp == 0x2066: return IB_LRI
+	if cp == 0x2067: return IB_RLI
+	if cp == 0x2068: return IB_FSI
+	if cp == 0x2069: return IB_PDI
+	if cp == 0x202A: return IB_LRE
+	if cp == 0x202B: return IB_RLE
+	if cp == 0x202D: return IB_LRO
+	if cp == 0x202E: return IB_RLO
+	if cp == 0x202C: return IB_PDF
+	if cp == 0x200E: return IB_L
+	if cp == 0x200F: return IB_R
+	if cp == 0x061C: return IB_AL
+	if cp == 0x0A || cp == 0x0D || cp == 0x2029: return IB_B
+	if cp == 0x09 || cp == 0x0B: return IB_S
+	if cp == 0x0C || cp == 0x20 || cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200A): return IB_WS
+	if cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0xFEFF: return IB_BN
+	if intl_is_mn(cp): return IB_NSM
+	if cp >= 0x30 && cp <= 0x39: return IB_EN
+	if cp >= 0x0660 && cp <= 0x0669: return IB_AN
+	if cp >= 0x06F0 && cp <= 0x06F9: return IB_EN
+	if cp == 0x2B || cp == 0x2D || cp == 0x2212: return IB_ES
+	if cp == 0x2C || cp == 0x2E || cp == 0x2F || cp == 0x3A: return IB_CS
+	if cp == 0x23 || cp == 0x24 || cp == 0x25 || cp == 0xA3 || cp == 0xA5 || cp == 0x20AC: return IB_ET
+	if (cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0x07C0 && cp <= 0x085F) || (cp >= 0xFB1D && cp <= 0xFB4F): return IB_R
+	if (cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) || (cp >= 0x08A0 && cp <= 0x08FF) || (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF): return IB_AL
+	if (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A) || (cp >= 0xC0 && cp <= 0x02AF) || (cp >= 0x0370 && cp <= 0x052F) || (cp >= 0x0900 && cp <= 0x1FFF) || (cp >= 0x3040 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7AF): return IB_L
+	IB_ON
+bidi_mirror_cp(cp int) int:
+	PAIRS := [0x28, 0x29, 0x5B, 0x5D, 0x7B, 0x7D, 0x3C, 0x3E, 0xAB, 0xBB, 0x2039, 0x203A, 0x2045, 0x2046, 0x2329, 0x232A, 0x3008, 0x3009, 0x300A, 0x300B, 0x300C, 0x300D, 0x300E, 0x300F, 0x3010, 0x3011, 0xFF08, 0xFF09, 0xFF3B, 0xFF3D, 0xFF5B, 0xFF5D]
+	i ~= 0
+	while i < PAIRS.len:
+		if cp == PAIRS[i]: return PAIRS[i + 1]
+		if cp == PAIRS[i + 1]: return PAIRS[i]
+		i += 2
+	cp
+intl_bracket_kind(cp int) int, int:
+	OPEN := [0x28, 0x5B, 0x7B, 0xAB, 0x2039, 0x3008, 0x300A, 0x300C, 0x3010, 0xFF08, 0xFF3B, 0xFF5B]
+	CLOSE := [0x29, 0x5D, 0x7D, 0xBB, 0x203A, 0x3009, 0x300B, 0x300D, 0x3011, 0xFF09, 0xFF3D, 0xFF5D]
+	for i OPEN.len:
+		if cp == OPEN[i]: return 1, CLOSE[i]
+		if cp == CLOSE[i]: return 2, CLOSE[i]
+	return 0, 0
+intl_first_strong(ty const int[:], start int, stop_pdi bool) int:
+	iso ~= 0
+	for i start..ty.len:
+		t := ty[i]
+		if t == IB_LRI || t == IB_RLI || t == IB_FSI: iso += 1
+		else if t == IB_PDI:
+			if iso == 0 && stop_pdi: break
+			if iso > 0: iso -= 1
+		else if iso == 0:
+			if t == IB_L: return 0
+			if t == IB_R || t == IB_AL: return 1
+	0
+intl_strong_dir(t int) int: if t == IB_L { IB_L } else if t == IB_R || t == IB_AL || t == IB_AN || t == IB_EN { IB_R } else { -1 }
+bidi_reorder_full(cps_in const int[:], base_dir int = -1) BidiRun:
+	res ~= BidiRun{}; n := cps_in.len
+	if n == 0: return res
+	ty int[>..] ~= []; lvl int[>..] ~= []
+	for cp cps_in: ty.push(intl_bd_class(cp))
+	base := if base_dir == 0 || base_dir == 1 { base_dir } else { intl_first_strong(ty[..], 0, false) }
+	res.base_level = base; lvl.resize(n, base)
+	st_lvl int[>..] ~= [base]; st_ovr int[>..] ~= [-1]; st_iso int[>..] ~= [0]
+	overflow_iso ~= 0; overflow_emb ~= 0; valid_iso ~= 0
+	for i n:
+		t := ty[i]; cur_l := st_lvl[st_lvl.len - 1]; cur_o := st_ovr[st_ovr.len - 1]
+		if t == IB_RLE || t == IB_LRE || t == IB_RLO || t == IB_LRO:
+			nl := if t == IB_RLE || t == IB_RLO { (cur_l + 1) | 1 } else { (cur_l + 2) & ~1 }
+			if nl <= 125 && overflow_iso == 0 && overflow_emb == 0:
+				st_lvl.push(nl); st_ovr.push(if t == IB_LRO { IB_L } else if t == IB_RLO { IB_R } else { -1 }); st_iso.push(0)
+			else if overflow_iso == 0: overflow_emb += 1
+			lvl[i] = cur_l; ty[i] = IB_BN
+		else if t == IB_RLI || t == IB_LRI || t == IB_FSI:
+			lvl[i] = cur_l
+			if cur_o >= 0: ty[i] = cur_o
+			else: ty[i] = IB_ON
+			want_r := if t == IB_RLI { 1 } else if t == IB_LRI { 0 } else { intl_first_strong(ty[..], i + 1, true) }
+			nl := if want_r == 1 { (cur_l + 1) | 1 } else { (cur_l + 2) & ~1 }
+			if nl <= 125 && overflow_iso == 0 && overflow_emb == 0:
+				valid_iso += 1; st_lvl.push(nl); st_ovr.push(-1); st_iso.push(1)
+			else: overflow_iso += 1
+		else if t == IB_PDI:
+			if overflow_iso > 0: overflow_iso -= 1
+			else if valid_iso > 0:
+				overflow_emb = 0
+				while st_iso[st_iso.len - 1] == 0 && st_lvl.len > 1: st_lvl.pop(); st_ovr.pop(); st_iso.pop()
+				if st_lvl.len > 1: st_lvl.pop(); st_ovr.pop(); st_iso.pop()
+				valid_iso -= 1
+			nl2 := st_lvl[st_lvl.len - 1]; no2 := st_ovr[st_ovr.len - 1]
+			lvl[i] = nl2; ty[i] = if no2 >= 0 { no2 } else { IB_ON }
+		else if t == IB_PDF:
+			if overflow_iso == 0:
+				if overflow_emb > 0: overflow_emb -= 1
+				else if st_iso[st_iso.len - 1] == 0 && st_lvl.len > 1: st_lvl.pop(); st_ovr.pop(); st_iso.pop()
+			lvl[i] = st_lvl[st_lvl.len - 1]; ty[i] = IB_BN
+		else if t == IB_B:
+			lvl[i] = base; st_lvl.resize(1, base); st_ovr.resize(1, -1); st_iso.resize(1, 0); overflow_iso = 0; overflow_emb = 0; valid_iso = 0
+		else:
+			lvl[i] = cur_l
+			if cur_o >= 0: ty[i] = cur_o
+	sor := if base % 2 == 0 { IB_L } else { IB_R }
+	prev_w1 ~= sor
+	for i n:
+		if ty[i] == IB_NSM: ty[i] = if ty[i] == IB_LRI || ty[i] == IB_RLI || ty[i] == IB_FSI || ty[i] == IB_PDI { IB_ON } else { prev_w1 }
+		else if ty[i] != IB_BN: prev_w1 = ty[i]
+	last_strong ~= sor
+	for i n:
+		if ty[i] == IB_L || ty[i] == IB_R || ty[i] == IB_AL: last_strong = ty[i]
+		else if ty[i] == IB_EN && last_strong == IB_AL: ty[i] = IB_AN
+	for i n:
+		if ty[i] == IB_AL: ty[i] = IB_R
+	for i 1..n - 1:
+		if ty[i] == IB_ES && ty[i - 1] == IB_EN && ty[i + 1] == IB_EN: ty[i] = IB_EN
+		else if ty[i] == IB_CS && ((ty[i - 1] == IB_EN && ty[i + 1] == IB_EN) || (ty[i - 1] == IB_AN && ty[i + 1] == IB_AN)): ty[i] = ty[i - 1]
+	for i n:
+		if ty[i] == IB_ET:
+			adj ~= (i > 0 && ty[i - 1] == IB_EN)
+			if !adj:
+				j ~= i + 1
+				while j < n && (ty[j] == IB_ET || ty[j] == IB_BN): j += 1
+				if j < n && ty[j] == IB_EN: adj = true
+			ty[i] = if adj { IB_EN } else { IB_ON }
+	for i n:
+		if ty[i] == IB_ES || ty[i] == IB_CS: ty[i] = IB_ON
+	last_l ~= sor
+	for i n:
+		if ty[i] == IB_L || ty[i] == IB_R: last_l = ty[i]
+		else if ty[i] == IB_EN && last_l == IB_L: ty[i] = IB_L
+	b_stk_pos int[>..] ~= []; b_stk_cl int[>..] ~= []; p_open int[>..] ~= []; p_close int[>..] ~= []
+	for i n:
+		if ty[i] == IB_ON:
+			bk, cl_cp := intl_bracket_kind(cps_in[i])
+			if bk == 1 && b_stk_pos.len < 63: b_stk_pos.push(i); b_stk_cl.push(cl_cp)
+			else if bk == 2:
+				k ~= b_stk_pos.len - 1
+				while k >= 0:
+					if b_stk_cl[k] == cl_cp:
+						p_open.push(b_stk_pos[k]); p_close.push(i)
+						b_stk_pos.resize(k, 0); b_stk_cl.resize(k, 0); break
+					k -= 1
+	for pi p_open.len:
+		o_idx := p_open[pi]; c_idx := p_close[pi]; emb_dir := if lvl[o_idx] % 2 == 0 { IB_L } else { IB_R }
+		has_emb ~= false; has_opp ~= false
+		for k o_idx + 1..c_idx:
+			sd := intl_strong_dir(ty[k])
+			if sd == emb_dir: has_emb = true
+			else if sd >= 0: has_opp = true
+		resolved := if has_emb { emb_dir } else if has_opp { if emb_dir == IB_L { IB_R } else { IB_L } } else { -1 }
+		if resolved == emb_dir: ty[o_idx] = resolved; ty[c_idx] = resolved
+		else if resolved >= 0:
+			ctx ~= emb_dir; k ~= o_idx - 1
+			while k >= 0 && lvl[k] == lvl[o_idx]:
+				sd := intl_strong_dir(ty[k])
+				if sd >= 0: ctx = sd; break
+				k -= 1
+			ty[o_idx] = ctx; ty[c_idx] = ctx
+	i ~= 0
+	while i < n:
+		if ty[i] == IB_B || ty[i] == IB_S || ty[i] == IB_WS || ty[i] == IB_ON:
+			j ~= i + 1
+			while j < n && (ty[j] == IB_B || ty[j] == IB_S || ty[j] == IB_WS || ty[j] == IB_ON || ty[j] == IB_BN): j += 1
+			left_d := if i == 0 { if lvl[i] % 2 == 0 { IB_L } else { IB_R } } else { sd := intl_strong_dir(ty[i - 1]); if sd >= 0 { sd } else if lvl[i] % 2 == 0 { IB_L } else { IB_R } }
+			right_d := if j >= n { if lvl[i] % 2 == 0 { IB_L } else { IB_R } } else { sd := intl_strong_dir(ty[j]); if sd >= 0 { sd } else if lvl[i] % 2 == 0 { IB_L } else { IB_R } }
+			fill := if left_d == right_d { left_d } else if lvl[i] % 2 == 0 { IB_L } else { IB_R }
+			for k i..j:
+				if ty[k] != IB_BN: ty[k] = fill
+			i = j
+		else: i += 1
+	for k n:
+		if lvl[k] % 2 == 0:
+			if ty[k] == IB_R: lvl[k] += 1
+			else if ty[k] == IB_AN || ty[k] == IB_EN: lvl[k] += 2
+		else:
+			if ty[k] == IB_L || ty[k] == IB_AN || ty[k] == IB_EN: lvl[k] += 1
+	vis_cps int[>..] ~= []; vis_lvl int[>..] ~= []; vis_map int[>..] ~= []
+	for k n:
+		orig_t := intl_bd_class(cps_in[k])
+		if orig_t == IB_BN || orig_t == IB_LRE || orig_t == IB_RLE || orig_t == IB_LRO || orig_t == IB_RLO || orig_t == IB_PDF || orig_t == IB_LRI || orig_t == IB_RLI || orig_t == IB_FSI || orig_t == IB_PDI: continue
+		cp_out := if lvl[k] % 2 == 1 { bidi_mirror_cp(cps_in[k]) } else { cps_in[k] }
+		vis_cps.push(cp_out); vis_lvl.push(lvl[k]); vis_map.push(k)
+	max_l ~= 0; min_odd ~= 128
+	for l vis_lvl:
+		if l > max_l: max_l = l
+		if l % 2 == 1 && l < min_odd: min_odd = l
+	lv ~= max_l
+	while lv >= min_odd:
+		a ~= 0
+		while a < vis_lvl.len:
+			if vis_lvl[a] >= lv:
+				b ~= a + 1
+				while b < vis_lvl.len && vis_lvl[b] >= lv: b += 1
+				lo ~= a; hi ~= b - 1
+				while lo < hi:
+					tc := vis_cps[lo]; vis_cps[lo] = vis_cps[hi]; vis_cps[hi] = tc
+					tl := vis_lvl[lo]; vis_lvl[lo] = vis_lvl[hi]; vis_lvl[hi] = tl
+					tm := vis_map[lo]; vis_map[lo] = vis_map[hi]; vis_map[hi] = tm
+					lo += 1; hi -= 1
+				a = b
+			else: a += 1
+		lv -= 1
+	res.cps = vis_cps; res.levels = vis_lvl; res.v2l = vis_map; res
+ar_info(cp int) int, int, int, int, int:
+	TAB := [0x0621, 0, 0xFE80, 0, 0, 0, 0x0622, 1, 0xFE81, 0xFE82, 0, 0, 0x0623, 1, 0xFE83, 0xFE84, 0, 0, 0x0624, 1, 0xFE85, 0xFE86, 0, 0, 0x0625, 1, 0xFE87, 0xFE88, 0, 0, 0x0626, 2, 0xFE89, 0xFE8A, 0xFE8B, 0xFE8C, 0x0627, 1, 0xFE8D, 0xFE8E, 0, 0, 0x0628, 2, 0xFE8F, 0xFE90, 0xFE91, 0xFE92, 0x0629, 1, 0xFE93, 0xFE94, 0, 0, 0x062A, 2, 0xFE95, 0xFE96, 0xFE97, 0xFE98, 0x062B, 2, 0xFE99, 0xFE9A, 0xFE9B, 0xFE9C, 0x062C, 2, 0xFE9D, 0xFE9E, 0xFE9F, 0xFEA0, 0x062D, 2, 0xFEA1, 0xFEA2, 0xFEA3, 0xFEA4, 0x062E, 2, 0xFEA5, 0xFEA6, 0xFEA7, 0xFEA8, 0x062F, 1, 0xFEA9, 0xFEAA, 0, 0, 0x0630, 1, 0xFEAB, 0xFEAC, 0, 0, 0x0631, 1, 0xFEAD, 0xFEAE, 0, 0, 0x0632, 1, 0xFEAF, 0xFEB0, 0, 0, 0x0633, 2, 0xFEB1, 0xFEB2, 0xFEB3, 0xFEB4, 0x0634, 2, 0xFEB5, 0xFEB6, 0xFEB7, 0xFEB8, 0x0635, 2, 0xFEB9, 0xFEBA, 0xFEBB, 0xFEBC, 0x0636, 2, 0xFEBD, 0xFEBE, 0xFEBF, 0xFEC0, 0x0637, 2, 0xFEC1, 0xFEC2, 0xFEC3, 0xFEC4, 0x0638, 2, 0xFEC5, 0xFEC6, 0xFEC7, 0xFEC8, 0x0639, 2, 0xFEC9, 0xFECA, 0xFECB, 0xFECC, 0x063A, 2, 0xFECD, 0xFECE, 0xFECF, 0xFED0, 0x0640, 2, 0x0640, 0x0640, 0x0640, 0x0640, 0x0641, 2, 0xFED1, 0xFED2, 0xFED3, 0xFED4, 0x0642, 2, 0xFED5, 0xFED6, 0xFED7, 0xFED8, 0x0643, 2, 0xFED9, 0xFEDA, 0xFEDB, 0xFEDC, 0x0644, 2, 0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0, 0x0645, 2, 0xFEE1, 0xFEE2, 0xFEE3, 0xFEE4, 0x0646, 2, 0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8, 0x0647, 2, 0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC, 0x0648, 1, 0xFEED, 0xFEEE, 0, 0, 0x0649, 1, 0xFEEF, 0xFEF0, 0, 0, 0x064A, 2, 0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4]
+	i ~= 0
+	while i < TAB.len:
+		if TAB[i] == cp: return TAB[i + 1], TAB[i + 2], TAB[i + 3], TAB[i + 4], TAB[i + 5]
+		i += 7 - 1
+	return -1, cp, cp, cp, cp
+ar_lam_alef(next_cp int, join_prev bool) int:
+	if next_cp == 0x0622: return if join_prev { 0xFEF6 } else { 0xFEF5 }
+	if next_cp == 0x0623: return if join_prev { 0xFEF8 } else { 0xFEF7 }
+	if next_cp == 0x0625: return if join_prev { 0xFEFA } else { 0xFEF9 }
+	if next_cp == 0x0627: return if join_prev { 0xFEFC } else { 0xFEFB }
+	0
+arabic_shape(cps const int[:]) int[>..]:
+	out int[>..] ~= []; i ~= 0
+	while i < cps.len:
+		cp := cps[i]
+		if intl_is_mn(cp): out.push(cp); i += 1; continue
+		jt, iso, fin, ini, med := ar_info(cp)
+		if jt < 0: out.push(cp); i += 1; continue
+		pi ~= i - 1
+		while pi >= 0 && intl_is_mn(cps[pi]): pi -= 1
+		pjt := if pi >= 0 { p0, _, _, _, _ := ar_info(cps[pi]); p0 } else { -1 }
+		join_p := pjt == 2
+		ni ~= i + 1
+		while ni < cps.len && intl_is_mn(cps[ni]): ni += 1
+		if cp == 0x0644 && ni < cps.len:
+			lig := ar_lam_alef(cps[ni], join_p)
+			if lig != 0:
+				out.push(lig)
+				for m i + 1..ni: out.push(cps[m])
+				i = ni + 1; continue
+		njt := if ni < cps.len { n0, _, _, _, _ := ar_info(cps[ni]); n0 } else { -1 }
+		join_n := jt == 2 && (njt == 1 || njt == 2)
+		shaped := if join_p && join_n { med } else if join_p { fin } else if join_n { ini } else { iso }
+		out.push(if shaped != 0 { shaped } else { iso }); i += 1
+	out
+shape_bidi_line(utf8_text const byte[:], base_dir int = -1) byte[>..]:
+	cps int[>..] ~= []; i ~= 0
+	while i < utf8_text.len:
+		cp, step := intl_u8_next(utf8_text, i); cps.push(cp); i += step
+	sh := arabic_shape(cps[..])
+	br := bidi_reorder_full(sh[..], base_dir)
+	intl_u8_encode(br.cps[..])
+intl_u16(d const byte[:], o int) int: ((d[o] as int) << 8) | (d[o + 1] as int)
+intl_u32(d const byte[:], o int) int: (intl_u16(d, o) << 16) | intl_u16(d, o + 2)
+intl_table(d const byte[:], tag const byte[:]) int, int:
+	if d.len < 12: return 0, 0
+	nt := intl_u16(d, 4)
+	if 12 + 16 * nt > d.len: return 0, 0
+	for i nt:
+		p := 12 + 16 * i
+		if d[p..p + 4] == tag: return intl_u32(d, p + 8), intl_u32(d, p + 12)
+	return 0, 0
+colr_layers(ttf_bytes const byte[:], glyph_id int, palette_idx int = 0) EmojiLayer[>..]:
+	layers EmojiLayer[>..] ~= []
+	co, cl := intl_table(ttf_bytes, "COLR"); po, pl := intl_table(ttf_bytes, "CPAL")
+	if co == 0 || cl < 14 || po == 0 || pl < 12 || co + cl > ttf_bytes.len || po + pl > ttf_bytes.len: return layers
+	nb := intl_u16(ttf_bytes, co + 2); boff := co + intl_u32(ttf_bytes, co + 4); loff := co + intl_u32(ttf_bytes, co + 8); nl := intl_u16(ttf_bytes, co + 12)
+	np_entries := intl_u16(ttf_bytes, po + 2); npals := intl_u16(ttf_bytes, po + 4); ncolors := intl_u16(ttf_bytes, po + (7 - 1)); coff := po + intl_u32(ttf_bytes, po + 8)
+	if npals == 0 || palette_idx < 0 || palette_idx >= npals || po + 12 + 2 * npals > ttf_bytes.len: return layers
+	first_ci := intl_u16(ttf_bytes, po + 12 + 2 * palette_idx)
+	lo ~= 0; hi ~= nb
+	while lo < hi:
+		mid := (lo + hi) >> 1; rec := boff + mid * (7 - 1)
+		if rec + (7 - 1) > ttf_bytes.len: return layers
+		gid := intl_u16(ttf_bytes, rec)
+		if glyph_id < gid: hi = mid
+		else if glyph_id > gid: lo = mid + 1
+		else:
+			f_lay := intl_u16(ttf_bytes, rec + 2); n_lay := intl_u16(ttf_bytes, rec + 4)
+			if f_lay + n_lay > nl: return layers
+			for k n_lay:
+				lr := loff + (f_lay + k) * 4
+				if lr + 4 > ttf_bytes.len: break
+				lgid := intl_u16(ttf_bytes, lr); pidx := intl_u16(ttf_bytes, lr + 2)
+				rgba u32 ~= 0xFFFFFFFF as u32
+				if pidx != 0xFFFF && pidx < np_entries && first_ci + pidx < ncolors && coff + (first_ci + pidx) * 4 + 4 <= ttf_bytes.len:
+					co_p := coff + (first_ci + pidx) * 4
+					b := ttf_bytes[co_p] as u32; g := ttf_bytes[co_p + 1] as u32; r := ttf_bytes[co_p + 2] as u32; a := ttf_bytes[co_p + 3] as u32
+					rgba = (r << 24) | (g << 16) | (b << 8) | a
+				layers.push(EmojiLayer{glyph_id: lgid, rgba: rgba})
+			return layers
+	layers
+emoji_png_strike(ttf_bytes const byte[:], glyph_id int) byte[>..]:
+	out byte[>..] ~= []
+	so, sl := intl_table(ttf_bytes, "sbix")
+	if so > 0 && sl >= 12 && so + sl <= ttf_bytes.len:
+		nstrikes := intl_u32(ttf_bytes, so + 4)
+		if nstrikes > 0 && so + 8 + 4 * nstrikes <= ttf_bytes.len:
+			st_off := so + intl_u32(ttf_bytes, so + 8 + 4 * (nstrikes - 1))
+			go0 := st_off + 4 + 4 * glyph_id
+			if go0 + 8 <= so + sl:
+				d0 := st_off + intl_u32(ttf_bytes, go0); d1 := st_off + intl_u32(ttf_bytes, go0 + 4)
+				if d1 > d0 + 8 && d1 <= so + sl && ttf_bytes[d0 + 4..d0 + 8] == "png ":
+					out.append(ttf_bytes[d0 + 8..d1]); return out
+	PNG_SIG byte[8] := [137, 80, 78, 71, 13, 10, 26, 10]
+	doff, dlen := intl_table(ttf_bytes, "CBDT")
+	if doff > 0 && dlen > 16 && doff + dlen <= ttf_bytes.len:
+		idx := find(ttf_bytes[doff..doff + dlen], PNG_SIG[..])
+		if idx >= 0:
+			iend := find(ttf_bytes[doff + idx..doff + dlen], "IEND")
+			if iend > 0 && doff + idx + iend + 8 <= doff + dlen: out.append(ttf_bytes[doff + idx..doff + idx + iend + 8])
+	out
+ime_edit(st ImeState&, preedit const byte[:], sel_start int = 0, sel_len int = 0):
+	st.preedit.clear(); st.preedit.append(preedit); st.sel_start = max(0, sel_start); st.sel_len = max(0, sel_len); st.active = preedit.len > 0
+ime_commit(st ImeState&, text const byte[:]):
+	st.committed.append(text); st.preedit.clear(); st.sel_start = 0; st.sel_len = 0; st.active = false
+ime_cancel(st ImeState&):
+	st.preedit.clear(); st.sel_start = 0; st.sel_len = 0; st.active = false
+ime_display_text(st const ImeState&) byte[>..]:
+	o byte[>..] ~= []; o.append(st.committed[..]); o.append(st.preedit[..]); o

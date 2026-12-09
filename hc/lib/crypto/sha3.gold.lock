@@ -1,0 +1,98 @@
+=== -6878a87869155bb7
+import std;
+=== -30c15a3b1cdf3035
+fn rotl64(x u64, n int) u64 { if n == 0 { x } else { (x << n) | (x >> (64 - n)) } }
+fn keccak_le64(p const byte[:], o int) u64 {
+	var v u64 = 0;
+	for i in 8 { v |= (p[o + i] as u64) << (8 * i); }
+	v
+}
+fn keccak_put64(p byte[>..]&, o int, v u64) {
+	for i in 8 { p[o + i] = ((v >> (8 * i)) & 255) as! byte; }
+}
+fn keccak_f1600(a u64[>..]&) {
+	var lfsr = 1;
+	for _ in 24 {
+		var c u64[5] = [0; 5];
+		for x in 5 { c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20]; }
+		for x in 5 {
+			let d = c[(x + 4) % 5] ^ rotl64(c[(x + 1) % 5], 1);
+			for y in 5 { a[x + 5 * y] ^= d; }
+		}
+		var x = 1; var y = 0; var cur = a[1];
+		for t in 24 {
+			let nx = y; let ny = (2 * x + 3 * y) % 5; let ni = nx + 5 * ny;
+			let r = ((t + 1) * (t + 2) / 2) % 64;
+			let tmp = a[ni]; a[ni] = rotl64(cur, r); cur = tmp; x = nx; y = ny;
+		}
+		for row in 5 {
+			let bs = 5 * row;
+			let t0 = a[bs]; let t1 = a[bs + 1]; let t2 = a[bs + 2]; let t3 = a[bs + 3]; let t4 = a[bs + 4];
+			a[bs] = t0 ^ ((t1 ^ 0xFFFFFFFFFFFFFFFF) & t2);
+			a[bs + 1] = t1 ^ ((t2 ^ 0xFFFFFFFFFFFFFFFF) & t3);
+			a[bs + 2] = t2 ^ ((t3 ^ 0xFFFFFFFFFFFFFFFF) & t4);
+			a[bs + 3] = t3 ^ ((t4 ^ 0xFFFFFFFFFFFFFFFF) & t0);
+			a[bs + 4] = t4 ^ ((t0 ^ 0xFFFFFFFFFFFFFFFF) & t1);
+		}
+		var rc u64 = 0;
+		for j in 7 {
+			let bit_idx = (1 << j) - 1;
+			if (lfsr & 1) != 0 { rc |= (1 as u64) << bit_idx; }
+			lfsr = if (lfsr & 0x80) != 0 { ((lfsr << 1) ^ 0x71) & 0xFF } else { (lfsr << 1) & 0xFF };
+		}
+		a[0] ^= rc;
+	}
+}
+struct Shake { st u64[>..], buf byte[>..], rate int, idx int, dom int, squeezed bool }
+fn shake_new(rate int, dom int) Shake {
+	var st u64[>..] = []; st.resize(25, 0);
+	var buf byte[>..] = []; buf.resize(200, 0);
+	Shake { st: st, buf: buf, rate: rate, idx: 0, dom: dom, squeezed: false }
+}
+fn shake128_new() Shake { shake_new(168, 31) }
+fn shake256_new() Shake { shake_new(136, 31) }
+fn shake_absorb_block(s Shake&) {
+	let lanes = s.rate / 8;
+	for i in lanes { s.st[i] ^= keccak_le64(s.buf[..], 8 * i); }
+	keccak_f1600(s.st);
+	for i in s.rate { s.buf[i] = 0; }
+	s.idx = 0;
+}
+fn shake_absorb(s Shake&, data const byte[:]) {
+	for b in data {
+		s.buf[s.idx] ^= b; s.idx += 1;
+		if s.idx == s.rate { shake_absorb_block(s); }
+	}
+}
+fn shake_finalize(s Shake&) {
+	if s.squeezed { return; }
+	s.buf[s.idx] ^= (s.dom & 255) as! byte;
+	s.buf[s.rate - 1] ^= 0x80;
+	let lanes = s.rate / 8;
+	for i in lanes { s.st[i] ^= keccak_le64(s.buf[..], 8 * i); }
+	keccak_f1600(s.st);
+	for i in 25 { keccak_put64(s.buf, 8 * i, s.st[i]); }
+	s.idx = 0; s.squeezed = true;
+}
+fn shake_squeeze(s Shake&, out byte[>..]&, n int) {
+	shake_finalize(s);
+	var rem = n;
+	while rem > 0 {
+		if s.idx == s.rate {
+			keccak_f1600(s.st);
+			for i in 25 { keccak_put64(s.buf, 8 * i, s.st[i]); }
+			s.idx = 0;
+		}
+		let take = min(rem, s.rate - s.idx);
+		out.append(s.buf[s.idx..s.idx + take]);
+		s.idx += take; rem -= take;
+	}
+}
+fn keccak_sponge(rate int, dom int, data const byte[:], out_len int) byte[>..] {
+	var s = shake_new(rate, dom); shake_absorb(s, data); var out byte[>..] = []; shake_squeeze(s, out, out_len); out
+}
+fn sha3_256(data const byte[:]) byte[>..] { keccak_sponge(136, 7 - 1, data, 32) }
+fn sha3_384(data const byte[:]) byte[>..] { keccak_sponge(104, 7 - 1, data, 48) }
+fn sha3_512(data const byte[:]) byte[>..] { keccak_sponge(72, 7 - 1, data, 64) }
+fn shake128(data const byte[:], out_len int) byte[>..] { keccak_sponge(168, 31, data, out_len) }
+fn shake256(data const byte[:], out_len int) byte[>..] { keccak_sponge(136, 31, data, out_len) }

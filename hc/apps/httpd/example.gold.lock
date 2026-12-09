@@ -1,0 +1,141 @@
+=== -1b2632469992ef5a
+use os
+use net.sock
+use net.httpd_wire
+use net.httpd
+=== -7004e0c3ccdaafa6
+var ROOT byte[>..]
+var SUBS int[>..]
+TICKS ~= 0
+NEXT ~= 0
+=== 448f060483bf7c0c
+pattern(n int) byte[>..]:
+	out byte[>..] ~= []
+	for i n: out.push(((i * 31 + 7) & 255) as byte)
+	out
+=== -881e8b2b5304e24
+json_str(out byte[>..]&, s const byte[:]):
+	hex := "0123456789abcdef"
+	for c s:
+		if c == '"' || c == '\\':
+			out.push('\\')
+			out.push(c)
+		else if c == '\n':
+			out.append("\\n")
+		else if c == '\r':
+			out.append("\\r")
+		else if c == '\t':
+			out.append("\\t")
+		else if c < 32:
+			out.append("\\u00")
+			out.push(hex[c >> 4])
+			out.push(hex[c & 15])
+		else:
+			out.push(c)
+	;
+=== 48070062ef4a6f49
+number_after(path const byte[:], prefix const byte[:]) int:
+	if !starts_with(path, prefix): return -1
+	n, ok := parse_int(path[prefix.len..])
+	if !ok || n < 0: return -1
+	n
+=== 1c059a5dc756eefd
+app(s int, ev int) int: s + ev
+=== 4a673b6703b6d01f
+app(s net::Httpd&, ev net::HttpdEv&):
+	c := ev.conn
+	if ev.kind == net::HD_REQUEST:
+		p := ev.req.path[..]
+		ln := number_after(p, "/len/")
+		cn := number_after(p, "/chunk/")
+		xn := number_after(p, "/close/")
+		sn := number_after(p, "/status/")
+		if p == "/":
+			net::httpd_respond(s, c, 200, "Content-Type: text/plain\r\n", "hello from helium httpd\n")
+		else if ln >= 0:
+			if ln > 3 * 1024 * 1024:
+				net::httpd_respond(s, c, 400, "", "")
+			else:
+				body := pattern(ln)
+				net::httpd_respond(s, c, 200, "X-Test: yes\r\n", body)
+		else if cn >= 0:
+			data := pattern(cn)
+			net::httpd_stream_begin(s, c, 200, "Content-Type: application/octet-stream\r\n")
+			i ~= 0
+			while i < data.len:
+				k := min(data.len - i, 1 + i % 7777)
+				net::httpd_stream_send(s, c, data[i..i + k])
+				i += k
+			net::httpd_stream_end(s, c)
+		else if xn >= 0:
+			net::httpd_keep(s, c, false)
+			body := pattern(xn)
+			net::httpd_respond(s, c, 200, "", body)
+		else if sn >= 0:
+			if sn < 200 || sn > 599:
+				net::httpd_respond(s, c, 400, "", "")
+			else:
+				net::httpd_respond(s, c, sn, "", "")
+		else if starts_with(p, "/echo"):
+			out byte[>..] ~= []
+			out.append("{\"method\":\"")
+			out.append(ev.req.method)
+			out.append("\",\"len\":")
+			format(out, ev.req.body.len)
+			out.append(",\"auth\":\"")
+			auth := net::httpd_header(ev.req, "Authorization")
+			json_str(out, auth)
+			out.append("\",\"body\":\"")
+			json_str(out, ev.req.body)
+			out.append("\"}")
+			net::httpd_respond(s, c, 200, "Content-Type: application/json\r\n", out)
+		else if p == "/ws":
+			net::httpd_ws_accept(s, c, "")
+		else if p == "/sse":
+			net::httpd_sse_begin(s, c, "")
+			net::httpd_sse_send(s, c, "hello", "subscribed", "")
+			SUBS.push(c)
+		else:
+			net::httpd_file(s, c, ROOT)
+	else if ev.kind == net::HD_MESSAGE:
+		if !ev.binary && ev.msg == "frag":
+			net::httpd_ws_frame(s, c, 1, false, "frag")
+			net::httpd_ws_frame(s, c, 9, true, "p1")
+			net::httpd_ws_frame(s, c, 0, false, "ment")
+			net::httpd_ws_frame(s, c, 0, true, "ed")
+		else if !ev.binary && ev.msg == "close":
+			net::httpd_ws_close(s, c, 4001, "done")
+		else:
+			net::httpd_ws_send(s, c, ev.msg, ev.binary)
+	else if ev.kind == net::HD_CLOSED:
+		retain(SUBS) { it != c }
+	else if ev.kind == net::HD_IDLE:
+		now := net::httpd_now()
+		if now >= NEXT && SUBS.len > 0:
+			TICKS += 1
+			t byte[>..] ~= []
+			format(t, TICKS)
+			for id SUBS: net::httpd_sse_send(s, id, "tick", t, t)
+			NEXT = now + 250
+	;
+main():
+	a := args()
+	port ~= 8080
+	ROOT.clear()
+	have_root ~= false
+	for x, i a:
+		if i == 1:
+			p, ok := parse_int(x)
+			if ok: port = p
+		else if i == 2:
+			ROOT.append(x)
+			have_root = true
+	if !have_root: ROOT.append(".")
+	s ~= net::httpd_listen(net::addr("127.0.0.1", port), net::HttpdCfg{..})
+	if s.fd < 0:
+		print("cannot listen ", net::error_name(s.fd))
+		return
+	print("listening 127.0.0.1:", s.port)
+	flush_stdout()
+	net::httpd_serve(s, 20) { srv, ev => app(srv, ev) }
+	;

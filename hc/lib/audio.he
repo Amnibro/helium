@@ -19,6 +19,8 @@ extern "libSDL3.so.0" {
 	sdl_destroy(s uint) = "SDL_DestroyAudioStream";
 	sdl_put(s uint, data const byte[:]) bool = "SDL_PutAudioStreamData";
 	sdl_queued(s uint) i32 = "SDL_GetAudioStreamQueued";
+	sdl_avail(s uint) i32 = "SDL_GetAudioStreamAvailable";
+	sdl_get(s uint, buf uint, len i32) i32 = "SDL_GetAudioStreamData";
 	sdl_error() uint = "SDL_GetError";
 }
 var OPEN = false
@@ -232,3 +234,50 @@ render(out f32[:]) bool:
 	if !OPEN || !OFFLINE: return fail("render requires an offline mixer")
 	if out.len % 2 != 0: return fail("render requires complete stereo frames")
 	mix(out); true
+var CAP_OPEN = false
+var CAP_OFFLINE = false
+var CAP_RATE = 0
+var CAP_CH = 1
+var CAP_STREAM uint = 0
+var CAP_RING f32[>..] = []
+open_capture(sample_rate int = 48000, channels int = 1, offline bool = false) bool:
+	if CAP_OPEN: return fail("audio capture is already open")
+	if !okrate(sample_rate) || (channels != 1 && channels != 2): return fail("capture requires 8000..192000 Hz and 1 or 2 channels")
+	CAP_RATE = sample_rate; CAP_CH = channels; CAP_OFFLINE = offline; CAP_RING.clear()
+	if offline: CAP_OPEN = true; return true
+	if !OPEN && !sdl_init(0x10): return sdl_fail()
+	sp := Spec{0x8120, channels as i32, sample_rate as i32}; CAP_STREAM = sdl_open(0xFFFFFFFE as u32, sp, 0, 0)
+	if CAP_STREAM == 0: sdl_fail(); if !OPEN { sdl_quit(0x10) } return false
+	if !sdl_resume(CAP_STREAM): sdl_fail(); sdl_destroy(CAP_STREAM); CAP_STREAM = 0; if !OPEN { sdl_quit(0x10) } return false
+	CAP_OPEN = true; true
+close_capture():
+	if CAP_STREAM != 0: sdl_destroy(CAP_STREAM); CAP_STREAM = 0; if !OPEN || OFFLINE { sdl_quit(0x10) }
+	CAP_RING.clear(); CAP_OPEN = false; CAP_OFFLINE = false
+push_capture_offline(samples const f32[:]) bool:
+	if !CAP_OPEN || !CAP_OFFLINE || samples.len % CAP_CH != 0: return false
+	CAP_RING.append(samples); true
+capture_frames_available() int:
+	if !CAP_OPEN: return 0
+	if CAP_OFFLINE: return CAP_RING.len / CAP_CH
+	av := sdl_avail(CAP_STREAM) as int
+	if av <= 0 { 0 } else { av / (4 * CAP_CH) }
+read_capture(out f32[>..]&, max_frames int = 4096) int:
+	out.clear()
+	if !CAP_OPEN || max_frames <= 0: return 0
+	if CAP_OFFLINE:
+		nf := min(max_frames, CAP_RING.len / CAP_CH); ns := nf * CAP_CH
+		if ns > 0:
+			out.append(CAP_RING[..ns]); rem f32[>..] ~= []; rem.append(CAP_RING[ns..]); CAP_RING = rem
+		return nf
+	av := capture_frames_available(); nf := min(max_frames, av)
+	if nf <= 0: return 0
+	out.resize(nf * CAP_CH, 0.0)
+	got := sdl_get(CAP_STREAM, ffi::ptr(bytes_of(out[..])), (nf * CAP_CH * 4) as i32) as int
+	if got <= 0: out.clear(); return 0
+	real_f := got / (4 * CAP_CH); out.resize(real_f * CAP_CH, 0.0); real_f
+rms_level(samples const f32[:]) real:
+	if samples.len == 0: return 0.0
+	acc ~= 0.0
+	for x samples: v := x as real; acc += v * v
+	sqrt(acc / (samples.len as real))
+voice_active(samples const f32[:], min_rms real = 0.01) bool: rms_level(samples) >= min_rms

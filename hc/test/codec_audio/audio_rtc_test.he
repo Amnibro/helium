@@ -1,0 +1,88 @@
+use math
+use audio
+use codec.wav
+use codec.flac
+use codec.opus
+use net.udp
+use net.rtc
+main():
+	sig f32[>..] ~= []
+	for i 960:
+		ph := (i as real) * 0.0654498469
+		l := (sin(ph) * 0.75) as f32; r := (cos(ph) * 0.5) as f32
+		sig.push(l); sig.push(r)
+	w16 := codec::wav_decode(codec::wav_encode_pcm16(sig[..], 48000, 2)[..])
+	w24 := codec::wav_decode(codec::wav_encode_pcm24(sig[..], 48000, 2)[..])
+	wf := codec::wav_decode(codec::wav_encode_f32(sig[..], 48000, 2)[..])
+	err24 ~= 0.0; errf ~= 0.0
+	for i sig.len:
+		d24 := abs((w24.samples[i] - sig[i]) as real); df := abs((wf.samples[i] - sig[i]) as real)
+		if d24 > err24: err24 = d24
+		if df > errf: errf = df
+	print("wav ", w16.ok && w24.ok && wf.ok && w16.frames == 960 && w24.bits == 24 && wf.bits == 32, " e24=", err24 < 0.000002, " ef=", errf < 0.0000002)
+	fpcm i32[>..] ~= []
+	for i 9000:
+		s0 := ((sin((i as real) * 0.04) * 24000.0) as! int) as! i32
+		s1 := (((i * 17) % 16000 - 8000)) as! i32
+		fpcm.push(s0); fpcm.push(s1)
+	fbytes := codec::flac_encode_pcm16(fpcm[..], 48000, 2)
+	fdec := codec::flac_decode(fbytes[..])
+	fmatch ~= fdec.ok && fdec.pcm.len == fpcm.len && fdec.frames == 9000 && fdec.channels == 2 && fbytes.len < fpcm.len * 2
+	if fmatch:
+		for i fpcm.len:
+			if fdec.pcm[i] != fpcm[i]: fmatch = false
+	print("flac_lossless ", fmatch)
+	op_ok ~= false
+	if codec::opus_available():
+		enc, eok := codec::opus_enc_open(48000, 2, codec::OPUS_AUDIO)
+		dec, dok := codec::opus_dec_open(48000, 2)
+		pkt, pok := codec::opus_encode_f32(enc, sig[..], 960, 1500)
+		out_pcm, dc_ok := codec::opus_decode_f32(dec, pkt[..], 960, false)
+		plc_pcm, plc_ok := codec::opus_decode_f32(dec, "", 960, false)
+		codec::opus_enc_close(enc); codec::opus_dec_close(dec)
+		op_ok = eok && dok && pok && dc_ok && plc_ok && pkt.len > 4 && out_pcm.len == 1920 && plc_pcm.len == 1920
+	print("opus ", op_ok)
+	cok := audio::open_capture(48000, 1, true)
+	mono f32[>..] ~= []; sil f32[>..] ~= []; sil.resize(480, 0.0)
+	for i 480: mono.push((sin((i as real) * 0.1) * 0.4) as f32)
+	_ := audio::push_capture_offline(mono[..])
+	cap_out f32[>..] ~= []
+	got := audio::read_capture(cap_out, 480)
+	vad_on := audio::voice_active(cap_out[..], 0.05)
+	vad_off := audio::voice_active(sil[..], 0.05)
+	audio::close_capture()
+	print("audio_capture ", cok && got == 480 && vad_on && !vad_off)
+	tid := "0123456789ab"
+	sreq := net::stun_binding_request(tid, "alice:bob", "turnsecret", net::ice_priority("host", 65535, 1), true)
+	sp := net::stun_parse(sreq[..], "turnsecret")
+	bad_sp := net::stun_parse(sreq[..], "wrongsecret")
+	srv_fd := net::udp_open(0); srv_port := net::udp_port(srv_fd)
+	cli_fd := net::udp_open(0); cli_port := net::udp_port(cli_fd)
+	_ := net::udp_send(cli_fd, net::ipv4(127, 0, 0, 1), srv_port, net::stun_binding_request(tid)[..])
+	rbuf byte[>..] ~= []
+	rn, rip, rport := net::udp_recv(srv_fd, rbuf)
+	resp := net::stun_binding_success(tid, rip, rport, "k1")
+	_ := net::udp_send(srv_fd, rip, rport, resp[..])
+	cbuf byte[>..] ~= []
+	cn, _, _ := net::udp_recv(cli_fd, cbuf)
+	cres := net::stun_parse(cbuf[..], "k1")
+	net::udp_close(srv_fd); net::udp_close(cli_fd)
+	print("stun ", sp.ok && !bad_sp.ok && sp.use_candidate && sp.username[..] == "alice:bob" && rn > 0 && cn > 0 && cres.ok && cres.xor_port == cli_port && cres.xor_ip == net::ipv4(127, 0, 0, 1))
+	cand := net::IceCandidate{foundation: str("1"), component: 1, transport: str("udp"), priority: net::ice_priority("host", 65535, 1), host: str("192.168.1.10"), port: 51000, typ: str("host")}
+	sdp := net::ice_format_sdp(cand)
+	cparsed, ic_ok := net::ice_parse_sdp(str("a=", sdp)[..])
+	pp := net::ice_pair_priority(2130706431 as u32, 1694498815 as u32)
+	print("ice ", ic_ok && cparsed.port == 51000 && cparsed.typ[..] == "host" && pp > (1 as u64 << 32))
+	mk byte[>..] ~= []; ms byte[>..] ~= []
+	for i 16: mk.push((i + 1) as! byte)
+	for i 14: ms.push((i + 17) as! byte)
+	tx := net::srtp_init(mk[..], ms[..]); rx := net::srtp_init(mk[..], ms[..])
+	rtp1 byte[>..] ~= [0x80, 0x6F, 0x00, 0x01, 0, 0, 1, 0xE0, 0x12, 0x34, 0x56, 0x78]; rtp1.append("opus-frame-1")
+	rtp2 byte[>..] ~= [0x80, 0x6F, 0x00, 0x02, 0, 0, 3, 0xC0, 0x12, 0x34, 0x56, 0x78]; rtp2.append("opus-frame-2")
+	s1, sok1 := net::srtp_protect(tx, rtp1[..]); s2, sok2 := net::srtp_protect(tx, rtp2[..])
+	u2, uok2 := net::srtp_unprotect(rx, s2[..]); u1, uok1 := net::srtp_unprotect(rx, s1[..])
+	_, rep1 := net::srtp_unprotect(rx, s1[..])
+	rtcp byte[>..] ~= [0x80, 0xC8, 0x00, 0x06, 0x12, 0x34, 0x56, 0x78]; rtcp.append("sender-report-payload-data!!")
+	sc, sc_ok := net::srtcp_protect(tx, rtcp[..]); uc, uc_ok := net::srtcp_unprotect(rx, sc[..])
+	_, repc := net::srtcp_unprotect(rx, sc[..])
+	print("srtp ", sok1 && sok2 && uok2 && uok1 && !rep1 && u1[..] == rtp1[..] && u2[..] == rtp2[..] && sc_ok && uc_ok && !repc && uc[..] == rtcp[..])

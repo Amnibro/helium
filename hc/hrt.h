@@ -14,6 +14,9 @@
 #include <math.h>
 #include <time.h>
 #include <errno.h>
+#if defined(__ANDROID__) || defined(__APPLE__)
+__attribute__((weak)) uint64_t __errno_location(void) { return (uint64_t)(uintptr_t)&errno; }
+#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>

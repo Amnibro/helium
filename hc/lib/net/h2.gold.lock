@@ -1,0 +1,317 @@
+=== -3d4f31a7f2683482
+use std
+use os
+use net.tcp
+use net.tls
+use net.http
+use net.http_client
+use codec.deflate
+=== 3eb55c04162d2fb9
+struct H2Hdr { name byte[>..] = [], val byte[>..] = [] }
+struct H2Dyn { items H2Hdr[>..] = [], size int = 0, max_size int = 4096 }
+struct H2Conn { c Tls = Tls{}, secure bool = false, host byte[>..] = [], port int = 0, next_id int = 1, max_frame int = 16384, send_win int = 65535, conn_win int = 65535, raw byte[>..] = [], dyn H2Dyn = H2Dyn{}, err byte[>..] = [], open bool = false }
+=== -4e38aaf30ef67d11
+H2_HL := [13,23,28,28,28,28,28,28,28,24,30,28,28,30,28,28,28,28,28,28,28,28,30,28,28,28,28,28,28,28,28,28,6,10,10,12,13,6,8,11,10,10,8,11,8,6,6,6,5,5,5,6,6,6,6,6,6,6,7,8,15,6,12,10,13,6,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,8,7,8,13,19,13,14,6,15,5,6,5,6,5,6,6,6,5,7,7,6,6,6,5,6,7,6,5,5,6,7,7,7,7,7,15,11,14,13,28,20,22,20,20,22,22,22,23,22,23,23,23,23,23,24,23,24,24,22,23,24,23,23,23,23,21,22,23,22,23,23,24,22,21,20,22,22,23,21,23,22,22,24,21,22,23,23,21,21,22,21,21,23,22,23,23,20,22,22,22,23,22,22,23,26,26,20,19,22,23,22,25,26,26,26,27,27,26,24,25,19,21,26,27,27,26,27,24,21,21,26,26,28,27,27,27,20,24,20,21,22,21,21,23,22,22,25,25,24,24,26,23,26,27,26,26,27,27,27,27,27,28,27,27,27,27,27,26]
+var H2_TL int[>..]
+var H2_TR int[>..]
+var H2_TS int[>..]
+var H2_TINIT bool
+h2_trie_init():
+	if H2_TINIT: return
+	H2_TL.push(-1); H2_TR.push(-1); H2_TS.push(-1)
+	code ~= 0
+	for l 5..31:
+		for s 256:
+			if H2_HL[s] == l:
+				cur ~= 0
+				for b l:
+					bit := (code >> (l - 1 - b)) & 1
+					nxt := if bit == 0 { H2_TL[cur] } else { H2_TR[cur] }
+					if nxt < 0:
+						nxt = H2_TL.len; H2_TL.push(-1); H2_TR.push(-1); H2_TS.push(-1)
+						if bit == 0 { H2_TL[cur] = nxt } else { H2_TR[cur] = nxt }
+					cur = nxt
+				H2_TS[cur] = s; code += 1
+		code = code << 1
+	H2_TINIT = true;
+h2_huff_decode(src const byte[:], out byte[>..]&) bool:
+	h2_trie_init(); cur ~= 0; depth ~= 0; ones ~= true
+	for ch src:
+		for b 8:
+			bit := ((ch as int) >> (7 - b)) & 1
+			nxt := if bit == 0 { H2_TL[cur] } else { H2_TR[cur] }
+			if nxt < 0: return false
+			cur = nxt; depth += 1; if bit == 0 { ones = false }
+			if H2_TS[cur] >= 0: out.push(H2_TS[cur] as! byte); cur = 0; depth = 0; ones = true
+	depth == 0 || (depth <= 7 && ones)
+h2_static_pair(idx int) const byte[:], const byte[:]:
+	match idx:
+		1 => return ":authority", ""
+		2 => return ":method", "GET"
+		3 => return ":method", "POST"
+		4 => return ":path", "/"
+		5 => return ":path", "/index.html"
+		6 => return ":scheme", "http"
+		7 => return ":scheme", "https"
+		8 => return ":status", "200"
+		9 => return ":status", "204"
+		10 => return ":status", "206"
+		11 => return ":status", "304"
+		12 => return ":status", "400"
+		13 => return ":status", "404"
+		14 => return ":status", "500"
+		15 => return "accept-charset", ""
+		16 => return "accept-encoding", "gzip, deflate"
+		17 => return "accept-language", ""
+		18 => return "accept-ranges", ""
+		19 => return "accept", ""
+		20 => return "access-control-allow-origin", ""
+		21 => return "age", ""
+		22 => return "allow", ""
+		23 => return "authorization", ""
+		24 => return "cache-control", ""
+		25 => return "content-disposition", ""
+		26 => return "content-encoding", ""
+		27 => return "content-language", ""
+		28 => return "content-length", ""
+		29 => return "content-location", ""
+		30 => return "content-range", ""
+		31 => return "content-type", ""
+		32 => return "cookie", ""
+		33 => return "date", ""
+		34 => return "etag", ""
+		35 => return "expect", ""
+		36 => return "expires", ""
+		37 => return "from", ""
+		38 => return "host", ""
+		39 => return "if-match", ""
+		40 => return "if-modified-since", ""
+		41 => return "if-none-match", ""
+		42 => return "if-range", ""
+		43 => return "if-unmodified-since", ""
+		44 => return "last-modified", ""
+		45 => return "link", ""
+		46 => return "location", ""
+		47 => return "max-forwards", ""
+		48 => return "proxy-authenticate", ""
+		49 => return "proxy-authorization", ""
+		50 => return "range", ""
+		51 => return "referer", ""
+		52 => return "refresh", ""
+		53 => return "retry-after", ""
+		54 => return "server", ""
+		55 => return "set-cookie", ""
+		56 => return "strict-transport-security", ""
+		57 => return "transfer-encoding", ""
+		58 => return "user-agent", ""
+		59 => return "vary", ""
+		60 => return "via", ""
+		61 => return "www-authenticate", ""
+		_ => return "", ""
+h2_dyn_evict(d H2Dyn&):
+	while d.size > d.max_size && d.items.len > 0:
+		let old .= d.items[0]; d.size -= old.name.len + old.val.len + 32; d.items.remove_at(0)
+h2_dyn_add(d H2Dyn&, name const byte[:], val const byte[:]):
+	es := name.len + val.len + 32
+	if es > d.max_size: d.items.clear(); d.size = 0; return
+	while d.size + es > d.max_size && d.items.len > 0:
+		let old .= d.items[0]; d.size -= old.name.len + old.val.len + 32; d.items.remove_at(0)
+	h ~= H2Hdr{}; h.name.append(name); h.val.append(val); d.items.push(h); d.size += es;
+h2_lookup(d const H2Dyn&, idx int, name byte[>..]&, val byte[>..]&) bool:
+	name.clear(); val.clear()
+	if idx >= 1 && idx <= 61: n, v := h2_static_pair(idx); name.append(n); val.append(v); return true
+	rel := idx - 62
+	if rel >= 0 && rel < d.items.len:
+		let e .= d.items[d.items.len - 1 - rel]; name.append(e.name[..]); val.append(e.val[..]); return true
+	false
+h2_int_dec(b const byte[:], o int&, pfx int) int, bool:
+	if o >= b.len: return 0, false
+	mask := (1 << pfx) - 1; v ~= (b[o] as int) & mask; o += 1
+	if v < mask: return v, true
+	sh ~= 0
+	loop:
+		if o >= b.len || sh > 28: return 0, false
+		x := b[o] as int; o += 1; v += (x & 127) << sh; sh += 7
+		if (x & 128) == 0: return v, true
+h2_str_dec(b const byte[:], o int&, out byte[>..]&) bool:
+	out.clear()
+	if o >= b.len: return false
+	huff := (b[o] & 128) != 0; ln, ok := h2_int_dec(b, o, 7)
+	if !ok || ln < 0 || o + ln > b.len: return false
+	s := b[o..o + ln]; o += ln
+	if huff: return h2_huff_decode(s, out)
+	out.append(s); true
+h2_hpack_decode(dyn H2Dyn&, blk const byte[:], out_status int&, out_head byte[>..]&) bool:
+	o ~= 0; nm byte[>..] ~= []; vl byte[>..] ~= []
+	while o < blk.len:
+		first := blk[o] as int
+		if (first & 128) != 0:
+			idx, ok := h2_int_dec(blk, o, 7)
+			if !ok || !h2_lookup(dyn, idx, nm, vl): return false
+		else if (first & 64) != 0:
+			idx, ok := h2_int_dec(blk, o, 6)
+			if !ok: return false
+			if idx > 0: if !h2_lookup(dyn, idx, nm, vl) { return false }
+			else: if !h2_str_dec(blk, o, nm) { return false }
+			if !h2_str_dec(blk, o, vl): return false
+			h2_dyn_add(dyn, nm[..], vl[..])
+		else if (first & 32) != 0:
+			nsz, ok := h2_int_dec(blk, o, 5)
+			if !ok || nsz < 0: return false
+			dyn.max_size = nsz; h2_dyn_evict(dyn); continue
+		else:
+			idx, ok := h2_int_dec(blk, o, 4)
+			if !ok: return false
+			if idx > 0: if !h2_lookup(dyn, idx, nm, vl) { return false }
+			else: if !h2_str_dec(blk, o, nm) { return false }
+			if !h2_str_dec(blk, o, vl): return false
+		if nm[..] == ":status": st, sok := parse_int(vl[..]); if sok { out_status = st }
+		else if nm.len > 0 && nm[0] != ':': out_head.append(nm[..]); out_head.append(": "); out_head.append(vl[..]); out_head.append("\r\n")
+	true
+h2_int_enc(out byte[>..]&, v0 int, pfx int, first byte):
+	mask := (1 << pfx) - 1
+	if v0 < mask: out.push((first as int | v0) as! byte); return
+	out.push((first as int | mask) as! byte); v ~= v0 - mask
+	while v >= 128: out.push(((v & 127) | 128) as! byte); v = v >> 7
+	out.push(v as! byte);
+h2_str_enc(out byte[>..]&, s const byte[:]): h2_int_enc(out, s.len, 7, 0); out.append(s);
+h2_lit(out byte[>..]&, idx int, name const byte[:], val const byte[:]):
+	if idx > 0: h2_int_enc(out, idx, 4, 0)
+	else: out.push(0); h2_str_enc(out, name)
+	h2_str_enc(out, val);
+h2_hpack_encode_req(method const byte[:], scheme const byte[:], authority const byte[:], path const byte[:], headers const byte[:], out byte[>..]&):
+	if method == "GET": out.push(0x82)
+	else if method == "POST": out.push(0x83)
+	else: h2_lit(out, 2, ":method", method)
+	if scheme == "http": out.push(0x86)
+	else if scheme == "https": out.push(0x87)
+	else: h2_lit(out, 6, ":scheme", scheme)
+	h2_lit(out, 1, ":authority", authority)
+	if path == "/": out.push(0x84)
+	else: h2_lit(out, 4, ":path", path)
+	has_ae ~= false
+	for l split(headers, "\r\n"):
+		if l.len == 0: continue
+		c := find(l, ":")
+		if c <= 0: continue
+		nm := lower(trim(l[..c])); vl := trim(l[c + 1..])
+		if nm[..] == "host" || nm[..] == "connection" || nm[..] == "transfer-encoding" || nm[..] == "keep-alive" || nm[..] == "upgrade": continue
+		if nm[..] == "accept-encoding": has_ae = true
+		h2_lit(out, 0, nm[..], vl)
+	if !has_ae: out.push(0x90)
+=== 7f48a910e792f5d7
+h2_put32(out byte[>..]&, v int): out.push(((v >> 24) & 255) as! byte); out.push(((v >> 16) & 255) as! byte); out.push(((v >> 8) & 255) as! byte); out.push((v & 255) as! byte);
+h2_get32(b const byte[:], o int) int: ((b[o] as int) << 24) | ((b[o + 1] as int) << 16) | ((b[o + 2] as int) << 8) | (b[o + 3] as int)
+h2_send_frame(conn H2Conn&, ty int, flags int, sid int, pl const byte[:]) bool:
+	f byte[>..] ~= []; n := pl.len
+	f.push(((n >> 16) & 255) as! byte); f.push(((n >> 8) & 255) as! byte); f.push((n & 255) as! byte)
+	f.push(ty as! byte); f.push(flags as! byte); h2_put32(f, sid & 0x7FFFFFFF); f.append(pl)
+	tls_write(conn.c, f[..])
+h2_open(secure bool, host const byte[:], port int, ms int) H2Conn:
+	conn ~= H2Conn{secure: secure, port: port}; conn.host.append(host)
+	conn.c = stream_open(secure, host, port, if secure { "h2" } else { "" })
+	r := tls_wait(conn.c, ms)
+	if r != TLS_OPEN: conn.err = if conn.c.err.len > 0 { copy(conn.c.err) } else { str("connect/handshake failed") }; tls_close(conn.c); return conn
+	if secure && conn.c.alpn.len > 0 && conn.c.alpn[..] != "h2": conn.err = str("server negotiated ", conn.c.alpn, ", not h2"); tls_close(conn.c); return conn
+	if !tls_write(conn.c, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"): conn.err = str("preface write failed"); tls_close(conn.c); return conn
+	sp byte[>..] ~= [0 as byte, 2, 0, 0, 0, 0, 0, 4, 0, 16, 0, 0]
+	h2_send_frame(conn, 4, 0, 0, sp[..])
+	wu byte[>..] ~= []; h2_put32(wu, 983040); h2_send_frame(conn, 8, 0, 0, wu[..])
+	conn.open = true; conn
+h2_close(conn H2Conn&):
+	if conn.open: ga byte[>..] ~= [0 as byte, 0, 0, 0, 0, 0, 0, 0]; h2_send_frame(conn, 7, 0, 0, ga[..]); conn.open = false
+	tls_close(conn.c);
+=== -701da85122eca032
+h2_request(conn H2Conn&, method const byte[:], path const byte[:], headers const byte[:], body const byte[:], ms int) HttpRes:
+	res ~= HttpRes{}
+	if !conn.open: res.err = if conn.err.len > 0 { copy(conn.err) } else { str("h2 not open") }; return res
+	sid := conn.next_id; conn.next_id += 2
+	u := Url{secure: conn.secure, host: copy(conn.host), port: conn.port}; auth := host_header(u)
+	hb byte[>..] ~= []; h2_hpack_encode_req(method, if conn.secure { "https" } else { "http" }, auth[..], path, headers, hb)
+	hf := 4 | (if body.len == 0 { 1 } else { 0 })
+	if !h2_send_frame(conn, 1, hf, sid, hb[..]): res.err = str("HEADERS send failed"); conn.open = false; return res
+	boff ~= 0; deadline := clock() + (ms as real) / 1000.0
+	hbuf byte[>..] ~= []; in_hdr ~= false; got_end ~= false; recv_acc ~= 0; s_win ~= conn.send_win
+	res.head.append("HTTP/2 200\r\n")
+	while clock() < deadline && !got_end:
+		while boff < body.len && s_win > 0 && conn.conn_win > 0:
+			n := min(min(body.len - boff, conn.max_frame), min(s_win, conn.conn_win))
+			df := if boff + n >= body.len { 1 } else { 0 }
+			if !h2_send_frame(conn, 0, df, sid, body[boff..boff + n]): res.err = str("DATA send failed"); conn.open = false; return res
+			boff += n; s_win -= n; conn.conn_win -= n
+		r := tls_pump(conn.c)
+		if r == TLS_ERR: res.err = copy(conn.c.err); conn.open = false; return res
+		tls_read(conn.c, conn.raw)
+		while conn.raw.len >= 9:
+			flen := ((conn.raw[0] as int) << 16) | ((conn.raw[1] as int) << 8) | (conn.raw[2] as int)
+			if conn.raw.len < 9 + flen: break
+			fty := conn.raw[3] as int; ffl := conn.raw[4] as int; fsid := h2_get32(conn.raw[..], 5) & 0x7FFFFFFF
+			pl byte[>..] ~= []; pl.append(conn.raw[9..9 + flen])
+			rest byte[>..] ~= []; rest.append(conn.raw[9 + flen..]); conn.raw = rest
+			if fty == 4:
+				if (ffl & 1) == 0:
+					o ~= 0
+					while o + 6 <= pl.len:
+						k := ((pl[o] as int) << 8) | (pl[o + 1] as int); v := h2_get32(pl[..], o + 2); o += 6
+						if k == 4: d := v - conn.send_win; conn.send_win = v; s_win += d
+						else if k == 5 && v >= 16384: conn.max_frame = v
+					h2_send_frame(conn, 4, 1, 0, "")
+			else if fty == 6:
+				if (ffl & 1) == 0 && pl.len == 8: h2_send_frame(conn, 6, 1, 0, pl[..])
+			else if fty == 8 && pl.len >= 4:
+				inc := h2_get32(pl[..], 0) & 0x7FFFFFFF
+				if fsid == 0: conn.conn_win += inc
+				else if fsid == sid: s_win += inc
+			else if fty == 7 && pl.len >= 8:
+				ec := h2_get32(pl[..], 4); conn.open = false
+				if !got_end && ec != 0: res.err = str("GOAWAY error ", ec); return res
+			else if fty == 3 && fsid == sid && pl.len >= 4:
+				res.err = str("RST_STREAM error ", h2_get32(pl[..], 0)); return res
+			else if fty == 1 && fsid == sid:
+				ps ~= 0; pe ~= pl.len
+				if (ffl & 8) != 0 && ps < pe: padl := pl[ps] as int; ps += 1; pe -= padl
+				if (ffl & 32) != 0: ps += 5
+				if ps <= pe: hbuf.append(pl[ps..pe])
+				in_hdr = (ffl & 4) == 0
+				if !in_hdr:
+					if !h2_hpack_decode(conn.dyn, hbuf[..], res.status, res.head): res.err = str("HPACK decode failed"); return res
+					hbuf.clear()
+				if (ffl & 1) != 0: got_end = true
+			else if fty == 9 && fsid == sid && in_hdr:
+				hbuf.append(pl[..])
+				if (ffl & 4) != 0:
+					in_hdr = false
+					if !h2_hpack_decode(conn.dyn, hbuf[..], res.status, res.head): res.err = str("HPACK decode failed"); return res
+					hbuf.clear()
+			else if fty == 0 && fsid == sid:
+				ps ~= 0; pe ~= pl.len
+				if (ffl & 8) != 0 && ps < pe: padl := pl[ps] as int; ps += 1; pe -= padl
+				if ps <= pe: res.body.append(pl[ps..pe])
+				recv_acc += pl.len
+				if recv_acc >= 16384:
+					wu byte[>..] ~= []; h2_put32(wu, recv_acc)
+					h2_send_frame(conn, 8, 0, 0, wu[..]); h2_send_frame(conn, 8, 0, sid, wu[..]); recv_acc = 0
+				if (ffl & 1) != 0: got_end = true
+		if got_end: break
+		if r == TLS_CLOSED: res.err = str("h2 closed early"); conn.open = false; return res
+		if conn.c.fd >= 0: tcp_poll(conn.c.fd, 1, 20)
+	if !got_end: res.err = str("h2 timed out"); return res
+	if res.body.len > 0 && method != "HEAD":
+		ce := lower(http_header(res.head[..], "content-encoding")[..])
+		if ce[..] == "gzip" || ce[..] == "x-gzip":
+			dec byte[>..] ~= []
+			if !codec::gzip_decompress(res.body[..], dec): res.err = str("bad gzip body"); return res
+			res.body = dec
+		else if ce[..] == "deflate":
+			dec byte[>..] ~= []
+			if !codec::zlib_decompress(res.body[..], dec):
+				dec.clear()
+				if !codec::inflate_raw(res.body[..], dec): res.err = str("bad deflate body"); return res
+			res.body = dec
+	res.ok = true; res
+h2_fetch(method const byte[:], url const byte[:], headers const byte[:], body const byte[:], ms int) HttpRes:
+	u, ok := url_parse(url)
+	if !ok: return HttpRes{err: str("bad URL")}
+	conn ~= h2_open(u.secure, u.host[..], u.port, ms)
+	res := h2_request(conn, method, u.path[..], headers, body, ms)
+	res.final_url = str(url); h2_close(conn); res

@@ -1,0 +1,114 @@
+namespace a11y
+use std
+use ffi
+extern "libdbus-1.so.3?" {
+	c_dbus_ver(maj uint, min uint, mic uint) = "dbus_get_version";
+	c_dbus_get(btype i32, err uint) uint = "dbus_bus_get";
+	c_dbus_unref(conn uint) = "dbus_connection_unref";
+}
+ROLE_WINDOW := 1; ROLE_REGION := 2; ROLE_BUTTON := 3; ROLE_TEXTBOX := 4; ROLE_LABEL := 5
+ROLE_CHECKBOX := 7; ROLE_SLIDER := 8; ROLE_LIST := 9; ROLE_LISTITEM := 10; ROLE_DIALOG := 11; ROLE_LINK := 12
+FLAG_FOCUSABLE := 1; FLAG_FOCUSED := 2; FLAG_DISABLED := 4; FLAG_CHECKED := 8; FLAG_EXPANDED := 16; FLAG_SELECTED := 32; FLAG_EDITABLE := 64; FLAG_PASSWORD := 128
+struct A11yNode { id int = 0, parent int = -1, role int = 0, name byte[>..] = [], value byte[>..] = [], hint byte[>..] = [], x f32 = 0.0, y f32 = 0.0, w f32 = 0.0, h f32 = 0.0, flags int = 0, children int[>..] = [] }
+struct A11yLive { text byte[>..] = [], assertive bool = false }
+struct A11yTree { nodes A11yNode[>..] = [], focused_id int = -1, live A11yLive[>..] = [] }
+a11y_dbus_available() bool: maj byte[4] ~= [0; 4]; c_dbus_ver(ffi::ptr(maj[..]), 0 as uint, 0 as uint); maj[0] != 0 || maj[1] != 0
+a11y_role_name(role int) const byte[:]:
+	match role:
+		1 => "application"
+		2 => "region"
+		3 => "button"
+		4 => "textbox"
+		5 => "note"
+		7 => "checkbox"
+		8 => "slider"
+		9 => "list"
+		10 => "listitem"
+		11 => "dialog"
+		12 => "link"
+		_ => "group"
+a11y_new(root_name const byte[:] = "Application", w f32 = 1280.0, h f32 = 720.0) A11yTree:
+	t ~= A11yTree{}
+	t.nodes.push(A11yNode{id: 0, parent: -1, role: ROLE_WINDOW, name: str(root_name), x: 0.0, y: 0.0, w: w, h: h, flags: 0})
+	t
+a11y_add(t A11yTree&, parent int, role int, name const byte[:], x f32, y f32, w f32, h f32, flags int = 1, value const byte[:] = "", hint const byte[:] = "") int:
+	if parent < 0 || parent >= t.nodes.len: return -1
+	id := t.nodes.len
+	t.nodes.push(A11yNode{id: id, parent: parent, role: role, name: str(name), value: str(value), hint: str(hint), x: x, y: y, w: w, h: h, flags: flags})
+	t.nodes[parent].children.push(id)
+	id
+a11y_set_value(t A11yTree&, id int, value const byte[:]):
+	if id >= 0 && id < t.nodes.len: t.nodes[id].value.clear(); t.nodes[id].value.append(value)
+a11y_set_flags(t A11yTree&, id int, flags int):
+	if id >= 0 && id < t.nodes.len: t.nodes[id].flags = flags
+a11y_focus(t A11yTree&, id int) bool:
+	if id < 0 || id >= t.nodes.len || (t.nodes[id].flags & FLAG_DISABLED) != 0 || (t.nodes[id].flags & FLAG_FOCUSABLE) == 0: return false
+	if t.focused_id >= 0 && t.focused_id < t.nodes.len: t.nodes[t.focused_id].flags &= ~FLAG_FOCUSED
+	t.nodes[id].flags |= FLAG_FOCUSED; t.focused_id = id; true
+a11y_next_focus(t A11yTree&, reverse bool = false) int:
+	order int[>..] ~= []; stk int[>..] ~= [0]
+	while stk.len > 0:
+		cur := stk[stk.len - 1]; stk.pop()
+		nd := t.nodes[cur]
+		if (nd.flags & FLAG_FOCUSABLE) != 0 && (nd.flags & FLAG_DISABLED) == 0: order.push(cur)
+		k ~= nd.children.len - 1
+		while k >= 0: stk.push(nd.children[k]); k -= 1
+	if order.len == 0: return -1
+	pos ~= -1
+	for id, idx order:
+		if id == t.focused_id: pos = idx
+	nxt := if pos < 0 { if reverse { order.len - 1 } else { 0 } } else if reverse { (pos + order.len - 1) % order.len } else { (pos + 1) % order.len }
+	_ := a11y_focus(t, order[nxt]); order[nxt]
+a11y_hit_test(t const A11yTree&, px f32, py f32) int:
+	hit ~= -1; stk int[>..] ~= [0]
+	while stk.len > 0:
+		cur := stk[stk.len - 1]; stk.pop(); nd := t.nodes[cur]
+		if px >= nd.x && px < nd.x + nd.w && py >= nd.y && py < nd.y + nd.h:
+			hit = cur
+			for ch nd.children: stk.push(ch)
+	hit
+a11y_announce(t A11yTree&, text const byte[:], assertive bool = false):
+	if text.len > 0: t.live.push(A11yLive{text: str(text), assertive: assertive})
+a11y_drain_announcements(t A11yTree&) A11yLive[>..]:
+	out := copy(t.live); t.live.clear(); out
+a11y_esc_html(out byte[>..]&, s const byte[:]):
+	for c s:
+		if c == '&': out.append("&amp;")
+		else if c == '<': out.append("&lt;")
+		else if c == '>': out.append("&gt;")
+		else if c == '"': out.append("&quot;")
+		else: out.push(c)
+a11y_esc_json(out byte[>..]&, s const byte[:]):
+	out.push('"')
+	for c s:
+		if c == '"': out.append("\\\"")
+		else if c == '\\': out.append("\\\\")
+		else if c == '\n': out.append("\\n")
+		else if c >= 32: out.push(c)
+	out.push('"')
+a11y_to_aria_html(t const A11yTree&) byte[>..]:
+	out byte[>..] ~= []; stk int[>..] ~= [0]
+	while stk.len > 0:
+		v := stk[stk.len - 1]; stk.pop()
+		if v < 0: out.append("</div>"); continue
+		nd := t.nodes[v]
+		out.append("<div data-a11y-id=\""); format_int(out, nd.id); out.append("\" role=\""); out.append(a11y_role_name(nd.role)); out.append("\" aria-label=\""); a11y_esc_html(out, nd.name[..]); out.push('"')
+		if (nd.flags & FLAG_FOCUSABLE) != 0: out.append(if (nd.flags & FLAG_FOCUSED) != 0 { " tabindex=\"0\"" } else { " tabindex=\"-1\"" })
+		if (nd.flags & FLAG_DISABLED) != 0: out.append(" aria-disabled=\"true\"")
+		if nd.role == ROLE_CHECKBOX: out.append(if (nd.flags & FLAG_CHECKED) != 0 { " aria-checked=\"true\"" } else { " aria-checked=\"false\"" })
+		if nd.value.len > 0: out.append(" aria-valuetext=\""); a11y_esc_html(out, nd.value[..]); out.push('"')
+		out.push('>'); stk.push(-1)
+		k ~= nd.children.len - 1
+		while k >= 0: stk.push(nd.children[k]); k -= 1
+	for lv t.live:
+		out.append("<div aria-live=\""); out.append(if lv.assertive { "assertive" } else { "polite" }); out.append("\">"); a11y_esc_html(out, lv.text[..]); out.append("</div>")
+	out
+a11y_to_bridge_json(t const A11yTree&) byte[>..]:
+	out byte[>..] ~= []; out.append("{\"focused\":"); format_int(out, t.focused_id); out.append(",\"nodes\":[")
+	for nd, i t.nodes:
+		if i > 0: out.push(',')
+		out.append("{\"id\":"); format_int(out, nd.id); out.append(",\"parent\":"); format_int(out, nd.parent)
+		out.append(",\"role\":"); a11y_esc_json(out, a11y_role_name(nd.role)); out.append(",\"name\":"); a11y_esc_json(out, nd.name[..])
+		out.append(",\"value\":"); a11y_esc_json(out, nd.value[..]); out.append(",\"flags\":"); format_int(out, nd.flags)
+		out.append(",\"bounds\":["); format_int(out, nd.x as! int); out.push(','); format_int(out, nd.y as! int); out.push(','); format_int(out, nd.w as! int); out.push(','); format_int(out, nd.h as! int); out.append("]}")
+	out.append("]}"); out

@@ -1,0 +1,58 @@
+use os
+use codec.zip
+use fmt.csv
+use fmt.xml
+use fmt.proto
+use fmt.pdf
+use fmt.svg
+main():
+	zw ~= codec::zip_writer_new()
+	ok_bad := !codec::zip_add(zw, "../evil.txt", "no")
+	codec::zip_add(zw, "hello.txt", "hello helium zip world! hello helium zip world! hello helium zip world!", true)
+	codec::zip_add(zw, "sub/tiny.bin", "123", false)
+	zbytes := codec::zip_finish(zw)
+	es, zok := codec::zip_list(zbytes[..])
+	ex1 byte[>..] ~= []; ex2 byte[>..] ~= []
+	r1 := codec::zip_read(zbytes[..], "hello.txt", ex1)
+	r2 := codec::zip_read(zbytes[..], "sub/tiny.bin", ex2)
+	print("zip ", ok_bad, " ", zok, " ", es.len, " ", r1, " ", r2, " ", ex1.len, " ", ex2)
+	rows := fmt::csv_parse("name,note,n\r\n\"Smith, \"\"Al\"\"\",\"line1\nline2\",7\r\nplain,ok,\r\n")
+	rt_csv := fmt::csv_write(rows[..])
+	rows2 := fmt::csv_parse(rt_csv[..])
+	print("csv ", rows.len, " ", rows[1].fields[0], " ", rows[1].fields[1].len, " ", rows[2].fields.len, " rt=", rows2[1].fields[0] == rows[1].fields[0])
+	xdoc, xok := fmt::xml_parse("<?xml version=\"1.0\"?><!-- c --><root id=\"7\" q=\"a&amp;b\"><item>Hi &lt;there&gt; &#65;&#x42;</item><raw><![CDATA[<x>&]]></raw><empty/></root>")
+	av, aok := fmt::xml_attr(xdoc, xdoc.root, "q")
+	ci := fmt::xml_child(xdoc, xdoc.root, "item")
+	cr := fmt::xml_child(xdoc, xdoc.root, "raw")
+	xout byte[>..] ~= []; fmt::xml_write(xdoc, xout)
+	xdoc2, xok2 := fmt::xml_parse(xout[..])
+	print("xml ", xok, " ", xok2, " ", aok, ":", av, " item=", fmt::xml_text_of(xdoc, ci), " cdata=", fmt::xml_text_of(xdoc, cr), " rt=", fmt::xml_text_of(xdoc2, fmt::xml_child(xdoc2, xdoc2.root, "item")) == fmt::xml_text_of(xdoc, ci))
+	pb byte[>..] ~= []
+	fmt::pb_put_u64(pb, 1, 150 as u64)
+	fmt::pb_put_s64(pb, 2, -77)
+	fmt::pb_put_bytes(pb, 3, "testing")
+	fmt::pb_put_f64(pb, 4, 3.25)
+	fmt::pb_put_fixed32(pb, 5, 0x12345678 as u32)
+	fs, pok := fmt::pb_decode_all(pb[..])
+	print("proto ", pok, " ", fs.len, " ", fs[0].uval, " ", fmt::pb_zigzag_dec(fs[1].uval), " ", fs[2].bytes, " ", fmt::pb_field_f64(fs[3]), " ", fs[4].uval == (0x12345678 as u64))
+	pdoc ~= fmt::pdf_new(true)
+	pg := fmt::pdf_add_page(pdoc, 612.0, 792.0)
+	fmt::pdf_rgb_fill(pdoc, pg, 0.1, 0.2, 0.8)
+	fmt::pdf_rect(pdoc, pg, 50.0, 700.0, 200.0, 40.0, true, false)
+	fmt::pdf_rgb_fill(pdoc, pg, 0.0, 0.0, 0.0)
+	fmt::pdf_text(pdoc, pg, 1, 18.0, 72.0, 650.0, "Helium PDF (777)")
+	pout byte[>..] ~= []; fmt::pdf_build(pdoc, pout)
+	print("pdf ", starts_with(pout[..], "%PDF-1.4"), " ", contains(pout[..], "%%EOF"), " ", contains(pout[..], "/FlateDecode"))
+	sdoc ~= fmt::svg_new(320.0, 200.0)
+	fmt::svg_group_open(sdoc, "layer1", "translate(10,10)")
+	fmt::svg_rect(sdoc, 0.0, 0.0, 100.0, 50.0, 7.0, "#2255ff", "#000", 2.0)
+	fmt::svg_circle(sdoc, 150.0, 80.0, 30.0, "none", "#ff0000", 1.5)
+	fmt::svg_text(sdoc, 10.0, 120.0, "A & B < C", 14.0, "#111", "start")
+	fmt::svg_group_close(sdoc)
+	sout byte[>..] ~= []; fmt::svg_build(sdoc, sout)
+	sxml, sok := fmt::xml_parse(sout[..])
+	print("svg ", sok, " ", contains(sout[..], "A &amp; B &lt; C"))
+	if args().len > 1 && args()[1] == "--dump":
+		write_file("/tmp/he_fmt_out.zip", zbytes[..])
+		write_file("/tmp/he_fmt_out.pdf", pout[..])
+		write_file("/tmp/he_fmt_out.svg", sout[..]);

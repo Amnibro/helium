@@ -1,0 +1,234 @@
+=== 24fe57f4f87d1aac
+use net.httpd_wire
+use net.wsproto
+=== -406330ad8a5f616a
+rng_state ~= 12345
+rnd(n int) int:
+	s ~= rng_state
+	s = (s ^ (s << 13)) & 4294967295
+	s = (s ^ (s >> 17)) & 4294967295
+	s = (s ^ (s << 5)) & 4294967295
+	rng_state = s
+	s % n
+=== 236b36209f0fca6f
+SEED_COUNT := 5
+seed_reqs(i int) const byte[:]:
+	match i:
+		0 => "GET /a%20b?x=1 HTTP/1.1\r\nHost: example.com\r\nUser-Agent: fuzz/1.0\r\n\r\n"
+		1 => "POST /p HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n"
+		2 => "POST /p HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n"
+		3 => "GET http://example.com/p?q=1 HTTP/1.0\r\nConnection: keep-alive\r\n\r\n"
+		_ => "OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\n"
+=== -ef5dec1b8990fdf
+SPECIAL int[10] := [13, 10, 0, 32, 58, 37, 35, 63, 9, 255]
+mutate(seed const byte[:]) byte[>..]:
+	out byte[>..] ~= []
+	out.append(seed)
+	for e 1 + rnd(8):
+		k := rnd(7)
+		n := out.len
+		if k == 0:
+			if n > 0: out[rnd(n)] = rnd(256)
+		else if k == 1:
+			if n > 0: out[rnd(n)] = SPECIAL[rnd(10)]
+		else:
+			nx byte[>..] ~= []
+			if k == 2:
+				if n > 0:
+					i := rnd(n)
+					nx.append(out[..i])
+					nx.append(out[(i + 1)..])
+				else:
+					nx.append(out)
+			else if k == 3:
+				i := rnd(n + 1)
+				nx.append(out[..i])
+				nx.push(rnd(256) as byte)
+				nx.append(out[i..])
+			else if k == 4:
+				if n > 0:
+					i := rnd(n)
+					j := min(n, i + 1 + rnd(20))
+					nx.append(out[..i])
+					nx.append(out[j..])
+				else:
+					nx.append(out)
+			else if k == 5:
+				if n > 0:
+					i := rnd(n)
+					j := min(n, i + 1 + rnd(20))
+					nx.append(out[..j])
+					nx.append(out[i..])
+				else:
+					nx.append(out)
+			else:
+				nx.append(out[..rnd(n + 1)])
+			out.clear()
+			out.append(nx)
+	out
+=== -ed6823593d7da17
+JUNK_ALPHA := "\r\n :GETHP/1.%"
+junk(n int) byte[>..]:
+	out byte[>..] ~= []
+	alpha := rnd(2) == 0
+	for i n:
+		if alpha:
+			out.push(JUNK_ALPHA[rnd(JUNK_ALPHA.len)])
+		else:
+			out.push(rnd(256) as byte)
+	out
+=== 1d4bc03bf67f5e78
+head_ok(r int, n int) bool: r == 0 || (r > 0 && r <= n) || r == -400 || r == -413 || r == -417 || r == -431 || r == -501 || r == -505
+head_try(b const byte[:]) bool:
+	cfg := net::HttpdCfg{..}
+	req ~= net::HttpdReq{..}
+	head_ok(net::httpd_head(b, cfg, req), b.len)
+group_head():
+	bad ~= 0
+	for t 20000:
+		if t % 5 == 4:
+			b := junk(3000)
+			if !head_try(b): bad++
+		else:
+			b := mutate(seed_reqs(rnd(SEED_COUNT)))
+			if !head_try(b): bad++
+	for i SEED_COUNT:
+		s := seed_reqs(i)
+		for p s.len:
+			if !head_try(s[..p]): bad++
+	for i SEED_COUNT:
+		m := mutate(seed_reqs(i))
+		for p m.len:
+			if !head_try(m[..p]): bad++
+	print("head ", bad, " of 20000");
+=== 52f9bb75bb0b276c
+piece(k int) const byte[:]:
+	match k:
+		0 => "5"
+		1 => "a"
+		2 => "0"
+		3 => "ff"
+		4 => "g"
+		5 => ";"
+		6 => "x=1"
+		7 => "\r\n"
+		8 => "hello"
+		_ => "Trailer: v"
+group_chunks():
+	bad ~= 0
+	for t 20000:
+		b byte[>..] ~= []
+		for k 1 + rnd(12):
+			p := rnd(11)
+			if p == 10:
+				b.push(rnd(256) as byte)
+			else:
+				b.append(piece(p))
+		d ~= net::HttpdDec{..}
+		body byte[>..] ~= []
+		r := net::httpd_chunks(b, d, body, 20, 30)
+		ok ~= r == 0 || r == 1 || r == -400 || r == -413 || r == -431
+		if r == 1 && d.o > b.len: ok = false
+		d2 ~= net::HttpdDec{..}
+		body2 byte[>..] ~= []
+		r2 ~= 0
+		for p 1..(b.len + 1):
+			r2 = net::httpd_chunks(b[..p], d2, body2, 20, 30)
+			if r2 != 0: break
+		if r2 != r: ok = false
+		if !ok: bad++
+	print("chunks ", bad, " of 20000");
+=== -1482c8b24a148d80
+WS_LEN int[4] := [126, 127, 254, 255]
+ws_ok(b const byte[:], o int) bool:
+	h := net::ws_head(b, o, 1000)
+	if h.st == 1:
+		return (h.hlen == 2 || h.hlen == 4 || h.hlen == 10 || h.hlen == 6 || h.hlen == 8 || h.hlen == 14) && h.plen <= 1000 && h.hlen <= b.len && o + h.hlen <= b.len
+	h.st == 0 || h.st == -1 || h.st == -2 || h.st == -3
+group_wshead():
+	bad ~= 0
+	for t 20000:
+		n := rnd(15)
+		b byte[>..] ~= []
+		for i n: b.push(rnd(256) as byte)
+		if n > 0 && rnd(4) == 0:
+			if rnd(2) == 0:
+				b[0] = 129
+			else:
+				b[0] = 130
+		if n > 1 && rnd(4) == 0: b[1] = WS_LEN[rnd(4)]
+		ok ~= ws_ok(b, 0)
+		if n > 0: ok = ws_ok(b, rnd(n)) && ok
+		ok = ws_ok(b, n) && ok
+		if !ok: bad++
+	print("wshead ", bad, " of 20000");
+=== -1fa27b91ece2f2ab
+DEC_ALPHA := "%+09aFg/."
+group_decode():
+	bad ~= 0
+	for t 20000:
+		n := rnd(31)
+		b byte[>..] ~= []
+		for i n:
+			if rnd(2) == 0:
+				b.push(DEC_ALPHA[rnd(DEC_ALPHA.len)])
+			else:
+				b.push(rnd(256) as byte)
+		viol ~= false
+		d1, ok1 := net::httpd_decode(b, false)
+		d2, ok2 := net::httpd_decode(b, true)
+		if d1.len > n || d2.len > n: viol = true
+		q, qf := net::httpd_query(b, "a")
+		p, safe := net::httpd_safe_path("/srv", b)
+		if safe:
+			if p.len < 5:
+				viol = true
+			else if !(p[..5] == "/srv/"):
+				viol = true
+			for i p.len:
+				if p[i] == 0: viol = true
+			if p.len >= 4:
+				for i p.len - 3:
+					if p[i] == '/' && p[i + 1] == '.' && p[i + 2] == '.' && p[i + 3] == '/': viol = true
+		if viol: bad++
+	print("decode ", bad, " of 20000");
+=== 16e8a0768d98fcc9
+HEX := "0123456789abcdef"
+group_format():
+	bad ~= 0
+	sink ~= 0
+	for s 701: sink += net::httpd_reason(s).len
+	for t 2000:
+		n := rnd(41)
+		b byte[>..] ~= []
+		for i n: b.push(rnd(256) as byte)
+		viol ~= false
+		o byte[>..] ~= []
+		net::httpd_sse(o, b, b, b)
+		if o.len < 2:
+			viol = true
+		else if o[o.len - 1] != 10 || o[o.len - 2] != 10:
+			viol = true
+		for i o.len:
+			if o[i] == 13: viol = true
+		e byte[>..] ~= []
+		if n > 0:
+			if n >= 16: e.push(HEX[n / 16])
+			e.push(HEX[n % 16])
+			e.append("\r\n")
+			e.append(b)
+			e.append("\r\n")
+		c byte[>..] ~= []
+		net::httpd_chunk(c, b)
+		if !(c == e): viol = true
+		sink += net::httpd_mime(b).len
+		sink += net::httpd_reason(n).len
+		if viol: bad++
+	print("format ", bad, " of 2000");
+=== 07819416c07b3989
+main():
+	group_head()
+	group_chunks()
+	group_wshead()
+	group_decode()
+	group_format();

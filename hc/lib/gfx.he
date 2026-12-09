@@ -22,7 +22,7 @@ VERTEX_UINT := 9 as u8; VERTEX_UINT2 := 10 as u8; VERTEX_UINT3 := 11 as u8; VERT
 VERTEX_SHORT2 := 16 as u8; VERTEX_SHORT4 := 17 as u8; VERTEX_USHORT2_NORM := 18 as u8; VERTEX_USHORT4_NORM := 19 as u8; VERTEX_HALF2 := 20 as u8; VERTEX_HALF4 := 21 as u8
 LOAD_MIPS := 1 as i32; LOAD_SRGB := 2 as i32
 MOUSE_LEFT := 1 as i32; MOUSE_MIDDLE := 2 as i32; MOUSE_RIGHT := 3 as i32; MOUSE_X1 := 4 as i32; MOUSE_X2 := 5 as i32
-EVENT_KEY := 1 as i32; EVENT_TEXT := 2 as i32; EVENT_MOUSE_MOTION := 3 as i32; EVENT_MOUSE_BUTTON := 4 as i32; EVENT_MOUSE_WHEEL := 5 as i32; EVENT_FOCUS_GAINED := 6 as i32; EVENT_FOCUS_LOST := 7 as i32; EVENT_FINGER_DOWN := 8 as i32; EVENT_FINGER_MOTION := 9 as i32; EVENT_FINGER_UP := 10 as i32
+EVENT_KEY := 1 as i32; EVENT_TEXT := 2 as i32; EVENT_MOUSE_MOTION := 3 as i32; EVENT_MOUSE_BUTTON := 4 as i32; EVENT_MOUSE_WHEEL := 5 as i32; EVENT_FOCUS_GAINED := 6 as i32; EVENT_FOCUS_LOST := 7 as i32; EVENT_FINGER_DOWN := 8 as i32; EVENT_FINGER_MOTION := 9 as i32; EVENT_FINGER_UP := 10 as i32; EVENT_TEXT_EDIT := 11 as i32; EVENT_DROP := 12 as i32
 struct Finger { id int, x f32, y f32 }
 MOD_SHIFT := 1 as i32; MOD_CTRL := 2 as i32; MOD_ALT := 4 as i32; MOD_GUI := 8 as i32
 struct Buffer { id u32 }
@@ -111,6 +111,7 @@ extern "libSDL3.so.0" {
 	s_platform() uint = "SDL_GetPlatform";
 	s_dscale(w uint) f32 = "SDL_GetWindowDisplayScale";
 	s_tstop(w uint) bool = "SDL_StopTextInput";
+	s_tarea(w uint, r uint, cur i32) bool = "SDL_SetTextInputArea";
 	s_step(p uint, n uint) u32 = "SDL_StepUTF8";
 	s_scn(n uint) i32 = "SDL_GetScancodeFromName";
 	s_scname(sc i32) uint = "SDL_GetScancodeName";
@@ -250,6 +251,10 @@ var FINGERS Finger[>..] = []
 var INJ byte[>..][>..] = []
 var INJEV u32 = 0
 var CLIP byte[>..] = []
+var IME_TEXT byte[>..] = []
+var IME_START = 0
+var IME_LEN = 0
+var DROPS byte[>..][>..] = []
 var START uint = 0
 var LAST uint = 0
 var BREATH uint = 0
@@ -503,7 +508,7 @@ frame_raw() bool:
 	if !need("frame"): return false
 	if PASS != 0 || CPASS != 0: misuse(str("frame() inside a ", pname(), " pass: end the pass first")); return false
 	if WIN != 0 && FRAMES > 0 && (FLAGS & 64 == 0 || CMD != 0): present()
-	if WIN != 0 { submit() } else { submit_paced() } for k 512 { PK[k] = false; RK[k] = false } for k 16 { PADP[k] = false } PBTN = 0; RBTN = 0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; BGF = false; FGF = false; EVS.clear(); resized ~= false; ep := ffi::ptr(EVB[..])
+	if WIN != 0 { submit() } else { submit_paced() } for k 512 { PK[k] = false; RK[k] = false } for k 16 { PADP[k] = false } PBTN = 0; RBTN = 0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; BGF = false; FGF = false; EVS.clear(); DROPS.clear(); resized ~= false; ep := ffi::ptr(EVB[..])
 	while s_poll(ep):
 		t := u32at(EVB[..], 0)
 		if t == 256 || t == 528: QUIT = true; continue
@@ -513,7 +518,9 @@ frame_raw() bool:
 		if t == 1616: if FOC { a := u8at(EVB[..], 20); v ~= u16at(EVB[..], 24); if v >= 32768 { v -= 65536 } if a < 6 { PADX[a] = clamp(v as f32 / 32767.0, -1.0, 1.0) } } continue
 		if t == 1617 || t == 1618: if FOC { b := u8at(EVB[..], 20); if b < 16 { if t == 1617 && !PADB[b] { PADP[b] = true } PADB[b] = t == 1617 } } continue
 		if t == 768 || t == 769: if FOC { key_event(u32at(EVB[..], 24), u32at(EVB[..], 28), EVB[36] != 0, EVB[37] != 0) } continue
-		if t == 771: if FOC { text_events(u64at(EVB[..], 24)) } continue
+		if t == 770: if FOC { p := u64at(EVB[..], 24); IME_TEXT = if p != 0 { ffi::cstr(p) } else { [] }; IME_START = i32at(EVB[..], 32); IME_LEN = i32at(EVB[..], 36); k := ev(11); EVS[k].scancode = IME_START as i32; EVS[k].keycode = IME_LEN as i32 } continue
+		if t == 771: if FOC { IME_TEXT.clear(); IME_START = 0; IME_LEN = 0; text_events(u64at(EVB[..], 24)) } continue
+		if t == 4096 || t == 4097: dp := u64at(EVB[..], 40); if dp != 0 { DROPS.push(ffi::cstr(dp)); k := ev(12); EVS[k].button = (DROPS.len - 1) as i32; EVS[k].x = f32at(EVB[..], 20); EVS[k].y = f32at(EVB[..], 24) } continue
 		if t == 1024:
 			if !FOC: continue
 			inj := u32at(EVB[..], 20) == 0xFFFFFFF0; pw := if inj { 1 } else { WPW }; w := if inj { 1 } else { WW }; ph := if inj { 1 } else { WPH }; h := if inj { 1 } else { WH }
@@ -633,7 +640,15 @@ backgrounded() bool: BGF
 foregrounded() bool: FGF
 text_input(on bool):
 	if !need("text_input") || WIN == 0: return
+	if !on: IME_TEXT.clear(); IME_START = 0; IME_LEN = 0
 	if on { s_tstart(WIN) } else { s_tstop(WIN) }
+ime_text() byte[>..]: copy(IME_TEXT)
+ime_range() int2: int2{IME_START as i32, IME_LEN as i32}
+set_ime_area(x int, y int, w int, h int, cursor int = 0) bool:
+	if !need("set_ime_area"): return false
+	if WIN == 0: return true
+	r ~= CRect{x as i32, y as i32, w as i32, h as i32}; s_tarea(WIN, pp(r), cursor as i32)
+dropped_files() byte[>..][>..]: copy(DROPS)
 inject_text(text const byte[:]) bool:
 	if !need("inject_text"): return false
 	if INJEV == 0: return fail("inject_text: SDL has no user event left")

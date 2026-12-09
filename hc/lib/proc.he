@@ -1,0 +1,299 @@
+namespace proc
+use std
+use ffi
+use os
+extern "libc.so.6?" {
+	c_getpid() i32 = "getpid";
+	c_getppid() i32 = "getppid";
+	c_getenv(k uint) uint = "getenv";
+	c_setenv(k uint, v uint, ow i32) i32 = "setenv";
+	c_realpath(p uint, out uint) uint = "realpath";
+	c_free(p uint) i32 = "free";
+	c_readlink(p uint, buf uint, n uint) int = "readlink";
+	c_spawnp(pid uint, file uint, fa uint, at uint, argv uint, envp uint) i32 = "posix_spawnp";
+	c_fa_init(fa uint) i32 = "posix_spawn_file_actions_init";
+	c_fa_destroy(fa uint) i32 = "posix_spawn_file_actions_destroy";
+	c_fa_dup2(fa uint, f int, nf int) i32 = "posix_spawn_file_actions_adddup2";
+	c_fa_close(fa uint, f int) i32 = "posix_spawn_file_actions_addclose";
+	c_fa_chdir(fa uint, p uint) i32 = "posix_spawn_file_actions_addchdir_np";
+	c_pipe2(fds uint, fl i32) i32 = "pipe2";
+	c_fcntl(fd i32, cmd i32, arg i32) i32 = "fcntl";
+	c_read(fd i32, buf uint, n uint) int = "read";
+	c_write(fd i32, buf uint, n uint) int = "write";
+	c_poll(fds uint, nfds uint, ms i32) i32 = "poll";
+	c_close(fd i32) i32 = "close";
+	c_waitpid(p i32, st uint, fl i32) i32 = "waitpid";
+	c_kill(p i32, sig i32) i32 = "kill";
+	c_signal(sig i32, h uint) uint = "signal";
+	c_dlsym(h uint, n uint) uint = "dlsym";
+	c_errno() uint = "__errno_location";
+}
+SIGINT := 2
+SIGKILL := 9
+SIGTERM := 15
+struct ProcOut { code int = -1, stdout byte[>..] = [], stderr byte[>..] = [], timed_out bool = false, ok bool = false }
+var SIGPIPE_IGN bool
+ignore_sigpipe():
+	if !SIGPIPE_IGN: c_signal(13 as i32, 1 as uint); SIGPIPE_IGN = true
+i4(b const byte[:], o int) int:
+	v ~= 0
+	for i 4: v |= (b[o + i] as int) << (8 * i)
+	if v >= 2147483648 { v - 4294967296 } else { v }
+pk4(b byte[>..]&, v int):
+	for i 4: b.push(((v >> (8 * i)) & 255) as! byte)
+rd8(p uint) uint:
+	b := ffi::bytes(p, 8); v ~= 0 as uint
+	for i 8: v |= (b[i] as uint) << (8 * i) as uint
+	v
+pk8(b byte[>..]&, v uint):
+	for i 8: b.push(((v >> (8 * i) as uint) & 255) as! byte)
+cz(h byte[>..]&, s const byte[:]) uint: o := h.len; h.append(s); h.push(0); o as uint
+pid() int: c_getpid() as int
+ppid() int: c_getppid() as int
+get_env(k const byte[:]) byte[>..]:
+	b byte[>..] ~= []; b.append(k); b.push(0); q := c_getenv(ffi::ptr(b[..]))
+	if q == 0 { str("") } else { ffi::cstr(q) }
+set_env(k const byte[:], v const byte[:], overwrite bool) bool:
+	b byte[>..] ~= []; b.append(k); b.push(0); b.append(v); b.push(0)
+	c_setenv(ffi::ptr(b[..]), ffi::ptr(b[k.len + 1..]), if overwrite { 1 as i32 } else { 0 as i32 }) == 0
+realpath(p const byte[:]) byte[>..]:
+	b byte[>..] ~= []; b.append(p); b.push(0); q := c_realpath(ffi::ptr(b[..]), 0 as uint)
+	if q == 0: return str("")
+	r := ffi::cstr(q); c_free(q); r
+exe_of(p int) byte[>..]:
+	o byte[>..] ~= []
+	if p <= 0: return o
+	k := str("/proc/", p, "/exe"); k.push(0); buf byte[>..] ~= []; buf.resize(4096, 0)
+	n := c_readlink(ffi::ptr(k[..]), ffi::ptr(buf[..]), 4096 as uint)
+	if n > 0: o.append(buf[..n])
+	o
+stat_tail(p int) byte[>..]:
+	t byte[>..] ~= []
+	if p <= 0 || !read_file(str("/proc/", p, "/stat")[..], t): return str("")
+	rp := rfind(t[..], ")")
+	if rp < 0 || rp + 2 >= t.len: return str("")
+	str(t[rp + 2..])
+parent_of(p int) int:
+	tl := stat_tail(p); ws := split(tl[..], ' ' as byte)
+	v, ok := parse_int(if ws.len >= 2 { ws[1] } else { "" })
+	if ok { v } else { -1 }
+start_time(p int) byte[>..]:
+	tl := stat_tail(p); ws := split(tl[..], ' ' as byte)
+	if ws.len >= 20 { str(ws[19]) } else { str("") }
+identity_of(p int) byte[>..]:
+	ex := exe_of(p); st := start_time(p)
+	if ex.len == 0 || st.len == 0 { str("") } else { str(ex, ":", st) }
+cmdline_of(p int) byte[>..]:
+	t byte[>..] ~= []
+	if p <= 0 || !read_file(str("/proc/", p, "/cmdline")[..], t): return str("")
+	for b, i t: if b == 0 { t[i] = ' ' as byte }
+	t
+children_of(root int, out int[>..]&):
+	out.clear()
+	if root <= 0: return
+	dirs byte[>..] ~= []
+	if !list_dir("/proc", dirs): return
+	for nm split(dirs[..], '\n' as byte):
+		p, ok := parse_int(nm)
+		if ok && p > 1 && parent_of(p) == root: out.push(p)
+in_tree(p int, root int) bool:
+	if p <= 0 || root <= 0: return false
+	cur ~= p
+	for i 72:
+		if cur == root: return true
+		if cur <= 1: return false
+		cur = parent_of(cur)
+	false
+is_external(p int, root int) bool:
+	if p <= 0 || root <= 0 || p == root: return false
+	pe := exe_of(p); re := exe_of(root)
+	if pe.len == 0 || re.len == 0 || pe[..] == re[..]: return false
+	cur ~= p
+	for i 72:
+		if cur == root: return false
+		if cur <= 0: return true
+		if cur == 1: return root != 1
+		nx := parent_of(cur)
+		if nx < 0 || nx == cur: return false
+		cur = nx
+	false
+flatpak_host_pid(p int) int:
+	t byte[>..] ~= []
+	if p <= 0 || !read_file(str("/proc/", p, "/status")[..], t): return 0
+	for l split(t[..], '\n' as byte):
+		if starts_with(l, "NSpid:"):
+			ws := words(l[6..])
+			v, ok := parse_int(if ws.len >= 2 { ws[0] } else { "" })
+			return if ok && v > 0 { v } else { 0 }
+	0
+environ_ptr() uint:
+	b byte[>..] ~= []; b.append("environ"); b.push(0); p := c_dlsym(0 as uint, ffi::ptr(b[..]))
+	if p == 0 { 0 as uint } else { rd8(p) }
+build_env(env_add const byte[:][:], hold byte[>..]&, ptrs byte[>..]&):
+	ep := environ_ptr(); keys byte[>..] ~= []
+	for kv env_add:
+		eq := find(kv, "=", 0)
+		if eq > 0: keys.append(str("\n", kv[..eq], "=")[..])
+	offs uint[>..] ~= []
+	if ep != 0:
+		i ~= 0; go ~= true
+		while go:
+			q := rd8(ep + (8 * i) as uint); go = q != 0
+			if go:
+				s := ffi::cstr(q); eq := find(s[..], "=", 0)
+				ov := eq > 0 && contains(keys[..], str("\n", s[..eq], "=")[..])
+				if !ov: offs.push(cz(hold, s[..]))
+				i += 1
+	for kv env_add: if find(kv, "=", 0) > 0 { offs.push(cz(hold, kv)) }
+	base := ffi::ptr(hold[..])
+	for o offs: pk8(ptrs, base + o)
+	pk8(ptrs, 0 as uint);
+spawn(argv const byte[:][:], cwd const byte[:]) int:
+	if argv.len == 0: return -1
+	hold byte[>..] ~= []; offs uint[>..] ~= []
+	for a argv: offs.push(cz(hold, a))
+	cw := if cwd.len > 0 { cz(hold, cwd) } else { 0 as uint }
+	base := ffi::ptr(hold[..]); ptrs byte[>..] ~= []
+	for o offs: pk8(ptrs, base + o)
+	pk8(ptrs, 0 as uint); fa byte[>..] ~= []; fa.resize(128, 0); use_fa := cwd.len > 0
+	if use_fa: c_fa_init(ffi::ptr(fa[..])); c_fa_chdir(ffi::ptr(fa[..]), base + cw)
+	pb byte[>..] ~= []; pb.resize(4, 0)
+	rc := c_spawnp(ffi::ptr(pb[..]), base + offs[0], if use_fa { ffi::ptr(fa[..]) } else { 0 as uint }, 0 as uint, ffi::ptr(ptrs[..]), environ_ptr()) as int
+	if use_fa: c_fa_destroy(ffi::ptr(fa[..]))
+	if rc != 0 { -rc } else { i4(pb[..], 0) }
+spawn_stdio(argv const byte[:][:], cwd const byte[:], env_add const byte[:][:]) int, int, int, int:
+	if argv.len == 0: return -1, -1, -1, -1
+	ignore_sigpipe()
+	p0 byte[>..] ~= []; p0.resize(8, 0); p1 byte[>..] ~= []; p1.resize(8, 0); p2 byte[>..] ~= []; p2.resize(8, 0)
+	if c_pipe2(ffi::ptr(p0[..]), 524288 as i32) != 0: return -1, -1, -1, -1
+	if c_pipe2(ffi::ptr(p1[..]), 524288 as i32) != 0: c_close(i4(p0[..], 0) as i32); c_close(i4(p0[..], 4) as i32); return -1, -1, -1, -1
+	if c_pipe2(ffi::ptr(p2[..]), 524288 as i32) != 0: c_close(i4(p0[..], 0) as i32); c_close(i4(p0[..], 4) as i32); c_close(i4(p1[..], 0) as i32); c_close(i4(p1[..], 4) as i32); return -1, -1, -1, -1
+	r0 := i4(p0[..], 0); w0 := i4(p0[..], 4); r1 := i4(p1[..], 0); w1 := i4(p1[..], 4); r2 := i4(p2[..], 0); w2 := i4(p2[..], 4)
+	c_fcntl(w0 as i32, 4 as i32, 2048 as i32); c_fcntl(r1 as i32, 4 as i32, 2048 as i32); c_fcntl(r2 as i32, 4 as i32, 2048 as i32)
+	hold byte[>..] ~= []; offs uint[>..] ~= []
+	for a argv: offs.push(cz(hold, a))
+	cw := if cwd.len > 0 { cz(hold, cwd) } else { 0 as uint }
+	eh byte[>..] ~= []; ep byte[>..] ~= []
+	if env_add.len > 0: build_env(env_add, eh, ep)
+	base := ffi::ptr(hold[..]); ptrs byte[>..] ~= []
+	for o offs: pk8(ptrs, base + o)
+	pk8(ptrs, 0 as uint); fa byte[>..] ~= []; fa.resize(128, 0)
+	c_fa_init(ffi::ptr(fa[..]))
+	c_fa_dup2(ffi::ptr(fa[..]), r0, 0); c_fa_dup2(ffi::ptr(fa[..]), w1, 1); c_fa_dup2(ffi::ptr(fa[..]), w2, 2)
+	c_fa_close(ffi::ptr(fa[..]), r0); c_fa_close(ffi::ptr(fa[..]), w0); c_fa_close(ffi::ptr(fa[..]), r1); c_fa_close(ffi::ptr(fa[..]), w1); c_fa_close(ffi::ptr(fa[..]), r2); c_fa_close(ffi::ptr(fa[..]), w2)
+	if cwd.len > 0: c_fa_chdir(ffi::ptr(fa[..]), base + cw)
+	pb byte[>..] ~= []; pb.resize(4, 0)
+	rc := c_spawnp(ffi::ptr(pb[..]), base + offs[0], ffi::ptr(fa[..]), 0 as uint, ffi::ptr(ptrs[..]), if env_add.len > 0 { ffi::ptr(ep[..]) } else { environ_ptr() }) as int
+	c_fa_destroy(ffi::ptr(fa[..])); c_close(r0 as i32); c_close(w1 as i32); c_close(w2 as i32)
+	if rc != 0: c_close(w0 as i32); c_close(r1 as i32); c_close(r2 as i32); return -rc, -1, -1, -1
+	return i4(pb[..], 0), w0, r1, r2
+spawn_pipes(argv const byte[:][:], cwd const byte[:], env_add const byte[:][:]) int, int, int:
+	p, w0, r1, r2 := spawn_stdio(argv, cwd, env_add)
+	if w0 >= 0: c_close(w0 as i32)
+	return p, r1, r2
+read_fd(fd int, out byte[>..]&) int:
+	if fd < 0: return 0
+	buf byte[>..] ~= []; buf.resize(8192, 0)
+	n := c_read(fd as i32, ffi::ptr(buf[..]), 8192 as uint)
+	if n > 0: out.append(buf[..n]); return n
+	if n == 0: return 0
+	er := i4(ffi::bytes(c_errno(), 4), 0)
+	if er == 11 || er == 4 { -1 } else { -2 }
+write_fd(fd int, data const byte[:]) int:
+	if fd < 0 || data.len == 0: return 0
+	ignore_sigpipe()
+	n := c_write(fd as i32, ffi::ptr(data), data.len as uint)
+	if n >= 0: return n
+	er := i4(ffi::bytes(c_errno(), 4), 0)
+	if er == 11 || er == 4 { -1 } else { -2 }
+close_fd(fd int): if fd >= 0 { c_close(fd as i32) }
+wait(p int, hang bool = true) int, bool:
+	if p <= 0: return 0, false
+	st byte[>..] ~= []; st.resize(4, 0)
+	r := c_waitpid(p as i32, ffi::ptr(st[..]), if hang { 0 as i32 } else { 1 as i32 }) as int
+	if r <= 0: return 0, false
+	v := i4(st[..], 0)
+	return if (v & 127) == 0 { (v >> 8) & 255 } else { 128 + (v & 127) }, true
+alive(p int) bool: p > 0 && c_kill(p as i32, 0 as i32) == 0
+kill(p int, sig int = 15) bool: p > 0 && c_kill(p as i32, sig as i32) == 0
+port_inodes(port int) byte[>..]:
+	hex byte[>..] ~= []; d := "0123456789ABCDEF"; hex.push(':')
+	for i 4: hex.push(d[(port >> (12 - 4 * i)) & 15])
+	out byte[>..] ~= []
+	for path ["/proc/net/tcp", "/proc/net/tcp6"]:
+		t byte[>..] ~= []
+		if read_file(path, t):
+			for l, idx split(t[..], '\n' as byte):
+				ws := words(l)
+				if idx > 0 && ws.len >= 10 && ws[3] == "0A" && ends_with(ws[1], hex[..]): out.append(str("socket:[", ws[9], "]\n")[..])
+	out
+kill_port_sig(port int, self_pid int, sig int) bool:
+	inodes := port_inodes(port)
+	if inodes.len == 0: return false
+	dirs byte[>..] ~= []
+	if !list_dir("/proc", dirs): return false
+	hit ~= false
+	for nm split(dirs[..], '\n' as byte):
+		p, ok := parse_int(nm)
+		if ok && p > 1 && p != self_pid:
+			fds byte[>..] ~= []
+			if list_dir(str("/proc/", p, "/fd")[..], fds):
+				found ~= false
+				for f split(fds[..], '\n' as byte):
+					if !found && f.len > 0:
+						lk := str("/proc/", p, "/fd/", f); lk.push(0); buf byte[>..] ~= []; buf.resize(128, 0)
+						n := c_readlink(ffi::ptr(lk[..]), ffi::ptr(buf[..]), 128 as uint)
+						if n > 0 && contains(str("\n", inodes)[..], str("\n", buf[..n], "\n")[..]): found = true
+				if found: hit = kill(p, sig) || hit
+	hit
+kill_port(port int, self_pid int) bool: kill_port_sig(port, self_pid, SIGTERM)
+kill_port_force(port int, self_pid int) bool: kill_port_sig(port, self_pid, SIGKILL)
+capture(argv const byte[:][:], cwd const byte[:], env_add const byte[:][:], stdin_data const byte[:], timeout_ms int = 30000) ProcOut:
+	res ~= ProcOut{}
+	p, w0, r1, r2 := spawn_stdio(argv, cwd, env_add)
+	if p <= 0: res.code = p; return res
+	if stdin_data.len == 0: close_fd(w0); w0 = -1
+	woff ~= 0; deadline := if timeout_ms > 0 { clock() + (timeout_ms as real) / 1000.0 } else { 0.0 }
+	while w0 >= 0 || r1 >= 0 || r2 >= 0:
+		if timeout_ms > 0 && clock() >= deadline:
+			res.timed_out = true; kill(p, SIGTERM)
+			t_kill := clock() + 0.2
+			done_w ~= false
+			while clock() < t_kill:
+				ec, ok := wait(p, false)
+				if ok: res.code = ec; done_w = true; break
+				sleep_ms(10)
+			if !done_w: kill(p, SIGKILL); ec2, ok2 := wait(p, true); res.code = ec2
+			close_fd(w0); close_fd(r1); close_fd(r2); return res
+		pfds byte[>..] ~= []; kinds int[>..] ~= []
+		if w0 >= 0: pk4(pfds, w0); pfds.push(4); pfds.push(0); pfds.push(0); pfds.push(0); kinds.push(0)
+		if r1 >= 0: pk4(pfds, r1); pfds.push(1); pfds.push(0); pfds.push(0); pfds.push(0); kinds.push(1)
+		if r2 >= 0: pk4(pfds, r2); pfds.push(1); pfds.push(0); pfds.push(0); pfds.push(0); kinds.push(2)
+		wms ~= 20
+		if timeout_ms > 0: rem := ((deadline - clock()) * 1000.0) as! int; wms = max(1, min(20, rem))
+		pr := c_poll(ffi::ptr(pfds[..]), kinds.len as uint, wms as i32) as int
+		if pr <= 0: continue
+		for k kinds.len:
+			rev := (pfds[k * 8 + 6] as int) | ((pfds[k * 8 + 7] as int) << 8)
+			if rev == 0: continue
+			kd := kinds[k]
+			if kd == 0:
+				n := write_fd(w0, stdin_data[woff..])
+				if n > 0: woff += n; if woff >= stdin_data.len { close_fd(w0); w0 = -1 }
+				else if n == -2 || (rev & 24) != 0: close_fd(w0); w0 = -1
+			else if kd == 1:
+				loop:
+					n := read_fd(r1, res.stdout)
+					if n > 0: continue
+					if n == 0 || n == -2: close_fd(r1); r1 = -1
+					break
+			else:
+				loop:
+					n := read_fd(r2, res.stderr)
+					if n > 0: continue
+					if n == 0 || n == -2: close_fd(r2); r2 = -1
+					break
+	ec, ok := wait(p, true); res.code = ec; res.ok = ok; res
+capture_simple(argv const byte[:][:], timeout_ms int = 30000) ProcOut:
+	empty const byte[:][0] := []
+	capture(argv, "", empty, "", timeout_ms)

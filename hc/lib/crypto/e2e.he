@@ -1,0 +1,211 @@
+namespace crypto
+use std
+use crypto.hash
+use crypto.aead
+use crypto.c25519
+use crypto.rand
+use crypto.pqc
+E2E_MAX_SKIP := 257
+struct E2eIdentity { sign_pub byte[>..] = [], sign_sec byte[>..] = [], dh_pub byte[>..] = [], dh_sec byte[>..] = [] }
+struct E2ePrekeyBundle { id_sign_pub byte[>..] = [], id_dh_pub byte[>..] = [], spk_pub byte[>..] = [], spk_sig byte[>..] = [], opk_pub byte[>..] = [], pqkem_pub byte[>..] = [] }
+struct E2eSkipped { dh_pub byte[>..] = [], n int = 0, mk byte[>..] = [] }
+struct E2eSession { rk byte[>..] = [], cks byte[>..] = [], ckr byte[>..] = [], dhs_pub byte[>..] = [], dhs_sec byte[>..] = [], dhr_pub byte[>..] = [], ns int = 0, nr int = 0, pn int = 0, skipped E2eSkipped[>..] = [] }
+struct E2eGroupOut { ck byte[>..] = [], sign_pub byte[>..] = [], sign_sec byte[>..] = [], step int = 0 }
+struct E2eGroupSkip { step int = 0, mk byte[>..] = [] }
+struct E2eGroupIn { ck byte[>..] = [], sign_pub byte[>..] = [], step int = 0, skipped E2eGroupSkip[>..] = [] }
+e2e_p32(o byte[>..]&, v int): o.push(((v >> 24) & 255) as! byte); o.push(((v >> 16) & 255) as! byte); o.push(((v >> 8) & 255) as! byte); o.push((v & 255) as! byte)
+e2e_b32(b const byte[:], o int) int: ((b[o] as int) << 24) | ((b[o + 1] as int) << 16) | ((b[o + 2] as int) << 8) | (b[o + 3] as int)
+e2e_nz(b const byte[:]) bool:
+	acc byte ~= 0
+	for x b: acc |= x
+	acc != 0
+e2e_dh(sec const byte[:], pub const byte[:]) byte[>..], bool:
+	if sec.len != 32 || pub.len != 32: e byte[>..] ~= []; return e, false
+	sh := x25519(sec, pub); nz := e2e_nz(sh[..])
+	return sh, nz
+e2e_kdf_rk(rk const byte[:], dh_out const byte[:]) byte[>..], byte[>..]:
+	km, _ := hkdf(SHA256, dh_out, rk, "AmniE2E-RK-v1", 64)
+	nrk byte[>..] ~= []; nck byte[>..] ~= []; nrk.append(km[..32]); nck.append(km[32..64])
+	return nrk, nck
+e2e_kdf_ck(ck const byte[:]) byte[>..], byte[>..]:
+	b1 byte[1] := [1]; b2 byte[1] := [2]
+	mk := hmac(SHA256, ck, b1[..]); nck := hmac(SHA256, ck, b2[..])
+	return nck, mk
+e2e_seal_mk(mk const byte[:], aad const byte[:], hdr const byte[:], pt const byte[:]) byte[>..], bool:
+	km, _ := hkdf(SHA256, mk, "", "AmniE2E-Msg-v1", 44)
+	faad byte[>..] ~= []; faad.append(aad); faad.append(hdr)
+	aead_seal(CHACHA20_POLY1305, km[..32], km[32..44], faad[..], pt)
+e2e_open_mk(mk const byte[:], aad const byte[:], hdr const byte[:], ct const byte[:]) byte[>..], bool:
+	km, _ := hkdf(SHA256, mk, "", "AmniE2E-Msg-v1", 44)
+	faad byte[>..] ~= []; faad.append(aad); faad.append(hdr)
+	aead_open(CHACHA20_POLY1305, km[..32], km[32..44], faad[..], ct)
+e2e_identity_keygen() E2eIdentity:
+	ss := random_bytes(32); ds := random_bytes(32)
+	E2eIdentity{sign_pub: ed25519_public(ss[..]), sign_sec: ss, dh_pub: x25519_base(ds[..]), dh_sec: ds}
+e2e_bundle_msg(id_dh const byte[:], spk const byte[:], pqk const byte[:]) byte[>..]:
+	m byte[>..] ~= []; m.append("AmniE2E-Bundle-v1"); m.append(id_dh); m.append(spk); m.append(pqk); m
+e2e_prekey_bundle(id const E2eIdentity&, spk_pub const byte[:], opk_pub const byte[:], pqkem_pub const byte[:]) E2ePrekeyBundle:
+	msg := e2e_bundle_msg(id.dh_pub[..], spk_pub, pqkem_pub)
+	E2ePrekeyBundle{id_sign_pub: copy(id.sign_pub), id_dh_pub: copy(id.dh_pub), spk_pub: str(spk_pub), spk_sig: ed25519_sign(id.sign_sec[..], msg[..]), opk_pub: str(opk_pub), pqkem_pub: str(pqkem_pub)}
+e2e_verify_bundle(b const E2ePrekeyBundle&) bool:
+	if b.id_sign_pub.len != 32 || b.id_dh_pub.len != 32 || b.spk_pub.len != 32: return false
+	if b.opk_pub.len != 0 && b.opk_pub.len != 32: return false
+	if b.pqkem_pub.len != 0 && b.pqkem_pub.len != 1184: return false
+	ed25519_verify(b.id_sign_pub[..], e2e_bundle_msg(b.id_dh_pub[..], b.spk_pub[..], b.pqkem_pub[..])[..], b.spk_sig[..])
+e2e_x3dh_init(alice const E2eIdentity&, b const E2ePrekeyBundle&) byte[>..], byte[>..], byte[>..], bool:
+	sk byte[>..] ~= []; ek_pub byte[>..] ~= []; pq_ct byte[>..] ~= []
+	if !e2e_verify_bundle(b): return sk, ek_pub, pq_ct, false
+	ek_sec := random_bytes(32); ek_pub = x25519_base(ek_sec[..])
+	dh1, ok1 := e2e_dh(alice.dh_sec[..], b.spk_pub[..])
+	dh2, ok2 := e2e_dh(ek_sec[..], b.id_dh_pub[..])
+	dh3, ok3 := e2e_dh(ek_sec[..], b.spk_pub[..])
+	if !ok1 || !ok2 || !ok3: return sk, ek_pub, pq_ct, false
+	ikm byte[>..] ~= []; ikm.resize(32, 255); ikm.append(dh1[..]); ikm.append(dh2[..]); ikm.append(dh3[..])
+	if b.opk_pub.len == 32:
+		dh4, ok4 := e2e_dh(ek_sec[..], b.opk_pub[..])
+		if !ok4: return sk, ek_pub, pq_ct, false
+		ikm.append(dh4[..])
+	if b.pqkem_pub.len == 1184:
+		pss, pct, pok := mlkem768_encaps(b.pqkem_pub[..])
+		if !pok: return sk, ek_pub, pq_ct, false
+		ikm.append(pss[..]); pq_ct = pct
+	salt byte[>..] ~= []; salt.resize(32, 0)
+	info byte[>..] ~= []; info.append("AmniE2E-X3DH-v1"); info.append(alice.dh_pub[..]); info.append(b.id_dh_pub[..])
+	sk_out, hok := hkdf(SHA256, ikm[..], salt[..], info[..], 32)
+	return sk_out, ek_pub, pq_ct, hok
+e2e_x3dh_resp(bob const E2eIdentity&, spk_sec const byte[:], opk_sec const byte[:], pqkem_sec const byte[:], alice_id_dh const byte[:], ek_pub const byte[:], pq_ct const byte[:]) byte[>..], bool:
+	sk byte[>..] ~= []
+	dh1, ok1 := e2e_dh(spk_sec, alice_id_dh)
+	dh2, ok2 := e2e_dh(bob.dh_sec[..], ek_pub)
+	dh3, ok3 := e2e_dh(spk_sec, ek_pub)
+	if !ok1 || !ok2 || !ok3: return sk, false
+	ikm byte[>..] ~= []; ikm.resize(32, 255); ikm.append(dh1[..]); ikm.append(dh2[..]); ikm.append(dh3[..])
+	if opk_sec.len == 32:
+		dh4, ok4 := e2e_dh(opk_sec, ek_pub)
+		if !ok4: return sk, false
+		ikm.append(dh4[..])
+	if pq_ct.len > 0:
+		if pqkem_sec.len != 2400 || pq_ct.len != 1088: return sk, false
+		pss, pok := mlkem768_decaps(pqkem_sec, pq_ct)
+		if !pok: return sk, false
+		ikm.append(pss[..])
+	salt byte[>..] ~= []; salt.resize(32, 0)
+	info byte[>..] ~= []; info.append("AmniE2E-X3DH-v1"); info.append(alice_id_dh); info.append(bob.dh_pub[..])
+	hkdf(SHA256, ikm[..], salt[..], info[..], 32)
+e2e_init_sender(sk const byte[:], bob_spk_pub const byte[:]) E2eSession, bool:
+	s ~= E2eSession{}
+	if sk.len != 32 || bob_spk_pub.len != 32: return s, false
+	dhs_sec := random_bytes(32); dhs_pub := x25519_base(dhs_sec[..])
+	dh_out, ok := e2e_dh(dhs_sec[..], bob_spk_pub)
+	if !ok: return s, false
+	rk, cks := e2e_kdf_rk(sk, dh_out[..])
+	s.rk = rk; s.cks = cks; s.dhs_pub = dhs_pub; s.dhs_sec = dhs_sec; s.dhr_pub = str(bob_spk_pub)
+	return s, true
+e2e_init_receiver(sk const byte[:], bob_spk_pub const byte[:], bob_spk_sec const byte[:]) E2eSession, bool:
+	s ~= E2eSession{}
+	if sk.len != 32 || bob_spk_pub.len != 32 || bob_spk_sec.len != 32: return s, false
+	s.rk = str(sk); s.dhs_pub = str(bob_spk_pub); s.dhs_sec = str(bob_spk_sec)
+	return s, true
+e2e_encrypt(s E2eSession&, pt const byte[:], aad const byte[:] = "") byte[>..], bool:
+	pkt byte[>..] ~= []
+	if s.cks.len != 32: return pkt, false
+	nck, mk := e2e_kdf_ck(s.cks[..]); s.cks = nck
+	hdr byte[>..] ~= []; hdr.append("AE2M"); hdr.append(s.dhs_pub[..]); e2e_p32(hdr, s.pn); e2e_p32(hdr, s.ns); s.ns += 1
+	ct, ok := e2e_seal_mk(mk[..], aad, hdr[..], pt)
+	if !ok: return pkt, false
+	pkt.append(hdr[..]); pkt.append(ct[..])
+	return pkt, true
+e2e_skip_until(s E2eSession&, until_n int) bool:
+	if s.ckr.len == 0: return until_n == 0
+	if until_n < s.nr || until_n - s.nr > E2E_MAX_SKIP: return false
+	while s.nr < until_n:
+		nck, mk := e2e_kdf_ck(s.ckr[..]); s.ckr = nck
+		if s.skipped.len >= E2E_MAX_SKIP:
+			rem E2eSkipped[>..] ~= []
+			for i 1..s.skipped.len: rem.push(copy(s.skipped[i]))
+			s.skipped = rem
+		s.skipped.push(E2eSkipped{dh_pub: copy(s.dhr_pub), n: s.nr, mk: mk}); s.nr += 1
+	true
+e2e_decrypt(s E2eSession&, pkt const byte[:], aad const byte[:] = "") byte[>..], bool:
+	pt byte[>..] ~= []
+	if pkt.len < 44 + 16 || pkt[..4] != "AE2M": return pt, false
+	hdr := pkt[..44]; rdh := pkt[4..36]; rpn := e2e_b32(pkt, 36); rn := e2e_b32(pkt, 40); ct := pkt[44..]
+	if rpn < 0 || rn < 0: return pt, false
+	hit ~= -1
+	for i s.skipped.len:
+		if s.skipped[i].n == rn && ct_eq(s.skipped[i].dh_pub[..], rdh): hit = i
+	if hit >= 0:
+		mk := copy(s.skipped[hit].mk)
+		rem E2eSkipped[>..] ~= []
+		for i s.skipped.len: if i != hit { rem.push(copy(s.skipped[i])) }
+		s.skipped = rem
+		return e2e_open_mk(mk[..], aad, hdr, ct)
+	need_step := s.dhr_pub.len != 32 || !ct_eq(rdh, s.dhr_pub[..])
+	snap ~= copy(s)
+	if need_step:
+		if !e2e_skip_until(s, rpn): s = snap; return pt, false
+		s.pn = s.ns; s.ns = 0; s.nr = 0; s.dhr_pub = str(rdh)
+		dh1, ok1 := e2e_dh(s.dhs_sec[..], s.dhr_pub[..])
+		if !ok1: s = snap; return pt, false
+		rk1, ckr := e2e_kdf_rk(s.rk[..], dh1[..]); s.rk = rk1; s.ckr = ckr
+		ns_sec := random_bytes(32); ns_pub := x25519_base(ns_sec[..])
+		dh2, ok2 := e2e_dh(ns_sec[..], s.dhr_pub[..])
+		if !ok2: s = snap; return pt, false
+		rk2, cks := e2e_kdf_rk(s.rk[..], dh2[..]); s.rk = rk2; s.cks = cks; s.dhs_sec = ns_sec; s.dhs_pub = ns_pub
+	if !e2e_skip_until(s, rn) || s.ckr.len != 32: s = snap; return pt, false
+	nck, mk := e2e_kdf_ck(s.ckr[..]); s.ckr = nck; s.nr += 1
+	dec, ok := e2e_open_mk(mk[..], aad, hdr, ct)
+	if !ok: s = snap; return pt, false
+	return dec, true
+e2e_group_new() E2eGroupOut:
+	ss := random_bytes(32)
+	E2eGroupOut{ck: random_bytes(32), sign_pub: ed25519_public(ss[..]), sign_sec: ss, step: 0}
+e2e_group_export(g const E2eGroupOut&) byte[>..]:
+	o byte[>..] ~= []; o.append("AE2G"); e2e_p32(o, g.step); o.append(g.ck[..]); o.append(g.sign_pub[..]); o
+e2e_group_import(data const byte[:]) E2eGroupIn, bool:
+	g ~= E2eGroupIn{}
+	if data.len != 72 || data[..4] != "AE2G": return g, false
+	st := e2e_b32(data, 4)
+	if st < 0: return g, false
+	g.step = st; g.ck = str(data[8..40]); g.sign_pub = str(data[40..72])
+	return g, true
+e2e_group_encrypt(g E2eGroupOut&, pt const byte[:], aad const byte[:] = "") byte[>..], bool:
+	pkt byte[>..] ~= []
+	if g.ck.len != 32 || g.sign_sec.len != 32: return pkt, false
+	nck, mk := e2e_kdf_ck(g.ck[..]); g.ck = nck
+	hdr byte[>..] ~= []; hdr.append("AE2R"); e2e_p32(hdr, g.step); g.step += 1
+	ct, ok := e2e_seal_mk(mk[..], aad, hdr[..], pt)
+	if !ok: return pkt, false
+	body byte[>..] ~= []; body.append(hdr[..]); body.append(ct[..])
+	sig := ed25519_sign(g.sign_sec[..], body[..])
+	pkt.append(body[..]); pkt.append(sig[..])
+	return pkt, true
+e2e_group_decrypt(g E2eGroupIn&, pkt const byte[:], aad const byte[:] = "") byte[>..], bool:
+	pt byte[>..] ~= []
+	if pkt.len < 88 || pkt[..4] != "AE2R": return pt, false
+	sig_off := pkt.len - 64; body := pkt[..sig_off]; sig := pkt[sig_off..]
+	if !ed25519_verify(g.sign_pub[..], body, sig): return pt, false
+	hdr := pkt[..8]; ct := pkt[8..sig_off]; st := e2e_b32(pkt, 4)
+	if st < 0: return pt, false
+	hit ~= -1
+	for i g.skipped.len:
+		if g.skipped[i].step == st: hit = i
+	if hit >= 0:
+		mk := copy(g.skipped[hit].mk)
+		rem E2eGroupSkip[>..] ~= []
+		for i g.skipped.len: if i != hit { rem.push(copy(g.skipped[i])) }
+		g.skipped = rem
+		return e2e_open_mk(mk[..], aad, hdr, ct)
+	if st < g.step || st - g.step > E2E_MAX_SKIP: return pt, false
+	snap ~= copy(g)
+	while g.step < st:
+		nck, sk_mk := e2e_kdf_ck(g.ck[..]); g.ck = nck
+		if g.skipped.len >= E2E_MAX_SKIP:
+			rem E2eGroupSkip[>..] ~= []
+			for i 1..g.skipped.len: rem.push(copy(g.skipped[i]))
+			g.skipped = rem
+		g.skipped.push(E2eGroupSkip{step: g.step, mk: sk_mk}); g.step += 1
+	nck, mk := e2e_kdf_ck(g.ck[..]); g.ck = nck; g.step += 1
+	dec, ok := e2e_open_mk(mk[..], aad, hdr, ct)
+	if !ok: g = snap; return pt, false
+	return dec, true

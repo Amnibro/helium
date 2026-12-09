@@ -1,0 +1,32 @@
+into httpd_fuzz_test.he
+lang he
+use std, net.httpd_wire, net.wsproto
+
+A standalone hostile-input check of the pure parsers in `net.httpd_wire` and `net.wsproto`: none of them may crash, read outside the bytes given or answer outside its documented set, whatever the bytes. Nothing runs at the top level of the file; `main`, the last block, runs the groups in order and each group prints exactly one line.
+
+A deterministic generator keeps one state number, starting at 12345 and stepped by xorshift on 32 bits (shift left 13, shift right 17, shift left 5, each time xor-ed into the state and masked to 32 bits); `rnd(n)` steps it and returns the state modulo `n`.
+
+`seed_reqs` is this list of valid inputs to mutate, all written with CRLF line ends: "GET /a%20b?x=1 HTTP/1.1", Host and User-Agent headers and the blank line; "POST /p HTTP/1.1", Host, "Content-Length: 5", "Expect: 100-continue" and the blank line; "POST /p HTTP/1.1", Host, "Transfer-Encoding: chunked" and the blank line; "GET http://example.com/p?q=1 HTTP/1.0", "Connection: keep-alive" and the blank line; "OPTIONS * HTTP/1.1", Host and the blank line.
+
+`mutate(seed)` returns a copy of `seed` after 1 to 8 random edits, each one of: set a random byte to a random value, set a random byte to one of CR, LF, NUL, space, colon, percent, hash, question mark, tab or 255, delete a random byte, insert a random byte, delete a random range of up to 20 bytes, duplicate a random range of up to 20 bytes in place, or truncate at a random length.
+
+`junk(n)` returns n random bytes, half of the time drawn only from the alphabet of CR, LF, space, colon, "G", "E", "T", "H", "P", "/", "1", "." and "%".
+
+Group "head": 20000 times take a seed request mutated, or 3000 random junk bytes every fifth time, and call `httpd_head` with a default `HttpdCfg` and a fresh `HttpdReq`. An answer is good when it is 0, or positive and at most the number of bytes, or one of -400, -413, -417, -431, -501 and -505. Also feed every proper prefix of each of the five seed requests and of a few mutated ones, which must only ever answer 0 or good. Print "head " and the number of bad answers, then " of 20000".
+
+Group "chunks": 20000 times build bytes from the pieces "5", "a", "0", "ff", "g", ";", "x=1", "\r\n", "hello", "Trailer: v" and single random bytes, 1 to 12 pieces glued together, and call `httpd_chunks` with a fresh `HttpdDec` and body, `max` 20 and `tmax` 30. An answer is good when it is 0, 1, -400, -413 or -431, and when it is 1 the final `o` is at most the number of bytes. Also run the same bytes fed one prefix at a time, which must end in the same answer as feeding it whole, once an answer is not 0. Print "chunks " and the number of bad answers or disagreements, then " of 20000".
+
+Group "wshead": 20000 times take 0 to 14 random bytes (a quarter of the time starting with the byte 129 or 130, and a quarter of the time with the second byte 126, 127 or 254, 255) and call `ws_head` at index 0 with a limit of 1000. The `st` must be one of 0, 1, -1, -2 and -3; when it is 1, `hlen` must be 2, 4, 10, 6, 8 or 14, `plen` at most 1000, and `hlen` at most the number of bytes. Also call it at a random index inside the bytes and at the index equal to the number of bytes. Print "wshead " and the number of bad answers, then " of 20000".
+
+Group "decode": 20000 times take 0 to 30 random bytes, half of them drawn from "%", "+", "0", "9", "a", "F", "g", "/" and ".", and call `httpd_decode` both ways of `plus`, `httpd_query` with the name "a" and `httpd_safe_path` with the root "/srv" and the bytes as path. The decoded length must not exceed the input length, and a path that `httpd_safe_path` accepts must start with "/srv/" and contain no "/../" and no NUL. Print "decode " and the number of violations, then " of 20000".
+
+Group "format": for 2000 random byte strings of 0 to 40 bytes check that `httpd_sse` gives text that ends in two LF and has no CR in it, that `httpd_chunk` of the bytes is the hex length, CRLF, the bytes and CRLF (or empty for no bytes), and that `httpd_mime` and `httpd_reason` do not crash on them or on any status from 0 to 700. Print "format " and the number of violations, then " of 2000".
+
+`main` runs the groups in the order written.
+
+expect:
+head 0 of 20000
+chunks 0 of 20000
+wshead 0 of 20000
+decode 0 of 20000
+format 0 of 2000

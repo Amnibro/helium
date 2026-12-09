@@ -1,0 +1,22 @@
+into wsproto.he
+namespace net
+lang he
+use std, base64, crypto.hash
+
+The shared pieces of RFC 6455 framing, used by the WebSocket client in `ws` and the server in `httpd`. Nothing here touches a socket.
+
+`WS_GUID` is the text "258EAFA5-E914-47DA-95CA-C5AB0DC85B11".
+
+`ws_accept_key(key)` is the Sec-WebSocket-Accept answer to a Sec-WebSocket-Key: the base64 of the SHA-1 of the key followed by `WS_GUID`, as a growable byte array, encoded by `base64::encode`, which takes the output array as its first argument and the digest to encode as its second. The key is used exactly as given.
+
+`WsHead` is a frame header that has been read: `st`, `fin`, `op`, `masked`, `hlen` (header bytes including the mask), `plen` (payload length) and `mk` (the 4 mask bytes as one int, first byte most significant, 0 when not masked). Every field starts at zero or false.
+
+`ws_head(b, o, lim)` reads one frame header from the bytes of `b` starting at index `o` and returns a `WsHead`. `st` is 0 when `b` does not yet hold the whole header, 1 when it does (the payload may still be incomplete), -1 when any of the three reserved bits is set, -2 when the payload length is more than `lim` or the 64-bit length has its top bit set, and -3 for a control frame (opcode 8 and up) that is fragmented or has a payload over 125 bytes. The first byte holds fin in its top bit, the reserved bits and the opcode in its low 4 bits. The second byte holds the mask flag in its top bit and the 7-bit length: 0 to 125 is the length itself, 126 means the next 2 bytes big-endian and 127 means the next 8 bytes big-endian. A 4-byte mask follows the length when the mask flag is set. Check the reserved bits as soon as the first byte is there, and check the length against `lim` and the control rules as soon as the length is known, before waiting for the mask.
+
+`ws_unmask(p, mk)` flips the bytes of the mutable slice `p` in place with the mask `mk`: byte i is xor-ed with mask byte i mod 4, where mask byte 0 is the most significant byte of `mk`.
+
+`ws_encode(out, op, fin, d, mask)` appends one whole frame to `out`: the first byte is the opcode with the fin bit when `fin` is true, then the length of `d` in the shortest of the three forms (7-bit under 126, 126 then 2 bytes big-endian up to 65535, otherwise 127 then 8 bytes big-endian), and when `mask` has 4 bytes the mask flag is set in the length byte, the mask bytes follow and the payload bytes are written xor-ed with them (byte i with mask byte i mod 4); an empty `mask` writes the payload as is.
+
+`utf8_ok(s)` is true when `s` is well-formed UTF-8 as RFC 3629 defines it: no overlong forms, no surrogates, nothing above U+10FFFF, no truncated sequences.
+
+`ws_close_ok(code)` is true when a close status code may appear on the wire: 1000 to 1003, 1007 to 1011, and 3000 to 4999.

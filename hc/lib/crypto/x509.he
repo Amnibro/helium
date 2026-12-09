@@ -15,7 +15,7 @@ KEY_RSA := 1
 KEY_EC := 2
 KEY_ED25519 := 3
 struct Der { tag int = -1, i int = 0, s int = 0, n int = 0, e int = 0 }
-struct Cert { raw byte[>..] = [], tbs byte[>..] = [], salg byte[>..] = [], sparams byte[>..] = [], sig byte[>..] = [], issuer byte[>..] = [], subject byte[>..] = [], nb int = 0, na int = 0, kalg int = 0, kcurve int = 0, kpub byte[>..] = [], rn byte[>..] = [], re byte[>..] = [], spki byte[>..] = [], ca bool = false, plen int = -1, ku int = -1, server bool = true, dns byte[>..][>..] = [], ips byte[>..][>..] = [], crit bool = false }
+struct Cert { raw byte[>..] = [], tbs byte[>..] = [], salg byte[>..] = [], sparams byte[>..] = [], sig byte[>..] = [], issuer byte[>..] = [], subject byte[>..] = [], nb int = 0, na int = 0, kalg int = 0, kcurve int = 0, kpub byte[>..] = [], rn byte[>..] = [], re byte[>..] = [], spki byte[>..] = [], ca bool = false, plen int = -1, ku int = -1, server bool = true, client bool = true, dns byte[>..][>..] = [], ips byte[>..][>..] = [], crit bool = false }
 der_at(d const byte[:], i int, lim int) Der:
 	bad := Der{}
 	if i + 2 > lim || d[i] & 0x1F == 0x1F: return bad
@@ -83,8 +83,10 @@ ext_parse(c Cert&, d const byte[:], ex Der) bool:
 		else if oid_is(d, f[0], "551d25"):
 			b, ok3 := kids(d, inner)
 			if !ok3: return false
-			c.server = false
-			for x b: if oid_is(d, x, "2b06010505070301") || oid_is(d, x, "551d2500") { c.server = true }
+			c.server = false; c.client = false
+			for x b:
+				if oid_is(d, x, "2b06010505070301") || oid_is(d, x, "551d2500"): c.server = true
+				if oid_is(d, x, "2b06010505070302") || oid_is(d, x, "551d2500"): c.client = true
 		else if oid_is(d, f[0], "551d11"):
 			b, ok3 := kids(d, inner)
 			if !ok3: return false
@@ -175,20 +177,20 @@ name_ok(c const Cert&, host0 const byte[:]) bool:
 			dot := find(h[..], ".")
 			if dot > 0 && h[dot..] == n[1..] && find(n[2..], "*") < 0: return true
 	false
-x509_verify(chain const Cert[:], host const byte[:], now int, roots const Cert[:]) int:
+x509_verify_chain(chain const Cert[:], host const byte[:], now int, roots const Cert[:], cl bool) int:
 	if chain.len == 0: return X509_BAD
 	cur ~= 0; expired ~= false; depth ~= 0
-	if !chain[0].server: return X509_BAD
+	if if cl { !chain[0].client } else { !chain[0].server }: return X509_BAD
 	loop:
 		let c .= chain[cur]
 		if c.crit: return X509_BAD
 		if now < c.nb || now > c.na: expired = true
 		for r roots:
-			if c.raw[..] == r.raw[..] || signed_by(c, r): return if expired { X509_EXPIRED } else if name_ok(chain[0], host) { X509_OK } else { X509_BAD_NAME }
+			if c.raw[..] == r.raw[..] || signed_by(c, r): return if expired { X509_EXPIRED } else if cl || name_ok(chain[0], host) { X509_OK } else { X509_BAD_NAME }
 		nx ~= -1
 		for k 1..chain.len:
 			let p .= chain[k]
-			if nx < 0 && k != cur && p.ca && (p.ku < 0 || p.ku & 0x400 != 0) && p.server && (p.plen < 0 || p.plen >= depth) && signed_by(c, p): nx = k
+			if nx < 0 && k != cur && p.ca && (p.ku < 0 || p.ku & 0x400 != 0) && (if cl { p.client } else { p.server }) && (p.plen < 0 || p.plen >= depth) && signed_by(c, p): nx = k
 		if nx < 0 || depth >= 8: return X509_UNTRUSTED
 		cur = nx; depth += 1
 der_tlv(tag int, body const byte[:]) byte[>..]:
@@ -226,3 +228,65 @@ pkcs8_ec_parse(d const byte[:]) byte[>..], int:
 	k := if sec { t[1] } else { f[1] }; o := if sec { sk } else { al[1] }; id := if oid_is(d, o, "2a8648ce3d030107") { P256 } else if oid_is(d, o, "2b81040022") { P384 } else { 0 }
 	if id == 0 || k.n != (if id == P256 { 32 } else { 48 }): return e, 0
 	e.append(d[k.s..k.e]); return e, id
+x509_verify(chain const Cert[:], host const byte[:], now int, roots const Cert[:]) int: x509_verify_chain(chain, host, now, roots, false)
+x509_verify_client(chain const Cert[:], now int, roots const Cert[:]) int: x509_verify_chain(chain, "", now, roots, true)
+pem_block(pem const byte[:], tag const byte[:]) byte[>..], bool:
+	der byte[>..] ~= []; b := str("-----BEGIN ", tag, "-----"); e := str("-----END ", tag, "-----"); s := find(pem, b[..])
+	if s < 0: return der, false
+	a := s + b.len; t := find(pem[a..], e[..])
+	if t < 0: return der, false
+	body byte[>..] ~= []
+	for ch pem[a..a + t]: if ch != '\n' && ch != '\r' && ch != ' ' && ch != '\t' { body.push(ch) }
+	ok := base64::decode(der, body[..])
+	return der, ok
+pad_key(raw const byte[:], sz int) byte[>..], bool:
+	o byte[>..] ~= []; v := raw; i ~= 0
+	while i < v.len && v[i] == 0 && v.len - i > sz: i += 1
+	if v.len - i > sz: return o, false
+	for k sz - (v.len - i): o.push(0)
+	o.append(v[i..]); return o, true
+ec_sec1_priv(d const byte[:], curve0 int) int, byte[>..], bool:
+	empty byte[>..] ~= []; top := der_at(d, 0, d.len); ks, ok := kids(d, top)
+	if top.tag != 0x30 || !ok || ks.len < 2 || ks[1].tag != 4: return 0, empty, false
+	cv ~= curve0
+	for k ks[2..]:
+		if k.tag == 0xA0:
+			o := der_at(d, k.s, k.e)
+			if oid_is(d, o, "2a8648ce3d030107"): cv = P256
+			else if oid_is(d, o, "2b81040022"): cv = P384
+	if cv == 0: cv = if ks[1].n <= 32 { P256 } else if ks[1].n <= 48 { P384 } else { 0 }
+	if cv == 0: return 0, empty, false
+	sz := if cv == P256 { 32 } else { 48 }; pk, pok := pad_key(d[ks[1].s..ks[1].e], sz)
+	return cv, pk, pok
+pem_key_parse(pem const byte[:]) int, int, byte[>..], bool:
+	empty byte[>..] ~= []; d, ok := pem_block(pem, "PRIVATE KEY")
+	if ok:
+		top := der_at(d[..], 0, d.len); ks, ok2 := kids(d[..], top)
+		if top.tag != 0x30 || !ok2 || ks.len < 3 || ks[1].tag != 0x30 || ks[2].tag != 4: return 0, 0, empty, false
+		al, ok3 := kids(d[..], ks[1])
+		if !ok3 || al.len < 1: return 0, 0, empty, false
+		inner := d[ks[2].s..ks[2].e]
+		if oid_is(d[..], al[0], "2b6570"):
+			sk := der_at(inner, 0, inner.len)
+			if sk.tag != 4 || sk.n != 32: return 0, 0, empty, false
+			o byte[>..] ~= []; o.append(inner[sk.s..sk.e]); return KEY_ED25519, 0, o, true
+		if oid_is(d[..], al[0], "2a8648ce3d0201"):
+			cv := if al.len >= 2 && oid_is(d[..], al[1], "2a8648ce3d030107") { P256 } else if al.len >= 2 && oid_is(d[..], al[1], "2b81040022") { P384 } else { 0 }
+			c2, pk, pok := ec_sec1_priv(inner, cv)
+			return if pok { KEY_EC } else { 0 }, c2, pk, pok
+		return 0, 0, empty, false
+	d2, ok4 := pem_block(pem, "EC PRIVATE KEY")
+	if ok4:
+		c2, pk, pok := ec_sec1_priv(d2[..], 0)
+		return if pok { KEY_EC } else { 0 }, c2, pk, pok
+	return 0, 0, empty, false
+der_push_int(out byte[>..]&, v const byte[:]):
+	i ~= 0
+	while i + 1 < v.len && v[i] == 0: i += 1
+	zp := if (v[i] & 0x80) != 0 { 1 } else { 0 }
+	out.push(2); out.push((v.len - i + zp) as! byte)
+	if zp != 0: out.push(0)
+	out.append(v[i..]);
+ecdsa_der(raw const byte[:]) byte[>..]:
+	sz := raw.len / 2; b byte[>..] ~= []; der_push_int(b, raw[..sz]); der_push_int(b, raw[sz..])
+	out byte[>..] ~= [0x30 as byte, b.len as! byte]; out.append(b[..]); out

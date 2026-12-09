@@ -1,0 +1,313 @@
+=== 27642697c8ae8b76
+use std
+use os
+use net.tcp
+use net.tls
+use net.http
+use codec.deflate
+=== 03ff8bc2de24f9ff
+struct HttpCookie { name byte[>..] = [], value byte[>..] = [], domain byte[>..] = [], path byte[>..] = [], secure bool = false, http_only bool = false, expires int = 0, has_exp bool = false }
+struct HttpJar { cookies HttpCookie[>..] = [] }
+struct HttpPoolSlot { secure bool = false, host byte[>..] = [], port int = 0, c Tls = Tls{}, last_used real = 0.0 }
+struct HttpClient { jar HttpJar = HttpJar{}, pool HttpPoolSlot[>..] = [], max_redirects int = 7, decompress bool = true, use_env_proxy bool = true, proxy byte[>..] = [], no_proxy byte[>..] = [], cert_pem byte[>..] = [], key_pem byte[>..] = [], user_agent byte[>..] = [] }
+struct HttpRes { status int = 0, head byte[>..] = [], body byte[>..] = [], err byte[>..] = [], final_url byte[>..] = [], redirects int = 0, reused bool = false, ok bool = false }
+=== -708ecf4b824ac4f1
+http_headers_all(head const byte[:], name const byte[:]) byte[>..][>..]:
+	out byte[>..][>..] ~= []; ln := lower(name); ls := split(head, "\r\n")
+	for l, i ls:
+		if i == 0: continue
+		c := find(l, ":")
+		if c > 0 && lower(trim(l[..c]))[..] == ln[..]: v byte[>..] ~= []; v.append(trim(l[c + 1..])); out.push(v)
+	out
+url_encode(s const byte[:]) byte[>..]:
+	hx := "0123456789ABCDEF"; out byte[>..] ~= []
+	for c s:
+		ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+		if ok: out.push(c)
+		else: out.push('%'); out.push(hx[(c >> 4) & 15]); out.push(hx[c & 15])
+	out
+norm_path(p const byte[:]) byte[>..]:
+	q := find(p, "?"); path := if q >= 0 { p[..q] } else { p }; query := if q >= 0 { p[q..] } else { "" }
+	segs byte[>..][>..] ~= []; trail := path.len > 0 && path[path.len - 1] == '/'
+	for s split(path, '/'):
+		if s.len == 0 || s == ".": continue
+		if s == "..": if segs.len > 0 { segs.pop() }
+		else: b byte[>..] ~= []; b.append(s); segs.push(b)
+	out byte[>..] ~= []
+	for s segs: out.push('/'); out.append(s[..])
+	if out.len == 0: out.push('/')
+	else if trail && out[out.len - 1] != '/': out.push('/')
+	out.append(query); out
+url_origin(u const Url&) byte[>..]:
+	o byte[>..] ~= []; o.append(if u.secure { "https://" } else { "http://" }); o.append(host_header(u)[..]); o
+url_resolve(base const byte[:], loc const byte[:]) byte[>..], bool:
+	out byte[>..] ~= []; t := trim(loc)
+	if t.len == 0: return out, false
+	if starts_with(t, "http://") || starts_with(t, "https://"): out.append(t); return out, true
+	bu, ok := url_parse(base)
+	if !ok: return out, false
+	if starts_with(t, "//"):
+		out.append(if bu.secure { "https:" } else { "http:" }); out.append(t); return out, true
+	out.append(url_origin(bu)[..])
+	if t[0] == '/': out.append(norm_path(t)[..]); return out, true
+	bp := bu.path[..]; bq := find(bp, "?"); bpath := if bq >= 0 { bp[..bq] } else { bp }
+	if t[0] == '?': out.append(bpath); out.append(t); return out, true
+	sl := rfind(bpath, "/"); dir := if sl >= 0 { bpath[..sl + 1] } else { "/" }
+	raw byte[>..] ~= []; raw.append(dir); raw.append(t); out.append(norm_path(raw[..])[..]); return out, true
+=== -5ea489f0cb2e747c
+dom_match(host const byte[:], dom const byte[:]) bool:
+	h := lower(host); d := lower(dom)
+	if h[..] == d[..]: return true
+	h.len > d.len && ends_with(h[..], d[..]) && h[h.len - d.len - 1] == '.'
+path_match(req_path const byte[:], cpath const byte[:]) bool:
+	q := find(req_path, "?"); p := if q >= 0 { req_path[..q] } else { req_path }
+	if cpath.len == 0 || cpath == "/": return true
+	if p == cpath: return true
+	if !starts_with(p, cpath): return false
+	cpath[cpath.len - 1] == '/' || p[cpath.len] == '/'
+def_cookie_path(req_path const byte[:]) byte[>..]:
+	q := find(req_path, "?"); p := if q >= 0 { req_path[..q] } else { req_path }
+	sl := rfind(p, "/"); out byte[>..] ~= []
+	if sl <= 0: out.push('/')
+	else: out.append(p[..sl])
+	out
+jar_store(jar HttpJar&, req_url const Url&, head const byte[:]):
+	now := time() as! int
+	for sc http_headers_all(head, "set-cookie"):
+		parts := split(sc[..], ';')
+		if parts.len == 0: continue
+		nv := trim(parts[0]); eq := find(nv, "=")
+		if eq <= 0: continue
+		ck ~= HttpCookie{}; ck.name.append(trim(nv[..eq])); ck.value.append(trim(nv[eq + 1..]))
+		ck.domain = lower(req_url.host[..]); ck.path = def_cookie_path(req_url.path[..]); bad ~= false
+		for i 1..parts.len:
+			attr := trim(parts[i]); ae := find(attr, "=")
+			ak := lower(trim(if ae >= 0 { attr[..ae] } else { attr })); av := if ae >= 0 { trim(attr[ae + 1..]) } else { "" }
+			if ak[..] == "secure": ck.secure = true
+			else if ak[..] == "httponly": ck.http_only = true
+			else if ak[..] == "domain" && av.len > 0:
+				d0 := if av[0] == '.' { av[1..] } else { av }; dl := lower(d0)
+				if !dom_match(req_url.host[..], dl[..]): bad = true
+				else: ck.domain = dl
+			else if ak[..] == "path" && av.len > 0 && av[0] == '/': ck.path.clear(); ck.path.append(av)
+			else if ak[..] == "max-age":
+				ma, ok := parse_int(av)
+				if ok: ck.has_exp = true; ck.expires = if ma <= 0 { 0 } else { now + ma }
+		if bad: continue
+		idx ~= -1
+		for j jar.cookies.len:
+			let e .= jar.cookies[j]
+			if e.name[..] == ck.name[..] && e.domain[..] == ck.domain[..] && e.path[..] == ck.path[..]: idx = j; break
+		if ck.has_exp && ck.expires <= now:
+			if idx >= 0: jar.cookies.remove_at(idx)
+		else if idx >= 0: jar.cookies[idx] = ck
+		else: jar.cookies.push(ck);
+jar_header(jar const HttpJar&, req_url const Url&, out byte[>..]&):
+	now := time() as! int; n ~= 0
+	for ck jar.cookies:
+		if ck.has_exp && ck.expires <= now: continue
+		if ck.secure && !req_url.secure: continue
+		if !dom_match(req_url.host[..], ck.domain[..]) || !path_match(req_url.path[..], ck.path[..]): continue
+		out.append(if n == 0 { "Cookie: " } else { "; " }); out.append(ck.name[..]); out.push('='); out.append(ck.value[..]); n += 1
+	if n > 0: out.append("\r\n");
+=== -46bc82da1a2c423b
+no_proxy_hit(host const byte[:], list const byte[:]) bool:
+	if list.len == 0: return false
+	lh := lower(host)
+	for raw split(list, ','):
+		p := lower(trim(raw))
+		if p.len == 0: continue
+		if p[..] == "*": return true
+		c := find(p[..], ":")
+		pat := if c > 0 { p[..c] } else { p[..] }
+		d := if pat.len > 0 && pat[0] == '.' { pat[1..] } else { pat }
+		if lh[..] == d || (lh.len > d.len && ends_with(lh[..], d) && lh[lh.len - d.len - 1] == '.'): return true
+	false
+proxy_for(cl const HttpClient&, u const Url&) byte[>..]:
+	np byte[>..] ~= []; np.append(cl.no_proxy[..])
+	if np.len == 0 && cl.use_env_proxy:
+		if !env("NO_PROXY", np) || np.len == 0: env("no_proxy", np)
+	if no_proxy_hit(u.host[..], np[..]): return str("")
+	if cl.proxy.len > 0: return copy(cl.proxy)
+	if !cl.use_env_proxy: return str("")
+	out byte[>..] ~= []
+	if u.secure:
+		if !env("HTTPS_PROXY", out) || out.len == 0: env("https_proxy", out)
+	else:
+		if !env("HTTP_PROXY", out) || out.len == 0: env("http_proxy", out)
+	out
+=== -13cc67501e5e45cd
+http_client_new() HttpClient: HttpClient{}
+http_client_close(cl HttpClient&):
+	for i cl.pool.len: tls_close(cl.pool[i].c)
+	cl.pool.clear();
+pool_take(cl HttpClient&, u const Url&) Tls, bool:
+	now := clock(); i ~= cl.pool.len - 1
+	while i >= 0:
+		if now - cl.pool[i].last_used > 30.0: tls_close(cl.pool[i].c); cl.pool.remove_at(i)
+		i -= 1
+	for j cl.pool.len:
+		if cl.pool[j].secure == u.secure && cl.pool[j].port == u.port && cl.pool[j].host[..] == u.host[..]:
+			c := copy(cl.pool[j].c); cl.pool.remove_at(j); return c, true
+	return Tls{}, false
+pool_put(cl HttpClient&, u const Url&, c Tls):
+	if cl.pool.len >= 15: tls_close(cl.pool[0].c); cl.pool.remove_at(0)
+	cl.pool.push(HttpPoolSlot{secure: u.secure, host: copy(u.host), port: u.port, c: c, last_used: clock()});
+has_hdr(headers const byte[:], name const byte[:]) bool:
+	ln := lower(name)
+	for l split(headers, "\r\n"):
+		c := find(l, ":")
+		if c > 0 && lower(trim(l[..c]))[..] == ln[..]: return true
+	false
+strip_cross_origin(headers const byte[:]) byte[>..]:
+	out byte[>..] ~= []
+	for l split(headers, "\r\n"):
+		if l.len == 0: continue
+		c := find(l, ":")
+		if c > 0:
+			nm := lower(trim(l[..c]))
+			if nm[..] == "authorization" || nm[..] == "cookie": continue
+		out.append(l); out.append("\r\n")
+	out
+hdr_token(val const byte[:], tok const byte[:]) bool:
+	lt := lower(tok)
+	for p split(val, ','): if lower(trim(p))[..] == lt[..] { return true }
+	false
+proxy_tunnel(pu const Url&, u const Url&, deadline real) int, byte[>..]:
+	pc ~= stream_open(false, pu.host[..], pu.port, "")
+	req byte[>..] ~= []; req.append("CONNECT "); req.append(u.host[..]); req.push(':'); req.append(str(u.port)[..]); req.append(" HTTP/1.1\r\nHost: "); req.append(u.host[..]); req.push(':'); req.append(str(u.port)[..]); req.append("\r\n\r\n")
+	sent ~= false; raw byte[>..] ~= []
+	while clock() < deadline:
+		r := tls_pump(pc)
+		if r == TLS_ERR: err := copy(pc.err); tls_close(pc); return -1, err
+		if !sent && r == TLS_OPEN: tls_write(pc, req[..]); sent = true
+		tls_read(pc, raw)
+		e := find(raw[..], "\r\n\r\n")
+		if e >= 0:
+			sl := split(raw[..e], "\r\n")[0]; ps := split(sl, ' '); st ~= 0; ok ~= false
+			if ps.len >= 2: st, ok = parse_int(ps[1])
+			if !ok || st != 200: tls_close(pc); return -1, str("proxy CONNECT failed: ", sl)
+			fd := pc.fd; pc.fd = -1; return fd, str("")
+		if r == TLS_CLOSED: tls_close(pc); return -1, str("proxy closed during CONNECT")
+		if pc.fd >= 0: tcp_poll(pc.fd, 1, 20)
+	tls_close(pc); return -1, str("proxy CONNECT timed out")
+http_once(cl HttpClient&, method const byte[:], u const Url&, target const byte[:], headers const byte[:], body const byte[:], px const byte[:], deadline real, allow_pool bool) HttpRes, bool:
+	res ~= HttpRes{}; c ~= Tls{}; reused ~= false; http_px := px.len > 0 && !u.secure
+	if allow_pool && px.len == 0:
+		pc, ok := pool_take(cl, u)
+		if ok: c = pc; reused = true
+	if !reused:
+		if px.len > 0:
+			pu, pok := url_parse(px)
+			if !pok: res.err.append("bad proxy URL"); return res, false
+			if u.secure:
+				fd, perr := proxy_tunnel(pu, u, deadline)
+				if fd < 0: res.err = perr; return res, false
+				c = tls_adopt(fd, u.host[..], "http/1.1")
+			else: c = stream_open(false, pu.host[..], pu.port, "")
+		else: c = stream_open(u.secure, u.host[..], u.port, "http/1.1")
+		if u.secure && cl.cert_pem.len > 0: tls_use_client_cert(c, cl.cert_pem[..], cl.key_pem[..])
+	req byte[>..] ~= []; req.append(method); req.push(' '); req.append(target); req.append(" HTTP/1.1\r\nHost: "); req.append(host_header(u)[..]); req.append("\r\n")
+	if !has_hdr(headers, "connection"): req.append(if http_px { "Connection: close\r\n" } else { "Connection: keep-alive\r\n" })
+	if !has_hdr(headers, "accept-encoding"): req.append(if cl.decompress { "Accept-Encoding: gzip, deflate\r\n" } else { "Accept-Encoding: identity\r\n" })
+	if cl.user_agent.len > 0 && !has_hdr(headers, "user-agent"): req.append("User-Agent: "); req.append(cl.user_agent[..]); req.append("\r\n")
+	if !has_hdr(headers, "cookie"): jar_header(cl.jar, u, req)
+	if (body.len > 0 || method == "POST" || method == "PUT" || method == "PATCH") && !has_hdr(headers, "content-length"): req.append("Content-Length: "); req.append(str(body.len)[..]); req.append("\r\n")
+	req.append(headers)
+	if headers.len > 0 && !ends_with(headers, "\r\n"): req.append("\r\n")
+	req.append("\r\n"); req.append(body)
+	st ~= 0; raw byte[>..] ~= []; clen ~= -1; chunked ~= false; minor ~= 1; nobody := method == "HEAD"; done ~= false
+	while clock() < deadline:
+		r := tls_pump(c)
+		if r == TLS_ERR: res.err = copy(c.err); tls_close(c); return res, reused && st <= 1
+		if st == 0 && r == TLS_OPEN:
+			if !tls_write(c, req[..]): res.err.append("write failed"); tls_close(c); return res, reused
+			st = 1
+		tls_read(c, raw)
+		if st == 1:
+			e := find(raw[..], "\r\n\r\n")
+			if e >= 0:
+				res.head.append(raw[..e]); rest byte[>..] ~= []; rest.append(raw[e + 4..]); raw = rest
+				sl := split(res.head[..], "\r\n")[0]; ps := split(sl, ' '); code ~= 0; ok ~= false
+				if ps.len >= 2: code, ok = parse_int(ps[1])
+				if !ok || !starts_with(sl, "HTTP/1."): res.err.append("bad HTTP response"); tls_close(c); return res, false
+				minor = if starts_with(sl, "HTTP/1.0") { 0 } else { 1 }; res.status = code
+				clh := http_header(res.head[..], "content-length")
+				chunked = find(lower(http_header(res.head[..], "transfer-encoding")[..])[..], "chunked") >= 0
+				if clh.len > 0: n, ok2 := parse_int(clh[..]); clen = if ok2 { n } else { -1 }
+				if nobody || code == 204 || code == 304 || code < 200: clen = 0
+				st = 2
+		if st == 2:
+			if chunked:
+				loop:
+					e := find(raw[..], "\r\n")
+					if e < 0: break
+					sl ~= e; sc := find(raw[..e], ";")
+					if sc >= 0: sl = sc
+					n, ok := parse_int(trim(raw[..sl]), 16)
+					if !ok || n < 0: res.err.append("bad chunk"); tls_close(c); return res, false
+					if n == 0:
+						if raw.len >= e + 4 && raw[e + 2] == '\r' && raw[e + 3] == '\n': done = true; break
+						te := find(raw[e..], "\r\n\r\n")
+						if te >= 0: done = true; break
+						break
+					if raw.len < e + 2 + n + 2: break
+					res.body.append(raw[e + 2..e + 2 + n]); rest byte[>..] ~= []; rest.append(raw[e + 4 + n..]); raw = rest
+			else:
+				if clen >= 0:
+					need := clen - res.body.len; take := min(need, raw.len)
+					if take > 0: res.body.append(raw[..take]); rest byte[>..] ~= []; rest.append(raw[take..]); raw = rest
+					if res.body.len >= clen: done = true
+				else: res.body.append(raw[..]); raw.clear()
+		if done: break
+		if r == TLS_CLOSED:
+			if st == 2 && clen < 0 && !chunked: done = true; break
+			res.err.append("connection closed early"); tls_close(c); return res, reused && st <= 1
+		if c.fd >= 0: tcp_poll(c.fd, 1, 20)
+	if !done: res.err.append("timed out"); tls_close(c); return res, false
+	ch := http_header(res.head[..], "connection")
+	keep := px.len == 0 && (clen >= 0 || chunked) && (if minor == 1 { !hdr_token(ch[..], "close") } else { hdr_token(ch[..], "keep-alive") })
+	if keep: pool_put(cl, u, c)
+	else: tls_close(c)
+	if cl.decompress && res.body.len > 0 && !nobody:
+		ce := lower(http_header(res.head[..], "content-encoding")[..])
+		if ce[..] == "gzip" || ce[..] == "x-gzip":
+			dec byte[>..] ~= []
+			if !codec::gzip_decompress(res.body[..], dec): res.err.append("bad gzip body"); return res, false
+			res.body = dec
+		else if ce[..] == "deflate":
+			dec byte[>..] ~= []
+			if !codec::zlib_decompress(res.body[..], dec):
+				dec.clear()
+				if !codec::inflate_raw(res.body[..], dec): res.err.append("bad deflate body"); return res, false
+			res.body = dec
+	res.reused = reused; res.ok = true; return res, false
+http_client_do(cl HttpClient&, method const byte[:], url const byte[:], headers const byte[:], body const byte[:], ms int) HttpRes:
+	deadline := clock() + (ms as real) / 1000.0
+	cur_m byte[>..] ~= []; cur_m.append(method); cur_u byte[>..] ~= []; cur_u.append(url); cur_h byte[>..] ~= []; cur_h.append(headers); cur_b byte[>..] ~= []; cur_b.append(body)
+	hops ~= 0
+	loop:
+		u, ok := url_parse(cur_u[..])
+		if !ok: return HttpRes{err: str("bad URL"), final_url: cur_u}
+		px := proxy_for(cl, u)
+		target := if px.len > 0 && !u.secure { copy(cur_u) } else { copy(u.path) }
+		res, retry := http_once(cl, cur_m[..], u, target[..], cur_h[..], cur_b[..], px[..], deadline, true)
+		if !res.ok && retry: res, retry = http_once(cl, cur_m[..], u, target[..], cur_h[..], cur_b[..], px[..], deadline, false)
+		res.final_url = copy(cur_u); res.redirects = hops
+		if !res.ok: return res
+		jar_store(cl.jar, u, res.head[..])
+		is_redir := res.status == 301 || res.status == 302 || res.status == 303 || res.status == 307 || res.status == 308
+		if !is_redir: return res
+		loc := http_header(res.head[..], "location")
+		if loc.len == 0: return res
+		if hops >= cl.max_redirects: res.ok = false; res.err.append("too many redirects"); return res
+		nxt, nok := url_resolve(cur_u[..], loc[..])
+		if !nok: res.ok = false; res.err.append("bad redirect Location"); return res
+		nu, nuok := url_parse(nxt[..])
+		if nuok && (nu.secure != u.secure || nu.host[..] != u.host[..] || nu.port != u.port): cur_h = strip_cross_origin(cur_h[..])
+		if res.status == 303 || ((res.status == 301 || res.status == 302) && cur_m[..] == "POST"): cur_m = str("GET"); cur_b.clear()
+		cur_u = nxt; hops += 1
+http_client_get(cl HttpClient&, url const byte[:], ms int) HttpRes: http_client_do(cl, "GET", url, "", "", ms)
+http_client_post(cl HttpClient&, url const byte[:], ctype const byte[:], body const byte[:], ms int) HttpRes:
+	h byte[>..] ~= []; if ctype.len > 0 { h.append("Content-Type: "); h.append(ctype); h.append("\r\n") }
+	http_client_do(cl, "POST", url, h[..], body, ms)

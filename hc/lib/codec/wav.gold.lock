@@ -1,0 +1,75 @@
+=== -3328066829255cb7
+use std
+use binary
+=== 03ea49691cd730ab
+struct WavData { samples f32[>..] = [], rate int = 0, channels int = 0, bits int = 0, frames int = 0, ok bool = false }
+wav_clamp(x f32) f32: if x < -1.0 { -1.0 as f32 } else if x > 1.0 { 1.0 as f32 } else if x >= -1.0 && x <= 1.0 { x } else { 0.0 as f32 }
+wav_decode(data const byte[:]) WavData:
+	res ~= WavData{}
+	if data.len < 44 || data[..4] != "RIFF" || data[8..12] != "WAVE": return res
+	off ~= 12; fmt_tag ~= 0; ch ~= 0; rate ~= 0; bits ~= 0; d_off ~= -1; d_len ~= 0
+	while off + 8 <= data.len:
+		cid := data[off..off + 4]; sz_u, ok := binary::read_u32le(data, off + 4)
+		if !ok: break
+		sz := sz_u as int; body := off + 8
+		if body + sz > data.len:
+			if cid == "data": d_off = body; d_len = data.len - body
+			break
+		if cid == "fmt " && sz >= 16:
+			ft, _ := binary::read_u16le(data, body); nc, _ := binary::read_u16le(data, body + 2)
+			sr, _ := binary::read_u32le(data, body + 4); bp, _ := binary::read_u16le(data, body + 14)
+			fmt_tag = ft as int; ch = nc as int; rate = sr as int; bits = bp as int
+			if fmt_tag == 0xFFFE && sz >= 40:
+				sub, _ := binary::read_u16le(data, body + 24); fmt_tag = sub as int
+		else if cid == "data":
+			d_off = body; d_len = sz
+		off = body + sz + (sz & 1)
+	if (fmt_tag != 1 && fmt_tag != 3) || ch < 1 || ch > 32 || rate < 1 || d_off < 0: return res
+	bps := bits / 8
+	if (fmt_tag == 1 && bps != 1 && bps != 2 && bps != 3 && bps != 4) || (fmt_tag == 3 && bps != 4 && bps != 8): return res
+	frame_bytes := ch * bps; nframes := d_len / frame_bytes
+	p ~= d_off
+	for f nframes:
+		for c ch:
+			v f32 ~= 0.0
+			if fmt_tag == 1:
+				if bps == 1: v = (((data[p] as int) - 128) as f32) / 128.0
+				else if bps == 2: s16, _ := binary::read_i16le(data, p); v = (s16 as f32) / 32768.0
+				else if bps == 3:
+					raw := (data[p] as int) | ((data[p + 1] as int) << 8) | ((data[p + 2] as int) << 16)
+					sg := if (raw & 0x800000) != 0 { raw - 0x1000000 } else { raw }
+					v = (sg as f32) / 8388608.0
+				else: s32, _ := binary::read_i32le(data, p); v = ((s32 as real) / 2147483648.0) as f32
+			else:
+				if bps == 4: vf, _ := binary::read_f32le(data, p); v = vf
+				else: vd, _ := binary::read_f64le(data, p); v = vd as f32
+			res.samples.push(wav_clamp(v)); p += bps
+	res.rate = rate; res.channels = ch; res.bits = bits; res.frames = nframes; res.ok = true; res
+wav_hdr(out byte[>..]&, fmt_tag int, rate int, ch int, bits int, data_len int):
+	bps := bits / 8; align := ch * bps; br := rate * align
+	out.append("RIFF"); binary::put_u32le(out, (36 + data_len) as! u32); out.append("WAVEfmt ")
+	binary::put_u32le(out, 16 as u32); binary::put_u16le(out, fmt_tag as! u16); binary::put_u16le(out, ch as! u16)
+	binary::put_u32le(out, rate as! u32); binary::put_u32le(out, br as! u32); binary::put_u16le(out, align as! u16)
+	binary::put_u16le(out, bits as! u16); out.append("data"); binary::put_u32le(out, data_len as! u32)
+wav_encode_pcm16(samples const f32[:], rate int = 48000, channels int = 1) byte[>..]:
+	out byte[>..] ~= []
+	if rate < 1 || channels < 1 || samples.len % channels != 0: return out
+	wav_hdr(out, 1, rate, channels, 16, samples.len * 2)
+	for x samples:
+		c := wav_clamp(x); q := (c * 32767.0) as! int
+		binary::put_u16le(out, (q & 0xFFFF) as! u16)
+	out
+wav_encode_pcm24(samples const f32[:], rate int = 48000, channels int = 1) byte[>..]:
+	out byte[>..] ~= []
+	if rate < 1 || channels < 1 || samples.len % channels != 0: return out
+	wav_hdr(out, 1, rate, channels, 24, samples.len * 3)
+	for x samples:
+		c := wav_clamp(x); q := (c * 8388607.0) as! int
+		out.push((q & 255) as! byte); out.push(((q >> 8) & 255) as! byte); out.push(((q >> 16) & 255) as! byte)
+	out
+wav_encode_f32(samples const f32[:], rate int = 48000, channels int = 1) byte[>..]:
+	out byte[>..] ~= []
+	if rate < 1 || channels < 1 || samples.len % channels != 0: return out
+	wav_hdr(out, 3, rate, channels, 32, samples.len * 4)
+	for x samples: binary::put_f32le(out, wav_clamp(x))
+	out

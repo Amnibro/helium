@@ -1,0 +1,173 @@
+into httpd_wire_test.he
+lang he
+use std, net.httpd_wire
+
+A standalone check of the pure HTTP/1.1 server pieces in `net.httpd_wire`. Every case below prints exactly one line, in the order given. A helper `show` turns a byte string into text with each CR written as the two characters backslash r and each LF as backslash n, so a whole message fits on one line. Each group of cases below is a function of its own, nothing runs at the top level of the file, and `main` (the last block of this file) runs the groups in the order written.
+
+```he
+HEADS := ["get1|GET /a%20b?x=1&y=%7E HTTP/1.1\r\nHost: h\r\nUser-Agent: t\r\n\r\n", "h10|GET / HTTP/1.0\r\n\r\n", "h10ka|GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n", "nohost|GET / HTTP/1.1\r\n\r\n", "twohost|GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "close|GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n", "partial|GET / HTTP/1.1\r\nHost: h\r\n", "partial2|GET / HT", "barelf|GET / HTTP/1.1\nHost: h\r\n\r\n", "barecr|GET / HTTP/1.1\r\nHost: h\rX\r\n\r\n", "nover|GET /\r\nHost: h\r\n\r\n", "dspace|GET  / HTTP/1.1\r\nHost: h\r\n\r\n", "h2|GET / HTTP/2.0\r\nHost: h\r\n\r\n", "h11x|GET / HTTP/1.1x\r\nHost: h\r\n\r\n", "tspace|GET /a b HTTP/1.1\r\nHost: h\r\n\r\n", "noslash|GET foo HTTP/1.1\r\nHost: h\r\n\r\n", "hash|GET /a#b HTTP/1.1\r\nHost: h\r\n\r\n", "abs|GET http://example.com/p?q=1 HTTP/1.1\r\nHost: example.com\r\n\r\n", "star|OPTIONS * HTTP/1.1\r\nHost: h\r\n\r\n", "lower|get / HTTP/1.1\r\nHost: h\r\n\r\n", "badmethod|GE(T / HTTP/1.1\r\nHost: h\r\n\r\n", "spcolon|GET / HTTP/1.1\r\nHost : h\r\n\r\n", "fold|GET / HTTP/1.1\r\nHost: h\r\n x\r\n\r\n", "nocolon|GET / HTTP/1.1\r\nHost: h\r\nFoo\r\n\r\n", "noname|GET / HTTP/1.1\r\nHost: h\r\n: v\r\n\r\n", "cl5|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\n", "cldup|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\ncontent-length: 5\r\n\r\n", "cldiff|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n", "clneg|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: -1\r\n\r\n", "clabc|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: abc\r\n\r\n", "clempty|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length:\r\n\r\n", "cl16|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 9999999999999999\r\n\r\n", "cl15|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 999999999999999\r\n\r\n", "clmax|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 1048576\r\n\r\n", "cltoo|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 1048577\r\n\r\n", "chunked|POST /p HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: Chunked\r\n\r\n", "tegz|POST /p HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", "teid|POST /p HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: identity\r\n\r\n", "tecl|POST /p HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n", "te10|POST /p HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n", "expect|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nExpect: 100-Continue\r\n\r\n", "expect2|POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nExpect: magic\r\n\r\n", "lead|\r\nGET / HTTP/1.1\r\nHost: h\r\n\r\n", "badesc|GET /a%zz HTTP/1.1\r\nHost: h\r\n\r\n", "dots|GET /%2e%2e/x HTTP/1.1\r\nHost: h\r\n\r\n", "nulesc|GET /a%00b HTTP/1.1\r\nHost: h\r\n\r\n"]
+```
+
+For each entry of `HEADS` (the label is the text before the first bar, the request bytes are the rest) call `httpd_head` with a default `HttpdCfg` and a fresh `HttpdReq` and print the label, a space, and then "full" when the answer equals the number of request bytes, otherwise the answer as a number. When the answer is positive also print " m=" and `method`, " p=" and `path`, " q=" and `query`, " v=" and `minor`, " keep=" and `keep`, " cl=" and `clen`, " ch=" and `chunked`, " ex=" and `expect`.
+
+Then these generated requests, printed the same way with these labels: "nul" is "GET / HTTP/1.1", CRLF, "Host: h", CRLF, "X: a", a NUL byte, "b", CRLF, CRLF; "big1" is "GET / HTTP/1.1", CRLF, "Host: h", CRLF, "X: " followed by 9000 letters a, CRLF, CRLF; "big2" is "GET /" followed by 9000 letters a and nothing else; "hdrs127" is "GET / HTTP/1.1" and CRLF, then a Host header and 126 more header lines "X1: v" up to "X126: v", each ending in CRLF, then CRLF; "hdrs128" is the same with 127 more header lines; "lead7" is 7 CRLF pairs followed by "GET / HTTP/1.1", CRLF, "Host: h", CRLF, CRLF; "lead8" is the same with 8 CRLF pairs.
+
+Then one line "hdr" and four bracketed lookups: parse the "get1" request again and print "hdr [" and `httpd_header` for "user-agent", "] [" and `httpd_header` for "USER-AGENT", "] [" and `httpd_header` for "host", "] [" and `httpd_header` for "missing", "]".
+
+Then a pipelined pair: the bytes of "GET /one HTTP/1.1", CRLF, "Host: h", CRLF, CRLF followed at once by "POST /two HTTP/1.1", CRLF, "Host: h", CRLF, "Content-Length: 3", CRLF, CRLF and "abc". Parse the first request from index 0 and the second from the index after the first, and print "pipe 1 " then "ok" when the first answer equals the length of the first request, " p=" and `path`, " 2 " then "ok" when the second answer equals the length of the second request without its body "abc", " p=" and `path`, " cl=" and `clen`.
+
+Then chunked body cases. A helper runs `httpd_chunks` on the bytes with a fresh `HttpdDec` and a fresh body, with `max` and `tmax` as given, and prints the label, a space and the answer, then, only when the answer is 0 or 1, " body=[" and the body and "]", and, only when the answer is 1, " o=" and "full" when `o` equals the number of bytes else `o`. Cases: "c1" has `max` 100 and `tmax` 100 on "5", CRLF, "hello", CRLF, "6", CRLF, " world", CRLF, "0", CRLF, CRLF; "c2" on "5;ext=1", CRLF, "hello", CRLF, "0", CRLF, "X-T: y", CRLF, CRLF; "c4" on "G", CRLF; "c5" on "5", CRLF, "helloX", CRLF; "c6" on eighteen letters f then CRLF; "c7" with `max` 10 on "b", CRLF, "01234567890", CRLF, "0", CRLF, CRLF; "c8" with `max` 10 on "a", CRLF, "0123456789", CRLF, "0", CRLF, CRLF; "c9" with `tmax` 10 on "0", CRLF, "Trailer-Long: xxxxxxxxxxxx", CRLF, CRLF; "c10" on "5", CRLF, "hel"; "c11" on "5", CRLF, "hello"; "c12" on 2000 zero digits and nothing else; "c13" on "5", CRLF, "hello", CRLF, "0", CRLF, CRLF, "GET /next". Unless stated, `max` and `tmax` are 100.
+
+Then "bytewise": feed the "c1" bytes to one `HttpdDec` and one body a prefix at a time, the first byte, then the first two bytes, and so on, calling `httpd_chunks` on each prefix, until an answer is not 0, and print "bytewise ", that answer, " k=", the prefix length and " body=[" and the body and "]".
+
+Then percent-decoding: for each of these (input, plus) print "dec ", then the input, a space, the `plus` value, a space, the returned bool, then " [" and the decoded bytes and "]": ("a%20b+c", true), ("a%20b+c", false), ("%41%62%2f", true), ("100%", true), ("%4", true), ("%zz", true), ("%E2%9C%93", true). Then the query lookups, printing "query ", the name, a space, the found bool, " [" and the value and "]": on "a=1&b=x%20y&c&d=%3D+z" the names b, c, d and e; on "a=1&a=2" the name a; on "na%6De=5" the name name; on the empty query the name a.
+
+Then tokens: "token " and the value in brackets, a space, the token in brackets, a space and the bool, for these (value, token): ("keep-alive, Upgrade", "upgrade"), ("keep-alive, Upgrade", "close"), (" Close ", "close"), ("closed", "close"), ("", "close"), ("a,b , c", "c").
+
+Then "reason " and each of 101, 200, 404, 408, 426, 431, 503, 505, 999, a space and `httpd_reason` of it.
+
+Then responses, each printed as its label, a space, "[", `show` of the bytes and "]": "r1" is `httpd_response` with status 200, headers "Content-Type: text/plain" and CRLF, body "hi", keep true, minor 1, head_only false; "r2" the same with keep false; "r3" the same with keep true and minor 0; "r4" the same as r1 with head_only true; "r5" is status 204 with no headers, body "x", keep true, minor 1, head_only false; "r6" is status 304 the same way; "r7" is `httpd_head_out` with status 200, no headers, clen -1, keep true, minor 1; "r8" is `httpd_head_out` with status 200, no headers, clen -1, keep false, minor 0; "r9" is `httpd_head_out` with status 404, headers "X-A: 1" and CRLF, clen 3, keep true, minor 1. Then lines in the same form (label, a space, "[", `show`, "]"): `httpd_chunk` of "hello", of "hello world" (11 bytes), of the empty string, and `httpd_last_chunk`, each its own line labeled "ch1" to "ch4". Then lines in the same form labeled "s1" to "s6": `httpd_sse` with event "tick", data "1" then LF then "2", id "7"; with empty event, data "x", empty id; with empty event, data "a" CRLF "b" CR "c", empty id; with empty event, empty data, empty id; with event "a" LF "b", data "d", id "i" CR LF "j"; and `httpd_sse_comment` of "keep-alive" as "s6".
+
+Then "mime" lines, each "mime ", the name, a space and `httpd_mime` of the name, for: "/a/b.HTML", "x.png", "noext", "a.tar.gz", "x.JS", "dir.d/file", "f.woff2", "f.json".
+
+Then "safe" lines, each "safe " then the root and path in brackets, a space, the bool, and when true a space and the joined path; with the root "/srv/www" the paths "/", "/a/b.txt", "/a//b", "/a/", "/../etc/passwd", "/a/../b", "/.hidden", "/a/.git/config", "a/b", then the path "/a" followed by a backslash and "b", then the path "/a", a NUL byte, "b", which prints "safe nul " and the bool; and with the root "/srv/www/" the path "/x".
+
+`main` runs the groups of cases in the order they are written above: the `HEADS` cases, the generated requests, the header lookups, the pipelined pair, the chunked body cases, the bytewise feed, percent-decoding with the query lookups, tokens, reason phrases, responses with chunks and Server-Sent Events records, content types and safe paths.
+
+expect:
+get1 full m=GET p=/a b q=x=1&y=%7E v=1 keep=true cl=0 ch=false ex=false
+h10 full m=GET p=/ q= v=0 keep=false cl=0 ch=false ex=false
+h10ka full m=GET p=/ q= v=0 keep=true cl=0 ch=false ex=false
+nohost -400
+twohost -400
+close full m=GET p=/ q= v=1 keep=false cl=0 ch=false ex=false
+partial 0
+partial2 0
+barelf -400
+barecr -400
+nover -400
+dspace -400
+h2 -505
+h11x -400
+tspace -400
+noslash -400
+hash -400
+abs full m=GET p=/p q=q=1 v=1 keep=true cl=0 ch=false ex=false
+star full m=OPTIONS p=* q= v=1 keep=true cl=0 ch=false ex=false
+lower full m=get p=/ q= v=1 keep=true cl=0 ch=false ex=false
+badmethod -400
+spcolon -400
+fold -400
+nocolon -400
+noname -400
+cl5 full m=POST p=/p q= v=1 keep=true cl=5 ch=false ex=false
+cldup full m=POST p=/p q= v=1 keep=true cl=5 ch=false ex=false
+cldiff -400
+clneg -400
+clabc -400
+clempty -400
+cl16 -400
+cl15 -413
+clmax full m=POST p=/p q= v=1 keep=true cl=1048576 ch=false ex=false
+cltoo -413
+chunked full m=POST p=/p q= v=1 keep=true cl=0 ch=true ex=false
+tegz -501
+teid -501
+tecl -400
+te10 -400
+expect full m=POST p=/p q= v=1 keep=true cl=5 ch=false ex=true
+expect2 -417
+lead full m=GET p=/ q= v=1 keep=true cl=0 ch=false ex=false
+badesc -400
+dots full m=GET p=/../x q= v=1 keep=true cl=0 ch=false ex=false
+nulesc -400
+nul -400
+big1 -431
+big2 -431
+hdrs127 full m=GET p=/ q= v=1 keep=true cl=0 ch=false ex=false
+hdrs128 -431
+lead7 full m=GET p=/ q= v=1 keep=true cl=0 ch=false ex=false
+lead8 -400
+hdr [t] [t] [h] []
+pipe 1 ok p=/one 2 ok p=/two cl=3
+c1 1 body=[hello world] o=full
+c2 1 body=[hello] o=full
+c4 -400
+c5 -400
+c6 -400
+c7 -413
+c8 1 body=[0123456789] o=full
+c9 -431
+c10 0 body=[hel]
+c11 0 body=[hello]
+c12 -400
+c13 1 body=[hello] o=15
+bytewise 1 k=26 body=[hello world]
+dec a%20b+c true true [a b c]
+dec a%20b+c false true [a b+c]
+dec %41%62%2f true true [Ab/]
+dec 100% true false [100]
+dec %4 true false []
+dec %zz true false []
+dec %E2%9C%93 true true [✓]
+query b true [x y]
+query c true []
+query d true [= z]
+query e false []
+query a true [1]
+query name true [5]
+query a false []
+token [keep-alive, Upgrade] [upgrade] true
+token [keep-alive, Upgrade] [close] false
+token [ Close ] [close] true
+token [closed] [close] false
+token [] [close] false
+token [a,b , c] [c] true
+reason 101 Switching Protocols
+reason 200 OK
+reason 404 Not Found
+reason 408 Request Timeout
+reason 426 Upgrade Required
+reason 431 Request Header Fields Too Large
+reason 503 Service Unavailable
+reason 505 HTTP Version Not Supported
+reason 999 Status
+r1 [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi]
+r2 [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi]
+r3 [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi]
+r4 [HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n]
+r5 [HTTP/1.1 204 No Content\r\n\r\n]
+r6 [HTTP/1.1 304 Not Modified\r\n\r\n]
+r7 [HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n]
+r8 [HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n]
+r9 [HTTP/1.1 404 Not Found\r\nX-A: 1\r\nContent-Length: 3\r\n\r\n]
+ch1 [5\r\nhello\r\n]
+ch2 [b\r\nhello world\r\n]
+ch3 []
+ch4 [0\r\n\r\n]
+s1 [event: tick\nid: 7\ndata: 1\ndata: 2\n\n]
+s2 [data: x\n\n]
+s3 [data: a\ndata: b\ndata: c\n\n]
+s4 [data: \n\n]
+s5 [event: ab\nid: ij\ndata: d\n\n]
+s6 [: keep-alive\n\n]
+mime /a/b.HTML text/html; charset=utf-8
+mime x.png image/png
+mime noext application/octet-stream
+mime a.tar.gz application/octet-stream
+mime x.JS text/javascript; charset=utf-8
+mime dir.d/file application/octet-stream
+mime f.woff2 font/woff2
+mime f.json application/json
+safe [/srv/www] [/] true /srv/www/index.html
+safe [/srv/www] [/a/b.txt] true /srv/www/a/b.txt
+safe [/srv/www] [/a//b] true /srv/www/a/b
+safe [/srv/www] [/a/] true /srv/www/a/index.html
+safe [/srv/www] [/../etc/passwd] false
+safe [/srv/www] [/a/../b] false
+safe [/srv/www] [/.hidden] false
+safe [/srv/www] [/a/.git/config] false
+safe [/srv/www] [a/b] false
+safe [/srv/www] [/a\b] false
+safe nul false
+safe [/srv/www/] [/x] true /srv/www/x

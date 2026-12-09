@@ -10,6 +10,39 @@
   encoded against a baseline the receiver acked (changed-field masks, zigzag varints), with adds
   and removes. Clients interpolate between the two snapshots around a render time.
 * `net.pred` (in snap.amni): the client input ring for prediction and server reconciliation.
+* `net.httpd` (httpd.gold): a single-threaded, poll-driven HTTP/1.1 server over plain TCP with
+  WebSocket and Server-Sent Events, for a program to host in its own loop. `net.httpd_wire` holds
+  the pure parts (request parser, chunked decoder, response and SSE formatting, percent-decoding,
+  content types, safe static paths) and `net.wsproto` the RFC 6455 framing shared with the `net.ws`
+  client. Plain TCP only; serving TLS needs a server side in `net.tls` first.
+
+## HTTP server
+
+```
+s := net::httpd_start("127.0.0.1", 0)
+ev ~= net::HttpdEv{..}
+while true:
+	net::httpd_tick(s, 10)
+	while net::httpd_next(s, ev):
+		if ev.kind == net::HD_REQUEST: net::httpd_respond(s, ev.conn, 200, "Content-Type: text/plain\r\n", "hi")
+```
+
+`httpd_tick(s, ms)` accepts, reads, parses and writes without blocking beyond `ms` (0 never
+blocks); `httpd_next` yields `HD_REQUEST` (with `ev.req`), `HD_MESSAGE` (a WebSocket message) and
+`HD_CLOSED`. `httpd_serve(s, ms) { s, ev => ... }` is the blocking loop and also yields `HD_IDLE`
+after every round. Answer with `httpd_respond`, `httpd_stream_begin/send/end` (chunked),
+`httpd_sse_begin/send` (Server-Sent Events, with a keep-alive comment every `cfg.ka_ms`),
+`httpd_file(s, conn, root)` (static files, no path can leave `root`) or `httpd_ws_accept` followed
+by `httpd_ws_send`, `httpd_ws_frame` and `httpd_ws_close`.
+
+Limits live in `HttpdCfg` (head 8192 bytes, body 1 MiB, 127 connections, WebSocket message 4 MiB,
+unsent bytes per peer 4 MiB, timeouts in milliseconds): an oversized head answers 431, an
+oversized body 413, bad input 400, an unsupported coding 501, a full server 503 and a request
+that stalls 408. Not done: TLS serving, Range requests, `Date` headers, HTTP/2, per-message
+compression.
+
+`hc/apps/httpd/example` is a runnable server (routes, WebSocket echo, SSE ticks); the tests are
+under `hc/test/net_httpd`.
 
 ## Pre-registered bars (committed before the first run; never loosened)
 

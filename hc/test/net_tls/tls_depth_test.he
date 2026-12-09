@@ -1,0 +1,111 @@
+use os
+use crypto.ecc
+use crypto.hash
+use crypto.x509
+use net.sock
+use net.tls
+use net.http
+use net.ws
+use net.httpd_wire
+use net.httpd
+CA_PEM := "-----BEGIN CERTIFICATE-----\nMIIBczCCARqgAwIBAgIUMCnbZU24Bes7rRPDOIxcI6HweTUwCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMSGVsaXVtVGVzdENBMCAXDTI2MTIwNTE3NTMwOVoYDzIwNzYx\nMTIyMTc1MzA5WjAXMRUwEwYDVQQDDAxIZWxpdW1UZXN0Q0EwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAATunXm0QZAUwtrxwr/wTtsvxktlMyPCVeKV9M9oNkLpaCgr\nBGkee72LoSdg3re6LBAYLcFA2oa+ThmtVSphLCVao0IwQDAdBgNVHQ4EFgQUryVO\nqiQDTpe3GylC9SM4f45dsykwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMC\nAQYwCgYIKoZIzj0EAwIDRwAwRAIgTFKMq6nr28K9bzn2vHBuG2IU7WFYhB/3m9Uy\n/S7PCkYCIGeHui3T9MwPxXWpbeQEWy/4qkcxQecSBogwZNT1vb+d\n-----END CERTIFICATE-----\n"
+SRV_PEM := "-----BEGIN CERTIFICATE-----\nMIIBYjCCAQigAwIBAgIUCIbgOUQd0WrHAL9Ni9jcNz8Mo6gwCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMSGVsaXVtVGVzdENBMCAXDTI2MTIwNTE3NTMwOVoYDzIwNzYx\nMTIyMTc1MzA5WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggq\nhkjOPQMBBwNCAAQovfpVJSWtAR4ge6JPP+1j0pl9jQbl2TSrHZjp6WWvpVXx911n\nlVbOBcPelxm9HuTru4HaOj4VABJ3NE2xUEC/ozMwMTAaBgNVHREEEzARgglsb2Nh\nbGhvc3SHBH8AAAEwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwIDSAAw\nRQIgYJpaFwEJefOhofD17eCUzfAx3SH1JhtRwBvLuXy97d4CIQDo8vgfR9y0XEbx\n0ijj1o4xRm/FwmuIoWQ75GjxxAcAEQ==\n-----END CERTIFICATE-----\n"
+SRV_KEY := "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgN+KA0BB7SolSprNI\nomXImDIhpAwBfinsusbifG7raCmhRANCAAQovfpVJSWtAR4ge6JPP+1j0pl9jQbl\n2TSrHZjp6WWvpVXx911nlVbOBcPelxm9HuTru4HaOj4VABJ3NE2xUEC/\n-----END PRIVATE KEY-----\n"
+CLI_EC_PEM := "-----BEGIN CERTIFICATE-----\nMIIBRjCB7KADAgECAhQIhuA5RB3RascAv02L2Nw3PwyjqTAKBggqhkjOPQQDAjAX\nMRUwEwYDVQQDDAxIZWxpdW1UZXN0Q0EwIBcNMjYxMjA1MTc1MzA5WhgPMjA3NjEx\nMjIxNzUzMDlaMBQxEjAQBgNVBAMMCWNsaWVudC1lYzBZMBMGByqGSM49AgEGCCqG\nSM49AwEHA0IABHQiQKJUJrG5J5HV5CN5SacX9z9SGo0byBy4OKY4KsPEqcwVlspQ\nlKSHeJwQvhJOBDGOTvHXdpjnYGq9se9EovyjFzAVMBMGA1UdJQQMMAoGCCsGAQUF\nBwMCMAoGCCqGSM49BAMCA0kAMEYCIQDc5205VylSIi4sS8TiCiBK0V9hGYUUgJ1A\nQoPHzL9lOgIhAK1icfrB/eEDNlpXAZ8ocNTiLGwV5+uk/Bcvd7owVOPn\n-----END CERTIFICATE-----\n"
+CLI_EC_KEY := "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6NXeBm6w9tksaNWx\ntZDH+87278tuz7TH7SEn42sLRNehRANCAAR0IkCiVCaxuSeR1eQjeUmnF/c/UhqN\nG8gcuDimOCrDxKnMFZbKUJSkh3icEL4STgQxjk7x13aY52BqvbHvRKL8\n-----END PRIVATE KEY-----\n"
+CLI_SEC1_KEY := "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIOjV3gZusPbZLGjVsbWQx/vO9u/Lbs+0x+0hJ+NrC0TXoAoGCCqGSM49\nAwEHoUQDQgAEdCJAolQmsbknkdXkI3lJpxf3P1IajRvIHLg4pjgqw8SpzBWWylCU\npId4nBC+Ek4EMY5O8dd2mOdgar2x70Si/A==\n-----END EC PRIVATE KEY-----\n"
+CLI_ED_PEM := "-----BEGIN CERTIFICATE-----\nMIIBFTCBvaADAgECAhQIhuA5RB3RascAv02L2Nw3PwyjqjAKBggqhkjOPQQDAjAX\nMRUwEwYDVQQDDAxIZWxpdW1UZXN0Q0EwIBcNMjYxMjA1MTc1MzA5WhgPMjA3NjEx\nMjIxNzUzMDlaMBQxEjAQBgNVBAMMCWNsaWVudC1lZDAqMAUGAytlcAMhAKFCCy/M\n8680zXnEXORv2adRVNyL5UKeKM9YKOg6fDnboxcwFTATBgNVHSUEDDAKBggrBgEF\nBQcDAjAKBggqhkjOPQQDAgNHADBEAiAMARY8MDuMLUBPRGeqWL90Kz5e1gzrnAkB\nEnuiUWGy1QIgK2kzjwW8zNGW9fKKMdqRw5StIQardYSxjls3ug+A+Ok=\n-----END CERTIFICATE-----\n"
+CLI_ED_KEY := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIG/DxEdH4X547q9h9CsS8NlAKHyIxEC33cVlkqtvZZDN\n-----END PRIVATE KEY-----\n"
+CLI_BAD_PEM := "-----BEGIN CERTIFICATE-----\nMIIBPzCB5qADAgECAhQKgHIcuxcQ/cFWRIiGCA+v3a34JDAKBggqhkjOPQQDAjAQ\nMQ4wDAYDVQQDDAVCYWRDQTAgFw0yNjEyMDUxNzUzMDlaGA8yMDc2MTEyMjE3NTMw\nOVowFTETMBEGA1UEAwwKY2xpZW50LWJhZDBZMBMGByqGSM49AgEGCCqGSM49AwEH\nA0IABHOjp6HUCkLafAaP3poGN7rufVp7Pxvp1WNraYhOZ0kboMJ1MLYe9lfawieq\nWscviGqSq8YPHP1uar6aAs5s0V2jFzAVMBMGA1UdJQQMMAoGCCsGAQUFBwMCMAoG\nCCqGSM49BAMCA0gAMEUCIB4zNLDXSFU0lz0lzqE6+c+z48R/P1jlJpiCknnBH2of\nAiEA9PuET6HOQMCJ7cvp2fs33MLENAzK6qn4d5jz0BW4uCE=\n-----END CERTIFICATE-----\n"
+CLI_BAD_KEY := "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgLUVjc2maDkYDuOr/\nWSXUQb36N8e61Y6Q/xuk5reYYjGhRANCAARzo6eh1ApC2nwGj96aBje67n1aez8b\n6dVja2mITmdJG6DCdTC2HvZX2sInqlrHL4hqkqvGDxz9bmq+mgLObNFd\n-----END PRIVATE KEY-----\n"
+pump_srv(s net::Httpd&):
+	net::httpd_tick(s, 0)
+	ev ~= default<net::HttpdEv>()
+	while net::httpd_next(s, ev):
+		if ev.kind == net::HD_REQUEST:
+			if ev.req.path == "/ws": net::httpd_ws_accept(s, ev.conn, "")
+			else: net::httpd_respond(s, ev.conn, 200, "Content-Type: text/plain\r\n", str("ok:", ev.req.method, ":", ev.req.path, ":", ev.req.body))
+		else if ev.kind == net::HD_MESSAGE:
+			net::httpd_ws_send(s, ev.conn, ev.msg, ev.binary);
+run_https(s net::Httpd&, method const byte[:], path const byte[:], body const byte[:]) net::Http:
+	h ~= net::http_start(method, str("https://localhost:", s.port, path)[..], "", body)
+	t0 := clock()
+	while net::http_pump(h) == net::HTTP_PENDING && clock() - t0 < 5.0:
+		pump_srv(s)
+		sleep_ms(1)
+	pump_srv(s)
+	h
+run_alpn(alpn_srv const byte[:], alpn_cli const byte[:]) byte[>..]:
+	cfg, cok := net::tls_srv_cfg(SRV_PEM, SRV_KEY, alpn_srv, "")
+	lfd := net::listen(net::addr("127.0.0.1", 0), 7)
+	port := net::local_port(lfd)
+	c ~= net::tls_open("localhost", port, alpn_cli)
+	sfd ~= -1
+	st ~= default<net::Tls>()
+	t0 := clock()
+	while clock() - t0 < 5.0:
+		if sfd < 0:
+			sfd = net::accept(lfd)
+			if sfd >= 0: net::blocking(sfd, false); st = net::tls_accept(sfd, cfg)
+		cr := net::tls_pump(c)
+		sr := if sfd >= 0 { net::tls_pump(st) } else { net::TLS_HANDSHAKE }
+		if cr == net::TLS_OPEN && sr == net::TLS_OPEN: break
+		if cr == net::TLS_ERR || sr == net::TLS_ERR: break
+		sleep_ms(1)
+	out := str(c.alpn, "/", st.alpn)
+	net::tls_close(c)
+	if sfd >= 0: net::tls_close(st)
+	net::close(lfd)
+	out
+main():
+	ka1, kc1, pk1, ok1 := crypto::pem_key_parse(CLI_EC_KEY)
+	ka2, kc2, pk2, ok2 := crypto::pem_key_parse(CLI_SEC1_KEY)
+	ka3, kc3, pk3, ok3 := crypto::pem_key_parse(CLI_ED_KEY)
+	raw, sok := crypto::ecdsa_sign(crypto::P256, crypto::SHA256, pk1[..], "hello")
+	der := crypto::ecdsa_der(raw[..])
+	pub, pok := crypto::ec_public(crypto::P256, pk1[..])
+	vok := crypto::ecdsa_verify_der(crypto::P256, crypto::SHA256, pub[..], "hello", der[..])
+	print("keys ", ok1, " ", ok2, " ", pk1[..] == pk2[..], " ", ok3, " ", ka3 == crypto::KEY_ED25519, " der ", sok && pok && vok)
+	n_sys := net::tls_system_roots()
+	print("sys_roots ", n_sys > 0)
+	net::tls_clear_roots()
+	s ~= net::httpd_listen_tls(net::addr("127.0.0.1", 0), net::HttpdCfg{..}, SRV_PEM, SRV_KEY)
+	h0 := run_https(s, "GET", "/untrusted", "")
+	print("untrusted ", h0.st < 0)
+	net::tls_add_roots(CA_PEM)
+	h1 := run_https(s, "GET", "/hi", "")
+	print("https_get ", h1.status, " ", h1.body)
+	h2 := run_https(s, "POST", "/echo", "seven77")
+	print("https_post ", h2.status, " ", h2.body)
+	w ~= net::ws_open(str("wss://localhost:", s.port, "/ws")[..], "")
+	sent ~= false; got byte[>..] ~= []; t0 := clock()
+	while clock() - t0 < 5.0:
+		pump_srv(s)
+		st := net::ws_pump(w)
+		if st == net::WS_OPEN && !sent: net::ws_send(w, "wss-ping", false); sent = true
+		if net::ws_next(w, got) > 0: break
+		if st == net::WS_ERR || st == net::WS_CLOSED: break
+		sleep_ms(1)
+	net::ws_close(w, 1000); pump_srv(s)
+	print("wss ", got)
+	net::httpd_stop(s)
+	ms ~= net::httpd_listen_mtls(net::addr("127.0.0.1", 0), net::HttpdCfg{..}, SRV_PEM, SRV_KEY, CA_PEM)
+	net::tls_clear_client_cert()
+	m0 := run_https(ms, "GET", "/none", "")
+	print("mtls_none ", m0.st < 0)
+	net::tls_set_client_cert(CLI_EC_PEM, CLI_EC_KEY)
+	m1 := run_https(ms, "GET", "/ec", "")
+	print("mtls_ec ", m1.status, " ", m1.body)
+	net::tls_set_client_cert(CLI_EC_PEM, CLI_SEC1_KEY)
+	m2 := run_https(ms, "GET", "/sec1", "")
+	print("mtls_sec1 ", m2.status, " ", m2.body)
+	net::tls_set_client_cert(CLI_ED_PEM, CLI_ED_KEY)
+	m3 := run_https(ms, "GET", "/ed", "")
+	print("mtls_ed ", m3.status, " ", m3.body)
+	net::tls_set_client_cert(CLI_BAD_PEM, CLI_BAD_KEY)
+	m4 := run_https(ms, "GET", "/bad", "")
+	print("mtls_bad ", m4.st < 0)
+	net::tls_clear_client_cert()
+	net::httpd_stop(ms)
+	print("alpn1 ", run_alpn("h2,http/1.1", "h2,http/1.1"))
+	print("alpn2 ", run_alpn("http/1.1", "h2,http/1.1"));

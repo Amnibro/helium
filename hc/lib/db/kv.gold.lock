@@ -1,0 +1,96 @@
+=== 7cd605cab6b4e5ce
+use std
+use os
+use codec.deflate
+=== 0b65906c6a121224
+struct KvEntry { key byte[>..] = [], val byte[>..] = [] }
+struct KvOp { del bool = false, key byte[>..] = [], val byte[>..] = [] }
+struct KvStore { path byte[>..] = [], entries KvEntry[>..] = [], in_tx bool = false, tx_ops KvOp[>..] = [] }
+kv_u32(b const byte[:], o int) u32: (b[o] as u32) | ((b[o + 1] as u32) << 8) | ((b[o + 2] as u32) << 16) | ((b[o + 3] as u32) << 24)
+kv_put32(out byte[>..]&, v u32): out.push((v & 255) as! byte); out.push(((v >> 8) & 255) as! byte); out.push(((v >> 16) & 255) as! byte); out.push(((v >> 24) & 255) as! byte);
+kv_rec(out byte[>..]&, op byte, key const byte[:], val const byte[:]):
+	start := out.len; out.push(op); kv_put32(out, key.len as! u32); kv_put32(out, val.len as! u32); out.append(key); out.append(val)
+	kv_put32(out, codec::crc32(out[start..]));
+kv_apply(entries KvEntry[>..]&, del bool, key const byte[:], val const byte[:]):
+	for i entries.len:
+		if entries[i].key[..] == key:
+			if del: entries.remove_at(i)
+			else: entries[i].val.clear(); entries[i].val.append(val)
+			return
+	if !del: e ~= KvEntry{}; e.key.append(key); e.val.append(val); entries.push(e);
+=== -64d177c0a8894762
+kv_open(path const byte[:]) KvStore, bool:
+	s ~= KvStore{}; s.path.append(path)
+	if !file_exists(path):
+		if !write_file(path, "HKV1"): return s, false
+		return s, true
+	raw byte[>..] ~= []
+	if !read_file(path, raw): return s, false
+	if raw.len < 4 || raw[..4] != "HKV1": return s, false
+	o ~= 4; in_t ~= false; staged KvOp[>..] ~= []
+	while o + 13 <= raw.len:
+		op := raw[o]; kl := kv_u32(raw[..], o + 1) as int; vl := kv_u32(raw[..], o + 5) as int
+		if kl < 0 || vl < 0 || o + 13 + kl + vl > raw.len: break
+		end := o + 9 + kl + vl
+		if codec::crc32(raw[o..end]) != kv_u32(raw[..], end): break
+		k := raw[o + 9..o + 9 + kl]; v := raw[o + 9 + kl..end]; o = end + 4
+		if op == 1 || op == 2:
+			if in_t: sop ~= KvOp{del: op == 2}; sop.key.append(k); sop.val.append(v); staged.push(sop)
+			else: kv_apply(s.entries, op == 2, k, v)
+		else if op == 3: in_t = true; staged.clear()
+		else if op == 4:
+			if in_t: for x staged { kv_apply(s.entries, x.del, x.key[..], x.val[..]) }
+			in_t = false; staged.clear()
+		else: break
+	return s, true
+=== -5aa5812d95dc99be
+kv_get(s const KvStore&, key const byte[:]) byte[>..], bool:
+	for e s.entries:
+		if e.key[..] == key: return copy(e.val), true
+	return str(""), false
+kv_has(s const KvStore&, key const byte[:]) bool:
+	for e s.entries: if e.key[..] == key { return true }
+	false
+kv_count(s const KvStore&) int: s.entries.len
+kv_lt(a const byte[:], b const byte[:]) bool:
+	n := min(a.len, b.len)
+	for i n: if a[i] != b[i] { return a[i] < b[i] }
+	a.len < b.len
+kv_prefix(s const KvStore&, pfx const byte[:]) byte[>..][>..]:
+	out byte[>..][>..] ~= []
+	for e s.entries: if starts_with(e.key[..], pfx) { out.push(copy(e.key)) }
+	for i 1..out.len:
+		cur := copy(out[i]); j ~= i - 1
+		while j >= 0 && kv_lt(cur[..], out[j][..]): out[j + 1] = copy(out[j]); j -= 1
+		out[j + 1] = cur
+	out
+=== 6e943dcee578dab2
+kv_put(s KvStore&, key const byte[:], val const byte[:]) bool:
+	if s.in_tx: op ~= KvOp{del: false}; op.key.append(key); op.val.append(val); s.tx_ops.push(op); return true
+	rec byte[>..] ~= []; kv_rec(rec, 1, key, val)
+	if !append_file(s.path[..], rec[..]): return false
+	kv_apply(s.entries, false, key, val); true
+kv_del(s KvStore&, key const byte[:]) bool:
+	if s.in_tx: op ~= KvOp{del: true}; op.key.append(key); s.tx_ops.push(op); return true
+	rec byte[>..] ~= []; kv_rec(rec, 2, key, "")
+	if !append_file(s.path[..], rec[..]): return false
+	kv_apply(s.entries, true, key, ""); true
+kv_begin(s KvStore&) bool:
+	if s.in_tx: return false
+	s.in_tx = true; s.tx_ops.clear(); true
+kv_rollback(s KvStore&): s.in_tx = false; s.tx_ops.clear();
+kv_commit(s KvStore&) bool:
+	if !s.in_tx: return false
+	buf byte[>..] ~= []; kv_rec(buf, 3, "", "")
+	for op s.tx_ops: kv_rec(buf, if op.del { 2 as byte } else { 1 as byte }, op.key[..], op.val[..])
+	kv_rec(buf, 4, "", "")
+	if !append_file(s.path[..], buf[..]): return false
+	for op s.tx_ops: kv_apply(s.entries, op.del, op.key[..], op.val[..])
+	s.in_tx = false; s.tx_ops.clear(); true
+kv_compact(s KvStore&) bool:
+	if s.in_tx: return false
+	buf byte[>..] ~= []; buf.append("HKV1")
+	for e s.entries: kv_rec(buf, 1, e.key[..], e.val[..])
+	tmp := str(s.path, ".tmp")
+	if !write_file(tmp[..], buf[..]): return false
+	rename_file(tmp[..], s.path[..])

@@ -6,6 +6,7 @@ use crypto.rand
 use net.tcp
 use net.tls
 use net.http
+use net.wsproto
 WS_ERR := -1
 WS_CONNECTING := 1
 WS_OPEN := 2
@@ -27,28 +28,7 @@ mask4(w Ws&) byte[>..]:
 	if w.pi + 4 > w.pool.len: w.pool = crypto::random_bytes(256); w.pi = 0
 	m byte[>..] ~= []; m.append(w.pool[w.pi..w.pi + 4]); w.pi += 4; m
 frame(w Ws&, op int, d const byte[:]):
-	f byte[>..] ~= [(0x80 | op) as! byte]; n := d.len
-	if n < 126: f.push((0x80 | n) as! byte)
-	else if n < 65536: f.push(254); f.push((n >> 8) as! byte); f.push((n & 255) as! byte)
-	else: f.push(255); for i 8 { f.push(((n >> (56 - 8 * i)) & 255) as! byte) }
-	m := mask4(w); f.append(m[..]); o := f.len; f.append(d)
-	for i n: f[o + i] ^= m[i & 3]
-	tls_write(w.c, f)
-utf8_ok(s const byte[:]) bool:
-	i ~= 0
-	while i < s.len:
-		c := s[i] as int; n ~= 0; lo ~= 0x80; hi ~= 0xBF
-		if c < 0x80: i += 1; continue
-		if c >= 0xC2 && c <= 0xDF: n = 1
-		else if c >= 0xE0 && c <= 0xEF: n = 2; lo = if c == 0xE0 { 0xA0 } else { 0x80 }; hi = if c == 0xED { 0x9F } else { 0xBF }
-		else if c >= 0xF0 && c <= 0xF4: n = 3; lo = if c == 0xF0 { 0x90 } else { 0x80 }; hi = if c == 0xF4 { 0x8F } else { 0xBF }
-		else: return false
-		if i + n >= s.len: return false
-		for k n:
-			b := s[i + 1 + k] as int
-			if b < (if k == 0 { lo } else { 0x80 }) || b > (if k == 0 { hi } else { 0xBF }): return false
-		i += 1 + n
-	true
+	f byte[>..] ~= []; m := mask4(w); ws_encode(f, op, true, d, m[..]); tls_write(w.c, f)
 on_frame(w Ws&, fin bool, op int, p const byte[:]) int:
 	if op >= 8:
 		if !fin || p.len > 125: return ws_fail(w, "bad control frame")
@@ -80,26 +60,20 @@ ws_pump(w Ws&) int:
 		e := find(w.rx, "\r\n\r\n")
 		if e < 0: return if r == TLS_CLOSED { ws_fail(w, "closed during upgrade") } else { WS_CONNECTING }
 		w.head.append(w.rx[..e]); rest byte[>..] ~= []; rest.append(w.rx[e + 4..]); w.rx = rest; sl := split(w.head, "\r\n")[0]
-		a byte[>..] ~= []; a.append(w.key[..]); a.append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11"); want byte[>..] ~= []; base64::encode(want, crypto::sha1(a)[..])
+		want := ws_accept_key(w.key[..])
 		if !starts_with(sl, "HTTP/1.1 101"): return ws_fail(w, str("upgrade refused: ", sl))
 		if http_header(w.head, "sec-websocket-accept")[..] != want[..] || lower(http_header(w.head, "upgrade"))[..] != "websocket": return ws_fail(w, "bad upgrade response")
 		w.st = 2
 	while w.st == 2 && w.rx.len >= 2:
-		b0 := w.rx[0] as int; b1 := w.rx[1] as int; n ~= b1 & 127; o ~= 2
-		if b1 & 128 != 0: return ws_fail(w, "masked frame from server")
-		if b0 & 0x70 != 0: return ws_fail(w, "reserved bits set")
-		if n == 126:
-			if w.rx.len < 4: break
-			n = (w.rx[2] as int) << 8 | w.rx[3] as int; o = 4
-		else if n == 127:
-			if w.rx.len < 10: break
-			n = 0
-			for i 8: n = n << 8 | w.rx[2 + i] as int
-			o = 10
-			if n < 0 || n > WS_MAX: return ws_fail(w, "frame too large")
-		if w.rx.len < o + n: break
-		p byte[>..] ~= []; p.append(w.rx[o..o + n]); rest byte[>..] ~= []; rest.append(w.rx[o + n..]); w.rx = rest
-		if on_frame(w, b0 & 128 != 0, b0 & 15, p[..]) == WS_ERR: return WS_ERR
+		if w.rx[1] & 128 != 0: return ws_fail(w, "masked frame from server")
+		h := ws_head(w.rx[..], 0, WS_MAX)
+		if h.st == 0: break
+		if h.st == -1: return ws_fail(w, "reserved bits set")
+		if h.st == -2: return ws_fail(w, "frame too large")
+		if h.st < 0: return ws_fail(w, "bad control frame")
+		if w.rx.len < h.hlen + h.plen: break
+		p byte[>..] ~= []; p.append(w.rx[h.hlen..h.hlen + h.plen]); rest byte[>..] ~= []; rest.append(w.rx[h.hlen + h.plen..]); w.rx = rest
+		if on_frame(w, h.fin, h.op, p[..]) == WS_ERR: return WS_ERR
 	if w.st == 2 && r == TLS_CLOSED: w.st = 3; w.code = 1006; return WS_CLOSED
 	if w.st == 3: return WS_CLOSED
 	if w.st == 2 { WS_OPEN } else { WS_CONNECTING }

@@ -1,0 +1,577 @@
+namespace net
+use os
+use base64
+use net.sock
+use net.tls
+use net.httpd_wire
+use net.wsproto
+HD_REQUEST := 1
+HD_MESSAGE := 2
+HD_CLOSED := 3
+HD_IDLE := 4
+HD_READING := 0
+HD_BUSY := 1
+HD_STREAM := 2
+HD_WS := 3
+struct HttpdEv { kind int, conn int, req HttpdReq, msg byte[>..], binary bool, code int }
+struct HttpdConn { id int, fd int, st int, rx byte[>..], tx byte[>..], txo int, req HttpdReq, dec HttpdDec, hl int, cont bool, t_last int, t_req int, keep bool, head_only bool, chunked_out bool, sse bool, nextka int, known bool, closing bool, shut bool, t_close int, rej bool, tls Tls, frag byte[>..], fop int, cl_sent bool, ccode int }
+struct Httpd { fd int, port int, cfg HttpdCfg, conns HttpdConn[>..], evs HttpdEv[>..], ei int, nid int, stop bool, tls_on bool, tcfg TlsSrvCfg }
+httpd_now() int: (clock() * 1000.0) as! int
+httpd_listen(a Addr, cfg HttpdCfg) Httpd:
+	s ~= default<Httpd>()
+	s.cfg = cfg
+	s.fd = listen(a, cfg.backlog)
+	if s.fd >= 0: s.port = local_port(s.fd)
+	s
+httpd_start(host const byte[:], port int) Httpd: httpd_listen(addr(host, port), HttpdCfg{..})
+httpd_listen_mtls(a Addr, cfg HttpdCfg, cert_pem const byte[:], key_pem const byte[:], client_ca_pem const byte[:]) Httpd:
+	tc, ok := tls_srv_cfg(cert_pem, key_pem, "http/1.1", client_ca_pem)
+	if !ok:
+		bad ~= default<Httpd>()
+		bad.fd = -22
+		return bad
+	s ~= httpd_listen(a, cfg)
+	s.tls_on = true
+	s.tcfg = tc
+	s
+httpd_listen_tls(a Addr, cfg HttpdCfg, cert_pem const byte[:], key_pem const byte[:]) Httpd: httpd_listen_mtls(a, cfg, cert_pem, key_pem, "")
+httpd_find(s Httpd&, id int) int:
+	for i s.conns.len: if s.conns[i].id == id: return i
+	-1
+httpd_alive(s Httpd&, j int, id int) bool: j < s.conns.len && s.conns[j].id == id
+httpd_drop(s Httpd&, i int, code int):
+	var c .= s.conns[i]
+	if s.tls_on: tls_close(c.tls)
+	else: close(c.fd)
+	if c.known:
+		cd := if c.st == HD_WS { if c.ccode != 0 { c.ccode } else { 1006 } } else { 0 }
+		var e .= s.evs.push(default<HttpdEv>())
+		e.kind = HD_CLOSED
+		e.conn = c.id
+		e.code = cd
+	s.conns.remove_at(i);
+httpd_flush(s Httpd&, i int):
+	var c .= s.conns[i]
+	if s.tls_on:
+		st := tls_pump(c.tls)
+		if st == TLS_ERR:
+			httpd_drop(s, i, 1006)
+			return
+		if st == TLS_OPEN && c.txo < c.tx.len:
+			if !tls_write(c.tls, c.tx[c.txo..]):
+				httpd_drop(s, i, 1006)
+				return
+			c.txo = c.tx.len
+		if c.txo >= c.tx.len:
+			c.tx.clear()
+			c.txo = 0
+		if c.tx.len - c.txo + c.tls.wbuf.len > s.cfg.max_tx:
+			httpd_drop(s, i, 1006)
+			return
+		if c.closing && c.tx.len == 0 && !tls_has_write(c.tls) && !c.shut && st == TLS_OPEN:
+			tls_shutdown_write(c.tls)
+			shutdown_write(c.fd)
+			c.shut = true
+		return
+	while c.txo < c.tx.len:
+		n := send(c.fd, c.tx[c.txo..])
+		if n < 0:
+			if n == AGAIN: break
+			httpd_drop(s, i, 1006)
+			return
+		if n == 0: break
+		c.txo += n
+	if c.txo >= c.tx.len:
+		c.tx.clear()
+		c.txo = 0
+	if c.tx.len - c.txo > s.cfg.max_tx:
+		httpd_drop(s, i, 1006)
+		return
+	if c.closing && c.tx.len == 0 && !c.shut:
+		shutdown_write(c.fd)
+		c.shut = true;
+httpd_put(s Httpd&, i int, data const byte[:]):
+	s.conns[i].tx.append(data)
+	httpd_flush(s, i);
+httpd_fail(s Httpd&, i int, status int):
+	var c .= s.conns[i]
+	body byte[>..] ~= []
+	body.append(httpd_reason(status))
+	body.push('\n')
+	httpd_response(c.tx, status, "Content-Type: text/plain\r\n", body, false, 1, false)
+	c.closing = true
+	c.t_close = httpd_now()
+	c.rx.clear()
+	httpd_flush(s, i);
+httpd_cut(b byte[>..]&, n int):
+	tail byte[>..] ~= []
+	tail.append(b[n..])
+	b.clear()
+	b.append(tail);
+httpd_req_reset(r HttpdReq&):
+	r.method.clear()
+	r.target.clear()
+	r.path.clear()
+	r.query.clear()
+	r.head.clear()
+	r.body.clear()
+	r.minor = 0
+	r.clen = 0
+	r.chunked = false
+	r.keep = false
+	r.expect = false;
+httpd_advance(s Httpd&, i int):
+	var c .= s.conns[i]
+	if c.st == HD_WS:
+		httpd_frames(s, i)
+		return
+	if c.st != HD_READING || c.closing || c.rx.len == 0: return
+	if c.hl == 0:
+		httpd_req_reset(c.req)
+		h := httpd_head(c.rx, s.cfg, c.req)
+		if h == 0: return
+		if h < 0:
+			httpd_fail(s, i, -h)
+			return
+		c.hl = h
+		if c.req.chunked:
+			c.dec = default<HttpdDec>()
+			c.dec.o = h
+	used ~= 0
+	if c.req.chunked:
+		r := httpd_chunks(c.rx, c.dec, c.req.body, s.cfg.max_body, s.cfg.max_head)
+		if r < 0:
+			httpd_fail(s, i, -r)
+			return
+		if r == 1: used = c.dec.o
+	else:
+		cl := max(c.req.clen, 0)
+		if c.rx.len - c.hl >= cl:
+			used = c.hl + cl
+			c.req.body.clear()
+			c.req.body.append(c.rx[c.hl..used])
+	if used == 0:
+		if c.req.expect && !c.cont:
+			c.cont = true
+			httpd_put(s, i, "HTTP/1.1 100 Continue\r\n\r\n")
+		return
+	httpd_cut(c.rx, used)
+	c.hl = 0
+	c.cont = false
+	c.dec = default<HttpdDec>()
+	c.st = HD_BUSY
+	c.keep = c.req.keep && !c.rej
+	c.head_only = c.req.method == "HEAD"
+	c.known = true
+	s.evs.push(HttpdEv{kind: HD_REQUEST, conn: c.id, req: copy(c.req), ..});
+httpd_accept(s Httpd&):
+	for k 127:
+		h := accept(s.fd)
+		if h < 0: break
+		live ~= 0
+		for j s.conns.len: if !s.conns[j].rej: live++
+		if live >= s.cfg.max_conns && s.conns.len >= 2 * s.cfg.max_conns:
+			close(h)
+			continue
+		blocking(h, false)
+		nodelay(h, true)
+		s.nid++
+		now := httpd_now()
+		c ~= default<HttpdConn>()
+		c.id = s.nid
+		c.fd = h
+		c.t_last = now
+		c.t_req = now
+		if s.tls_on: c.tls = tls_accept(h, s.tcfg)
+		if live >= s.cfg.max_conns:
+			c.rej = true
+			httpd_response(c.tx, 503, "", "", false, 1, false)
+			c.closing = true
+			c.t_close = now
+		s.conns.push(c);
+httpd_ready(s Httpd&, t int, h int, fl int):
+	if t == 0 && h == s.fd:
+		httpd_accept(s)
+		return
+	i := httpd_find(s, t)
+	if i < 0: return
+	ws := s.conns[i].st == HD_WS
+	if (fl & READ) == 0:
+		if (fl & (ERR | HUP)) != 0:
+			httpd_drop(s, i, if ws { 1006 } else { 0 })
+			return
+	else if s.tls_on:
+		var c .= s.conns[i]
+		st := tls_pump(c.tls)
+		if st == TLS_ERR:
+			httpd_drop(s, i, if ws { 1006 } else { 0 })
+			return
+		buf byte[>..] ~= []
+		m := tls_read(c.tls, buf)
+		if m > 0:
+			if !c.shut:
+				if c.st == HD_READING && c.rx.len == 0 && c.hl == 0: c.t_req = httpd_now()
+				c.rx.append(buf)
+			c.t_last = httpd_now()
+			httpd_advance(s, i)
+		if st == TLS_CLOSED:
+			k2 := httpd_find(s, t)
+			if k2 >= 0: httpd_drop(s, k2, if ws { 1006 } else { 0 })
+			return
+	else:
+		var c .= s.conns[i]
+		buf byte[>..] ~= []
+		got ~= false
+		gone ~= false
+		for r 4:
+			buf.clear()
+			m := recv(c.fd, buf, 8192)
+			if m == 0:
+				gone = true
+				break
+			if m < 0:
+				if m != AGAIN: gone = true
+				break
+			got = true
+			if !c.shut:
+				if c.st == HD_READING && c.rx.len == 0 && c.hl == 0: c.t_req = httpd_now()
+				c.rx.append(buf)
+			if m < 8192: break
+		if gone:
+			httpd_drop(s, i, if ws { 1006 } else { 0 })
+			return
+		if got:
+			c.t_last = httpd_now()
+			httpd_advance(s, i)
+	if (fl & WRITE) != 0:
+		k := httpd_find(s, t)
+		if k >= 0: httpd_flush(s, k)
+httpd_due(s Httpd&, j int, now int):
+	id := s.conns[j].id
+	if s.conns[j].tx.len > s.conns[j].txo || (s.tls_on && tls_has_write(s.conns[j].tls)):
+		httpd_flush(s, j)
+		if !httpd_alive(s, j, id): return
+	var c .= s.conns[j]
+	if c.st == HD_READING && !c.closing:
+		if c.rx.len == 0 && c.hl == 0:
+			if now - c.t_last > s.cfg.idle_ms:
+				httpd_drop(s, j, 0)
+				return
+		else:
+			if now - c.t_req > s.cfg.head_ms:
+				httpd_fail(s, j, 408)
+				return
+	if c.closing && c.shut && now - c.t_close > s.cfg.linger_ms:
+		httpd_drop(s, j, 0)
+		return
+	if c.st == HD_WS && c.cl_sent && now - c.t_close > s.cfg.linger_ms:
+		httpd_drop(s, j, 0)
+		return
+	if c.sse && c.st == HD_STREAM && now >= c.nextka:
+		httpd_sse_comment_send(s, id, "keep-alive")
+		if !httpd_alive(s, j, id): return
+	var d .= s.conns[j]
+	if d.closing && d.tx.len <= d.txo && (!s.tls_on || !tls_has_write(d.tls)):
+		if !d.shut: httpd_flush(s, j)
+httpd_tick(s Httpd&, wait_ms int) int:
+	p ~= default<Poll>()
+	clear(p)
+	waiting := s.evs.len - s.ei
+	if s.fd >= 0: add(p, s.fd, READ, 0)
+	for j s.conns.len:
+		var c .= s.conns[j]
+		lim := if c.st == HD_WS { s.cfg.max_msg + 14 } else { s.cfg.max_head + s.cfg.max_body }
+		want ~= 0
+		if !(c.closing && !c.shut) && c.rx.len <= lim && waiting <= 1000: want |= READ
+		if c.tx.len > c.txo || (s.tls_on && tls_has_write(c.tls)): want |= WRITE
+		add(p, c.fd, want, c.id)
+	n := wait(p, if waiting > 0 { 0 } else { wait_ms })
+	if n > 0:
+		for k n: httpd_ready(s, tag(p, k), handle(p, k), events(p, k))
+	now := httpd_now()
+	j ~= 0
+	while j < s.conns.len:
+		id := s.conns[j].id
+		httpd_due(s, j, now)
+		if httpd_alive(s, j, id): j++
+	s.evs.len - s.ei
+httpd_next(s Httpd&, ev HttpdEv&) bool:
+	ev = default<HttpdEv>()
+	if s.ei >= s.evs.len:
+		s.evs.clear()
+		s.ei = 0
+		return false
+	ev = copy(s.evs[s.ei])
+	s.ei++
+	if s.ei >= s.evs.len:
+		s.evs.clear()
+		s.ei = 0
+	true
+httpd_finish(s Httpd&, i int, out const byte[:]):
+	var c .= s.conns[i]
+	id := c.id
+	keep := c.keep
+	c.sse = false
+	c.chunked_out = false
+	if keep:
+		c.st = HD_READING
+		c.t_last = httpd_now()
+		c.t_req = c.t_last
+		c.head_only = false
+		httpd_req_reset(c.req)
+	else:
+		c.closing = true
+		c.t_close = httpd_now()
+	httpd_put(s, i, out)
+	if keep:
+		j := httpd_find(s, id)
+		if j >= 0: httpd_advance(s, j)
+httpd_respond(s Httpd&, conn int, status int, headers const byte[:], body const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_BUSY: return false
+	var c .= s.conns[i]
+	out byte[>..] ~= []
+	httpd_response(out, status, headers, body, c.keep, c.req.minor, c.head_only)
+	httpd_finish(s, i, out)
+	true
+httpd_stream_begin(s Httpd&, conn int, status int, headers const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_BUSY: return false
+	var c .= s.conns[i]
+	h11 := c.req.minor == 1
+	c.keep = c.keep && h11
+	out byte[>..] ~= []
+	httpd_head_out(out, status, headers, -1, c.keep, c.req.minor)
+	c.st = HD_STREAM
+	c.chunked_out = h11
+	httpd_put(s, i, out)
+	true
+httpd_stream_send(s Httpd&, conn int, data const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_STREAM: return false
+	var c .= s.conns[i]
+	if c.head_only || data.len == 0: return true
+	out byte[>..] ~= []
+	if c.chunked_out:
+		httpd_chunk(out, data)
+	else:
+		out.append(data)
+	httpd_put(s, i, out)
+	true
+httpd_stream_end(s Httpd&, conn int) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_STREAM: return false
+	out byte[>..] ~= []
+	if s.conns[i].chunked_out && !s.conns[i].head_only: httpd_last_chunk(out)
+	httpd_finish(s, i, out)
+	true
+httpd_sse_begin(s Httpd&, conn int, headers const byte[:]) bool:
+	h byte[>..] ~= []
+	h.append("Content-Type: text/event-stream\r\nCache-Control: no-cache\r\n")
+	h.append(headers)
+	if !httpd_stream_begin(s, conn, 200, h): return false
+	i := httpd_find(s, conn)
+	if i < 0: return false
+	s.conns[i].sse = true
+	s.conns[i].nextka = httpd_now() + s.cfg.ka_ms
+	true
+httpd_sse_send(s Httpd&, conn int, event const byte[:], data const byte[:], id const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || !s.conns[i].sse || s.conns[i].st != HD_STREAM: return false
+	s.conns[i].nextka = httpd_now() + s.cfg.ka_ms
+	out byte[>..] ~= []
+	httpd_sse(out, event, data, id)
+	httpd_stream_send(s, conn, out)
+httpd_sse_comment_send(s Httpd&, conn int, text const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || !s.conns[i].sse || s.conns[i].st != HD_STREAM: return false
+	s.conns[i].nextka = httpd_now() + s.cfg.ka_ms
+	out byte[>..] ~= []
+	httpd_sse_comment(out, text)
+	httpd_stream_send(s, conn, out)
+httpd_file(s Httpd&, conn int, root const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_BUSY: return false
+	get := s.conns[i].req.method == "GET"
+	head := s.conns[i].req.method == "HEAD"
+	if !get && !head: return httpd_respond(s, conn, 405, "Allow: GET, HEAD\r\n", "")
+	p, ok := httpd_safe_path(root, s.conns[i].req.path)
+	if !ok: return httpd_respond(s, conn, 403, "", "")
+	path byte[>..] ~= []
+	path.append(p)
+	if is_dir(path):
+		if path.len == 0 || path[path.len - 1] != '/': path.push('/')
+		path.append("index.html")
+	if is_dir(path) || !file_exists(path): return httpd_respond(s, conn, 404, "", "")
+	data byte[>..] ~= []
+	if !read_file_range(path, 0, s.cfg.max_file + 1, data): return httpd_respond(s, conn, 404, "", "")
+	if data.len > s.cfg.max_file: return httpd_respond(s, conn, 500, "", "")
+	ct byte[>..] ~= []
+	ct.append("Content-Type: ")
+	ct.append(httpd_mime(path))
+	ct.append("\r\n")
+	httpd_respond(s, conn, 200, ct, data)
+httpd_ws_accept(s Httpd&, conn int, headers const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_BUSY: return false
+	var c .= s.conns[i]
+	up := httpd_header(c.req, "Upgrade")
+	co := httpd_header(c.req, "Connection")
+	ver := httpd_header(c.req, "Sec-WebSocket-Version")
+	key := httpd_header(c.req, "Sec-WebSocket-Key")
+	if c.req.method != "GET" || c.req.minor != 1 || !httpd_ieq(up, "websocket") || !httpd_token(co, "upgrade"):
+		httpd_respond(s, conn, 400, "", "")
+		return false
+	if ver != "13":
+		httpd_respond(s, conn, 426, "Sec-WebSocket-Version: 13\r\n", "")
+		return false
+	kok ~= key.len == 24 && key[22] == '=' && key[23] == '='
+	if kok:
+		for k 22 { if base64::val(key[k]) < 0 { kok = false } }
+		if kok && (base64::val(key[21]) & 15) != 0: kok = false
+	if !kok:
+		httpd_respond(s, conn, 400, "", "")
+		return false
+	out byte[>..] ~= []
+	out.append("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+	out.append(ws_accept_key(key))
+	out.append("\r\n")
+	out.append(headers)
+	out.append("\r\n")
+	c.st = HD_WS
+	c.keep = false
+	c.fop = 0
+	c.frag.clear()
+	c.cl_sent = false
+	c.ccode = 0
+	c.head_only = false
+	httpd_put(s, i, out)
+	k := httpd_find(s, conn)
+	if k >= 0: httpd_advance(s, k)
+	true
+httpd_ws_fail(s Httpd&, i int, code int):
+	id := s.conns[i].id
+	s.conns[i].rx.clear()
+	httpd_ws_close(s, id, code, "")
+	j := httpd_find(s, id)
+	if j >= 0:
+		s.conns[j].closing = true
+		s.conns[j].t_close = httpd_now();
+httpd_frames(s Httpd&, i int):
+	id := s.conns[i].id
+	while httpd_alive(s, i, id) && s.conns[i].rx.len > 0:
+		var c .= s.conns[i]
+		h := ws_head(c.rx, 0, s.cfg.max_msg)
+		if h.st == 0: return
+		if h.st == -2:
+			httpd_ws_fail(s, i, 1009)
+			return
+		if h.st < 0 || !h.masked:
+			httpd_ws_fail(s, i, 1002)
+			return
+		if c.rx.len - h.hlen < h.plen: return
+		pl byte[>..] ~= []
+		pl.append(c.rx[h.hlen..h.hlen + h.plen])
+		ws_unmask(pl, h.mk)
+		httpd_cut(c.rx, h.hlen + h.plen)
+		op := h.op
+		if op <= 2:
+			if c.closing || c.cl_sent: continue
+			if (op == 0) == (c.fop == 0):
+				httpd_ws_fail(s, i, 1002)
+				return
+			if c.frag.len + pl.len > s.cfg.max_msg:
+				httpd_ws_fail(s, i, 1009)
+				return
+			if op != 0: c.fop = op
+			c.frag.append(pl)
+			if h.fin:
+				if c.fop == 1 && !utf8_ok(c.frag):
+					httpd_ws_fail(s, i, 1007)
+					return
+				var e .= s.evs.push(default<HttpdEv>())
+				e.kind = HD_MESSAGE
+				e.conn = id
+				e.binary = c.fop == 2
+				e.msg.append(c.frag)
+				c.frag.clear()
+				c.fop = 0
+			continue
+		if op == 10: continue
+		if op == 9:
+			httpd_ws_frame(s, id, 10, true, pl)
+			continue
+		if op != 8:
+			httpd_ws_fail(s, i, 1002)
+			return
+		if pl.len == 1:
+			httpd_ws_fail(s, i, 1002)
+			return
+		code ~= 1005
+		if pl.len >= 2:
+			code = ((pl[0] as int) << 8) | (pl[1] as int)
+			if !ws_close_ok(code):
+				httpd_ws_fail(s, i, 1002)
+				return
+			if !utf8_ok(pl[2..]):
+				httpd_ws_fail(s, i, 1007)
+				return
+		c.ccode = code
+		c.closing = true
+		c.t_close = httpd_now()
+		c.rx.clear()
+		if !c.cl_sent:
+			c.cl_sent = true
+			out byte[>..] ~= []
+			ws_encode(out, 8, true, pl[..min(pl.len, 2)], "")
+			httpd_put(s, i, out)
+		return
+httpd_ws_frame(s Httpd&, conn int, op int, fin bool, data const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_WS || s.conns[i].cl_sent: return false
+	out byte[>..] ~= []
+	ws_encode(out, op, fin, data, "")
+	httpd_put(s, i, out)
+	true
+httpd_ws_send(s Httpd&, conn int, data const byte[:], binary bool) bool: httpd_ws_frame(s, conn, if binary { 2 } else { 1 }, true, data)
+httpd_ws_close(s Httpd&, conn int, code int, reason const byte[:]) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_WS || s.conns[i].cl_sent: return false
+	p byte[>..] ~= []
+	p.push(((code >> 8) & 255) as byte)
+	p.push((code & 255) as byte)
+	p.append(reason)
+	out byte[>..] ~= []
+	ws_encode(out, 8, true, p, "")
+	var c .= s.conns[i]
+	c.cl_sent = true
+	c.ccode = code
+	c.t_close = httpd_now()
+	httpd_put(s, i, out)
+	true
+httpd_keep(s Httpd&, conn int, keep bool) bool:
+	i := httpd_find(s, conn)
+	if i < 0 || s.conns[i].st != HD_BUSY: return false
+	s.conns[i].keep = keep
+	true
+httpd_close(s Httpd&, conn int):
+	i := httpd_find(s, conn)
+	if i >= 0:
+		cd := if s.conns[i].st == HD_WS && s.conns[i].ccode == 0 { 1006 } else { 0 }
+		httpd_drop(s, i, cd)
+httpd_stop(s Httpd&):
+	while s.conns.len > 0: httpd_drop(s, s.conns.len - 1, 0)
+	if s.fd >= 0:
+		close(s.fd)
+		s.fd = -1
+	s.stop = true;
+httpd_serve<F>(s Httpd&, ms int):
+	ev ~= default<HttpdEv>()
+	while !s.stop:
+		httpd_tick(s, ms)
+		while httpd_next(s, ev): F(s, ev)
+		ev = default<HttpdEv>()
+		ev.kind = HD_IDLE
+		ev.conn = 0
+		F(s, ev)
+	httpd_stop(s);

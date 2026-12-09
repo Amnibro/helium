@@ -1,0 +1,56 @@
+=== 5ce66c0560272a91
+use std
+use ffi
+=== 0ac95ad2e031ec12
+extern "libopus.so.0?" {
+	c_opus_ver() uint = "opus_get_version_string";
+	c_enc_create(fs i32, ch i32, app i32, err uint) uint = "opus_encoder_create";
+	c_enc_destroy(st uint) = "opus_encoder_destroy";
+	c_enc_float(st uint, pcm uint, frame_size i32, data uint, max_bytes i32) i32 = "opus_encode_float";
+	c_dec_create(fs i32, ch i32, err uint) uint = "opus_decoder_create";
+	c_dec_destroy(st uint) = "opus_decoder_destroy";
+	c_dec_float(st uint, data uint, len i32, pcm uint, frame_size i32, fec i32) i32 = "opus_decode_float";
+}
+OPUS_VOIP := 2048
+OPUS_AUDIO := 2049
+OPUS_LOWDELAY := 2051
+struct OpusEnc { ptr uint = 0, rate int = 0, channels int = 0 }
+struct OpusDec { ptr uint = 0, rate int = 0, channels int = 0 }
+opus_available() bool: c_opus_ver() != 0
+opus_enc_open(rate int = 48000, channels int = 1, app int = 2049) OpusEnc, bool:
+	e ~= OpusEnc{}
+	if !opus_available() || (channels != 1 && channels != 2): return e, false
+	eb byte[4] ~= [0; 4]
+	p := c_enc_create(rate as i32, channels as i32, app as i32, ffi::ptr(eb[..]))
+	err := (eb[0] as int) | ((eb[1] as int) << 8) | ((eb[2] as int) << 16) | ((eb[3] as int) << 24)
+	if p == 0 || err != 0: return e, false
+	e.ptr = p; e.rate = rate; e.channels = channels
+	return e, true
+opus_enc_close(e OpusEnc&):
+	if e.ptr != 0: c_enc_destroy(e.ptr); e.ptr = 0
+opus_encode_f32(e const OpusEnc&, pcm const f32[:], frame_size int = 960, max_bytes int = 4000) byte[>..], bool:
+	out byte[>..] ~= []
+	if e.ptr == 0 || frame_size <= 0 || max_bytes <= 0 || pcm.len < frame_size * e.channels: return out, false
+	out.resize(max_bytes, 0)
+	n := c_enc_float(e.ptr, ffi::ptr(bytes_of(pcm)), frame_size as i32, ffi::ptr(out[..]), max_bytes as i32) as int
+	if n <= 0: out.clear(); return out, false
+	out.resize(n, 0); return out, true
+opus_dec_open(rate int = 48000, channels int = 1) OpusDec, bool:
+	d ~= OpusDec{}
+	if !opus_available() || (channels != 1 && channels != 2): return d, false
+	eb byte[4] ~= [0; 4]
+	p := c_dec_create(rate as i32, channels as i32, ffi::ptr(eb[..]))
+	err := (eb[0] as int) | ((eb[1] as int) << 8) | ((eb[2] as int) << 16) | ((eb[3] as int) << 24)
+	if p == 0 || err != 0: return d, false
+	d.ptr = p; d.rate = rate; d.channels = channels
+	return d, true
+opus_dec_close(d OpusDec&):
+	if d.ptr != 0: c_dec_destroy(d.ptr); d.ptr = 0
+opus_decode_f32(d const OpusDec&, pkt const byte[:], frame_size int = 960, fec bool = false) f32[>..], bool:
+	pcm f32[>..] ~= []
+	if d.ptr == 0 || frame_size <= 0: return pcm, false
+	pcm.resize(frame_size * d.channels, 0.0)
+	dptr := if pkt.len > 0 { ffi::ptr(pkt) } else { 0 as uint }
+	n := c_dec_float(d.ptr, dptr, pkt.len as i32, ffi::ptr(bytes_of(pcm[..])), frame_size as i32, if fec { 1 as i32 } else { 0 as i32 }) as int
+	if n <= 0: pcm.clear(); return pcm, false
+	pcm.resize(n * d.channels, 0.0); return pcm, true

@@ -4,8 +4,48 @@ use crypto.hash
 AES_GCM := 1
 CHACHA20_POLY1305 := 2
 XCHACHA20_POLY1305 := 3
-SBOX byte[256] := [0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76, 0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0, 0xB7, 0xFD, 0x93, 0x26, 0x36, 0x3F, 0xF7, 0xCC, 0x34, 0xA5, 0xE5, 0xF1, 0x71, 0xD8, 0x31, 0x15, 0x04, 0xC7, 0x23, 0xC3, 0x18, 0x96, 0x05, 0x9A, 0x07, 0x12, 0x80, 0xE2, 0xEB, 0x27, 0xB2, 0x75, 0x09, 0x83, 0x2C, 0x1A, 0x1B, 0x6E, 0x5A, 0xA0, 0x52, 0x3B, 0xD6, 0xB3, 0x29, 0xE3, 0x2F, 0x84, 0x53, 0xD1, 0x00, 0xED, 0x20, 0xFC, 0xB1, 0x5B, 0x6A, 0xCB, 0xBE, 0x39, 0x4A, 0x4C, 0x58, 0xCF, 0xD0, 0xEF, 0xAA, 0xFB, 0x43, 0x4D, 0x33, 0x85, 0x45, 0xF9, 0x02, 0x7F, 0x50, 0x3C, 0x9F, 0xA8, 0x51, 0xA3, 0x40, 0x8F, 0x92, 0x9D, 0x38, 0xF5, 0xBC, 0xB6, 0xDA, 0x21, 0x10, 0xFF, 0xF3, 0xD2, 0xCD, 0x0C, 0x13, 0xEC, 0x5F, 0x97, 0x44, 0x17, 0xC4, 0xA7, 0x7E, 0x3D, 0x64, 0x5D, 0x19, 0x73, 0x60, 0x81, 0x4F, 0xDC, 0x22, 0x2A, 0x90, 0x88, 0x46, 0xEE, 0xB8, 0x14, 0xDE, 0x5E, 0x0B, 0xDB, 0xE0, 0x32, 0x3A, 0x0A, 0x49, 0x06, 0x24, 0x5C, 0xC2, 0xD3, 0xAC, 0x62, 0x91, 0x95, 0xE4, 0x79, 0xE7, 0xC8, 0x37, 0x6D, 0x8D, 0xD5, 0x4E, 0xA9, 0x6C, 0x56, 0xF4, 0xEA, 0x65, 0x7A, 0xAE, 0x08, 0xBA, 0x78, 0x25, 0x2E, 0x1C, 0xA6, 0xB4, 0xC6, 0xE8, 0xDD, 0x74, 0x1F, 0x4B, 0xBD, 0x8B, 0x8A, 0x70, 0x3E, 0xB5, 0x66, 0x48, 0x03, 0xF6, 0x0E, 0x61, 0x35, 0x57, 0xB9, 0x86, 0xC1, 0x1D, 0x9E, 0xE1, 0xF8, 0x98, 0x11, 0x69, 0xD9, 0x8E, 0x94, 0x9B, 0x1E, 0x87, 0xE9, 0xCE, 0x55, 0x28, 0xDF, 0x8C, 0xA1, 0x89, 0x0D, 0xBF, 0xE6, 0x42, 0x68, 0x41, 0x99, 0x2D, 0x0F, 0xB0, 0x54, 0xBB, 0x16]
-struct Aes { nr int = 0, rk byte[240] = [0; 240] }
+struct Aes { nr int = 0, rk byte[240] = [0; 240], rkq u16[120] = [0; 120] }
+gf_mul(a0 int, b0 int) int:
+	p ~= 0; a ~= a0 & 255; b ~= b0 & 255
+	for i 8: p ^= a & (0 - (b & 1)); a = ((a << 1) ^ (0x1B & (0 - ((a >> 7) & 1)))) & 255; b >>= 1
+	p
+gf_inv(x int) int:
+	x2 := gf_mul(x, x); x3 := gf_mul(x2, x); x6 := gf_mul(x3, x3); x12 := gf_mul(x6, x6); x15 := gf_mul(x12, x3)
+	x30 := gf_mul(x15, x15); x60 := gf_mul(x30, x30); x120 := gf_mul(x60, x60); x240 := gf_mul(x120, x120)
+	gf_mul(gf_mul(x240, x12), x2)
+rl8(x int, n int) int: (((x & 255) << n) | ((x & 255) >> (8 - n))) & 255
+sbox_ct(x int) byte: y := gf_inv(x); (y ^ rl8(y, 1) ^ rl8(y, 2) ^ rl8(y, 3) ^ rl8(y, 4) ^ 0x63) as! byte
+inv_sbox_ct(x int) byte: gf_inv(rl8(x, 1) ^ rl8(x, 3) ^ rl8(x, 6) ^ 0x05) as! byte
+tr64(w0 u64) u64:
+	t1 := (w0 ^ (w0 >> 7)) & 0x00AA00AA00AA00AA; w1 := w0 ^ t1 ^ (t1 << 7)
+	t2 := (w1 ^ (w1 >> 14)) & 0x0000CCCC0000CCCC; w2 := w1 ^ t2 ^ (t2 << 14)
+	t3 := (w2 ^ (w2 >> 28)) & 0x00000000F0F0F0F0; w2 ^ t3 ^ (t3 << 28)
+le64b(p const byte[:], j int) u64: v u64 ~= 0; for k 8 { v |= (p[j + k] as u64) << (8 * k) } v
+bs_pack(b const byte[:], q u32[8]&):
+	lo := tr64(le64b(b, 0)); hi := tr64(le64b(b, 8))
+	for k 8: q[k] = (((lo >> (8 * k)) & 255) | (((hi >> (8 * k)) & 255) << 8)) as! u32
+bs_unpack(q const u32[8]&, o byte[16]&):
+	lo u64 ~= 0; hi u64 ~= 0
+	for k 8: lo |= ((q[k] & 255) as u64) << (8 * k); hi |= (((q[k] >> 8) & 255) as u64) << (8 * k)
+	u0 := tr64(lo); u1 := tr64(hi)
+	for k 8: o[k] = ((u0 >> (8 * k)) & 255) as! byte; o[8 + k] = ((u1 >> (8 * k)) & 255) as! byte
+bs_sq(a const u32[8]&) u32[8]:
+	t := a[4] ^ a[6]
+	[a[0] ^ t, t ^ a[7], a[1] ^ a[5], t ^ a[5] ^ a[7], a[2] ^ a[4] ^ a[7], a[5] ^ a[6], a[3] ^ a[5], a[6] ^ a[7]]
+bs_xt(a const u32[8]&) u32[8]: [a[7], a[0] ^ a[7], a[1], a[2] ^ a[7], a[3] ^ a[7], a[4], a[5], a[6]]
+bs_mul(a const u32[8]&, b const u32[8]&) u32[8]:
+	p u32[8] ~= [0; 8]; cur ~= a
+	for i 8:
+		bi := b[i]
+		for k 8: p[k] ^= cur[k] & bi
+		cur = bs_xt(cur)
+	p
+bs_sbox(x const u32[8]&) u32[8]:
+	x2 := bs_sq(x); x3 := bs_mul(x2, x); x3q := bs_sq(x3); x12 := bs_sq(x3q); x15 := bs_mul(x12, x3)
+	s30 := bs_sq(x15); x30q := bs_sq(s30); s120 := bs_sq(x30q); x240 := bs_sq(s120); p1 := bs_mul(x240, x12); y := bs_mul(p1, x2)
+	[y[0] ^ y[4] ^ y[5] ^ y[6] ^ y[7] ^ 0xFFFF, y[1] ^ y[0] ^ y[5] ^ y[6] ^ y[7] ^ 0xFFFF, y[2] ^ y[1] ^ y[0] ^ y[6] ^ y[7], y[3] ^ y[2] ^ y[1] ^ y[0] ^ y[7], y[4] ^ y[3] ^ y[2] ^ y[1] ^ y[0], y[5] ^ y[4] ^ y[3] ^ y[2] ^ y[1] ^ 0xFFFF, y[6] ^ y[5] ^ y[4] ^ y[3] ^ y[2] ^ 0xFFFF, y[7] ^ y[6] ^ y[5] ^ y[4] ^ y[3]]
+bs_sr1(v u32) u32: (v & 0x1111) | ((v & 0x2220) >> 4) | ((v & 0x0002) << 12) | ((v & 0x4400) >> 8) | ((v & 0x0044) << 8) | ((v & 0x0888) << 4) | ((v & 0x8000) >> 12)
+bs_r1(v u32) u32: ((v & 0xEEEE) >> 1) | ((v & 0x1111) << 3)
 le32(p const byte[:], j int) u32: p[j] as u32 | (p[j + 1] as u32) << 8 | (p[j + 2] as u32) << 16 | (p[j + 3] as u32) << 24
 put32(o byte[>..]&, v u32): o.push(v as! byte); o.push((v >> 8) as! byte); o.push((v >> 16) as! byte); o.push((v >> 24) as! byte)
 put64(o byte[>..]&, v u64): for i 8 { o.push((v >> (8 * i)) as! byte) }
@@ -59,24 +99,45 @@ cp_tag(key const byte[:], nonce const byte[:], aad const byte[:], ct const byte[
 	m.append(aad); pad16(m); m.append(ct); pad16(m); put64(m, aad.len as u64); put64(m, ct.len as u64); poly1305(otk[..], m[..])
 xt(b byte) byte: (b << 1) ^ (0x1B & (0 - (b >> 7)))
 aes_key(key const byte[:]) Aes:
-	nk := key.len / 4; a ~= Aes{nr: nk + 6}; rc byte ~= 1; t byte[4] ~= [0; 4]
+	nk := key.len / 4; a ~= Aes{nr: nk + 6}; rc byte ~= 1; t byte[4] ~= [0; 4]; rq u32[8] ~= [0; 8]
 	for j key.len: a.rk[j] = key[j]
 	for i nk..4 * (a.nr + 1):
 		for j 4: t[j] = a.rk[4 * (i - 1) + j]
-		if i % nk == 0: u byte := t[0]; t[0] = SBOX[t[1]] ^ rc; t[1] = SBOX[t[2]]; t[2] = SBOX[t[3]]; t[3] = SBOX[u]; rc = xt(rc)
-		else if nk > 6 && i % nk == 4: for j 4 { t[j] = SBOX[t[j]] }
+		if i % nk == 0: u byte := t[0]; t[0] = sbox_ct(t[1]) ^ rc; t[1] = sbox_ct(t[2]); t[2] = sbox_ct(t[3]); t[3] = sbox_ct(u); rc = xt(rc)
+		else if nk > 6 && i % nk == 4: for j 4 { t[j] = sbox_ct(t[j]) }
 		for j 4: a.rk[4 * i + j] = a.rk[4 * (i - nk) + j] ^ t[j]
+	for r a.nr + 1:
+		bs_pack(a.rk[16 * r..16 * (r + 1)], rq)
+		for b 8: a.rkq[8 * r + b] = rq[b] as! u16
 	a
 aes_block(a const Aes&, inp const byte[:], o byte[16]&):
-	s byte[16] ~= [0; 16]; u byte[16] ~= [0; 16]
-	for j 16: s[j] = inp[j] ^ a.rk[j]
+	q u32[8] ~= [0; 8]; d u32[8] ~= [0; 8]; u1 u32[8] ~= [0; 8]; u2 u32[8] ~= [0; 8]; u3 u32[8] ~= [0; 8]
+	bs_pack(inp, q)
+	for b 8: q[b] ^= a.rkq[b] as u32
 	for r 1..a.nr + 1:
-		for c 4: for k 4 { u[4 * c + k] = SBOX[s[4 * ((c + k) % 4) + k]] }
+		sb := bs_sbox(q)
+		for b 8: q[b] = bs_sr1(sb[b])
 		if r != a.nr:
-			for c 4:
-				a0 byte := u[4 * c]; a1 byte := u[4 * c + 1]; a2 byte := u[4 * c + 2]; a3 byte := u[4 * c + 3]; t byte := a0 ^ a1 ^ a2 ^ a3
-				u[4 * c] = a0 ^ t ^ xt(a0 ^ a1); u[4 * c + 1] = a1 ^ t ^ xt(a1 ^ a2); u[4 * c + 2] = a2 ^ t ^ xt(a2 ^ a3); u[4 * c + 3] = a3 ^ t ^ xt(a3 ^ a0)
+			for b 8: u1[b] = bs_r1(q[b]); u2[b] = bs_r1(u1[b]); u3[b] = bs_r1(u2[b]); d[b] = q[b] ^ u1[b]
+			xd := bs_xt(d)
+			for b 8: q[b] = u1[b] ^ u2[b] ^ u3[b] ^ xd[b]
+		for b 8: q[b] ^= a.rkq[8 * r + b] as u32
+	bs_unpack(q, o)
+aes_inv_block(a const Aes&, inp const byte[:], o byte[16]&):
+	s byte[16] ~= [0; 16]; u byte[16] ~= [0; 16]
+	for j 16: s[j] = inp[j] ^ a.rk[16 * a.nr + j]
+	r ~= a.nr - 1
+	while r >= 0:
+		for c 4: for k 4 { u[4 * c + k] = inv_sbox_ct(s[4 * ((c + 4 - k) % 4) + k]) }
 		for j 16: s[j] = u[j] ^ a.rk[16 * r + j]
+		if r > 0:
+			for c 4:
+				a0 byte := s[4 * c]; a1 byte := s[4 * c + 1]; a2 byte := s[4 * c + 2]; a3 byte := s[4 * c + 3]
+				s[4 * c] = (gf_mul(a0, 14) ^ gf_mul(a1, 11) ^ gf_mul(a2, 13) ^ gf_mul(a3, 9)) as! byte
+				s[4 * c + 1] = (gf_mul(a0, 9) ^ gf_mul(a1, 14) ^ gf_mul(a2, 11) ^ gf_mul(a3, 13)) as! byte
+				s[4 * c + 2] = (gf_mul(a0, 13) ^ gf_mul(a1, 9) ^ gf_mul(a2, 14) ^ gf_mul(a3, 11)) as! byte
+				s[4 * c + 3] = (gf_mul(a0, 11) ^ gf_mul(a1, 13) ^ gf_mul(a2, 9) ^ gf_mul(a3, 14)) as! byte
+		r -= 1
 	o = s
 be64b(p const byte[:], j int) u64: v u64 ~= 0; for k 8 { v = v << 8 | p[j + k] as u64 } v
 gmul(xh u64, xl u64, yh u64, yl u64) u64, u64:
@@ -133,3 +194,43 @@ aead_open(alg int, key const byte[:], nonce const byte[:], aad const byte[:], ct
 	k, n := cp_keys(alg, key, nonce)
 	if !ct_eq(cp_tag(k[..], n[..], aad, body)[..], tag): return e, false
 	return chacha20(k[..], n[..], 1, body), true
+aes_ctr(key const byte[:], iv const byte[:], d const byte[:]) byte[>..], bool:
+	o byte[>..] ~= []
+	if (key.len != 16 && key.len != 24 && key.len != 32) || iv.len != 16: return o, false
+	a := aes_key(key); ctr byte[16] ~= [0; 16]; ks byte[16] ~= [0; 16]; i ~= 0
+	for j 16: ctr[j] = iv[j]
+	while i < d.len:
+		aes_block(a, ctr[..], ks); n := min(16, d.len - i)
+		for j n: o.push(d[i + j] ^ ks[j])
+		k ~= 15; carry ~= 1
+		while k >= 0 && carry != 0: sum := (ctr[k] as int) + carry; ctr[k] = (sum & 255) as! byte; carry = sum >> 8; k -= 1
+		i += 16
+	return o, true
+aes_cbc_encrypt(key const byte[:], iv const byte[:], pt const byte[:]) byte[>..], bool:
+	o byte[>..] ~= []
+	if (key.len != 16 && key.len != 24 && key.len != 32) || iv.len != 16: return o, false
+	a := aes_key(key); plen := 16 - (pt.len % 16); buf byte[>..] ~= []; buf.append(pt)
+	for j plen: buf.push(plen as! byte)
+	prev byte[16] ~= [0; 16]; blk byte[16] ~= [0; 16]; outb byte[16] ~= [0; 16]; i ~= 0
+	for j 16: prev[j] = iv[j]
+	while i < buf.len:
+		for j 16: blk[j] = buf[i + j] ^ prev[j]
+		aes_block(a, blk[..], outb); o.append(outb[..]); prev = outb; i += 16
+	return o, true
+aes_cbc_decrypt(key const byte[:], iv const byte[:], ct const byte[:]) byte[>..], bool:
+	o byte[>..] ~= []
+	if (key.len != 16 && key.len != 24 && key.len != 32) || iv.len != 16 || ct.len < 16 || ct.len % 16 != 0: return o, false
+	a := aes_key(key); prev byte[16] ~= [0; 16]; dec byte[16] ~= [0; 16]; i ~= 0
+	for j 16: prev[j] = iv[j]
+	while i < ct.len:
+		aes_inv_block(a, ct[i..i + 16], dec)
+		for j 16: o.push(dec[j] ^ prev[j]); prev[j] = ct[i + j]
+		i += 16
+	plen := o[o.len - 1] as int
+	if plen < 1 || plen > 16: o.clear(); return o, false
+	diff ~= 0
+	for j 16:
+		in_pad := if j >= 16 - plen { 255 } else { 0 }
+		diff |= ((o[o.len - 16 + j] as int) ^ plen) & in_pad
+	if diff != 0: o.clear(); return o, false
+	o.resize(o.len - plen, 0); return o, true

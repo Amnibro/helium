@@ -1,0 +1,447 @@
+=== 2a4ed0b80af9fabe
+
+=== -249e0f64a91849ad
+struct HttpdCfg { max_head int = 8192, max_body int = 1024 * 1024, max_conns int = 127, max_msg int = 4 * 1024 * 1024, max_tx int = 4 * 1024 * 1024, max_file int = 3 * 1024 * 1024, idle_ms int = 30000, head_ms int = 7000, ka_ms int = 15000, linger_ms int = 3000, backlog int = 127 }
+=== -2a659fe751b4f800
+struct HttpdReq { method byte[>..], target byte[>..], path byte[>..], query byte[>..], minor int = 0, head byte[>..], keep bool = false, chunked bool = false, clen int = 0, expect bool = false, body byte[>..] }
+=== -31d4ad369a01abd5
+struct HttpdDec { o int = 0, ph int = 0, left int = 0, tl int = 0 }
+=== -bc860ec879b84fb
+httpd_hex(c int) int:
+	if c >= '0' && c <= '9': return c - '0'
+	if c >= 'a' && c <= 'f': return c - 'a' + 10
+	if c >= 'A' && c <= 'F': return c - 'A' + 10
+	-1
+=== 553241ba22197bbf
+httpd_decode(s const byte[:], plus bool) byte[>..], bool:
+	out byte[>..] ~= []
+	i ~= 0
+	while i < s.len:
+		c := s[i]
+		if c == '%':
+			if i + 2 >= s.len: return out, false
+			h1 := httpd_hex(s[i + 1])
+			h2 := httpd_hex(s[i + 2])
+			if h1 < 0 || h2 < 0: return out, false
+			out.push((h1 << 4 | h2) as byte)
+			i += 3
+		else if plus && c == '+':
+			out.push(' ')
+			i++
+		else:
+			out.push(c as byte)
+			i++
+	return out, true
+=== 7083d21ed7ca6dfc
+httpd_query(query const byte[:], name const byte[:]) byte[>..], bool:
+	i ~= 0
+	while i <= query.len:
+		j ~= i
+		while j < query.len && query[j] != '&': j++
+		part := query[i..j]
+		if part.len > 0:
+			e ~= 0
+			while e < part.len && part[e] != '=': e++
+			k, kok := httpd_decode(part[..e], true)
+			if kok && k == name:
+				if e < part.len:
+					v, vok := httpd_decode(part[e + 1..], true)
+					return v, true
+				empty byte[>..] ~= []
+				return empty, true
+		i = j + 1
+	none byte[>..] ~= []
+	return none, false
+=== -2ffd584ae2bd4897
+httpd_lower(c int) int: if c >= 'A' && c <= 'Z': c + 32 else: c
+httpd_ws(c int) bool: c == 32 || c == 9
+httpd_ieq(a const byte[:], b const byte[:]) bool:
+	if a.len != b.len: return false
+	for i a.len: if httpd_lower(a[i]) != httpd_lower(b[i]): return false
+	true
+httpd_token(value const byte[:], tok const byte[:]) bool:
+	i ~= 0
+	while i <= value.len:
+		j ~= i
+		while j < value.len && value[j] != ',': j++
+		a ~= i
+		b ~= j
+		while a < b && httpd_ws(value[a]): a++
+		while b > a && httpd_ws(value[b - 1]): b -= 1
+		if httpd_ieq(value[a..b], tok): return true
+		i = j + 1
+	false
+=== 0a277853d9a05e5c
+use net.http
+httpd_header(r HttpdReq&, name const byte[:]) byte[>..]:
+	v := http_header(r.head, name)
+	out byte[>..] ~= []
+	out.append(trim(v))
+	out
+=== 34b1085363f2407d
+httpd_tchar(c int) bool:
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'): return true
+	for x "!#$%&'*+-.^_`|~": if x == c: return true
+	false
+httpd_head(buf const byte[:], cfg HttpdCfg, r HttpdReq&) int:
+	s ~= 0
+	nl ~= 0
+	while nl < 7 && s + 1 < buf.len && buf[s] == '\r' && buf[s + 1] == '\n': s += 2; nl++
+	e ~= -1
+	k ~= s
+	while k + 3 < buf.len && k < s + cfg.max_head:
+		if buf[k] == '\r' && buf[k + 1] == '\n' && buf[k + 2] == '\r' && buf[k + 3] == '\n': e = k; break
+		k++
+	if e < 0:
+		if buf.len > cfg.max_head: return -431
+		return 0
+	if e + 4 - s > cfg.max_head: return -431
+	i ~= s
+	while i < e + 2:
+		c := buf[i]
+		if c == '\r':
+			if buf[i + 1] != '\n': return -400
+			i += 2
+		else:
+			if c == '\n' || (c < 32 && c != 9) || c == 127: return -400
+			i++
+	r.method.clear()
+	r.target.clear()
+	r.path.clear()
+	r.query.clear()
+	r.head.clear()
+	r.body.clear()
+	r.minor = 0
+	r.keep = false
+	r.chunked = false
+	r.clen = 0
+	r.expect = false
+	l ~= s
+	while buf[l] != '\r': l++
+	m ~= s
+	while m < l && httpd_tchar(buf[m]): m++
+	if m == s || m >= l || buf[m] != ' ': return -400
+	t0 := m + 1
+	t1 ~= t0
+	while t1 < l && buf[t1] != ' ': t1++
+	if t1 == t0 || t1 >= l: return -400
+	ver := buf[t1 + 1..l]
+	if ver == "HTTP/1.1":
+		r.minor = 1
+	else if ver == "HTTP/1.0":
+		r.minor = 0
+	else if ver.len == 8 && ver[..5] == "HTTP/" && ver[5] >= '0' && ver[5] <= '9' && ver[6] == '.' && ver[7] >= '0' && ver[7] <= '9':
+		return -505
+	else:
+		return -400
+	tg := buf[t0..t1]
+	for c tg: if c == '#': return -400
+	ps ~= 0
+	if tg == "*":
+		ps = 0
+	else if tg[0] == '/':
+		ps = 0
+	else:
+		hs ~= 0
+		if tg.len > 7 && httpd_ieq(tg[..7], "http://"):
+			hs = 7
+		else if tg.len > 8 && httpd_ieq(tg[..8], "https://"):
+			hs = 8
+		else:
+			return -400
+		ps = hs
+		while ps < tg.len && tg[ps] != '/' && tg[ps] != '?': ps++
+		if ps == hs: return -400
+	q ~= ps
+	while q < tg.len && tg[q] != '?': q++
+	if q == ps:
+		r.path.push('/')
+	else:
+		p, ok := httpd_decode(tg[ps..q], false)
+		if !ok: return -400
+		for c p: if c == 0: return -400
+		r.path.append(p)
+	if q < tg.len: r.query.append(tg[q + 1..])
+	r.method.append(buf[s..m])
+	r.target.append(tg)
+	pos ~= l + 2
+	nh ~= 0
+	cl_s ~= -1
+	cl_e ~= -1
+	clv ~= 0
+	te_n ~= 0
+	te_bad ~= false
+	host_n ~= 0
+	host_bad ~= false
+	cclose ~= false
+	ckeep ~= false
+	ex_bad ~= false
+	while pos < e + 2:
+		le ~= pos
+		while buf[le] != '\r': le++
+		if buf[pos] == ' ' || buf[pos] == 9: return -400
+		nh++
+		if nh > 127: return -431
+		n ~= pos
+		while n < le && httpd_tchar(buf[n]): n++
+		if n == pos || n >= le || buf[n] != ':': return -400
+		v0 ~= n + 1
+		v1 ~= le
+		while v0 < v1 && httpd_ws(buf[v0]): v0++
+		while v1 > v0 && httpd_ws(buf[v1 - 1]): v1 -= 1
+		name := buf[pos..n]
+		val := buf[v0..v1]
+		if httpd_ieq(name, "content-length"):
+			if val.len < 1 || val.len > 15: return -400
+			for c val: if c < '0' || c > '9': return -400
+			if cl_s >= 0:
+				if buf[cl_s..cl_e] != val: return -400
+			else:
+				cl_s = v0
+				cl_e = v1
+				for c val: clv = clv * 10 + c - '0'
+		else if httpd_ieq(name, "transfer-encoding"):
+			te_n++
+			if !httpd_ieq(val, "chunked"): te_bad = true
+		else if httpd_ieq(name, "host"):
+			host_n++
+			if val.len == 0: host_bad = true
+		else if httpd_ieq(name, "connection"):
+			if httpd_token(val, "close"): cclose = true
+			if httpd_token(val, "keep-alive"): ckeep = true
+		else if httpd_ieq(name, "expect"):
+			if httpd_ieq(val, "100-continue"):
+				r.expect = true
+			else:
+				ex_bad = true
+		r.head.append(buf[pos..le + 2])
+		pos = le + 2
+	if te_n > 0 && cl_s >= 0: return -400
+	if r.minor == 1 && (host_n != 1 || host_bad): return -400
+	if te_n > 0:
+		if te_bad || te_n > 1: return -501
+		if r.minor != 1: return -400
+		r.chunked = true
+	if ex_bad: return -417
+	if clv > cfg.max_body: return -413
+	r.clen = clv
+	r.keep = if r.minor == 1 { !cclose } else { ckeep }
+	e + 4
+=== -692ab79ab92ebea7
+httpd_eol(b const byte[:], from int) int:
+	i ~= from
+	while i < b.len:
+		if b[i] == '\n': return -2
+		if b[i] == '\r':
+			if i + 1 >= b.len: return -1
+			if b[i + 1] == '\n': return i
+			return -2
+		i++
+	-1
+httpd_chunks(rx const byte[:], d HttpdDec&, body byte[>..]&, max int, tmax int) int:
+	while true:
+		if d.ph == 0:
+			c := httpd_eol(rx, d.o)
+			if c == -2: return -400
+			if c == -1:
+				if rx.len - d.o > 1024: return -400
+				return 0
+			if c - d.o > 1024: return -400
+			sz ~= 0
+			nd ~= 0
+			k ~= d.o
+			while k < c && httpd_hex(rx[k]) >= 0:
+				nd++
+				if nd > 15: return -400
+				sz = sz << 4 | httpd_hex(rx[k])
+				k++
+			if nd == 0: return -400
+			if k < c && rx[k] != ';': return -400
+			if body.len + sz > max: return -413
+			d.o = c + 2
+			if sz == 0:
+				d.ph = 3
+				d.tl = 0
+			else:
+				d.left = sz
+				d.ph = 1
+		else if d.ph == 1:
+			n := min(d.left, rx.len - d.o)
+			if n <= 0: return 0
+			body.append(rx[d.o..d.o + n])
+			d.o += n
+			d.left -= n
+			if d.left == 0: d.ph = 2
+		else if d.ph == 2:
+			if rx.len - d.o < 2:
+				if rx.len > d.o && rx[d.o] != '\r': return -400
+				return 0
+			if rx[d.o] != '\r' || rx[d.o + 1] != '\n': return -400
+			d.o += 2
+			d.ph = 0
+		else if d.ph == 3:
+			c := httpd_eol(rx, d.o)
+			if c == -2: return -400
+			if c == -1:
+				if d.tl + rx.len - d.o > tmax: return -431
+				return 0
+			if c == d.o:
+				d.o += 2
+				d.ph = 4
+				return 1
+			d.tl += c + 2 - d.o
+			if d.tl > tmax: return -431
+			d.o = c + 2
+		else:
+			return 1
+	0
+=== 1f045720623c213d
+httpd_reason(status int) const byte[:]:
+	match status:
+		100 => "Continue"
+		101 => "Switching Protocols"
+		200 => "OK"
+		201 => "Created"
+		202 => "Accepted"
+		204 => "No Content"
+		301 => "Moved Permanently"
+		302 => "Found"
+		303 => "See Other"
+		304 => "Not Modified"
+		307 => "Temporary Redirect"
+		308 => "Permanent Redirect"
+		400 => "Bad Request"
+		401 => "Unauthorized"
+		403 => "Forbidden"
+		404 => "Not Found"
+		405 => "Method Not Allowed"
+		408 => "Request Timeout"
+		409 => "Conflict"
+		411 => "Length Required"
+		413 => "Content Too Large"
+		414 => "URI Too Long"
+		415 => "Unsupported Media Type"
+		417 => "Expectation Failed"
+		426 => "Upgrade Required"
+		429 => "Too Many Requests"
+		431 => "Request Header Fields Too Large"
+		500 => "Internal Server Error"
+		501 => "Not Implemented"
+		503 => "Service Unavailable"
+		505 => "HTTP Version Not Supported"
+		_ => "Status"
+=== 329eae1e24b86944
+httpd_head_out(out byte[>..]&, status int, headers const byte[:], clen int, keep bool, minor int):
+	format(out, "HTTP/1.1 ", status, " ", httpd_reason(status), "\r\n")
+	out.append(headers)
+	if !((status >= 100 && status < 200) || status == 204 || status == 304):
+		if clen >= 0:
+			format(out, "Content-Length: ", clen, "\r\n")
+		else if clen == -1 && minor == 1:
+			out.append("Transfer-Encoding: chunked\r\n")
+	if !keep:
+		out.append("Connection: close\r\n")
+	else if minor == 0:
+		out.append("Connection: keep-alive\r\n")
+	out.append("\r\n");
+=== 726949ded8015849
+httpd_response(out byte[>..]&, status int, headers const byte[:], body const byte[:], keep bool, minor int, head_only bool):
+	nobody := (status >= 100 && status < 200) || status == 204 || status == 304
+	httpd_head_out(out, status, headers, body.len, keep, minor)
+	if !nobody && !head_only:
+		out.append(body)
+	;
+=== 02b87d8207c517c9
+httpd_chunk(out byte[>..]&, data const byte[:]):
+	if data.len == 0: return
+	hx := "0123456789abcdef"
+	tmp byte[>..] ~= []
+	n ~= data.len
+	while n > 0: tmp.push(hx[n & 15]); n = n >> 4
+	i ~= tmp.len
+	while i > 0: i -= 1; out.push(tmp[i])
+	out.append("\r\n")
+	out.append(data)
+	out.append("\r\n");
+httpd_last_chunk(out byte[>..]&): out.append("0\r\n\r\n");
+=== 03c167c411c3ce41
+httpd_clean(out byte[>..]&, s const byte[:]):
+	for c s: if c != '\r' && c != '\n': out.push(c)
+	;
+httpd_sse(out byte[>..]&, event const byte[:], data const byte[:], id const byte[:]):
+	if event.len > 0:
+		out.append("event: ")
+		httpd_clean(out, event)
+		out.push('\n')
+	if id.len > 0:
+		out.append("id: ")
+		httpd_clean(out, id)
+		out.push('\n')
+	st ~= 0
+	i ~= 0
+	while true:
+		if i >= data.len || data[i] == '\r' || data[i] == '\n':
+			out.append("data: ")
+			out.append(data[st..i])
+			out.push('\n')
+			if i >= data.len: break
+			if data[i] == '\r' && i + 1 < data.len && data[i + 1] == '\n': i++
+			i++
+			st = i
+		else:
+			i++
+	out.push('\n');
+=== 3b353b36e5321244
+httpd_sse_comment(out byte[>..]&, text const byte[:]):
+	out.append(": ")
+	httpd_clean(out, text)
+	out.append("\n\n");
+=== 7408ef7a85528099
+httpd_mime(path const byte[:]) const byte[:]:
+	i ~= path.len - 1
+	while i >= 0 && path[i] != '.' && path[i] != '/': i -= 1
+	if i < 0 || path[i] != '.' || path.len - i - 1 > 8: return "application/octet-stream"
+	e byte[..8] ~= []
+	for c path[i + 1..]: e.push(httpd_lower(c) as byte)
+	if e == "html" || e == "htm": return "text/html; charset=utf-8"
+	if e == "css": return "text/css; charset=utf-8"
+	if e == "js" || e == "mjs": return "text/javascript; charset=utf-8"
+	if e == "json": return "application/json"
+	if e == "txt" || e == "md": return "text/plain; charset=utf-8"
+	if e == "csv": return "text/csv; charset=utf-8"
+	if e == "xml": return "application/xml"
+	if e == "svg": return "image/svg+xml"
+	if e == "png": return "image/png"
+	if e == "jpg" || e == "jpeg": return "image/jpeg"
+	if e == "gif": return "image/gif"
+	if e == "webp": return "image/webp"
+	if e == "ico": return "image/x-icon"
+	if e == "wasm": return "application/wasm"
+	if e == "pdf": return "application/pdf"
+	if e == "mp3": return "audio/mpeg"
+	if e == "mp4": return "video/mp4"
+	if e == "webm": return "video/webm"
+	if e == "woff": return "font/woff"
+	if e == "woff2": return "font/woff2"
+	if e == "ttf": return "font/ttf"
+	"application/octet-stream"
+=== -3c2810c598b92c93
+httpd_safe_path(root const byte[:], path const byte[:]) byte[>..], bool:
+	out byte[>..] ~= []
+	if path.len == 0 || path[0] != '/': return out, false
+	for c path: if c == 0 || c == 92: return out, false
+	rl ~= root.len
+	if rl > 0 && root[rl - 1] == '/': rl -= 1
+	out.append(root[..rl])
+	i ~= 0
+	while i < path.len:
+		while i < path.len && path[i] == '/': i++
+		if i >= path.len: break
+		j ~= i
+		while j < path.len && path[j] != '/': j++
+		if path[i] == '.': return out, false
+		out.push('/')
+		out.append(path[i..j])
+		i = j
+	if path[path.len - 1] == '/': out.append("/index.html")
+	return out, true

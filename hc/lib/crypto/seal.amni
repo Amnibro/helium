@@ -1,0 +1,153 @@
+namespace crypto;
+import crypto.hash;
+import crypto.sha3;
+import crypto.rand;
+import crypto.c25519;
+import crypto.aead;
+import crypto.pqc;
+let SEAL_HEADER = 232;
+let SEAL2_HEADER = 1780;
+let SEAL_CHUNK = 65536;
+fn seal_magic() byte[>..] { var m byte[>..] = []; m.append("AMSEAL1\n"); m }
+fn seal2_magic() byte[>..] { var m byte[>..] = []; m.append("AMSEAL2\n"); m }
+fn seal_device_id(device_key const byte[:]) byte[>..] {
+	let k, _ = hkdf(SHA256, device_key, "", "amni-seal v1 device id", 32);
+	var r byte[>..] = []; r.append(k[..16]); r
+}
+fn seal_recovery_id(recovery_public const byte[:]) byte[>..] {
+	let h = sha256(recovery_public);
+	var r byte[>..] = []; r.append(h[..16]); r
+}
+fn seal_device_kek(device_key const byte[:], nonce const byte[:]) byte[>..] {
+	let k, _ = hkdf(SHA256, device_key, nonce, "amni-seal v1 device kek", 32);
+	k
+}
+fn seal_recovery_kek(shared const byte[:], eph_public const byte[:], recovery_public const byte[:]) byte[>..] {
+	var salt byte[>..] = []; salt.append(eph_public); salt.append(recovery_public);
+	let k, _ = hkdf(SHA256, shared, salt[..], "amni-seal v1 recovery kek", 32);
+	k
+}
+fn seal_body_key(data_key const byte[:], prefix const byte[:]) byte[>..] {
+	let k, _ = hkdf(SHA256, data_key, prefix, "amni-seal v1 body", 32);
+	k
+}
+fn seal_chunk_nonce(prefix const byte[:], index int, last bool) byte[>..] {
+	var n byte[>..] = []; n.append(prefix);
+	for i in 8 { n.push(((index >> (i * 8)) & 255) as! byte); }
+	if last { n[23] = n[23] | 128; }
+	n
+}
+fn seal_all_zero(b const byte[:]) bool {
+	var acc byte = 0;
+	for x in b { acc |= x; }
+	acc == 0
+}
+fn seal_pq_keygen() byte[>..], byte[>..] { pq_hybrid1024_keygen() }
+fn seal_write_body(out byte[>..]&, hdr_len int, data_key const byte[:], prefix const byte[:], data const byte[:]) {
+	let body_aad = sha256(out[..hdr_len]);
+	let bkey = seal_body_key(data_key, prefix);
+	let n = if data.len == 0 { 1 } else { (data.len + SEAL_CHUNK - 1) / SEAL_CHUNK };
+	for i in n {
+		let lo = i * SEAL_CHUNK;
+		let hi = min(lo + SEAL_CHUNK, data.len);
+		let ct, _ = aead_seal(XCHACHA20_POLY1305, bkey[..], seal_chunk_nonce(prefix, i, i == n - 1)[..], body_aad[..], data[lo..hi]);
+		out.append(ct[..]);
+	}
+}
+fn seal_bytes(data const byte[:], device_key const byte[:], recovery_public const byte[:]) byte[>..], bool {
+	var out byte[>..] = [];
+	if device_key.len != 32 { return out, false; }
+	if recovery_public.len == 1600 {
+		let data_key = random_bytes(32);
+		let dnonce = random_bytes(24);
+		let prefix = random_bytes(16);
+		out.append(seal2_magic()[..]);
+		out.append(seal_device_id(device_key)[..]);
+		out.append(seal_recovery_id(recovery_public)[..]);
+		var aad byte[>..] = []; aad.append(out[..40]);
+		out.append(dnonce[..]);
+		let dwrap, dok = aead_seal(XCHACHA20_POLY1305, seal_device_kek(device_key, dnonce[..])[..], dnonce[..], aad[..], data_key[..]);
+		if !dok { out.clear(); return out, false; }
+		out.append(dwrap[..]);
+		let rwrap, rok = pq_hybrid1024_seal(recovery_public, aad[..], data_key[..]);
+		if !rok || rwrap.len != 1652 { out.clear(); return out, false; }
+		out.append(rwrap[..]);
+		out.append(prefix[..]);
+		seal_write_body(out, SEAL2_HEADER, data_key[..], prefix[..], data);
+		return out, true;
+	}
+	if recovery_public.len != 32 { return out, false; }
+	let data_key = random_bytes(32);
+	let dnonce = random_bytes(24);
+	let eph_secret = random_bytes(32);
+	let rnonce = random_bytes(24);
+	let prefix = random_bytes(16);
+	let eph_public = x25519_base(eph_secret[..]);
+	let shared = x25519(eph_secret[..], recovery_public);
+	if seal_all_zero(shared[..]) { return out, false; }
+	out.append(seal_magic()[..]);
+	out.append(seal_device_id(device_key)[..]);
+	out.append(seal_recovery_id(recovery_public)[..]);
+	var aad byte[>..] = []; aad.append(out[..40]);
+	out.append(dnonce[..]);
+	let dw, _ = aead_seal(XCHACHA20_POLY1305, seal_device_kek(device_key, dnonce[..])[..], dnonce[..], aad[..], data_key[..]);
+	out.append(dw[..]);
+	out.append(eph_public[..]);
+	out.append(rnonce[..]);
+	let rw, _ = aead_seal(XCHACHA20_POLY1305, seal_recovery_kek(shared[..], eph_public[..], recovery_public)[..], rnonce[..], aad[..], data_key[..]);
+	out.append(rw[..]);
+	out.append(prefix[..]);
+	seal_write_body(out, SEAL_HEADER, data_key[..], prefix[..], data);
+	return out, true;
+}
+fn seal_open_body_at(sealed const byte[:], hdr_len int, data_key const byte[:]) byte[>..], bool {
+	var out byte[>..] = [];
+	if sealed.len < hdr_len + 16 { return out, false; }
+	let prefix = sealed[hdr_len - 16..hdr_len];
+	let body_aad = sha256(sealed[..hdr_len]);
+	let bkey = seal_body_key(data_key, prefix);
+	var cur = hdr_len;
+	var idx = 0;
+	while cur < sealed.len {
+		let left = sealed.len - cur;
+		if left < 16 { out.clear(); return out, false; }
+		let last = left <= SEAL_CHUNK + 16;
+		let take = if last { left } else { SEAL_CHUNK + 16 };
+		let p, ok = aead_open(XCHACHA20_POLY1305, bkey[..], seal_chunk_nonce(prefix, idx, last)[..], body_aad[..], sealed[cur..cur + take]);
+		if !ok { out.clear(); return out, false; }
+		out.append(p[..]);
+		cur += take;
+		idx += 1;
+	}
+	return out, true;
+}
+fn seal_is_v2(sealed const byte[:]) bool { sealed.len >= SEAL2_HEADER + 16 && sealed[0..8] == "AMSEAL2\n" }
+fn seal_is_v1(sealed const byte[:]) bool { sealed.len >= SEAL_HEADER + 16 && sealed[0..8] == "AMSEAL1\n" }
+fn seal_header_ok(sealed const byte[:]) bool { seal_is_v2(sealed) || seal_is_v1(sealed) }
+fn seal_open(sealed const byte[:], device_key const byte[:]) byte[>..], bool {
+	var none byte[>..] = [];
+	if device_key.len != 32 || !seal_header_ok(sealed) { return none, false; }
+	if !ct_eq(sealed[8..24], seal_device_id(device_key)[..]) { return none, false; }
+	let dk, ok = aead_open(XCHACHA20_POLY1305, seal_device_kek(device_key, sealed[40..64])[..], sealed[40..64], sealed[..40], sealed[64..112]);
+	if !ok || dk.len != 32 { return none, false; }
+	let hlen = if seal_is_v2(sealed) { SEAL2_HEADER } else { SEAL_HEADER };
+	return seal_open_body_at(sealed, hlen, dk[..]);
+}
+fn seal_recover(sealed const byte[:], recovery_secret const byte[:]) byte[>..], bool {
+	var none byte[>..] = [];
+	if seal_is_v2(sealed) {
+		if recovery_secret.len != 3200 { return none, false; }
+		let dk, ok = pq_hybrid1024_open(recovery_secret, sealed[..40], sealed[112..1764]);
+		if !ok || dk.len != 32 { return none, false; }
+		return seal_open_body_at(sealed, SEAL2_HEADER, dk[..]);
+	}
+	if recovery_secret.len != 32 || !seal_is_v1(sealed) { return none, false; }
+	let recovery_public = x25519_base(recovery_secret);
+	if !ct_eq(seal_recovery_id(recovery_public[..])[..], sealed[24..40]) { return none, false; }
+	let eph_public = sealed[112..144];
+	let shared = x25519(recovery_secret, eph_public);
+	if seal_all_zero(shared[..]) { return none, false; }
+	let dk, ok = aead_open(XCHACHA20_POLY1305, seal_recovery_kek(shared[..], eph_public, recovery_public[..])[..], sealed[144..168], sealed[..40], sealed[168..216]);
+	if !ok || dk.len != 32 { return none, false; }
+	return seal_open_body_at(sealed, SEAL_HEADER, dk[..]);
+}

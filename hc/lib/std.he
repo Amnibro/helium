@@ -132,7 +132,7 @@ iceil(x real) int: std_ceil(x) as int
 # ---- hashing
 
 # a 64-bit finalizer: every input bit reaches every output bit
-hash_mix(x uint) uint:
+inline hash_mix(x uint) uint:
 	h ~= x ^ x >> 31
 	h = h * 0x7fb5d329728ea185
 	h = h ^ h >> 27
@@ -150,18 +150,17 @@ hash(x byte) uint: hash_mix(x as uint)
 hash(x bool) uint: hash_mix(if x { 1 } else { 0 })
 hash(x real) uint: hash_mix(if x == 0.0 { 0 } else { std_bits(x) })
 hash(x f32) uint: hash(x as real)
-# strings: eight bytes per round, then the tail, then the length
-hash(s byte[:]) uint:
-	h ~= 0x2545f4914f6cdd1d as uint
-	i ~= 0
-	while i + 8 <= s.len:
-		w ~= 0 as uint
-		for k 8: w = w | (s[i + k] as uint) << (8 * k)
-		h = hash_mix(h ^ w) + 0x632be59bd9b4e019
-		i += 8
-	w ~= 0 as uint
-	for k s.len - i: w = w | (s[i + k] as uint) << (8 * k)
-	hash_mix(h ^ w ^ (s.len as uint) << 56)
+inline load_u32le(s const byte[:], at int) uint: s[at] as uint | (s[at + 1] as uint) << 8 | (s[at + 2] as uint) << (1 << 4) | (s[at + 3] as uint) << 24
+inline wymum(a uint, b uint) uint: std_mulhi(a, b) ^ a * b
+inline hash(s byte[:]) uint:
+	n := s.len
+	if n <= 1 << 4:
+		if n >= 8 { return wymum(load_u64le(s, 0) ^ 0xa0751d5478bd542f, load_u64le(s, n - 8) ^ 0xe7037ed1a0b428db ^ (n as uint) * 0x9e3779b97f4a7c15) }
+		if n >= 4 { return wymum(load_u32le(s, 0) ^ 0xa0751d5478bd542f ^ (n as uint) << 32, load_u32le(s, n - 4) ^ 0xe7037ed1a0b428db) }
+		return if n > 0 { wymum((s[0] as uint | (s[n >> 1] as uint) << 8 | (s[n - 1] as uint) << (1 << 4)) ^ 0xa0751d5478bd542f, 0xe7037ed1a0b428db ^ (n as uint)) } else { 0x9ae15a3b2f90404f }
+	h ~= 0xa0751d5478bd542f as uint; i ~= 0
+	while i + 8 < n: h = wymum(h ^ load_u64le(s, i), 0xe7037ed1a0b428db); i += 8
+	wymum(h ^ load_u64le(s, n - 8), 0x9e3779b97f4a7c15 ^ (n as uint))
 hash<A, B>(t tuple2<A, B>) uint: hash_combine(hash(t.f0), hash(t.f1))
 hash<A, B, C>(t tuple3<A, B, C>) uint: hash_combine(hash_combine(hash(t.f0), hash(t.f1)), hash(t.f2))
 hash<A, B, C, D>(t tuple4<A, B, C, D>) uint: hash_combine(hash_combine(hash_combine(hash(t.f0), hash(t.f1)), hash(t.f2)), hash(t.f3))
@@ -1163,30 +1162,38 @@ parse_uleb(s byte[:]) int, int:
 # ---- numbers out
 
 DIGITS := "0123456789abcdefghijklmnopqrstuvwxyz"
-format_uint<B>(out B&, v uint, base int = 10, width int = 0, padc byte = ' '):
-	tmp byte[..64] ~= []
-	x ~= v
-	b := base as uint
+inline fmt_d2(r uint) uint: q := r * 103 >> 10; (48 + q) | (48 + r - q * 10) << 8
+inline fmt_u8(v uint) uint, int:
+	if v < 100: return fmt_d2(v), 2
+	if v < 10000:
+		hi := v * 5243 >> 19; lo := fmt_d2(v - hi * 100)
+		if hi < 10: return (48 + hi) | lo << 8, 3
+		return fmt_d2(hi) | lo << (1 << 4), 4
+	top := v / 10000; rem := v - top * 10000; m1 := rem * 5243 >> 19; tail := fmt_d2(m1) | fmt_d2(rem - m1 * 100) << (1 << 4)
+	if top < 10: return (48 + top) | tail << 8, 5
+	if top < 100: return fmt_d2(top) | tail << (1 << 4), 4 + 2
+	th := top * 5243 >> 19; tl := fmt_d2(top - th * 100)
+	if th < 10: return (48 + th) | tl << 8 | tail << 24, 7
+	return fmt_d2(th) | tl << (1 << 4) | tail << 32, 8
+format_uint_gen<B>(out B&, v uint, base int, width int, padc byte):
+	tmp byte[..72] ~= []; x ~= v; b := base as uint
 	while true:
-		tmp.push(DIGITS[(x % b) as int])
-		x = x / b
+		tmp.push(DIGITS[(x % b) as int]); x = x / b
 		if x == 0: break
 	for i width - tmp.len: out.push(padc)
 	k ~= tmp.len
-	while k > 0:
-		k -= 1
-		out.push(tmp[k])
-format_int<B>(out B&, v int, base int = 10, width int = 0, padc byte = ' '):
-	mag := if v < 0 { 0 - v as! uint } else { v as uint }
-	if v >= 0: format_uint(out, mag, base, width, padc); return
-	if padc == '0':
-		out.push('-')
-		format_uint(out, mag, base, width - 1, padc)
-		return
-	tmp byte[..72] ~= ['-']
-	format_uint(tmp, mag, base)
+	while k > 0: k -= 1; out.push(tmp[k])
+inline format_uint<B>(out B&, v uint, base int = 10, width int = 0, padc byte = ' '):
+	if base != 10 || width > 0 || v >= 100000000 { format_uint_gen(out, v, base, width, padc); return }
+	if v < 10 { out.push((48 + v) as! byte); return }
+	w, n := fmt_u8(v); d8 byte[8] ~= [0, 0, 0, 0, 0, 0, 0, 0]; store_u64le(d8[..], 0, w); out.append(d8[..n])
+format_int_neg<B>(out B&, mag uint, base int, width int, padc byte):
+	if width <= 0 || padc == '0' { out.push('-'); format_uint(out, mag, base, width - 1, padc); return }
+	tmp byte[..72] ~= ['-']; format_uint(tmp, mag, base)
 	for i width - tmp.len: out.push(padc)
 	out.append(tmp[..])
+inline format_int<B>(out B&, v int, base int = 10, width int = 0, padc byte = ' '):
+	if v >= 0 { format_uint(out, v as uint, base, width, padc) } else { format_int_neg(out, 0 - v as! uint, base, width, padc) }
 format_uleb(out byte[>..]&, v int):
 	x ~= v as! uint
 	while x >= 0x80:
@@ -1309,10 +1316,11 @@ fixed_parts(v real, decimals int, away bool = false) uint, uint, bool:
 # m * 2^e2, so v * 10^d is computed as a big integer and rounded half to
 # even once (away from zero with away, as JavaScript's toFixed does); a
 # negative count prints the shortest form instead
-format_flt(out byte[>..]&, v real, decimals int, away bool = false):
+inline format_flt(out byte[>..]&, v real, decimals int, away bool = false):
+	if decimals < 0 { format(out, v) } else { format_flt_fixed(out, v, decimals, away) }
+format_flt_fixed(out byte[>..]&, v real, decimals int, away bool = false):
 	if v != v: out.append("nan"); return
 	if v - v != 0.0: out.append(if v < 0.0 { "-inf" } else { "inf" }); return
-	if decimals < 0: format(out, v); return
 	bits := std_bits(v)
 	wp, fp, fast := fixed_parts(v, decimals, away)
 	if fast:
@@ -1326,6 +1334,8 @@ format_flt(out byte[>..]&, v real, decimals int, away bool = false):
 		o[z - 1] = '-'; z -= (bits >> 63) as int
 		out.append(o[z..48])
 		return
+	format_flt_big(out, bits, decimals, away)
+format_flt_big(out byte[>..]&, bits uint, decimals int, away bool):
 	ex := (bits >> 52 & 0x7ff) as int
 	m ~= bits & 0xfffffffffffff
 	e2 ~= -1074

@@ -1,0 +1,103 @@
+namespace db
+use std
+use ffi
+extern "libsqlite3.so.0?" {
+	c_open(path uint, db uint&, fl i32, vfs uint) i32 = "sqlite3_open_v2";
+	c_close(db uint) i32 = "sqlite3_close_v2";
+	c_prepare(db uint, s const byte[:], st uint&, tail uint) i32 = "sqlite3_prepare_v2";
+	c_step(st uint) i32 = "sqlite3_step";
+	c_reset(st uint) i32 = "sqlite3_reset";
+	c_clear(st uint) i32 = "sqlite3_clear_bindings";
+	c_finalize(st uint) i32 = "sqlite3_finalize";
+	c_bind_int(st uint, i i32, v int) i32 = "sqlite3_bind_int64";
+	c_bind_real(st uint, i i32, v real) i32 = "sqlite3_bind_double";
+	c_bind_text(st uint, i i32, s const byte[:], d int) i32 = "sqlite3_bind_text";
+	c_bind_blob(st uint, i i32, s const byte[:], d int) i32 = "sqlite3_bind_blob";
+	c_bind_null(st uint, i i32) i32 = "sqlite3_bind_null";
+	c_param_index(st uint, name uint) i32 = "sqlite3_bind_parameter_index";
+	c_col_count(st uint) i32 = "sqlite3_column_count";
+	c_col_type(st uint, c i32) i32 = "sqlite3_column_type";
+	c_col_int(st uint, c i32) int = "sqlite3_column_int64";
+	c_col_real(st uint, c i32) real = "sqlite3_column_double";
+	c_col_text(st uint, c i32) uint = "sqlite3_column_text";
+	c_col_blob(st uint, c i32) uint = "sqlite3_column_blob";
+	c_col_bytes(st uint, c i32) i32 = "sqlite3_column_bytes";
+	c_col_name(st uint, c i32) uint = "sqlite3_column_name";
+	c_errmsg(db uint) uint = "sqlite3_errmsg";
+	c_busy(db uint, ms i32) i32 = "sqlite3_busy_timeout";
+	c_changes(db uint) int = "sqlite3_changes64";
+	c_last_id(db uint) int = "sqlite3_last_insert_rowid";
+	c_exec(db uint, s uint, cb uint, a uint, err uint) i32 = "sqlite3_exec";
+}
+SQL_ROW := 100
+SQL_DONE := 101
+SQL_INT := 1
+SQL_REAL := 2
+SQL_TEXT := 3
+SQL_BLOB := 4
+SQL_NULL := 5
+var SQL_ZERO byte[1] = [0]
+struct SqlDb { h uint = 0, err byte[>..] = [] }
+struct SqlStmt { h uint = 0, db uint = 0 }
+sql_cz(s const byte[:]) byte[>..]: o byte[>..] ~= []; o.append(s); o.push(0); o
+sql_set_err(d SqlDb&, what const byte[:]):
+	d.err.clear(); d.err.append(what)
+	if d.h != 0: d.err.append(": "); d.err.append(ffi::cstr(c_errmsg(d.h))[..]);
+sql_open(path const byte[:], rw bool = true, create bool = true) SqlDb, bool:
+	d ~= SqlDb{}; z := sql_cz(path); h uint ~= 0
+	fl i32 := (if rw { 2 } else { 1 }) | (if rw && create { 4 } else { 0 }) | 65536
+	if c_open(ffi::ptr(z[..]), h, fl, 0) != 0:
+		d.h = h; sql_set_err(d, "open failed")
+		if h != 0: c_close(h); d.h = 0
+		return d, false
+	d.h = h; c_busy(h, 5000 as i32); return d, true
+sql_open_mem() SqlDb, bool: sql_open(":memory:", true, true)
+sql_close(d SqlDb&): if d.h != 0 { c_close(d.h); d.h = 0 }
+sql_exec(d SqlDb&, sql const byte[:]) bool:
+	if d.h == 0: d.err = str("database closed"); return false
+	z := sql_cz(sql)
+	if c_exec(d.h, ffi::ptr(z[..]), 0, 0, 0) != 0: sql_set_err(d, "exec failed"); return false
+	true
+sql_busy(d SqlDb&, ms int): if d.h != 0 { c_busy(d.h, ms as! i32) }
+sql_wal(d SqlDb&) bool: sql_exec(d, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+sql_changes(d const SqlDb&) int: if d.h == 0 { 0 } else { c_changes(d.h) }
+sql_last_id(d const SqlDb&) int: if d.h == 0 { 0 } else { c_last_id(d.h) }
+sql_begin(d SqlDb&) bool: sql_exec(d, "BEGIN IMMEDIATE")
+sql_commit(d SqlDb&) bool: sql_exec(d, "COMMIT")
+sql_rollback(d SqlDb&) bool: sql_exec(d, "ROLLBACK")
+sql_prep(d SqlDb&, sql const byte[:]) SqlStmt, bool:
+	st ~= SqlStmt{db: d.h}
+	if d.h == 0: d.err = str("database closed"); return st, false
+	h uint ~= 0
+	if c_prepare(d.h, sql, h, 0) != 0 || h == 0: sql_set_err(d, "prepare failed"); return st, false
+	st.h = h; return st, true
+sql_finalize(st SqlStmt&): if st.h != 0 { c_finalize(st.h); st.h = 0 }
+sql_reset(st SqlStmt&): if st.h != 0 { c_reset(st.h) }
+sql_clear(st SqlStmt&): if st.h != 0 { c_clear(st.h) }
+sql_step(st SqlStmt&) int: if st.h == 0 { -1 } else { c_step(st.h) as int }
+sql_bind_int(st SqlStmt&, idx int, v int) bool: st.h != 0 && c_bind_int(st.h, idx as! i32, v) == 0
+sql_bind_real(st SqlStmt&, idx int, v real) bool: st.h != 0 && c_bind_real(st.h, idx as! i32, v) == 0
+sql_bind_text(st SqlStmt&, idx int, s const byte[:]) bool: st.h != 0 && c_bind_text(st.h, idx as! i32, if s.len == 0 { SQL_ZERO[..0] } else { s }, -1) == 0
+sql_bind_blob(st SqlStmt&, idx int, b const byte[:]) bool: st.h != 0 && c_bind_blob(st.h, idx as! i32, if b.len == 0 { SQL_ZERO[..0] } else { b }, -1) == 0
+sql_bind_null(st SqlStmt&, idx int) bool: st.h != 0 && c_bind_null(st.h, idx as! i32) == 0
+sql_param_idx(st SqlStmt&, name const byte[:]) int: if st.h == 0 { 0 } else { z := sql_cz(name); c_param_index(st.h, ffi::ptr(z[..])) as int }
+sql_cols(st const SqlStmt&) int: if st.h == 0 { 0 } else { c_col_count(st.h) as int }
+sql_col_type(st const SqlStmt&, c int) int: if st.h == 0 { SQL_NULL } else { c_col_type(st.h, c as! i32) as int }
+sql_col_name(st const SqlStmt&, c int) byte[>..]:
+	if st.h == 0: return str("")
+	p := c_col_name(st.h, c as! i32)
+	if p == 0 { str("") } else { ffi::cstr(p) }
+sql_col_int(st const SqlStmt&, c int) int: if st.h == 0 { 0 } else { c_col_int(st.h, c as! i32) }
+sql_col_real(st const SqlStmt&, c int) real: if st.h == 0 { 0.0 } else { c_col_real(st.h, c as! i32) }
+sql_col_text(st const SqlStmt&, c int) byte[>..]:
+	o byte[>..] ~= []
+	if st.h == 0: return o
+	p := c_col_text(st.h, c as! i32); n := c_col_bytes(st.h, c as! i32) as int
+	if p != 0 && n > 0: o.append(ffi::bytes(p, n)[..])
+	o
+sql_col_blob(st const SqlStmt&, c int) byte[>..]:
+	o byte[>..] ~= []
+	if st.h == 0: return o
+	p := c_col_blob(st.h, c as! i32); n := c_col_bytes(st.h, c as! i32) as int
+	if p != 0 && n > 0: o.append(ffi::bytes(p, n)[..])
+	o

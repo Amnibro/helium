@@ -1,0 +1,77 @@
+=== 3e1abd0396a16274
+use std
+use codec.deflate
+=== -4c2969698d9d4e3
+struct PdfPage { w real = 612.0, h real = 792.0, ops byte[>..] = [] }
+struct PdfDoc { pages PdfPage[>..] = [], compress bool = true }
+pdf_num(out byte[>..]&, v real): format_flt(out, v, 2)
+pdf_esc(out byte[>..]&, s const byte[:]):
+	out.push('(')
+	for c s:
+		if c == '(' || c == ')' || c == 92: out.push(92); out.push(c)
+		else if c == '\n': out.append("\\n")
+		else if c == '\r': out.append("\\r")
+		else if c == '\t': out.append("\\t")
+		else: out.push(c)
+	out.push(')');
+=== 01d9a934214b2849
+pdf_new(compress bool = true) PdfDoc: PdfDoc{compress: compress}
+pdf_add_page(doc PdfDoc&, w real = 612.0, h real = 792.0) int: doc.pages.push(PdfPage{w: w, h: h}); doc.pages.len - 1
+=== 35e5aa30c5021c9a
+pdf_rgb_fill(doc PdfDoc&, pg int, r real, g real, b real):
+	if pg < 0 || pg >= doc.pages.len: return
+	var o .= doc.pages[pg].ops
+	pdf_num(o, r); o.push(' '); pdf_num(o, g); o.push(' '); pdf_num(o, b); o.append(" rg\n");
+pdf_rgb_stroke(doc PdfDoc&, pg int, r real, g real, b real):
+	if pg < 0 || pg >= doc.pages.len: return
+	var o .= doc.pages[pg].ops
+	pdf_num(o, r); o.push(' '); pdf_num(o, g); o.push(' '); pdf_num(o, b); o.append(" RG\n");
+pdf_line_width(doc PdfDoc&, pg int, lw real):
+	if pg < 0 || pg >= doc.pages.len: return
+	var o .= doc.pages[pg].ops
+	pdf_num(o, lw); o.append(" w\n");
+pdf_line(doc PdfDoc&, pg int, x1 real, y1 real, x2 real, y2 real):
+	if pg < 0 || pg >= doc.pages.len: return
+	var o .= doc.pages[pg].ops
+	pdf_num(o, x1); o.push(' '); pdf_num(o, y1); o.append(" m "); pdf_num(o, x2); o.push(' '); pdf_num(o, y2); o.append(" l S\n");
+pdf_rect(doc PdfDoc&, pg int, x real, y real, w real, h real, fill bool, stroke bool):
+	if pg < 0 || pg >= doc.pages.len: return
+	var o .= doc.pages[pg].ops
+	pdf_num(o, x); o.push(' '); pdf_num(o, y); o.push(' '); pdf_num(o, w); o.push(' '); pdf_num(o, h); o.append(" re ")
+	o.append(if fill && stroke { "B\n" } else if fill { "f\n" } else { "S\n" });
+pdf_text(doc PdfDoc&, pg int, font int, size real, x real, y real, text const byte[:]):
+	if pg < 0 || pg >= doc.pages.len: return
+	var o .= doc.pages[pg].ops
+	fnm := if font == 1 { "/F2" } else if font == 2 { "/F3" } else if font == 3 { "/F4" } else { "/F1" }
+	o.append("BT "); o.append(fnm); o.push(' '); pdf_num(o, size); o.append(" Tf "); pdf_num(o, x); o.push(' '); pdf_num(o, y); o.append(" Td "); pdf_esc(o, text); o.append(" Tj ET\n");
+=== 4d6cbb7a7019595b
+pdf_pad10(out byte[>..]&, n int):
+	s := str(n)
+	for k max(0, 10 - s.len): out.push('0')
+	out.append(s[..]);
+pdf_build(doc const PdfDoc&, out byte[>..]&):
+	out.append("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")
+	offs int[>..] ~= [0]
+	n_pg := doc.pages.len
+	offs.push(out.len); out.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	offs.push(out.len); out.append("2 0 obj\n<< /Type /Pages /Kids [")
+	for i n_pg: if i > 0 { out.push(' ') } format(out, 7 + i * 2, " 0 R")
+	format(out, "] /Count ", n_pg, " >>\nendobj\n")
+	offs.push(out.len); out.append("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+	offs.push(out.len); out.append("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n")
+	offs.push(out.len); out.append("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n")
+	offs.push(out.len); out.append("6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>\nendobj\n")
+	for i n_pg:
+		let p .= doc.pages[i]; p_id := 7 + i * 2; c_id := 8 + i * 2
+		offs.push(out.len); format(out, p_id, " 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ")
+		pdf_num(out, p.w); out.push(' '); pdf_num(out, p.h)
+		format(out, "] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents ", c_id, " 0 R >>\nendobj\n")
+		stream byte[>..] ~= []; use_flate := doc.compress && p.ops.len > 0 && codec::zlib_compress(p.ops[..], stream, 7)
+		pl := if use_flate { stream[..] } else { p.ops[..] }
+		offs.push(out.len); format(out, c_id, " 0 obj\n<< /Length ", pl.len)
+		if use_flate: out.append(" /Filter /FlateDecode")
+		out.append(" >>\nstream\n"); out.append(pl); out.append("\nendstream\nendobj\n")
+	xref_off := out.len
+	format(out, "xref\n0 ", offs.len, "\n0000000000 65535 f \n")
+	for i 1..offs.len: pdf_pad10(out, offs[i]); out.append(" 00000 n \n")
+	format(out, "trailer\n<< /Size ", offs.len, " /Root 1 0 R >>\nstartxref\n", xref_off, "\n%%EOF\n");
