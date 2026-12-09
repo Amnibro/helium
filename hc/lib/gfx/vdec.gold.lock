@@ -1,0 +1,579 @@
+=== 5488157a5a55b615
+import gfx.video;
+import math;
+namespace vdec;
+=== 6afe307852fd1747
+var file byte[>..];
+var src byte[>..];
+var bp int = 0;
+var over bool = false;
+var dcount int = 0;
+var dnext int = 0;
+var offs int[>..];
+var lens int[>..];
+var dkeys int[>..];
+var pic byte[>..];
+var dqp0 int = 0;
+var dbc bool = false;
+var qpn int = 0;
+=== 3135005458eed234
+fn peekb(n int) int {
+	var v = 0;
+	for i in n {
+		let p = bp + i;
+		var b = 0;
+		if p >= 0 && (p >> 3) < src.len {
+			let by int = src[p >> 3];
+			b = (by >> (7 - (p & 7))) & 1;
+		}
+		v = v * 2 + b;
+	}
+	return v;
+}
+fn rb(n int) int {
+	let v = peekb(n);
+	if bp + n > src.len * 8 { over = true; }
+	bp += n;
+	return v;
+}
+fn rue() int {
+	var z = 0;
+	while rb(1) == 0 {
+		z++;
+		if z > 32 { over = true; return 0; }
+	}
+	let b = rb(z);
+	return (1 << z) - 1 + b;
+}
+fn rse() int {
+	let k = rue();
+	if k % 2 == 0 { return -(k / 2); }
+	return (k + 1) / 2;
+}
+=== -63baf4fe3b9f534c
+fn unesc(at int, n int) bool {
+	if at < 0 || n < 0 || at + n > file.len { return video::fail("bad nal range"); }
+	src.clear();
+	var z = 0;
+	var i = at + 1;
+	while i < at + n {
+		let b = file[i];
+		if z >= 2 && b == 3 {
+			z = 0;
+		} else {
+			src.push(b);
+			if b == 0 { z++; } else { z = 0; }
+		}
+		i++;
+	}
+	bp = 0;
+	over = false;
+	return true;
+}
+=== 74153670d84612d2
+fn parse_sps() bool {
+	if rb(8) != 66 { return video::fail("sps profile"); }
+	rb(8);
+	rb(8);
+	rue();
+	if rue() != 12 { return video::fail("sps frame number bits"); }
+	if rue() != 2 { return video::fail("sps poc type"); }
+	if rue() < 1 { return video::fail("sps ref frames"); }
+	rb(1);
+	let mw = rue() + 1;
+	let mh = rue() + 1;
+	if rb(1) != 1 { return video::fail("sps not frame only"); }
+	rb(1);
+	var cl = 0;
+	var cr = 0;
+	var ct = 0;
+	var cb = 0;
+	if rb(1) == 1 {
+		cl = rue();
+		cr = rue();
+		ct = rue();
+		cb = rue();
+	}
+	if over { return video::fail("sps truncated"); }
+	if mw > 36864 || mh > 36864 || mw * mh > 36864 { return video::fail("sps too large"); }
+	if cl > 65536 || cr > 65536 || ct > 65536 || cb > 65536 { return video::fail("sps bad crop"); }
+	let w = mw * 16 - 2 * (cl + cr);
+	let h = mh * 16 - 2 * (ct + cb);
+	if w <= 0 || h <= 0 || w % 2 != 0 || h % 2 != 0 || w > 8192 || h > 8192 { return video::fail("sps bad size"); }
+	video::mbw = mw;
+	video::mbh = mh;
+	video::cw = mw * 16;
+	video::ch = mh * 16;
+	video::width = w;
+	video::height = h;
+	return true;
+}
+=== 2268f11cab0c32ee
+fn parse_pps() bool {
+	rue();
+	rue();
+	if rb(1) != 0 { return video::fail("pps entropy"); }
+	rb(1);
+	if rue() != 0 { return video::fail("pps slice groups"); }
+	rue();
+	rue();
+	if rb(1) != 0 { return video::fail("pps weighted"); }
+	if rb(2) != 0 { return video::fail("pps weighted bipred"); }
+	dqp0 = 26 + rse();
+	rse();
+	if rse() != 0 { return video::fail("pps chroma offset"); }
+	dbc = rb(1) == 1;
+	if rb(1) != 0 { return video::fail("pps constrained intra"); }
+	if rb(1) != 0 { return video::fail("pps redundant"); }
+	if over { return video::fail("pps truncated"); }
+	return true;
+}
+=== -4540aa578f00c6e6
+fn parse_slice(idr bool) bool {
+	if rue() != 0 { return video::fail("slice first mb"); }
+	let st = rue() % 5;
+	if idr {
+		if st != 2 { return video::fail("slice type"); }
+	} else {
+		if st != 0 { return video::fail("slice type"); }
+	}
+	rue();
+	rb(16);
+	if idr {
+		rue();
+	} else {
+		if rb(1) == 1 {
+			if rue() != 0 { return video::fail("slice ref count"); }
+		}
+		if rb(1) != 0 { return video::fail("slice list modification"); }
+	}
+	if idr {
+		rb(2);
+	} else {
+		if rb(1) != 0 { return video::fail("slice ref marking"); }
+	}
+	qpn = dqp0 + rse();
+	if qpn < 0 || qpn > 51 { return video::fail("slice qp"); }
+	if !dbc { return video::fail("deblocking on"); }
+	if rue() != 1 { return video::fail("deblocking idc"); }
+	if over { return video::fail("slice truncated"); }
+	return true;
+}
+=== 079ac269d12d792b
+fn vlc(ln const int[:], bs const int[:], base int, cnt int) int {
+	for e in cnt {
+		let l = ln[base + e];
+		if l > 0 && peekb(l) == bs[base + e] {
+			rb(l);
+			return e;
+		}
+	}
+	return -1;
+}
+fn dcavlc(lv int[:], n int, nc int) int {
+	for i in n { lv[i] = 0; }
+	var tok = -1;
+	if nc < 0 {
+		tok = vlc(video::CDCLEN, video::CDCBITS, 0, 20);
+	} else {
+		var t = 3;
+		if nc < 2 { t = 0; } else if nc < 4 { t = 1; } else if nc < 8 { t = 2; }
+		tok = vlc(video::CTLEN, video::CTBITS, 68 * t, 68);
+	}
+	if tok < 0 || over { return -1; }
+	let t1 = tok % 4;
+	let total = tok / 4;
+	if total > n || t1 > total { return -1; }
+	if total == 0 { return 0; }
+	var lev int[16] = [0; 16];
+	for i in t1 {
+		if rb(1) == 1 { lev[i] = -1; } else { lev[i] = 1; }
+	}
+	var sl = 0;
+	if total > 10 && t1 < 3 { sl = 1; }
+	for i in t1..total {
+		var pre = 0;
+		while rb(1) == 0 {
+			pre++;
+			if pre > 15 { return -1; }
+		}
+		var ss = sl;
+		if sl == 0 && pre < 14 {
+			ss = 0;
+		} else if sl == 0 && pre == 14 {
+			ss = 4;
+		} else if pre == 15 {
+			ss = 12;
+		}
+		var code = min(pre, 15) << sl;
+		if ss > 0 { code += rb(ss); }
+		if pre >= 15 && sl == 0 { code += 15; }
+		if i == t1 && t1 < 3 { code += 2; }
+		var level = 0;
+		if code % 2 == 0 { level = (code + 2) / 2; } else { level = -((code + 1) / 2); }
+		lev[i] = level;
+		if sl == 0 { sl = 1; }
+		if abs(level) > (3 << (sl - 1)) && sl < 6 { sl++; }
+	}
+	var zeros = 0;
+	if total < n {
+		var z = -1;
+		if n == 4 {
+			z = vlc(video::CTZLEN, video::CTZBITS, (total - 1) * 4, n - total + 1);
+		} else {
+			z = vlc(video::TZLEN, video::TZBITS, (total - 1) * 16, n - total + 1);
+		}
+		if z < 0 { return -1; }
+		zeros = z;
+	}
+	var pos = total + zeros - 1;
+	var zl = zeros;
+	for i in total {
+		if pos < 0 || pos >= n { return -1; }
+		lv[pos] = lev[i];
+		if i < total - 1 {
+			var run = 0;
+			if zl > 0 {
+				let r = vlc(video::RUNLEN, video::RUNBITS, (min(zl, 7) - 1) * 16, zl + 1);
+				if r < 0 { return -1; }
+				run = r;
+				zl -= r;
+			}
+			pos -= run + 1;
+		}
+	}
+	if over { return -1; }
+	return total;
+}
+=== -69864bc1eff7c041
+fn dmb_residual(mbi int, mbx int, mby int, cvl int) bool {
+	if cvl != 0 {
+		if dcavlc(video::lev_cdc[0..4], 4, -1) < 0 { return video::fail("bad chroma dc"); }
+		if dcavlc(video::lev_cdc[4..8], 4, -1) < 0 { return video::fail("bad chroma dc"); }
+	}
+	if cvl == 2 {
+		for pl in 2 {
+			for k in 4 {
+				let s = (pl * 4 + k) * 16 + 1;
+				let nc = video::nc_chroma(mbi, mbx, mby, pl, k);
+				let t = dcavlc(video::lev_cac[s..s + 15], 15, nc);
+				if t < 0 { return video::fail("bad chroma ac"); }
+				video::mb_tc[mbi * 24 + 16 + pl * 4 + k] = t;
+			}
+		}
+	}
+	return true;
+}
+=== 439ff706a0778bca
+fn zero_list(xs int[:]) {
+	for i in xs.len { xs[i] = 0; }
+}
+fn dmb_intra(mbi int, mbx int, mby int, ty int) bool {
+	if ty < 1 || ty > 24 { return video::fail("bad intra type"); }
+	let t = ty - 1;
+	let lm = t % 4;
+	let cvl = (t / 4) % 3;
+	let ac = t >= 12;
+	zero_list(video::lev_y);
+	zero_list(video::lev_ydc);
+	zero_list(video::lev_cdc);
+	zero_list(video::lev_cac);
+	let cm = rue();
+	if cm > 3 { return video::fail("bad chroma mode"); }
+	let d = rse();
+	qpn = (qpn + d) % 52;
+	let up = mby > 0;
+	let left = mbx > 0;
+	if lm == 0 && !up { return video::fail("luma mode needs above"); }
+	if lm == 1 && !left { return video::fail("luma mode needs left"); }
+	if lm == 3 && (!up || !left) { return video::fail("luma mode needs neighbors"); }
+	if cm == 1 && !left { return video::fail("chroma mode needs left"); }
+	if cm == 2 && !up { return video::fail("chroma mode needs above"); }
+	if cm == 3 && (!up || !left) { return video::fail("chroma mode needs neighbors"); }
+	if dcavlc(video::lev_ydc[0..16], 16, video::nc_luma(mbi, mbx, mby, 0)) < 0 { return video::fail("bad luma dc"); }
+	if ac {
+		for k in 16 {
+			let s = k * 16 + 1;
+			let nc = video::nc_luma(mbi, mbx, mby, k);
+			let tc = dcavlc(video::lev_y[s..s + 15], 15, nc);
+			if tc < 0 { return video::fail("bad luma ac"); }
+			video::mb_tc[mbi * 24 + k] = tc;
+		}
+	}
+	if !dmb_residual(mbi, mbx, mby, cvl) { return false; }
+	video::ipred_y(lm, mbx, mby, video::ry, video::pr_y);
+	video::ipred_c(cm, mbx, mby, video::ru, video::pr_u);
+	video::ipred_c(cm, mbx, mby, video::rv, video::pr_v);
+	video::rec_luma(mbx * 16, mby * 16, video::pr_y, true, qpn);
+	video::rec_c(video::ru, 0, mbx * 8, mby * 8, video::pr_u, qpn);
+	video::rec_c(video::rv, 1, mbx * 8, mby * 8, video::pr_v, qpn);
+	video::mb_kind[mbi] = 2;
+	video::mb_mx[mbi] = 0;
+	video::mb_my[mbi] = 0;
+	return true;
+}
+=== -4eb34aef758383ba
+fn dmb_inter(mbi int, mbx int, mby int) bool {
+	zero_list(video::lev_y);
+	zero_list(video::lev_ydc);
+	zero_list(video::lev_cdc);
+	zero_list(video::lev_cac);
+	let dx = rse();
+	let dy = rse();
+	let pmx, pmy, skx, sky = video::mvp(mbx, mby);
+	let vx = pmx + dx;
+	let vy = pmy + dy;
+	if vx % 4 != 0 || vy % 4 != 0 || vx < -2048 || vx > 2048 || vy < -2048 || vy > 2048 { return video::fail("bad vector"); }
+	let code = rue();
+	var cbp = -1;
+	for c in 48 {
+		if cbp < 0 && video::CBPINTER[c] == code { cbp = c; }
+	}
+	if cbp < 0 { return video::fail("bad coded block pattern"); }
+	if cbp != 0 {
+		let d = rse();
+		qpn = (qpn + d) % 52;
+		for q in 4 {
+			if ((cbp >> q) & 1) == 1 {
+				for j in 4 {
+					let k = 4 * q + j;
+					let nc = video::nc_luma(mbi, mbx, mby, k);
+					let tc = dcavlc(video::lev_y[k * 16..k * 16 + 16], 16, nc);
+					if tc < 0 { return video::fail("bad luma block"); }
+					video::mb_tc[mbi * 24 + k] = tc;
+				}
+			}
+		}
+		if !dmb_residual(mbi, mbx, mby, cbp / 16) { return false; }
+	}
+	video::inter_pred(mbx, mby, vx, vy);
+	if cbp != 0 {
+		video::rec_luma(mbx * 16, mby * 16, video::pr_y, false, qpn);
+		video::rec_c(video::ru, 0, mbx * 8, mby * 8, video::pr_u, qpn);
+		video::rec_c(video::rv, 1, mbx * 8, mby * 8, video::pr_v, qpn);
+	} else {
+		video::store_pred(mbx, mby);
+	}
+	video::mb_kind[mbi] = 1;
+	video::mb_mx[mbi] = vx;
+	video::mb_my[mbi] = vy;
+	return true;
+}
+=== 5ce8befb9592f91a
+fn dmb_skip(mbi int, mbx int, mby int) {
+	let pmx, pmy, sx, sy = video::mvp(mbx, mby);
+	video::inter_pred(mbx, mby, sx, sy);
+	video::store_pred(mbx, mby);
+	video::mb_kind[mbi] = 0;
+	video::mb_mx[mbi] = sx;
+	video::mb_my[mbi] = sy;
+}
+=== -6ebdfdd999b1bf91
+fn clear_tc(mbi int) {
+	for k in 24 { video::mb_tc[mbi * 24 + k] = 0; }
+}
+fn iskey(i int) bool {
+	for k in dkeys {
+		if k == i { return true; }
+	}
+	return false;
+}
+fn dframe(i int) bool {
+	if i < 0 || i >= dcount { return video::fail("frame out of range"); }
+	let key = iskey(i);
+	if !(dnext == i || key) { return video::fail("decoder not ready"); }
+	if lens[i] < 1 { return video::fail("empty frame"); }
+	if !unesc(offs[i], lens[i]) { return false; }
+	let h int = file[offs[i]];
+	var want = 1;
+	if key { want = 5; }
+	if (h & 31) != want { return video::fail("bad nal type"); }
+	if !parse_slice(key) { return false; }
+	let total = video::mbw * video::mbh;
+	var mbi = 0;
+	while mbi < total {
+		if key {
+			clear_tc(mbi);
+			let ty = rue();
+			if ty < 1 || ty > 24 { return video::fail("bad mb type"); }
+			if !dmb_intra(mbi, mbi % video::mbw, mbi / video::mbw, ty) { return false; }
+			mbi++;
+		} else {
+			var run = rue();
+			while run > 0 && mbi < total {
+				clear_tc(mbi);
+				dmb_skip(mbi, mbi % video::mbw, mbi / video::mbw);
+				mbi++;
+				run--;
+			}
+			if mbi < total {
+				clear_tc(mbi);
+				let ty = rue();
+				if ty == 0 {
+					if !dmb_inter(mbi, mbi % video::mbw, mbi / video::mbw) { return false; }
+				} else if ty >= 5 && ty <= 29 {
+					if !dmb_intra(mbi, mbi % video::mbw, mbi / video::mbw, ty - 5) { return false; }
+				} else {
+					return video::fail("bad mb type");
+				}
+				mbi++;
+			}
+		}
+		if over { return video::fail("data ended early"); }
+	}
+	if over { return video::fail("data ended early"); }
+	pic.clear();
+	for y in video::height {
+		for x in video::width {
+			pic.push(video::ry[y * video::cw + x] as byte);
+		}
+	}
+	let hw = video::cw / 2;
+	for y in video::height / 2 {
+		for x in video::width / 2 {
+			pic.push(video::ru[y * hw + x] as byte);
+		}
+	}
+	for y in video::height / 2 {
+		for x in video::width / 2 {
+			pic.push(video::rv[y * hw + x] as byte);
+		}
+	}
+	for j in video::ry.len { video::py[j] = video::ry[j]; }
+	for j in video::ru.len { video::pu[j] = video::ru[j]; }
+	for j in video::rv.len { video::pv[j] = video::rv[j]; }
+	dnext = i + 1;
+	return true;
+}
+=== 67a980e3d4c863e6
+fn be(at int) int {
+	if at < 0 || at + 4 > file.len { return -1; }
+	let a int = file[at];
+	let b int = file[at + 1];
+	let c int = file[at + 2];
+	let d int = file[at + 3];
+	return ((a * 256 + b) * 256 + c) * 256 + d;
+}
+fn u16at(at int) int {
+	let a int = file[at];
+	let b int = file[at + 1];
+	return a * 256 + b;
+}
+fn findbox(from int, to int, a int, b int, c int, d int) int, int {
+	var p = from;
+	while p + 8 <= to {
+		let sz = be(p);
+		if sz < 8 || p + sz > to { return -1, -1; }
+		if file[p + 4] == a && file[p + 5] == b && file[p + 6] == c && file[p + 7] == d {
+			return p + 8, p + sz;
+		}
+		p += sz;
+	}
+	return -1, -1;
+}
+fn zfill<T>(xs T&, n int) {
+	xs.clear();
+	xs.resize(n, 0);
+}
+fn open(f const byte[:]) bool {
+	file.clear();
+	file.append(f);
+	dcount = 0;
+	dnext = 0;
+	offs.clear();
+	lens.clear();
+	dkeys.clear();
+	let s1, e1 = findbox(0, file.len, 'm', 'o', 'o', 'v');
+	if s1 < 0 { return video::fail("no moov box"); }
+	let s2, e2 = findbox(s1, e1, 't', 'r', 'a', 'k');
+	if s2 < 0 { return video::fail("no trak box"); }
+	let s3, e3 = findbox(s2, e2, 'm', 'd', 'i', 'a');
+	if s3 < 0 { return video::fail("no mdia box"); }
+	let s4, e4 = findbox(s3, e3, 'm', 'i', 'n', 'f');
+	if s4 < 0 { return video::fail("no minf box"); }
+	let s5, e5 = findbox(s4, e4, 's', 't', 'b', 'l');
+	if s5 < 0 { return video::fail("no stbl box"); }
+	let sz, ez = findbox(s5, e5, 's', 't', 's', 'z');
+	if sz < 0 || ez - sz < 12 { return video::fail("no stsz box"); }
+	if be(sz + 4) != 0 { return video::fail("variable sample sizes"); }
+	let n = be(sz + 8);
+	if n < 1 || sz + 12 + 4 * n > ez { return video::fail("bad stsz"); }
+	let sc, ec = findbox(s5, e5, 's', 't', 'c', 'o');
+	if sc < 0 || ec - sc < 12 { return video::fail("no stco box"); }
+	if be(sc + 4) != 1 { return video::fail("bad stco count"); }
+	let base = be(sc + 8);
+	if base < 0 { return video::fail("bad stco offset"); }
+	let ss, es = findbox(s5, e5, 's', 't', 's', 's');
+	if ss < 0 || es - ss < 8 { return video::fail("no stss box"); }
+	let kc = be(ss + 4);
+	if kc < 1 || ss + 8 + 4 * kc > es { return video::fail("bad stss"); }
+	if be(ss + 8) != 1 { return video::fail("first frame is not a key frame"); }
+	let sd, ed = findbox(s5, e5, 's', 't', 's', 'd');
+	if sd < 0 || ed - sd < 8 { return video::fail("no stsd box"); }
+	if be(sd + 4) < 1 { return video::fail("bad stsd"); }
+	let sa, ea = findbox(sd + 8, ed, 'a', 'v', 'c', '1');
+	if sa < 0 { return video::fail("no avc1 box"); }
+	let sv, ev = findbox(sa + 78, ea, 'a', 'v', 'c', 'C');
+	if sv < 0 || sv + 8 > ev { return video::fail("no avcC box"); }
+	let spsn = u16at(sv + 6);
+	let spsat = sv + 8;
+	if spsat + spsn + 3 > ev { return video::fail("bad avcC"); }
+	let ppsn = u16at(spsat + spsn + 1);
+	let ppsat = spsat + spsn + 3;
+	if ppsat + ppsn > ev { return video::fail("bad avcC"); }
+	var pos = base;
+	for i in n {
+		let size = be(sz + 12 + 4 * i);
+		if size < 4 || pos + size > file.len { return video::fail("frame outside file"); }
+		if be(pos) != size - 4 { return video::fail("bad sample length"); }
+		offs.push(pos + 4);
+		lens.push(size - 4);
+		pos += size;
+	}
+	for i in kc {
+		let k = be(ss + 8 + 4 * i);
+		if k < 1 || k > n { return video::fail("bad key frame number"); }
+		dkeys.push(k - 1);
+	}
+	if !unesc(spsat, spsn) { return false; }
+	if !parse_sps() { return false; }
+	if !unesc(ppsat, ppsn) { return false; }
+	if !parse_pps() { return false; }
+	let ln = video::cw * video::ch;
+	let lc = (video::cw / 2) * (video::ch / 2);
+	let mn = video::mbw * video::mbh;
+	zfill(video::ry, ln);
+	zfill(video::py, ln);
+	zfill(video::ru, lc);
+	zfill(video::rv, lc);
+	zfill(video::pu, lc);
+	zfill(video::pv, lc);
+	zfill(video::mb_kind, mn);
+	zfill(video::mb_mx, mn);
+	zfill(video::mb_my, mn);
+	zfill(video::mb_tc, 24 * mn);
+	dcount = n;
+	return true;
+}
+=== -192d099888b58037
+fn count() int {
+	return dcount;
+}
+fn decode(i int) bool {
+	if i < 0 || i >= dcount { return false; }
+	var start = i;
+	if i != dnext {
+		var best = -1;
+		for k in dkeys {
+			if k <= i && k > best { best = k; }
+		}
+		if best < 0 { return false; }
+		start = best;
+	}
+	var j = start;
+	while j <= i {
+		if !dframe(j) { return false; }
+		j++;
+	}
+	return true;
+}

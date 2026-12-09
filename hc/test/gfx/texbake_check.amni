@@ -1,0 +1,283 @@
+import math;
+import gfx.texbake;
+var bad int = 0;
+fn judge(name const byte[:], ok bool) {
+	let s = if ok { "ok" } else { "FAIL" };
+	print("texbake: ", name, " ", s);
+	if !ok { bad += 1; }
+}
+fn proc(u real, v real, out real[:]) {
+	out[0] = 255.0 * u;
+	out[1] = 255.0 * v;
+	out[2] = 128.0 + 100.0 * sin(9.0 * u) * cos(7.0 * v);
+}
+fn shoot(eye const f32[:], target const f32[:], up const f32[:], fovy real, w int, h int, occl bool, out byte[:]) {
+	var ax f32[9] = [0.0; 9];
+	let okl = texbake::look(eye, target, up, ax);
+	if !okl { return; }
+	let rx = ax[0] as real;
+	let ry = ax[1] as real;
+	let rz = ax[2] as real;
+	let ux = ax[3] as real;
+	let uy = ax[4] as real;
+	let uz = ax[5] as real;
+	let fx = ax[6] as real;
+	let fy = ax[7] as real;
+	let fz = ax[8] as real;
+	let ex = eye[0] as real;
+	let ey = eye[1] as real;
+	let ez = eye[2] as real;
+	let wf = w as real;
+	let hf = h as real;
+	let focal = hf / 2.0 / tan(fovy * PI / 360.0);
+	var c real[3] = [0.0; 3];
+	for r in h {
+		for col in w {
+			let cf = col as real;
+			let rf = r as real;
+			let sx = (cf + 0.5 - wf / 2.0) / focal;
+			let sy = (rf + 0.5 - hf / 2.0) / focal;
+			let dx = fx + rx * sx - ux * sy;
+			let dy = fy + ry * sx - uy * sy;
+			let dz = fz + rz * sx - uz * sy;
+			var best real = 1e30;
+			var kind int = 0;
+			var qu real = 0.0;
+			var qv real = 0.0;
+			if abs(dz) > 1e-12 {
+				let t1 = (0.0 - ez) / dz;
+				if t1 > 0.0 {
+					let x = ex + dx * t1;
+					let y = ey + dy * t1;
+					if abs(x) <= 1.0 && abs(y) <= 1.0 && t1 < best {
+						best = t1;
+						kind = 1;
+						qu = (x + 1.0) / 2.0;
+						qv = (y + 1.0) / 2.0;
+					}
+				}
+				if occl {
+					let t2 = (1.0 - ez) / dz;
+					if t2 > 0.0 {
+						let x = ex + dx * t2;
+						let y = ey + dy * t2;
+						if x >= -1.0 && x <= 0.2 && abs(y) <= 1.0 && t2 < best {
+							best = t2;
+							kind = 2;
+						}
+					}
+				}
+			}
+			let at = (r * w + col) * 4;
+			if kind == 1 {
+				proc(qu, qv, c);
+				out[at] = (clamp(c[0], 0.0, 255.0) + 0.5) as byte;
+				out[at + 1] = (clamp(c[1], 0.0, 255.0) + 0.5) as byte;
+				out[at + 2] = (clamp(c[2], 0.0, 255.0) + 0.5) as byte;
+			} else if kind == 2 {
+				out[at] = 255;
+				out[at + 1] = 0;
+				out[at + 2] = 0;
+			} else {
+				out[at] = 10;
+				out[at + 1] = 10;
+				out[at + 2] = 10;
+			}
+			out[at + 3] = 255;
+		}
+	}
+}
+fn vert(pos f32[>..]&, nrm f32[>..]&, uv f32[>..]&, x real, y real, z real, uoff real) {
+	pos.push(x as f32);
+	pos.push(y as f32);
+	pos.push(z as f32);
+	nrm.push(0.0 as f32);
+	nrm.push(0.0 as f32);
+	nrm.push(1.0 as f32);
+	uv.push((uoff + (x + 1.0) / 4.0) as f32);
+	uv.push(((y + 1.0) / 2.0) as f32);
+}
+fn scene(occl bool, pos f32[>..]&, nrm f32[>..]&, uv f32[>..]&, ids int[>..]&) {
+	vert(pos, nrm, uv, -1.0, -1.0, 0.0, 0.0);
+	vert(pos, nrm, uv, 1.0, -1.0, 0.0, 0.0);
+	vert(pos, nrm, uv, 1.0, 1.0, 0.0, 0.0);
+	vert(pos, nrm, uv, -1.0, 1.0, 0.0, 0.0);
+	for i in [0, 1, 2, 0, 2, 3] { ids.push(i); }
+	if occl {
+		vert(pos, nrm, uv, -1.0, -1.0, 1.0, 0.5);
+		vert(pos, nrm, uv, 0.2, -1.0, 1.0, 0.5);
+		vert(pos, nrm, uv, 0.2, 1.0, 1.0, 0.5);
+		vert(pos, nrm, uv, -1.0, 1.0, 1.0, 0.5);
+		for i in [4, 5, 6, 4, 6, 7] { ids.push(i); }
+	}
+}
+fn error(img const byte[:], size int, x0 int, x1 int) real {
+	var sum real = 0.0;
+	var n int = 0;
+	var c real[3] = [0.0; 3];
+	for row in size {
+		for col in x0..x1 {
+			let at = (row * size + col) * 4;
+			let a = img[at + 3] as int;
+			n += 1;
+			if a == 254 || a == 255 {
+				let u = ((col as real) + 0.5) / (size as real) * 2.0;
+				let v = ((row as real) + 0.5) / (size as real);
+				proc(u, v, c);
+				sum += abs((img[at] as real) - c[0]);
+				sum += abs((img[at + 1] as real) - c[1]);
+				sum += abs((img[at + 2] as real) - c[2]);
+			} else {
+				sum += 765.0;
+			}
+		}
+	}
+	if n == 0 { return 0.0; }
+	sum / ((n * 3) as real)
+}
+fn addview(ex real, ey real, ez real, occl bool) bool {
+	let eye f32[3] = [ex as f32, ey as f32, ez as f32];
+	let target f32[3] = [0.0, 0.0, 0.0];
+	let up f32[3] = [0.0, 1.0, 0.0];
+	var pic byte[36864] = [0; 36864];
+	shoot(eye, target, up, 40.0, 96, 96, occl, pic);
+	return texbake::view(pic, 96, 96, eye, target, up, 40.0, 1.0);
+}
+fn check_front() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var uv f32[>..] = [];
+	var ids int[>..] = [];
+	scene(false, pos, nrm, uv, ids);
+	let m = texbake::mesh(pos, nrm, uv, ids);
+	let v = addview(0.0, 0.0, 3.0, false);
+	var atlas byte[16384] = [0; 16384];
+	let n = texbake::bake(64, 0.01, 4, atlas);
+	let e = error(atlas, 64, 0, 32);
+	var name byte[>..] = [];
+	name.append("front view error ");
+	format_flt(name, e, 2);
+	judge(name, m && v && n >= 64 * 32 * 3 / 4 && e < 6.0);
+}
+fn check_two() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var uv f32[>..] = [];
+	var ids int[>..] = [];
+	scene(false, pos, nrm, uv, ids);
+	let m = texbake::mesh(pos, nrm, uv, ids);
+	let v1 = addview(2.0, 0.0, 3.0, false);
+	let v2 = addview(-2.0, 1.0, 3.0, false);
+	var atlas byte[16384] = [0; 16384];
+	let n = texbake::bake(64, 0.01, 4, atlas);
+	let e = error(atlas, 64, 0, 32);
+	var name byte[>..] = [];
+	name.append("two views error ");
+	format_flt(name, e, 2);
+	judge(name, m && v1 && v2 && n > 0 && e < 8.0);
+}
+fn red_count(img const byte[:], size int) int {
+	var k int = 0;
+	for row in size {
+		for col in 32 {
+			let at = (row * size + col) * 4;
+			if img[at] > 200 && img[at + 1] < 60 && img[at + 2] < 60 { k += 1; }
+		}
+	}
+	k
+}
+fn cov_count(img const byte[:], size int) int {
+	var k int = 0;
+	for row in size {
+		for col in 32 {
+			let at = (row * size + col) * 4;
+			if img[at + 3] == 254 { k += 1; }
+		}
+	}
+	k
+}
+fn check_occl() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var uv f32[>..] = [];
+	var ids int[>..] = [];
+	scene(true, pos, nrm, uv, ids);
+	let m = texbake::mesh(pos, nrm, uv, ids);
+	let v = addview(0.0, 0.0, 3.0, true);
+	var atlas byte[16384] = [0; 16384];
+	let n = texbake::bake(64, 0.01, 12, atlas);
+	let reds = red_count(atlas, 64);
+	let unseen = cov_count(atlas, 64);
+	var name byte[>..] = [];
+	name.append("occluder not baked");
+	format(name, " unseen ", unseen, " red ", reds);
+	judge(name, m && v && n >= 0 && reds == 0 && unseen > 0);
+}
+fn unseen_count(img const byte[:], size int) int {
+	var k int = 0;
+	for row in size {
+		for col in 32 {
+			let at = (row * size + col) * 4;
+			if img[at + 3] == 1 || img[at + 3] == 254 { k += 1; }
+		}
+	}
+	k
+}
+fn check_second() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var uv f32[>..] = [];
+	var ids int[>..] = [];
+	scene(true, pos, nrm, uv, ids);
+	let m = texbake::mesh(pos, nrm, uv, ids);
+	let v1 = addview(0.0, 0.0, 3.0, true);
+	var atlas byte[16384] = [0; 16384];
+	let n1 = texbake::bake(64, 0.01, 12, atlas);
+	let c1 = unseen_count(atlas, 64);
+	let v2 = addview(-2.0, 0.0, 3.0, true);
+	var atlas2 byte[16384] = [0; 16384];
+	let n2 = texbake::bake(64, 0.01, 12, atlas2);
+	let c2 = unseen_count(atlas2, 64);
+	let reds = red_count(atlas2, 64);
+	var name byte[>..] = [];
+	name.append("second view fills");
+	format(name, " unseen ", c1, " now ", c2, " red ", reds);
+	judge(name, m && v1 && v2 && n1 >= 0 && n2 >= 0 && reds == 0 && c2 < c1);
+}
+fn check_bad() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var uv f32[>..] = [];
+	var ids int[>..] = [];
+	scene(false, pos, nrm, uv, ids);
+	ids[5] = 4;
+	let r1 = texbake::mesh(pos, nrm, uv, ids);
+	var pos2 f32[>..] = [];
+	var nrm2 f32[>..] = [];
+	var uv2 f32[>..] = [];
+	var ids2 int[>..] = [];
+	scene(false, pos2, nrm2, uv2, ids2);
+	let m = texbake::mesh(pos2, nrm2, uv2, ids2);
+	let pic byte[64] = [0; 64];
+	let eye f32[3] = [0.0, 0.0, 3.0];
+	let target f32[3] = [0.0, 0.0, 0.0];
+	let up f32[3] = [0.0, 1.0, 0.0];
+	let r2 = texbake::view(pic, 4, 4, eye, target, up, 0.0, 1.0);
+	let r3 = texbake::view(pic, 4, 4, eye, eye, up, 40.0, 1.0);
+	let m2 = texbake::mesh(pos2, nrm2, uv2, ids2);
+	var atlas byte[16384] = [0; 16384];
+	let n = texbake::bake(64, 0.01, 4, atlas);
+	judge("bad input refused", !r1 && m && !r2 && !r3 && m2 && texbake::nview == 0 && n == -1);
+}
+fn main() {
+	check_front();
+	check_two();
+	check_occl();
+	check_second();
+	check_bad();
+	if bad == 0 {
+		print("texbake: ok");
+	} else {
+		print("texbake: FAIL ", bad);
+	}
+}

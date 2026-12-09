@@ -1,0 +1,236 @@
+=== -7a22d5bf3bce0702
+import os;
+import math;
+import gfx.cloth;
+import gfx.video;
+import gfx.vdec;
+import gfx.vat;
+=== -380f56a856b8e8b8
+var bad int = 0;
+fn judge(name const byte[:], ok bool) {
+	print("vat: ", name, ": ", if ok { "ok" } else { "FAIL" });
+	if !ok { bad += 1; }
+}
+=== -4601ed03514861be
+fn check_phase() {
+	vat::begin(45, 45);
+	var p f32[>..] = [];
+	for i in 2025 {
+		let x = i / 2024.0;
+		p.push(x as f32);
+		p.push((1.0 - x) as f32);
+		p.push((0.5 * x) as f32);
+	}
+	vat::add(p, 3, 0);
+	var pix byte[>..] = [];
+	pix.resize(vat::width() * vat::height() * 4, 0);
+	vat::pixels(0, pix);
+	var out f32[>..] = [];
+	out.resize(6075, 0.0);
+	vat::decode(pix, 4, vat::width() * 4, out);
+	var worst real = 0.0;
+	for i in 2025 {
+		for k in 3 {
+			let span real = if k == 2 { 0.5 } else { 1.0 };
+			let d real = abs(out[i * 3 + k] - p[i * 3 + k]);
+			let frac = d / span;
+			if frac > worst { worst = frac; }
+		}
+	}
+	var nm byte[>..] = [];
+	format(nm, "phase code max error ");
+	format_flt(nm, worst, 6);
+	judge(nm, worst <= 0.0002);
+}
+=== -3cd8b7cbc2c71ae7
+fn check_size() {
+	judge("size", vat::width() == 136 && vat::height() == 136);
+}
+=== -738329bf9f704339
+fn check_header() {
+	vat::periods(11);
+	let lo0 = vat::lo;
+	let hi0 = vat::hi;
+	var h byte[>..] = [];
+	vat::header(h);
+	let full = h.len == 40;
+	vat::begin(1, 1);
+	vat::periods(5);
+	let ok = vat::load(h);
+	let same = ok && vat::gw == 45 && vat::gh == 45 && vat::nf == 1 && vat::K == 11 && vat::lo == lo0 && vat::hi == hi0;
+	let short = vat::load(h[..10]);
+	vat::periods(8);
+	judge("header", full && same && !short);
+}
+=== -6b03fd424b94eedc
+fn check_spline() {
+	var ctrl f32[>..] = [];
+	for j in 17 {
+		for i in 17 {
+			let u = i / 16.0;
+			let v = j / 16.0;
+			ctrl.push(u as f32);
+			ctrl.push(v as f32);
+			ctrl.push((0.1 * sin(3.0 * u) + 0.1 * cos(2.0 * v)) as f32);
+		}
+	}
+	var out f32[>..] = [];
+	out.resize(65 * 65 * 3, 0.0);
+	vat::upsample(ctrl, 17, 17, 4, out);
+	var worst real = 0.0;
+	for jy in 65 {
+		for jx in 65 {
+			let u = jx / 64.0;
+			let v = jy / 64.0;
+			let at = (jy * 65 + jx) * 3;
+			let e0 real = abs(out[at] - u);
+			let e1 real = abs(out[at + 1] - v);
+			let e2 real = abs(out[at + 2] - (0.1 * sin(3.0 * u) + 0.1 * cos(2.0 * v)));
+			worst = max(worst, max(e0, max(e1, e2)));
+		}
+	}
+	judge("spline", worst <= 0.0005);
+}
+=== 200154dafcc7c0ce
+fn check_normals() {
+	var p f32[>..] = [];
+	for j in 5 {
+		for i in 5 {
+			p.push(i as f32);
+			p.push(j as f32);
+			p.push(0.0);
+		}
+	}
+	var out f32[>..] = [];
+	out.resize(75, 0.0);
+	vat::normals(p, 5, 5, out);
+	var worst real = 0.0;
+	for n in 25 {
+		let e0 real = abs(out[n * 3]);
+		let e1 real = abs(out[n * 3 + 1]);
+		let e2 real = abs(out[n * 3 + 2] - 1.0);
+		worst = max(worst, max(e0, max(e1, e2)));
+	}
+	judge("normals", worst <= 0.000001);
+}
+=== 319d0e37dcb57970
+fn check_video() {
+	var vp f32[>..] = [];
+	for j in 33 {
+		for i in 33 {
+			let u = i / 32.0 - 0.5;
+			let t = j / 32.0;
+			vp.push(u as f32);
+			vp.push((2.0 - t) as f32);
+			vp.push(0.0);
+			vp.push(0.0);
+			vp.push(0.0);
+			vp.push(1.0);
+		}
+	}
+	var tris u32[>..] = [];
+	for j in 32 {
+		for i in 32 {
+			let a = j * 33 + i;
+			let b = (j + 1) * 33 + i;
+			let c = j * 33 + i + 1;
+			let d = (j + 1) * 33 + i + 1;
+			tris.push(a as u32);
+			tris.push(b as u32);
+			tris.push(c as u32);
+			tris.push(c as u32);
+			tris.push(b as u32);
+			tris.push(d as u32);
+		}
+	}
+	cloth::clear_colliders();
+	let c = cloth::make(vp, 6, 0, 1089, tris);
+	for i in 33 {
+		cloth::pin(c, cloth::particle(c, i), vp[i * 6], vp[i * 6 + 1], vp[i * 6 + 2]);
+	}
+	vat::begin(33, 33);
+	for f in 90 {
+		cloth::step(c, 1.0 / 60.0, 0.0, 0.0, 3.0 * sin(0.12 * f));
+		var fr f32[>..] = [];
+		for v in 1089 {
+			let pi = cloth::particle(c, v);
+			for k in 3 {
+				fr.push(cloth::pos[3 * pi + k] as f32);
+			}
+		}
+		vat::add(fr, 3, 0);
+	}
+	let nframes = vat::frames();
+	let raw = nframes * 1089 * 12;
+	let npix = vat::width() * vat::height();
+	var good = true;
+	var err8 real = 1000.0;
+	var ratio2 real = 0.0;
+	for per in [2, 4, 8, 16] {
+		vat::periods(per);
+		for q in [14, 22, 30] {
+			video::start(vat::width(), vat::height(), 30, q, 30);
+			var pix byte[>..] = [];
+			pix.resize(npix * 4, 0);
+			for f in nframes {
+				vat::pixels(f, pix);
+				video::add(pix);
+			}
+			var bytes byte[>..] = [];
+			video::finish(bytes);
+			let size = bytes.len;
+			var sumsq real = 0.0;
+			var worst real = 0.0;
+			if !vdec::open(bytes) || vdec::count() != nframes {
+				good = false;
+			} else {
+				var dec f32[>..] = [];
+				dec.resize(1089 * 3, 0.0);
+				for f in nframes {
+					if !vdec::decode(f) {
+						good = false;
+					} else {
+						vat::decode_y(vdec::pic[..npix], vat::width(), dec);
+						for v in 1089 {
+							var e2 real = 0.0;
+							for k in 3 {
+								let d real = dec[v * 3 + k] - vat::pts[(f * 1089 + v) * 3 + k];
+								e2 += d * d;
+							}
+							sumsq += e2;
+							worst = max(worst, sqrt(e2));
+						}
+					}
+				}
+			}
+			let rms = sqrt(sumsq / (nframes * 1089.0)) * 1000.0;
+			let ratio = raw * 1.0 / size;
+			var line byte[>..] = [];
+			format(line, "vat: video k ", per, " q ", q, " ", size, " ");
+			format_flt(line, ratio, 1);
+			format(line, "x ");
+			format_flt(line, rms, 2);
+			format(line, " ");
+			format_flt(line, worst * 1000.0, 2);
+			print(line);
+			if per == 8 && q == 14 { err8 = worst * 1000.0; }
+			if per == 2 && q == 30 { ratio2 = ratio; }
+		}
+	}
+	vat::periods(8);
+	judge("cloth video", good && err8 < 3.0 && ratio2 > 30.0);
+}
+=== 7f71e081fc96abe7
+fn main() {
+	check_phase();
+	check_size();
+	check_header();
+	check_spline();
+	check_normals();
+	check_video();
+	if bad == 0 {
+		print("vat: ok");
+	} else {
+		print("vat: FAIL", bad);
+	}
+}

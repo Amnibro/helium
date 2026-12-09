@@ -1,0 +1,241 @@
+import math;
+import binary;
+namespace vat;
+var gw int = 0;
+var gh int = 0;
+var nf int = 0;
+var pts f32[>..];
+var lo f32[3] = [1e30; 3];
+var hi f32[3] = [-1e30; 3];
+var K int = 8;
+fn periods(n int) {
+	K = clamp(n, 1, 64);
+}
+fn code(t0 real) int, int, int {
+	let t = clamp(t0, 0.0, 1.0);
+	let a = TAU * K * t;
+	let c = round(t * 255.0) as int;
+	let s = round(128.0 + 127.0 * sin(a)) as int;
+	let q = round(128.0 + 127.0 * cos(a)) as int;
+	return c, s, q;
+}
+fn phase(c int, s int, q int) real {
+	let u = atan2(s - 128, q - 128) / TAU;
+	let ph = u - floor(u);
+	let guess = c / 255.0;
+	let n = round(K * guess - ph) as int;
+	clamp((n + ph) / K, 0.0, 1.0)
+}
+fn begin(w int, h int) {
+	gw = w;
+	gh = h;
+	nf = 0;
+	pts.clear();
+	for a in 3 {
+		lo[a] = 1e30;
+		hi[a] = -1e30;
+	}
+}
+fn add(p const f32[:], stride int, at int) {
+	for i in gw * gh {
+		for a in 3 {
+			let v = p[i * stride + at + a];
+			pts.push(v);
+			if v < lo[a] { lo[a] = v; }
+			if v > hi[a] { hi[a] = v; }
+		}
+	}
+	nf += 1;
+}
+fn frames() int { nf }
+fn width() int { let n = 3 * gw; n + n % 2 }
+fn height() int { let n = 3 * gh; n + n % 2 }
+fn span(a int) real {
+	let d real = hi[a] - lo[a];
+	max(d, 0.000001)
+}
+fn unit(a int, v real) real {
+	let l real = lo[a];
+	(v - l) / span(a)
+}
+fn put_px(out byte[:], w int, x int, y int, b int) {
+	let o = (y * w + x) * 4;
+	let v = b as byte;
+	out[o] = v;
+	out[o + 1] = v;
+	out[o + 2] = v;
+	out[o + 3] = 255;
+}
+fn pixels(f int, out byte[:]) {
+	let w = width();
+	let h = height();
+	for k in w * h {
+		let o = k * 4;
+		out[o] = 128;
+		out[o + 1] = 128;
+		out[o + 2] = 128;
+		out[o + 3] = 255;
+	}
+	let base = f * gw * gh * 3;
+	for a in 3 {
+		for j in gh {
+			for i in gw {
+				let v real = pts[base + (j * gw + i) * 3 + a];
+				let c, s, q = code(unit(a, v));
+				let x = a * gw + i;
+				put_px(out, w, x, j, c);
+				put_px(out, w, x, gh + j, s);
+				put_px(out, w, x, 2 * gh + j, q);
+			}
+		}
+	}
+}
+fn px(pix const byte[:], step int, stride int, x int, y int, lim bool) int {
+	let b = pix[y * stride + x * step] as int;
+	if lim {
+		return min(max(round((b - 16) * 255.0 / 219.0) as int, 0), 255);
+	}
+	b
+}
+fn decode_pix(pix const byte[:], step int, stride int, lim bool, out f32[:]) {
+	for a in 3 {
+		for j in gh {
+			for i in gw {
+				let x = a * gw + i;
+				let c = px(pix, step, stride, x, j, lim);
+				let s = px(pix, step, stride, x, gh + j, lim);
+				let q = px(pix, step, stride, x, 2 * gh + j, lim);
+				let t = phase(c, s, q);
+				let l real = lo[a];
+				out[(j * gw + i) * 3 + a] = (l + t * span(a)) as f32;
+			}
+		}
+	}
+}
+fn decode(pix const byte[:], step int, stride int, out f32[:]) {
+	decode_pix(pix, step, stride, false, out);
+}
+fn decode_y(pix const byte[:], stride int, out f32[:]) {
+	decode_pix(pix, 1, stride, true, out);
+}
+fn header(out byte[>..]&) {
+	var iv i32[4] = [gw as i32, gh as i32, nf as i32, K as i32];
+	out.append(bytes_of(iv));
+	var lv f32[3] = [lo[0], lo[1], lo[2]];
+	out.append(bytes_of(lv));
+	var hv f32[3] = [hi[0], hi[1], hi[2]];
+	out.append(bytes_of(hv));
+}
+fn load(h const byte[:]) bool {
+	guard h.len >= 40 else { return false; }
+	let w0, _ = binary::read_u32le(h, 0);
+	let h0, _ = binary::read_u32le(h, 4);
+	let n0, _ = binary::read_u32le(h, 8);
+	let k0, _ = binary::read_u32le(h, 12);
+	let w = (w0 as! i32) as int;
+	let hh = (h0 as! i32) as int;
+	let n = (n0 as! i32) as int;
+	let k = (k0 as! i32) as int;
+	guard w > 0 && hh > 0 && n > 0 else { return false; }
+	guard k >= 1 && k <= 64 else { return false; }
+	gw = w;
+	gh = hh;
+	nf = n;
+	K = k;
+	for a in 3 {
+		let l, _ = binary::read_f32le(h, 16 + a * 4);
+		let u, _ = binary::read_f32le(h, 28 + a * 4);
+		lo[a] = l;
+		hi[a] = u;
+	}
+	pts.clear();
+	true
+}
+fn cr(p0 real, p1 real, p2 real, p3 real, t real) real {
+	let t2 = t * t;
+	let t3 = t2 * t;
+	0.5 * (2.0 * p1 + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3)
+}
+fn cx(ctrl const f32[:], w int, r int, c int, a int) real {
+	let b = r * w;
+	if c < 0 {
+		let e real = ctrl[b * 3 + a];
+		let n real = ctrl[(b + min(1, w - 1)) * 3 + a];
+		return 2.0 * e - n;
+	}
+	if c >= w {
+		let e real = ctrl[(b + w - 1) * 3 + a];
+		let n real = ctrl[(b + max(w - 2, 0)) * 3 + a];
+		return 2.0 * e - n;
+	}
+	let v real = ctrl[(b + c) * 3 + a];
+	v
+}
+fn cy(ctrl const f32[:], w int, h int, r int, c int, a int) real {
+	if r < 0 {
+		return 2.0 * cx(ctrl, w, 0, c, a) - cx(ctrl, w, min(1, h - 1), c, a);
+	}
+	if r >= h {
+		return 2.0 * cx(ctrl, w, h - 1, c, a) - cx(ctrl, w, max(h - 2, 0), c, a);
+	}
+	cx(ctrl, w, r, c, a)
+}
+fn upsample(ctrl const f32[:], w int, h int, k int, out f32[:]) {
+	let ow = (w - 1) * k + 1;
+	let oh = (h - 1) * k + 1;
+	for jy in oh {
+		var iy = jy / k;
+		var fy = (jy % k) / (k * 1.0);
+		if iy >= h - 1 && h > 1 {
+			iy = h - 2;
+			fy = 1.0;
+		}
+		for jx in ow {
+			var ix = jx / k;
+			var fx = (jx % k) / (k * 1.0);
+			if ix >= w - 1 && w > 1 {
+				ix = w - 2;
+				fx = 1.0;
+			}
+			for a in 3 {
+				var rv real[4] = [0.0; 4];
+				for m in 4 {
+					let r = iy - 1 + m;
+					rv[m] = cr(cy(ctrl, w, h, r, ix - 1, a), cy(ctrl, w, h, r, ix, a), cy(ctrl, w, h, r, ix + 1, a), cy(ctrl, w, h, r, ix + 2, a), fx);
+				}
+				let v = cr(rv[0], rv[1], rv[2], rv[3], fy);
+				out[(jy * ow + jx) * 3 + a] = v as f32;
+			}
+		}
+	}
+}
+fn gp(p const f32[:], w int, i int, j int, a int) real {
+	let v real = p[(j * w + i) * 3 + a];
+	v
+}
+fn normals(p const f32[:], w int, h int, out f32[:]) {
+	for j in h {
+		for i in w {
+			var dc real[3] = [0.0; 3];
+			var dr real[3] = [0.0; 3];
+			for a in 3 {
+				dc[a] = gp(p, w, min(i + 1, w - 1), j, a) - gp(p, w, max(i - 1, 0), j, a);
+				dr[a] = gp(p, w, i, min(j + 1, h - 1), a) - gp(p, w, i, max(j - 1, 0), a);
+			}
+			let nx = dc[1] * dr[2] - dc[2] * dr[1];
+			let ny = dc[2] * dr[0] - dc[0] * dr[2];
+			let nz = dc[0] * dr[1] - dc[1] * dr[0];
+			let len = sqrt(nx * nx + ny * ny + nz * nz);
+			let o = (j * w + i) * 3;
+			if len < 0.000000001 {
+				out[o] = 0.0;
+				out[o + 1] = 1.0;
+				out[o + 2] = 0.0;
+			} else {
+				out[o] = (nx / len) as f32;
+				out[o + 1] = (ny / len) as f32;
+				out[o + 2] = (nz / len) as f32;
+			}
+		}
+	}
+}
