@@ -1,0 +1,363 @@
+=== -7f5bd70a70fa28d9
+namespace voxel;
+import math;
+import vec;
+import noise.noise;
+=== -1601e661b697e71b
+struct Grid { nx int, ny int, nz int, cell real, org double3, d f32[>..] }
+struct Box { x0 int, y0 int, z0 int, x1 int, y1 int, z1 int }
+struct Mesh { pos f32[>..], nrm f32[>..], idx u32[>..] }
+=== 7cd8cccfcd5872fb
+fn make(nx int, ny int, nz int, cell real, org double3) Grid {
+	var g = Grid { nx: nx, ny: ny, nz: nz, cell: cell, org: org, d: [] };
+	g.d.resize(nx * ny * nz, 1.0);
+	g
+}
+fn get(g Grid&, ix int, iy int, iz int) real {
+	let x = clamp(ix, 0, g.nx - 1);
+	let y = clamp(iy, 0, g.ny - 1);
+	let z = clamp(iz, 0, g.nz - 1);
+	g.d[(z * g.ny + y) * g.nx + x]
+}
+fn put(g Grid&, ix int, iy int, iz int, v real) {
+	if ix >= 0 && ix < g.nx && iy >= 0 && iy < g.ny && iz >= 0 && iz < g.nz {
+		g.d[(iz * g.ny + iy) * g.nx + ix] = v as f32;
+	}
+}
+fn point(g Grid&, ix int, iy int, iz int) double3 {
+	double3 { g.org.x + ix * g.cell, g.org.y + iy * g.cell, g.org.z + iz * g.cell }
+}
+fn whole(g Grid&) Box {
+	Box { 0, 0, 0, g.nx - 1, g.ny - 1, g.nz - 1 }
+}
+=== 6429659f8a48d8be
+fn sample(g Grid&, p double3) real {
+	let x = clamp((p.x - g.org.x) / g.cell, 0.0, (g.nx - 1) as real);
+	let y = clamp((p.y - g.org.y) / g.cell, 0.0, (g.ny - 1) as real);
+	let z = clamp((p.z - g.org.z) / g.cell, 0.0, (g.nz - 1) as real);
+	let ix = x as int;
+	let iy = y as int;
+	let iz = z as int;
+	let fx = x - ix;
+	let fy = y - iy;
+	let fz = z - iz;
+	fn at(ax int, ay int, az int) real {
+		let cx = clamp(ax, 0, g.nx - 1);
+		let cy = clamp(ay, 0, g.ny - 1);
+		let cz = clamp(az, 0, g.nz - 1);
+		let v real = g.d[(cz * g.ny + cy) * g.nx + cx];
+		v
+	}
+	let v000 = at(ix, iy, iz);
+	let v100 = at(ix + 1, iy, iz);
+	let v010 = at(ix, iy + 1, iz);
+	let v110 = at(ix + 1, iy + 1, iz);
+	let v001 = at(ix, iy, iz + 1);
+	let v101 = at(ix + 1, iy, iz + 1);
+	let v011 = at(ix, iy + 1, iz + 1);
+	let v111 = at(ix + 1, iy + 1, iz + 1);
+	let a = v000 + (v100 - v000) * fx;
+	let b = v010 + (v110 - v010) * fx;
+	let c = v001 + (v101 - v001) * fx;
+	let e = v011 + (v111 - v011) * fx;
+	let ab = a + (b - a) * fy;
+	let ce = c + (e - c) * fy;
+	ab + (ce - ab) * fz
+}
+=== 10640f50799b666d
+fn grad(g Grid&, p double3) double3 {
+	let h = g.cell;
+	fn s(qx real, qy real, qz real) real {
+		let x = clamp((qx - g.org.x) / g.cell, 0.0, (g.nx - 1) as real);
+		let y = clamp((qy - g.org.y) / g.cell, 0.0, (g.ny - 1) as real);
+		let z = clamp((qz - g.org.z) / g.cell, 0.0, (g.nz - 1) as real);
+		let ix = x as int;
+		let iy = y as int;
+		let iz = z as int;
+		let fx = x - ix;
+		let fy = y - iy;
+		let fz = z - iz;
+		fn at(ax int, ay int, az int) real {
+			let cx = clamp(ax, 0, g.nx - 1);
+			let cy = clamp(ay, 0, g.ny - 1);
+			let cz = clamp(az, 0, g.nz - 1);
+			let v real = g.d[(cz * g.ny + cy) * g.nx + cx];
+			v
+		}
+		let v000 = at(ix, iy, iz);
+		let v100 = at(ix + 1, iy, iz);
+		let v010 = at(ix, iy + 1, iz);
+		let v110 = at(ix + 1, iy + 1, iz);
+		let v001 = at(ix, iy, iz + 1);
+		let v101 = at(ix + 1, iy, iz + 1);
+		let v011 = at(ix, iy + 1, iz + 1);
+		let v111 = at(ix + 1, iy + 1, iz + 1);
+		let a = v000 + (v100 - v000) * fx;
+		let b = v010 + (v110 - v010) * fx;
+		let c = v001 + (v101 - v001) * fx;
+		let e = v011 + (v111 - v011) * fx;
+		let ab = a + (b - a) * fy;
+		let ce = c + (e - c) * fy;
+		ab + (ce - ab) * fz
+	}
+	let x = s(p.x + h, p.y, p.z) - s(p.x - h, p.y, p.z);
+	let y = s(p.x, p.y + h, p.z) - s(p.x, p.y - h, p.z);
+	let z = s(p.x, p.y, p.z + h) - s(p.x, p.y, p.z - h);
+	let len = sqrt(x * x + y * y + z * z);
+	if len < 1e-12 { return double3 { 0.0, 1.0, 0.0 }; }
+	double3 { x / len, y / len, z / len }
+}
+=== 14a656351b37125c
+fn from_noise(g Grid&, n noise::Noise, ground real, amp real) {
+	for iz in g.nz {
+		for iy in g.ny {
+			for ix in g.nx {
+				let p = double3 { g.org.x + ix * g.cell, g.org.y + iy * g.cell, g.org.z + iz * g.cell };
+				let v = (p.y - ground) - amp * noise::sample(n, p);
+				put(g, ix, iy, iz, v);
+			}
+		}
+	}
+}
+=== -7183602a840cc2e0
+fn reach(g Grid&, lo double3, hi double3) Box {
+	let mx = (g.nx - 1) as real;
+	let my = (g.ny - 1) as real;
+	let mz = (g.nz - 1) as real;
+	Box { clamp(floor((lo.x - g.org.x) / g.cell), 0.0, mx) as int, clamp(floor((lo.y - g.org.y) / g.cell), 0.0, my) as int, clamp(floor((lo.z - g.org.z) / g.cell), 0.0, mz) as int, clamp(ceil((hi.x - g.org.x) / g.cell), 0.0, mx) as int, clamp(ceil((hi.y - g.org.y) / g.cell), 0.0, my) as int, clamp(ceil((hi.z - g.org.z) / g.cell), 0.0, mz) as int }
+}
+=== 3575686955f0310a
+fn sphere(g Grid&, c double3, r real, add bool) Box {
+	let m = r + g.cell;
+	let mx = (g.nx - 1) as real;
+	let my = (g.ny - 1) as real;
+	let mz = (g.nz - 1) as real;
+	let b = Box { clamp(floor((c.x - m - g.org.x) / g.cell), 0.0, mx) as int, clamp(floor((c.y - m - g.org.y) / g.cell), 0.0, my) as int, clamp(floor((c.z - m - g.org.z) / g.cell), 0.0, mz) as int, clamp(ceil((c.x + m - g.org.x) / g.cell), 0.0, mx) as int, clamp(ceil((c.y + m - g.org.y) / g.cell), 0.0, my) as int, clamp(ceil((c.z + m - g.org.z) / g.cell), 0.0, mz) as int };
+	for iz in b.z0..b.z1 + 1 {
+		for iy in b.y0..b.y1 + 1 {
+			for ix in b.x0..b.x1 + 1 {
+				let x = g.org.x + ix * g.cell - c.x;
+				let y = g.org.y + iy * g.cell - c.y;
+				let z = g.org.z + iz * g.cell - c.z;
+				let dist = sqrt(x * x + y * y + z * z);
+				let at = (iz * g.ny + iy) * g.nx + ix;
+				let old real = g.d[at];
+				let nv = if add { min(old, dist - r) } else { max(old, r - dist) };
+				g.d[at] = nv as f32;
+			}
+		}
+	}
+	b
+}
+=== -57be0c386cecf627
+fn box_brush(g Grid&, lo double3, hi double3, add bool) Box {
+	let h = g.cell;
+	let mx = (g.nx - 1) as real;
+	let my = (g.ny - 1) as real;
+	let mz = (g.nz - 1) as real;
+	let b = Box { clamp(floor((lo.x - h - g.org.x) / g.cell), 0.0, mx) as int, clamp(floor((lo.y - h - g.org.y) / g.cell), 0.0, my) as int, clamp(floor((lo.z - h - g.org.z) / g.cell), 0.0, mz) as int, clamp(ceil((hi.x + h - g.org.x) / g.cell), 0.0, mx) as int, clamp(ceil((hi.y + h - g.org.y) / g.cell), 0.0, my) as int, clamp(ceil((hi.z + h - g.org.z) / g.cell), 0.0, mz) as int };
+	for iz in b.z0..b.z1 + 1 {
+		for iy in b.y0..b.y1 + 1 {
+			for ix in b.x0..b.x1 + 1 {
+				let px = g.org.x + ix * g.cell;
+				let py = g.org.y + iy * g.cell;
+				let pz = g.org.z + iz * g.cell;
+				let dist = max(max(max(lo.x - px, px - hi.x), max(lo.y - py, py - hi.y)), max(lo.z - pz, pz - hi.z));
+				let at = (iz * g.ny + iy) * g.nx + ix;
+				let old real = g.d[at];
+				let nv = if add { min(old, dist) } else { max(old, 0.0 - dist) };
+				g.d[at] = nv as f32;
+			}
+		}
+	}
+	b
+}
+=== -1200d211dc8c4d37
+fn mesh(g Grid&, b Box, out Mesh&) {
+	let x0 = max(b.x0 - 1, 0);
+	let y0 = max(b.y0 - 1, 0);
+	let z0 = max(b.z0 - 1, 0);
+	let x1 = min(b.x1, g.nx - 2);
+	let y1 = min(b.y1, g.ny - 2);
+	let z1 = min(b.z1, g.nz - 2);
+	let w = max(x1 - x0 + 1, 0);
+	let h = max(y1 - y0 + 1, 0);
+	let dp = max(z1 - z0 + 1, 0);
+	var cells int[>..] = [];
+	cells.resize(w * h * dp, -1);
+	for iz in z0..z1 + 1 {
+		for iy in y0..y1 + 1 {
+			for ix in x0..x1 + 1 {
+				var v = [0.0; 8];
+				var below = 0;
+				for c in 8 {
+					v[c] = get(g, ix + c % 2, iy + (c / 2) % 2, iz + c / 4);
+					if v[c] < 0.0 { below++; }
+				}
+				if below > 0 && below < 8 {
+					var sx = 0.0;
+					var sy = 0.0;
+					var sz = 0.0;
+					var count = 0;
+					for a in 8 {
+						for bit in [1, 2, 4] {
+							if (a / bit) % 2 == 0 {
+								let va = v[a];
+								let vb = v[a + bit];
+								if (va < 0.0) != (vb < 0.0) {
+									let t = va / (va - vb);
+									let ex = if bit == 1 { t } else { 0.0 };
+									let ey = if bit == 2 { t } else { 0.0 };
+									let ez = if bit == 4 { t } else { 0.0 };
+									sx += ((a % 2) as real) + ex;
+									sy += (((a / 2) % 2) as real) + ey;
+									sz += ((a / 4) as real) + ez;
+									count++;
+								}
+							}
+						}
+					}
+					let cn = count as real;
+					let p = double3 { g.org.x + ((ix as real) + sx / cn) * g.cell, g.org.y + ((iy as real) + sy / cn) * g.cell, g.org.z + ((iz as real) + sz / cn) * g.cell };
+					let n = grad(g, p);
+					cells[((iz - z0) * h + (iy - y0)) * w + (ix - x0)] = out.pos.len / 3;
+					out.pos.push(p.x as f32);
+					out.pos.push(p.y as f32);
+					out.pos.push(p.z as f32);
+					out.nrm.push(n.x as f32);
+					out.nrm.push(n.y as f32);
+					out.nrm.push(n.z as f32);
+				}
+			}
+		}
+	}
+	fn vertex_of(cx int, cy int, cz int) int {
+		if cx < x0 || cx > x1 || cy < y0 || cy > y1 || cz < z0 || cz > z1 { return -1; }
+		cells[((cz - z0) * h + (cy - y0)) * w + (cx - x0)]
+	}
+	fn add_tri(i int, j int, k int) {
+		let ax real = out.pos[i * 3];
+		let ay real = out.pos[i * 3 + 1];
+		let az real = out.pos[i * 3 + 2];
+		let ux real = out.pos[j * 3] - ax;
+		let uy real = out.pos[j * 3 + 1] - ay;
+		let uz real = out.pos[j * 3 + 2] - az;
+		let vx real = out.pos[k * 3] - ax;
+		let vy real = out.pos[k * 3 + 1] - ay;
+		let vz real = out.pos[k * 3 + 2] - az;
+		let mx real = out.nrm[i * 3] + out.nrm[j * 3] + out.nrm[k * 3];
+		let my real = out.nrm[i * 3 + 1] + out.nrm[j * 3 + 1] + out.nrm[k * 3 + 1];
+		let mz real = out.nrm[i * 3 + 2] + out.nrm[j * 3 + 2] + out.nrm[k * 3 + 2];
+		let facing = (uy * vz - uz * vy) * mx + (uz * vx - ux * vz) * my + (ux * vy - uy * vx) * mz;
+		out.idx.push(i as u32);
+		if facing < 0.0 {
+			out.idx.push(k as u32);
+			out.idx.push(j as u32);
+		} else {
+			out.idx.push(j as u32);
+			out.idx.push(k as u32);
+		}
+	}
+	for axis in 3 {
+		let lx = max(b.x0, if axis == 0 { 0 } else { 1 });
+		let ly = max(b.y0, if axis == 1 { 0 } else { 1 });
+		let lz = max(b.z0, if axis == 2 { 0 } else { 1 });
+		let hx = min(b.x1, g.nx - 2);
+		let hy = min(b.y1, g.ny - 2);
+		let hz = min(b.z1, g.nz - 2);
+		let dx = if axis == 0 { 1 } else { 0 };
+		let dy = if axis == 1 { 1 } else { 0 };
+		let dz = if axis == 2 { 1 } else { 0 };
+		for iz in lz..hz + 1 {
+			for iy in ly..hy + 1 {
+				for ix in lx..hx + 1 {
+					let low = get(g, ix, iy, iz) < 0.0;
+					let high = get(g, ix + dx, iy + dy, iz + dz) < 0.0;
+					if low != high {
+						var q = [0; 4];
+						for c in 4 {
+							let du = if c == 0 || c == 3 { -1 } else { 0 };
+							let dw = if c < 2 { -1 } else { 0 };
+							q[c] = if axis == 0 {
+								vertex_of(ix, iy + du, iz + dw)
+							} else if axis == 1 {
+								vertex_of(ix + dw, iy, iz + du)
+							} else {
+								vertex_of(ix + du, iy + dw, iz)
+							};
+						}
+						if q[0] >= 0 && q[1] >= 0 && q[2] >= 0 && q[3] >= 0 {
+							if low {
+								add_tri(q[0], q[1], q[2]);
+								add_tri(q[0], q[2], q[3]);
+							} else {
+								add_tri(q[0], q[2], q[1]);
+								add_tri(q[0], q[3], q[2]);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+=== 4b36975a88e45f90
+fn chunk_count(g Grid&, n int) int {
+	((g.nx - 1 + n - 1) / n) * ((g.ny - 1 + n - 1) / n) * ((g.nz - 1 + n - 1) / n)
+}
+fn chunk_box(g Grid&, n int, ci int) Box {
+	let cx = (g.nx - 1 + n - 1) / n;
+	let cy = (g.ny - 1 + n - 1) / n;
+	let i = ci % cx;
+	let j = (ci / cx) % cy;
+	let k = ci / (cx * cy);
+	Box { i * n, j * n, k * n, min((i + 1) * n, g.nx - 1), min((j + 1) * n, g.ny - 1), min((k + 1) * n, g.nz - 1) }
+}
+fn touch(g Grid&, n int, b Box, dirty bool[>..]&) {
+	let total = chunk_count(g, n);
+	if dirty.len < total { dirty.resize(total, false); }
+	for ci in total {
+		let c = chunk_box(g, n, ci);
+		if c.x0 - 1 <= b.x1 && c.x1 + 1 >= b.x0 && c.y0 - 1 <= b.y1 && c.y1 + 1 >= b.y0 && c.z0 - 1 <= b.z1 && c.z1 + 1 >= b.z0 {
+			dirty[ci] = true;
+		}
+	}
+}
+=== 2c9da5e1ba4a8e6b
+fn ray(g Grid&, org double3, dir double3, maxd real) bool, real {
+	var t = 0.0;
+	var prev = 0.0;
+	var first = true;
+	while t < maxd {
+		let v = sample(g, double3 { org.x + dir.x * t, org.y + dir.y * t, org.z + dir.z * t });
+		if v < 0.0 {
+			if first { return true, 0.0; }
+			var lo = prev;
+			var hi = t;
+			for i in 16 {
+				let mid = (lo + hi) * 0.5;
+				if sample(g, double3 { org.x + dir.x * mid, org.y + dir.y * mid, org.z + dir.z * mid }) < 0.0 { hi = mid; } else { lo = mid; }
+			}
+			return true, hi;
+		}
+		first = false;
+		prev = t;
+		t += max(v, g.cell * 0.25);
+	}
+	return false, maxd;
+}
+=== 58fa0c6143822b32
+fn solid(g Grid&, p double3) bool {
+	sample(g, p) < 0.0
+}
+fn push_out(g Grid&, c double3, r real) double3 {
+	var q = c;
+	for i in 8 {
+		let v = sample(g, q);
+		if v >= r { break; }
+		let n = grad(g, q);
+		let s = r - v;
+		q = double3 { q.x + n.x * s, q.y + n.y * s, q.z + n.z * s };
+	}
+	q
+}

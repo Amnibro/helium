@@ -1,0 +1,577 @@
+import math;
+import vec;
+import binary;
+namespace splat;
+let BALL = 0;
+let BOX = 1;
+let HIDE = 0;
+let TINT = 1;
+let NEAR = 0.2;
+struct Cloud { n int, pos f32[>..], scale f32[>..], rot f32[>..], col f32[>..] }
+struct Cov { xx real, xy real, xz real, yy real, yz real, zz real }
+struct Cam { eye double3, right double3, up double3, fwd double3, fx real, fy real, w int, h int }
+struct Blob { ok bool, px real, py real, depth real, a real, b real, c real, r real }
+struct Edit { shape int, c double3, r double3, soft real, mode int, tr real, tg real, tb real, amount real }
+struct Index { lo double3, cell real, nx int, ny int, nz int, start int[>..], items int[>..] }
+struct Portal { c double3, r real, to int, dest double3, yaw real }
+fn vsub(a double3, b double3) double3 { double3 { a.x - b.x, a.y - b.y, a.z - b.z } }
+fn vadd(a double3, b double3) double3 { double3 { a.x + b.x, a.y + b.y, a.z + b.z } }
+fn vmul(a double3, s real) double3 { double3 { a.x * s, a.y * s, a.z * s } }
+fn vdot(a double3, b double3) real { a.x * b.x + a.y * b.y + a.z * b.z }
+fn vcross(a double3, b double3) double3 { double3 { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x } }
+fn vlen(a double3) real { sqrt(vdot(a, a)) }
+fn vunit(a double3) double3 { vmul(a, 1.0 / vlen(a)) }
+fn add(c Cloud&, p double3, s double3, qw real, qx real, qy real, qz real, r real, g real, b real, a real) {
+	var w = qw;
+	var x = qx;
+	var y = qy;
+	var z = qz;
+	let l = sqrt(w * w + x * x + y * y + z * z);
+	if l < 0.000000000001 {
+		w = 1.0;
+		x = 0.0;
+		y = 0.0;
+		z = 0.0;
+	} else {
+		w /= l;
+		x /= l;
+		y /= l;
+		z /= l;
+	}
+	c.pos.push(p.x as f32);
+	c.pos.push(p.y as f32);
+	c.pos.push(p.z as f32);
+	c.scale.push(s.x as f32);
+	c.scale.push(s.y as f32);
+	c.scale.push(s.z as f32);
+	c.rot.push(w as f32);
+	c.rot.push(x as f32);
+	c.rot.push(y as f32);
+	c.rot.push(z as f32);
+	c.col.push(r as f32);
+	c.col.push(g as f32);
+	c.col.push(b as f32);
+	c.col.push(a as f32);
+	c.n += 1;
+}
+fn mean(c Cloud&, i int) double3 { double3 { c.pos[i * 3], c.pos[i * 3 + 1], c.pos[i * 3 + 2] } }
+fn load_splat(data const byte[:], c Cloud&) bool {
+	if data.len == 0 || data.len % 32 != 0 { return false; }
+	for i in data.len / 32 {
+		let at = i * 32;
+		var v f32[6] = [0.0; 6];
+		for k in 6 {
+			let value, ok = binary::read_f32le(data, at + k * 4);
+			if !ok { return false; }
+			v[k] = value as f32;
+		}
+		let p = double3 { v[0], v[1], v[2] };
+		let s = double3 { v[3], v[4], v[5] };
+		let r = (data[at + 24] as int) / 255.0;
+		let g = (data[at + 25] as int) / 255.0;
+		let b = (data[at + 26] as int) / 255.0;
+		let a = (data[at + 27] as int) / 255.0;
+		let qw = ((data[at + 28] as int) - 128) / 128.0;
+		let qx = ((data[at + 29] as int) - 128) / 128.0;
+		let qy = ((data[at + 30] as int) - 128) / 128.0;
+		let qz = ((data[at + 31] as int) - 128) / 128.0;
+		add(c, p, s, qw, qx, qy, qz, r, g, b, a);
+	}
+	return true;
+}
+fn save_splat(c Cloud&, out byte[>..]&) {
+	for i in c.n {
+		var v f32[6] = [0.0; 6];
+		for k in 3 {
+			v[k] = c.pos[i * 3 + k];
+			v[k + 3] = c.scale[i * 3 + k];
+		}
+		out.append(bytes_of(v));
+		for k in 4 {
+			let x real = c.col[i * 4 + k];
+			out.push(clamp(floor(x * 255.0 + 0.5), 0.0, 255.0) as int as byte);
+		}
+		for k in 4 {
+			let q real = c.rot[i * 4 + k];
+			out.push(clamp(floor(q * 128.0 + 128.0 + 0.5), 0.0, 255.0) as int as byte);
+		}
+	}
+}
+fn ply_slot(name const byte[:]) int {
+	if name == "x" { return 0; }
+	if name == "y" { return 1; }
+	if name == "z" { return 2; }
+	if name == "f_dc_0" { return 3; }
+	if name == "f_dc_1" { return 4; }
+	if name == "f_dc_2" { return 5; }
+	if name == "opacity" { return 6; }
+	if name == "scale_0" { return 7; }
+	if name == "scale_1" { return 8; }
+	if name == "scale_2" { return 9; }
+	if name == "rot_0" { return 10; }
+	if name == "rot_1" { return 11; }
+	if name == "rot_2" { return 12; }
+	if name == "rot_3" { return 13; }
+	return -1;
+}
+fn load_ply(data const byte[:], c Cloud&) bool {
+	var slot int[14] = [-1; 14];
+	var at = 0;
+	var np = 0;
+	var count = -1;
+	var format_ok = false;
+	var ended = false;
+	while !ended {
+		var e = at;
+		while e < data.len && data[e] != '\n' { e += 1; }
+		if e >= data.len { return false; }
+		let line = data[at..e];
+		at = e + 1;
+		if line == "end_header" {
+			ended = true;
+		} else if line == "format binary_little_endian 1.0" {
+			format_ok = true;
+		} else {
+			let parts = words(line);
+			if parts.len > 0 {
+				if parts[0] == "property" {
+					if parts.len != 3 { return false; }
+					if parts[1] != "float" { return false; }
+					if count >= 0 {
+						let k = ply_slot(parts[2]);
+						if k >= 0 { slot[k] = np; }
+						np += 1;
+					}
+				} else if parts[0] == "element" && parts.len == 3 {
+					if parts[1] == "vertex" {
+						let v, ok = parse_int(parts[2], 10);
+						if !ok || v < 0 { return false; }
+						count = v;
+					}
+				}
+			}
+		}
+	}
+	if !format_ok || count < 0 { return false; }
+	for k in 14 { if slot[k] < 0 { return false; } }
+	let size = np * 4;
+	if count > (data.len - at) / size { return false; }
+	for i in count {
+		let start = at + i * size;
+		var v f32[>..] = [];
+		for k in np {
+			let value, ok = binary::read_f32le(data, start + k * 4);
+			if !ok { return false; }
+			v.push(value as f32);
+		}
+		let p = double3 { v[slot[0]], v[slot[1]], v[slot[2]] };
+		let s = double3 { exp(v[slot[7]] as real), exp(v[slot[8]] as real), exp(v[slot[9]] as real) };
+		let red = clamp(0.5 + 0.28209479177387814 * (v[slot[3]] as real), 0.0, 1.0);
+		let green = clamp(0.5 + 0.28209479177387814 * (v[slot[4]] as real), 0.0, 1.0);
+		let blue = clamp(0.5 + 0.28209479177387814 * (v[slot[5]] as real), 0.0, 1.0);
+		let alpha = 1.0 / (1.0 + exp(0.0 - (v[slot[6]] as real)));
+		add(c, p, s, v[slot[10]], v[slot[11]], v[slot[12]], v[slot[13]], red, green, blue, alpha);
+	}
+	return true;
+}
+fn axes(c Cloud&, i int) double3, double3, double3 {
+	let w real = c.rot[i * 4];
+	let x real = c.rot[i * 4 + 1];
+	let y real = c.rot[i * 4 + 2];
+	let z real = c.rot[i * 4 + 3];
+	let ax = double3 { 1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y) };
+	let ay = double3 { 2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x) };
+	let az = double3 { 2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y) };
+	return ax, ay, az;
+}
+fn cov3(c Cloud&, i int) Cov {
+	let ax, ay, az = axes(c, i);
+	let sx real = c.scale[i * 3];
+	let sy real = c.scale[i * 3 + 1];
+	let sz real = c.scale[i * 3 + 2];
+	let u = sx * sx;
+	let v = sy * sy;
+	let t = sz * sz;
+	Cov {
+		xx: u * ax.x * ax.x + v * ay.x * ay.x + t * az.x * az.x,
+		xy: u * ax.x * ax.y + v * ay.x * ay.y + t * az.x * az.y,
+		xz: u * ax.x * ax.z + v * ay.x * ay.z + t * az.x * az.z,
+		yy: u * ax.y * ax.y + v * ay.y * ay.y + t * az.y * az.y,
+		yz: u * ax.y * ax.z + v * ay.y * ay.z + t * az.y * az.z,
+		zz: u * ax.z * ax.z + v * ay.z * ay.z + t * az.z * az.z
+	}
+}
+fn look(eye double3, target double3, up double3, fov_y real, w int, h int) Cam {
+	let fwd = vunit(vsub(target, eye));
+	let right = vunit(vcross(fwd, up));
+	let cup = vcross(right, fwd);
+	let fy = 0.5 * h / tan(0.5 * fov_y);
+	Cam { eye: eye, right: right, up: cup, fwd: fwd, fx: fy, fy: fy, w: w, h: h }
+}
+fn cov_apply(m Cov, v double3) double3 {
+	double3 { m.xx * v.x + m.xy * v.y + m.xz * v.z, m.xy * v.x + m.yy * v.y + m.yz * v.z, m.xz * v.x + m.yz * v.y + m.zz * v.z }
+}
+fn project(c Cloud&, i int, cam Cam) Blob {
+	let d = vsub(mean(c, i), cam.eye);
+	let x = vdot(d, cam.right);
+	let y = vdot(d, cam.up);
+	let z = vdot(d, cam.fwd);
+	if z < NEAR { return Blob { ok: false, px: 0.0, py: 0.0, depth: z, a: 0.0, b: 0.0, c: 0.0, r: 0.0 }; }
+	let m = cov3(c, i);
+	let mr = cov_apply(m, cam.right);
+	let mu = cov_apply(m, cam.up);
+	let mf = cov_apply(m, cam.fwd);
+	let v00 = vdot(cam.right, mr);
+	let v01 = vdot(cam.right, mu);
+	let v02 = vdot(cam.right, mf);
+	let v11 = vdot(cam.up, mu);
+	let v12 = vdot(cam.up, mf);
+	let v22 = vdot(cam.fwd, mf);
+	let p = cam.fx / z;
+	let q = 0.0 - cam.fx * x / (z * z);
+	let s = 0.0 - cam.fy / z;
+	let t = cam.fy * y / (z * z);
+	let a = p * p * v00 + 2.0 * p * q * v02 + q * q * v22 + 0.3;
+	let b = p * s * v01 + p * t * v02 + q * s * v12 + q * t * v22;
+	let cc = s * s * v11 + 2.0 * s * t * v12 + t * t * v22 + 0.3;
+	let half = 0.5 * (a - cc);
+	let big = 0.5 * (a + cc) + sqrt(half * half + b * b);
+	Blob { ok: true, px: 0.5 * cam.w + cam.fx * x / z, py: 0.5 * cam.h - cam.fy * y / z, depth: z, a: a, b: b, c: cc, r: 3.0 * sqrt(big) }
+}
+fn order(c Cloud&, cam Cam, out u32[>..]&) {
+	var depth real[>..] = [];
+	var ids u32[>..] = [];
+	for i in c.n {
+		let z = vdot(vsub(mean(c, i), cam.eye), cam.fwd);
+		depth.push(z);
+		if z >= NEAR { ids.push(i as u32); }
+	}
+	stable_sort(ids) { a, b => depth[a as int] > depth[b as int] };
+	out.append(ids);
+}
+fn raster(c Cloud&, cam Cam, out f32[>..]&) {
+	let base = out.len;
+	out.resize(base + cam.w * cam.h * 4, 0.0);
+	var ids u32[>..] = [];
+	order(c, cam, ids);
+	for id in ids {
+		let i = id as int;
+		let s = project(c, i, cam);
+		if !s.ok { continue; }
+		let det = s.a * s.c - s.b * s.b;
+		if !(det > 0.0) { continue; }
+		let x0 = clamp(ceil(s.px - s.r - 0.5), 0.0, cam.w as real) as int;
+		let x1 = clamp(floor(s.px + s.r - 0.5), -1.0, (cam.w - 1) as real) as int;
+		let y0 = clamp(ceil(s.py - s.r - 0.5), 0.0, cam.h as real) as int;
+		let y1 = clamp(floor(s.py + s.r - 0.5), -1.0, (cam.h - 1) as real) as int;
+		for y in y0..y1 + 1 {
+			for x in x0..x1 + 1 {
+				let dx = x + 0.5 - s.px;
+				let dy = y + 0.5 - s.py;
+				if dx * dx + dy * dy > s.r * s.r { continue; }
+				let power = -0.5 * (s.c * dx * dx - 2.0 * s.b * dx * dy + s.a * dy * dy) / det;
+				let alpha = min(0.99, c.col[i * 4 + 3] * exp(power));
+				if alpha < 1.0 / 255.0 { continue; }
+				let at = base + (y * cam.w + x) * 4;
+				for k in 3 { out[at + k] = (c.col[i * 4 + k] * alpha + out[at + k] * (1.0 - alpha)) as f32; }
+				out[at + 3] = (alpha + out[at + 3] * (1.0 - alpha)) as f32;
+			}
+		}
+	}
+}
+fn pack(c Cloud&, ids const u32[:], out f32[>..]&) {
+	for id in ids {
+		let i = id as int;
+		let m = cov3(c, i);
+		out.push(c.pos[i * 3]);
+		out.push(c.pos[i * 3 + 1]);
+		out.push(c.pos[i * 3 + 2]);
+		out.push(c.col[i * 4 + 3]);
+		out.push(m.xx as f32);
+		out.push(m.xy as f32);
+		out.push(m.xz as f32);
+		out.push(m.yy as f32);
+		out.push(m.yz as f32);
+		out.push(m.zz as f32);
+		out.push(0.0);
+		out.push(0.0);
+		out.push(c.col[i * 4]);
+		out.push(c.col[i * 4 + 1]);
+		out.push(c.col[i * 4 + 2]);
+		out.push(0.0);
+	}
+}
+fn sdf(e Edit, p double3) real {
+	if e.shape == BALL { return vlen(vsub(p, e.c)) - e.r.x; }
+	let qx = abs(p.x - e.c.x) - e.r.x;
+	let qy = abs(p.y - e.c.y) - e.r.y;
+	let qz = abs(p.z - e.c.z) - e.r.z;
+	let outer = vlen(double3 { max(qx, 0.0), max(qy, 0.0), max(qz, 0.0) });
+	return outer + min(0.0, max(qx, max(qy, qz)));
+}
+fn weight(e Edit, p double3) real {
+	let d = sdf(e, p);
+	if d <= 0.0 { return 1.0; }
+	if e.soft > 0.0 && d < e.soft {
+		let t = d / e.soft;
+		return 1.0 - t * t * (3.0 - 2.0 * t);
+	}
+	return 0.0;
+}
+fn copy_cloud(c Cloud&, out Cloud&) {
+	out.n = c.n;
+	out.pos.clear();
+	out.pos.append(c.pos);
+	out.scale.clear();
+	out.scale.append(c.scale);
+	out.rot.clear();
+	out.rot.append(c.rot);
+	out.col.clear();
+	out.col.append(c.col);
+}
+fn edit(c Cloud&, edits const Edit[:], out Cloud&) {
+	copy_cloud(c, out);
+	for i in out.n {
+		let p = mean(out, i);
+		for e in edits {
+			let k = weight(e, p) * e.amount;
+			if e.mode == HIDE {
+				out.col[i * 4 + 3] = (out.col[i * 4 + 3] * (1.0 - k)) as f32;
+			} else if e.mode == TINT {
+				out.col[i * 4] = (out.col[i * 4] + (e.tr - out.col[i * 4]) * k) as f32;
+				out.col[i * 4 + 1] = (out.col[i * 4 + 1] + (e.tg - out.col[i * 4 + 1]) * k) as f32;
+				out.col[i * 4 + 2] = (out.col[i * 4 + 2] + (e.tb - out.col[i * 4 + 2]) * k) as f32;
+			}
+		}
+	}
+}
+fn index(c Cloud&, cell real) Index {
+	var lo = double3 { 0.0, 0.0, 0.0 };
+	var hi = double3 { 0.0, 0.0, 0.0 };
+	for i in c.n {
+		let p = mean(c, i);
+		if i == 0 {
+			lo = p;
+			hi = p;
+		} else {
+			lo = double3 { min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z) };
+			hi = double3 { max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z) };
+		}
+	}
+	var nx = 0;
+	var ny = 0;
+	var nz = 0;
+	if c.n > 0 {
+		nx = floor((hi.x - lo.x) / cell) as int + 1;
+		ny = floor((hi.y - lo.y) / cell) as int + 1;
+		nz = floor((hi.z - lo.z) / cell) as int + 1;
+	}
+	let cells = nx * ny * nz;
+	var ix = Index { lo: lo, cell: cell, nx: nx, ny: ny, nz: nz, start: [..cells + 1], items: [..c.n] };
+	ix.start.resize(cells + 1, 0);
+	ix.items.resize(c.n, 0);
+	var keys int[>..] = [];
+	for i in c.n {
+		let p = mean(c, i);
+		let x = floor((p.x - lo.x) / cell) as int;
+		let y = floor((p.y - lo.y) / cell) as int;
+		let z = floor((p.z - lo.z) / cell) as int;
+		let k = (z * ny + y) * nx + x;
+		keys.push(k);
+		ix.start[k + 1] += 1;
+	}
+	for k in cells { ix.start[k + 1] += ix.start[k]; }
+	var cursor int[>..] = [];
+	cursor.append(ix.start);
+	for i in c.n {
+		let k = keys[i];
+		ix.items[cursor[k]] = i;
+		cursor[k] += 1;
+	}
+	return ix;
+}
+fn near(ix Index&, p double3, r real, out int[>..]&) {
+	if ix.nx <= 0 || ix.ny <= 0 || ix.nz <= 0 { return; }
+	let ax = floor((p.x - r - ix.lo.x) / ix.cell);
+	let ay = floor((p.y - r - ix.lo.y) / ix.cell);
+	let az = floor((p.z - r - ix.lo.z) / ix.cell);
+	let bx = floor((p.x + r - ix.lo.x) / ix.cell);
+	let by = floor((p.y + r - ix.lo.y) / ix.cell);
+	let bz = floor((p.z + r - ix.lo.z) / ix.cell);
+	if bx < 0.0 || by < 0.0 || bz < 0.0 || ax >= ix.nx || ay >= ix.ny || az >= ix.nz { return; }
+	let x0 = max(ax, 0.0) as int;
+	let y0 = max(ay, 0.0) as int;
+	let z0 = max(az, 0.0) as int;
+	let x1 = min(bx, (ix.nx - 1) as real) as int;
+	let y1 = min(by, (ix.ny - 1) as real) as int;
+	let z1 = min(bz, (ix.nz - 1) as real) as int;
+	for z in z0..z1 + 1 {
+		for y in y0..y1 + 1 {
+			for x in x0..x1 + 1 {
+				let k = (z * ix.ny + y) * ix.nx + x;
+				for j in ix.start[k]..ix.start[k + 1] { out.push(ix.items[j]); }
+			}
+		}
+	}
+}
+fn collide(c Cloud&, ix Index&, p double3, r real, min_a real) bool, double3 {
+	var ids int[>..] = [];
+	near(ix, p, r + ix.cell, ids);
+	var hit = false;
+	var deepest = 0.0;
+	var best = 0;
+	for i in ids {
+		if c.col[i * 4 + 3] < min_a { continue; }
+		let d = vsub(p, mean(c, i));
+		let ax, ay, az = axes(c, i);
+		let sx real = c.scale[i * 3];
+		let sy real = c.scale[i * 3 + 1];
+		let sz real = c.scale[i * 3 + 2];
+		let u = vdot(d, ax) / (2.0 * sx + r);
+		let v = vdot(d, ay) / (2.0 * sy + r);
+		let w = vdot(d, az) / (2.0 * sz + r);
+		let m = sqrt(u * u + v * v + w * w);
+		if m < 1.0 {
+			let depth = (1.0 - m) * (2.0 * min(sx, min(sy, sz)) + r);
+			if !hit || depth > deepest {
+				hit = true;
+				deepest = depth;
+				best = i;
+			}
+		}
+	}
+	if !hit { return false, p; }
+	let away = vsub(p, mean(c, best));
+	let l = vlen(away);
+	var dir = double3 { 0.0, 1.0, 0.0 };
+	if l > 0.0 { dir = vmul(away, 1.0 / l); }
+	return true, vadd(p, vmul(dir, deepest));
+}
+fn thin(c Cloud&, keep real, out Cloud&) {
+	if keep >= 1.0 {
+		copy_cloud(c, out);
+		return;
+	}
+	var score real[>..] = [];
+	var ids int[>..] = [];
+	var chosen bool[>..] = [];
+	for i in c.n {
+		let volume real = c.scale[i * 3] * c.scale[i * 3 + 1] * c.scale[i * 3 + 2];
+		score.push(c.col[i * 4 + 3] * pow(volume, 1.0 / 3.0));
+		ids.push(i);
+		chosen.push(false);
+	}
+	stable_sort(ids) { a, b => score[a] > score[b] };
+	let count = clamp(ceil(c.n * keep), 0.0, c.n as real) as int;
+	for k in count { chosen[ids[k]] = true; }
+	var grow = 1.0;
+	if keep > 0.0 { grow = pow(1.0 / keep, 1.0 / 3.0); }
+	out.n = 0;
+	out.pos.clear();
+	out.scale.clear();
+	out.rot.clear();
+	out.col.clear();
+	for i in c.n {
+		if !chosen[i] { continue; }
+		out.pos.append(c.pos[i * 3..i * 3 + 3]);
+		for k in 3 { out.scale.push((c.scale[i * 3 + k] * grow) as f32); }
+		out.rot.append(c.rot[i * 4..i * 4 + 4]);
+		out.col.append(c.col[i * 4..i * 4 + 4]);
+		out.n += 1;
+	}
+}
+fn inside(p Portal, x double3) bool { vlen(vsub(x, p.c)) < p.r }
+fn blend(p Portal, eye double3) real {
+	let d = vlen(vsub(eye, p.c));
+	let half = 0.5 * p.r;
+	if d >= p.r { return 0.0; }
+	if d <= half { return 1.0; }
+	let t = (d - half) / half;
+	return 1.0 - t * t * (3.0 - 2.0 * t);
+}
+fn crossed(p Portal, a double3, b double3) bool {
+	let half = 0.5 * p.r;
+	vlen(vsub(a, p.c)) >= half && vlen(vsub(b, p.c)) < half
+}
+fn yaw_turn(v double3, yaw real) double3 {
+	let co = cos(yaw);
+	let si = sin(yaw);
+	double3 { v.x * co + v.z * si, v.y, v.z * co - v.x * si }
+}
+fn through(p Portal, x double3, dir double3) double3, double3 {
+	return vadd(p.dest, yaw_turn(vsub(x, p.c), p.yaw)), yaw_turn(dir, p.yaw);
+}
+fn rank(c Cloud&, i int) real {
+	let sx real = c.scale[i * 3];
+	let sy real = c.scale[i * 3 + 1];
+	let sz real = c.scale[i * 3 + 2];
+	let a real = c.col[i * 4 + 3];
+	a * sx * sy * sz
+}
+fn stream_total(n int, l int, k int) int {
+	if k >= l - 1 { return n; }
+	min(max(n >> (l - 1 - k), 1), n)
+}
+fn push_u32(out byte[>..]&, v int) {
+	for k in 4 { out.push(((v >> (k * 8)) & 255) as byte); }
+}
+fn save_stream(c Cloud&, levels int, out byte[>..]&) {
+	let l = clamp(levels, 1, 12);
+	out.push(83);
+	out.push(80);
+	out.push(76);
+	out.push(86);
+	push_u32(out, l);
+	var before = 0;
+	for k in l {
+		let total = stream_total(c.n, l, k);
+		push_u32(out, total - before);
+		before = total;
+	}
+	var score real[>..] = [];
+	var ids int[>..] = [];
+	for i in c.n {
+		score.push(rank(c, i));
+		ids.push(i);
+	}
+	stable_sort(ids) { a, b => score[a] > score[b] };
+	var t = Cloud { n: 0, pos: [..c.n * 3], scale: [..c.n * 3], rot: [..c.n * 4], col: [..c.n * 4] };
+	for i in ids {
+		let s = double3 { c.scale[i * 3], c.scale[i * 3 + 1], c.scale[i * 3 + 2] };
+		add(t, mean(c, i), s, c.rot[i * 4], c.rot[i * 4 + 1], c.rot[i * 4 + 2], c.rot[i * 4 + 3], c.col[i * 4], c.col[i * 4 + 1], c.col[i * 4 + 2], c.col[i * 4 + 3]);
+	}
+	save_splat(t, out);
+}
+fn stream_levels(data const byte[:]) int {
+	if data.len < 8 { return 0; }
+	if data[0] != 83 || data[1] != 80 || data[2] != 76 || data[3] != 86 { return 0; }
+	let count, ok = binary::read_u32le(data, 4);
+	if !ok { return 0; }
+	let l = count as int;
+	if l < 1 || l > 12 || data.len < 8 + 4 * l { return 0; }
+	var total = 0;
+	var m = 0;
+	for k in l {
+		let size, good = binary::read_u32le(data, 8 + 4 * k);
+		if !good { break; }
+		total += size as int;
+		if 8 + 4 * l + 32 * total > data.len { break; }
+		m += 1;
+	}
+	return m;
+}
+fn load_stream(data const byte[:], upto int, c Cloud&) int {
+	let m = min(upto, stream_levels(data));
+	if m <= 0 { return m; }
+	let l, ok = binary::read_u32le(data, 4);
+	if !ok { return 0; }
+	let start = 8 + 4 * (l as int);
+	var total = 0;
+	for k in m {
+		let size, good = binary::read_u32le(data, 8 + 4 * k);
+		if !good { return 0; }
+		total += size as int;
+	}
+	if total > 0 { load_splat(data[start..start + 32 * total], c); }
+	return m;
+}

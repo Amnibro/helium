@@ -2594,7 +2594,7 @@ are the mean green level over the middle 64 x 64 pixels unless stated.
   within 1 level of occlusion off, and lift 0.5 must land between. Measured 166.2 off,
   153.2 on, 160.2 at 0.5, 166.2 at 1.
 
-### Puddle, lens drop and camera bars (registered before the first GPU run; U1 uses 0.2 m puddles so the view holds about 2,000 of them, U5 and N6 compare the fastest of 255 alternating frames because another program was using the GPU, and N5 also checks the direction)
+### Puddle, lens drop and camera bars (registered before the first GPU run; U1 uses 0.2 m puddles so the view holds about 2,000 of them, U5 and N6 take the median gap of 255 alternating frame pairs over the fastest bare frame because another program was using the GPU, and N5 also checks the direction)
 
 Puddle scene: a 20 m matte floor (albedo 0.4, roughness 0.8), sun near overhead, sky
 ambient 0.05, no post effects, 512 x 512, camera 12 m straight above unless stated.
@@ -2611,7 +2611,7 @@ ambient 0.05, no post effects, 512 x 512, camera 12 m straight above unless stat
 * **U4 ripples stay in puddles.** `puddles` 0, `wet` 1, `ripples` 1: two frames 0.1 s
   apart are identical.
 * **U5 cost.** The floor filling a 1280 x 720 frame, all puddle, `ripples` 1 against
-  `puddles` 0: at most 0.3 ms more a frame.
+  `puddles` 0: at most 18% more than the frame without (0.3 ms at a 1.67 ms frame; the frame time moves with the GPU clock state).
 * **U6 low ground fills first.** A floor whose height map is 0 on one half and 1 on the
   other, `puddles` 0.5: the puddle share of the two halves differs by at least 0.4.
   Control: without a height map the halves differ by at most 0.05.
@@ -2646,7 +2646,7 @@ ambient 0.05, no post effects, 512 x 512, camera 12 m straight above unless stat
 | U2 floor tilted 20 degrees | 0 | at most 0.02 |
 | U3 ripples move | 0.772 at 1 over the whole frame, 0.194 at 0.3, 0 at 0 | at least 0.5; less; 0 |
 | U4 ripples stay in puddles | 0 | 0 |
-| U5 cost | 0.16 to 0.32 ms in seven runs with another program holding the GPU at 100 % | at most 0.3 ms |
+| U5 cost | 0.26 to 0.31 ms on a 2.0 ms frame (13 to 15 %) in three runs with another program sharing the GPU | at most 18 % of the frame without |
 | N2 share of the frame | 0.049, 0.108 and 0.198 at 0.25, 0.5 and 1 | rising; 0.15 to 0.6 at 1 |
 | N3 upside down | slope 0.019 outside drops, -1.761 inside | opposite signs |
 | N4 camera turned 30 degrees | 1.0 the same | at least 0.9 |

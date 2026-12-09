@@ -39,7 +39,7 @@ runs, directional focus navigation for gamepads, tweens, and string tables.
 | U3 | **PASS**: worst easing error 6.7e-16; end value exactly 37.5; chained tween 23.75 at half, exactly 10 at the end |
 | U4 | **PASS**: runs as expected; 1277 wrapped lines over 200 trials, 0 too wide, 0 split words |
 | U5 | **PASS**: fr-CA → fr → `[key]`, `{name}`/`{0}`, `{{`/`}}` |
-| U6 | **PASS**: centres, outside-corner pixels and all four border sides within 1/255 |
+| U6 | **PASS**: centres, outside-corner pixels and all four border sides within 1/255 of the panel shader's glass look (fill 1.03x at the top to 0.95x at the bottom plus a top highlight, borders brightened toward the top) |
 
 Honest notes:
 

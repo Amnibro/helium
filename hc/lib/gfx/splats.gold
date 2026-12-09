@@ -1,0 +1,22 @@
+use std
+into splats.amni
+
+Namespace splats; imports gfx, math, vec and splat.splat. The GPU draw pass for Gaussian splat clouds from the `splat` library: the cloud is sorted far to near on the CPU, packed into a storage buffer and drawn as one screen-facing quad per splat whose fragment shader evaluates the 2D Gaussian, so the picture matches `splat::raster`. These already exist and are never defined here: `gfx::buffer(usage, size, data) gfx::Buffer`, `gfx::update_buffer(b, offset, data) bool`, `gfx::pipeline(vs, fs, desc) gfx::Pipeline`, `gfx::bind(pipe)`, `gfx::bind_storage_buffer(stage, slot, b)`, `gfx::uniforms(stage, slot, value)`, `gfx::draw(vertices)`, `gfx::release(x)` for a buffer or a pipeline, `gfx::perspective(fovy f32, aspect f32, near f32, far f32) gfx::mat4`, `gfx::look_at(eye float3, target float3, up float3) gfx::mat4`, `gfx::mul(a gfx::mat4, b gfx::mat4) gfx::mat4`, the builtins `embed_shader(path)` and `bytes_of(list)`, `splat::order(c, cam, ids)`, `splat::pack(c, ids, out)`, the constant `splat::NEAR`, the struct `gfx::PipelineDesc` with the fields depth_test, depth_write, blend and depth_compare (every other field keeps its default), and the constants `gfx::BUFFER_STORAGE`, `gfx::BLEND_PREMULTIPLIED`, `gfx::COMPARE_LESS_EQUAL` and `gfx::VERTEX`. A splat::Cloud is always taken by reference.
+
+A `ViewU` holds view_proj (gfx::mat4) and then five float4 values in this order: eye, right, up, fwd, focal.
+
+Module vars: capacity (int, 0), count (int, 0), buf (a gfx::Buffer), flat (a gfx::Pipeline), deep (a gfx::Pipeline) and cam (a splat::Cam).
+
+`ready() bool` is true when capacity is above zero.
+
+`init(n int) bool` prepares room for n splats; when capacity is already above zero it only gives true. Round n up to a multiple of 64, at least 64. buf is a buffer with usage `gfx::BUFFER_STORAGE` of 64 bytes per splat, filled with zero bytes. Both pipelines use `embed_shader("shaders/splat.vert")` and `embed_shader("shaders/splat.frag")`: flat has blend `gfx::BLEND_PREMULTIPLIED` and nothing else set; deep adds depth_test true, depth_write false and depth_compare `gfx::COMPARE_LESS_EQUAL`. Set capacity and give true.
+
+`show(c splat::Cloud&, view splat::Cam)` sorts and uploads the cloud for one camera; call it outside any pass, again whenever the camera or the cloud changes. With capacity zero it does nothing. Store view in cam. Get the far-to-near ids from `splat::order`; when there are more than capacity keep only the last capacity of them (the nearest). count becomes how many are kept. When count is above zero, pack those ids with `splat::pack` and write the bytes of the packed f32 list to buf at offset 0.
+
+`draw(view_proj gfx::mat4, depth bool)` draws inside the current color pass: nothing when count is zero. Bind deep when depth is true, else flat. Bind buf as the vertex stage's storage buffer in slot 0. Send a ViewU as the vertex stage's uniforms in slot 0, every number as f32: view_proj; eye as cam.eye with `splat::NEAR` in w; right, up and fwd from cam with 0 in w; focal as cam.fx, cam.fy, cam.w, cam.h. Draw count times 6 vertices.
+
+`matrix(view splat::Cam, near f32, far f32) gfx::mat4` gives the view-projection matrix that matches a splat camera: `gfx::perspective` with a vertical field of view of twice the arctangent of (half of view.h over view.fy), aspect view.w over view.h, and the given near and far, multiplied with `gfx::mul` onto `gfx::look_at` from the eye toward the eye plus fwd with view.up as up.
+
+`clear()` sets count to zero.
+
+`release()` does nothing when capacity is zero; otherwise it releases buf, flat and deep and sets capacity and count to zero.

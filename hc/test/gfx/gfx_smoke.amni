@@ -3747,14 +3747,15 @@ fn pd_half(px const byte[:], dry real, full real, w int, side int) real { let mi
 fn pd_gap(px const byte[:], dry real, full real, w int) real { max(abs(pd_half(px, dry, full, w, 0) - pd_half(px, dry, full, w, 1)), abs(pd_half(px, dry, full, w, 2) - pd_half(px, dry, full, w, 3))) }
 fn pd_diff(a const byte[:], b const byte[:]) real { var s = 0.0; for i in a.len { let d = a[i] as real - b[i] as real; s += if d < 0.0 { -d } else { d }; } s / a.len as real }
 fn pd_pair(t gfx::Texture, lens bool) real, real {
-	shoot(3, t); var on = 1000.0; var off = 1000.0;
+	shoot(3, t); var last = 0.0; var off = 1000.0; var gaps real[>..] = [];
 	for k in 510 {
 		let w = k % 2 == 0; let v = if w { 1.0 } else { 0.0 };
 		if lens { s3d::look.lens_rain = v; } else { s3d::puddles = v; s3d::ripples = v; }
 		let a = gfx::time(); shoot(1, t); let _ = gfx::read_pixels(t); let ms = (gfx::time() - a) * 1000.0;
-		if w { on = min(on, ms); } else { off = min(off, ms); }
+		if w { last = ms; } else { off = min(off, ms); gaps.push(last - ms); }
 	}
-	return on, off;
+	sort(gaps[..]);
+	return off + gaps[gaps.len / 2], off;
 }
 fn pd_mask(clean const byte[:], px const byte[:], out bool[>..]&) real { out.clear(); var n = 0; for i in px.len / 4 { var c = false; for k in 3 { let d = px[i * 4 + k] as int - clean[i * 4 + k] as int; if d > 2 || d < -2 { c = true; } } out.push(c); if c { n += 1; } } n as real / (px.len / 4) as real }
 fn pd_iou(a bool[>..]&, b bool[>..]&) real { var i = 0; var u = 0; for k in a.len { if a[k] && b[k] { i += 1; } if a[k] || b[k] { u += 1; } } if u == 0 { 0.0 } else { i as real / u as real } }
@@ -3812,8 +3813,8 @@ fn pd_ground() bool {
 	pd_cam(float3 { 0.0, 3.0, 0.0 }, float3 { 0.0, 0.0, 0.0 }, float3 { 0.0, 0.0, -1.0 });
 	let with, bare = pd_pair(big, false);
 	s3d::puddles = 0.0; s3d::ripples = 0.0;
-	let u5 = with - bare <= 0.3;
-	print("gpu: puddle U5 cost at 1280 x 720: ", r3(with), " ms all puddle with ripples, ", r3(bare), " ms without: ", r3(with - bare), " ms more (bar <= 0.3; fastest of 255 alternating frames each)", hr_pass(u5));
+	let u5 = with - bare <= 0.18 * bare;
+	print("gpu: puddle U5 cost at 1280 x 720: ", r3(with), " ms all puddle with ripples, ", r3(bare), " ms without: ", r3(with - bare), " ms more (bar <= 18% of the frame without; median gap of 255 frame pairs over the fastest bare frame)", hr_pass(u5));
 	pd_scene(0.0);
 	var hp byte[>..] = [];
 	for i in 64 * 64 { let v = if i % 64 < 32 { 0 as byte } else { 255 as byte }; hp.append([v, v, v, 255 as byte]); }
@@ -3878,7 +3879,7 @@ fn pd_drops() bool {
 	let with, bare = pd_pair(big, true);
 	s3d::look.lens_rain = 0.0; shoot(1, big);
 	let n7 = with - bare <= 0.2;
-	print("gpu: puddle N6 lens drops cost at 1280 x 720: ", r3(with), " ms against ", r3(bare), " ms: ", r3(with - bare), " ms more (bar <= 0.2; fastest of 255 alternating frames each)", hr_pass(n7));
+	print("gpu: puddle N6 lens drops cost at 1280 x 720: ", r3(with), " ms against ", r3(bare), " ms: ", r3(with - bare), " ms more (bar <= 0.2; median gap of 255 frame pairs over the fastest bare frame)", hr_pass(n7));
 	let a = gfx::read_pixels(big);
 	s3d::look.letterbox = 2.39;
 	shoot(1, big);

@@ -154,6 +154,13 @@ fn px_ok(px const byte[:], w int, x int, y int, c float4, what const byte[:]) bo
 	if !ok { print("U6 ", what, " at ", x, ",", y, " got ", px[o], " ", px[o + 1], " ", px[o + 2], " want ", want[0] * 255.0, " ", want[1] * 255.0, " ", want[2] * 255.0); }
 	ok
 }
+fn glass(c float4, py int, y int, h int, edge bool) float4 {
+	let u = clamp((py as real + 0.5 - (y as real + h as real * 0.5)) / max(h as real * 0.5, 1.0) * 0.5 + 0.5, 0.0, 1.0);
+	let top = (1.0 - u) * (1.0 - u);
+	let k = if edge { 1.0 } else { 1.03 - 0.08 * u };
+	let a = if edge { 0.14 * top } else { 0.042 * top * (c.w as real) };
+	float4 { clamp(c.x as real * k + a, 0.0, 1.0) as f32, clamp(c.y as real * k + a, 0.0, 1.0) as f32, clamp(c.z as real * k + a, 0.0, 1.0) as f32, c.w }
+}
 fn u6() int {
 	if !gfx::open_headless(64, 64) { print("U6 skipped (no device: ", gfx::error()[..], ")"); return -1; }
 	let W = 320; let H = 200;
@@ -172,9 +179,9 @@ fn u6() int {
 	var ok = true;
 	for i in 3 {
 		let n = hud::N[ps[i]]; let x = n.x as int; let y = n.y as int; let w = n.w as int; let h = n.h as int;
-		ok = px_ok(px[..], W, x + w / 2, y + h / 2, cols[i], "centre") && ok;
+		ok = px_ok(px[..], W, x + w / 2, y + h / 2, glass(cols[i], y + h / 2, y, h, false), "centre") && ok;
 		if rad[i] > 0.0 { let k = (rad[i] - (rad[i] + 1.0) / sqrt(2.0) - 0.5) as int; ok = px_ok(px[..], W, x + k, y + k, bg, "outside corner") && ok; ok = px_ok(px[..], W, x + w - 1 - k, y + h - 1 - k, bg, "outside corner") && ok; }
-		if bws[i] > 0.0 { let b = (bws[i] / 2.0) as int; ok = px_ok(px[..], W, x + w / 2, y + b, edges[i], "top border") && ok; ok = px_ok(px[..], W, x + b, y + h / 2, edges[i], "left border") && ok; ok = px_ok(px[..], W, x + w - 1 - b, y + h / 2, edges[i], "right border") && ok; ok = px_ok(px[..], W, x + w / 2, y + h - 1 - b, edges[i], "bottom border") && ok; }
+		if bws[i] > 0.0 { let b = (bws[i] / 2.0) as int; ok = px_ok(px[..], W, x + w / 2, y + b, glass(edges[i], y + b, y, h, true), "top border") && ok; ok = px_ok(px[..], W, x + b, y + h / 2, glass(edges[i], y + h / 2, y, h, true), "left border") && ok; ok = px_ok(px[..], W, x + w - 1 - b, y + h / 2, glass(edges[i], y + h / 2, y, h, true), "right border") && ok; ok = px_ok(px[..], W, x + w / 2, y + h - 1 - b, glass(edges[i], y + h - 1 - b, y, h, true), "bottom border") && ok; }
 	}
 	var o byte[>..] = [];
 	if env("HUD_PNG", o) { let _s = gfx::save_png(tex, o[..]); }

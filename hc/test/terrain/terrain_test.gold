@@ -1,0 +1,27 @@
+use std
+into terrain_test.amni
+
+A test program for the `terrain` library; imports math, vec, os, noise.noise and terrain.terrain. Already provided and never defined here: everything in namespaces terrain and noise, including `noise::make(kind int, seed int) Noise` and the kind constant `noise::PERLIN`. Library structs that hold lists (fields, grids, meshes, graphs, clouds) are never passed by value: keep each in a named variable and pass that variable, which the library takes by reference.
+
+Module variable `FAILS int` starts at 0. `check(name, ok bool)` prints the name and " FAILED" and adds one to FAILS when ok is false, and prints nothing otherwise.
+
+`hills() terrain::Field`: n = noise::make(noise::PERLIN, 7) with frequency set to 0.05; give `terrain::from_noise(n, 65, 65, 1.0, 12.0)`.
+
+`t1()`: f = terrain::make(9, 9, 2.0); put 5.0 at sample (4, 4). Check "T1 sample" when height at world (8, 8) is within 1e-9 of 5. Check "T1 bilinear" when height at (7, 8) is within 1e-9 of 2.5. Check "T1 clamp" when height at (-50, 900) is 0. A plane: g = terrain::make(9, 9, 1.0) with every sample (ix, iz) put to ix; check "T1 normal" when normal at (4, 4) is within 1e-9 of (-1, 1, 0) scaled to length one, and "T1 slope" when slope there is within 1e-9 of pi over 4.
+
+`t2()`: f = terrain::make(33, 33, 1.0); brush RAISE at (16, 16) radius 6 amount 3. Check "T2 raise peak" when height at (16, 16) is within 1e-9 of 3, "T2 raise edge" when height at (16, 23) is 0, and "T2 monotone" when heights at (16, 16), (16, 18), (16, 20), (16, 22) strictly decrease. Then brush FLATTEN at (16, 16) radius 4 amount 1: check "T2 flatten" when height at (16, 17) is within 0.05 of 3 and above its value before the flatten. g = hills(); r0 is the sum over samples within 5 of (32, 32) of the absolute difference between a sample and its right neighbor; brush SMOOTH at (32, 32) radius 8 amount 1, three times; r1 the same sum after. Check "T2 smooth" when r1 is under r0.
+
+`t3()`: f = hills(); s0 is the sum of all heights and m0 the largest absolute height difference between direct neighbors; thermal with talus 0.3, rate 0.5, 40 passes; s1 and m1 likewise after. Check "T3 mass" when s1 is within 1e-3 of s0 and "T3 relax" when m1 is under m0.
+
+`t4()`: f = hills(); p = patch at (0, 0) with n 16, step 2, skirt 0: check "T4 counts" when it has 289 vertices and 1536 indices; "T4 up" when every triangle's geometric normal (from its three positions, cross of edge b minus a and c minus a) has y above 0; "T4 index range" when every index is under the vertex count. q = the same with skirt 1.5: check "T4 skirt counts" when it has 289 plus 68 vertices and 1536 plus 384 indices . A flat field z = terrain::make(33, 33, 1.0): its patch at (0, 0) with n 16, step 2, skirt 1.5 passes "T4 skirt drop" when exactly 68 of its vertices have y within 1e-6 of -1.5 and the other 289 have y 0. Check "T4 lod" when lod_for gives 0 for (5, 10, 4), 1 for (25, 10, 4), 3 for (10000, 10, 4).
+
+`t5()`: f = hills(); tiles from select with eye (10, 5, 10), size 8, split 2.0. Check "T5 some" when there are more than 4 tiles; "T5 cover" when the sum over tiles of (size times step) squared equals 64 squared; "T5 quads" when every tile has size 8; "T5 near fine" when the tile containing sample (10, 10) has step 1 and the tile containing sample (60, 60) has step above 1.
+
+`t6()`: f = hills(); over the 400 points (3 i plus 1.5, 3 k plus 1.5) for i and k from 0 to 19, w = layers with sand_h -4, snow_h 6, rock_slope 0.6: check "T6 sum" when every w has its four parts within 1e-6 of summing to 1 and "T6 range" when every part is within [0, 1]. Scatter with seed 9, region (0, 0) to (64, 64), spacing 2, max_slope 0.5, heights -100 to 100 into list a; again with region (16, 16) to (48, 48) into list b. Check "T6 scatter some" when a has more than 300 points; "T6 scatter on ground" when every point's y is within 1e-9 of height at its x and z; "T6 scatter stable" when the points of a that lie in [16, 48) on both x and z are exactly as many as b and each equals the matching b point in order.
+
+`t7()`: f = terrain::make(33, 33, 1.0) with every sample put to 4. Ray from (16, 20, 16) straight down with maxd 100: check "T7 hit" when it hits with t within 1e-3 of 16. Ray from (16, 20, 16) straight up: check "T7 miss" when it does not hit. Ray from (2, 10, 16) with direction (1, -1, 0) scaled to length one: check "T7 slant" when it hits with t within 1e-2 of 6 times the square root of 2.
+
+`main()`: t1 to t7; print "terrain: ok", or "terrain: FAILED " and the count and exit 1.
+
+expect:
+terrain: ok
