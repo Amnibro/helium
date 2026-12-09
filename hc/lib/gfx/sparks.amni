@@ -19,6 +19,8 @@ var cpu Spark[>..] = [];
 var live int = 0;
 var pending_slot int[>..] = [];
 var gravity float3 = float3 { 0.0, -9.8, 0.0 };
+var amount f32 = 1.0;
+var glow f32 = 1.0;
 var drag f32 = 0.6;
 var ground f32 = 0.0;
 var bounce f32 = 0.4;
@@ -54,8 +56,8 @@ fn clear() {
 
 // One particle: life in seconds, size shrinking from size0 to size1.
 fn emit(pos float3, vel float3, life f32, rgba float4, size0 f32, size1 f32) {
-	if capacity == 0 { return; }
-	pending.push(Spark { float4 { pos.x, pos.y, pos.z, life }, float4 { vel.x, vel.y, vel.z, life }, rgba, float4 { size1, size0, 0.0, 0.0 } });
+	if capacity == 0 || amount <= 0.0 { return; }
+	pending.push(Spark { float4 { pos.x, pos.y, pos.z, life }, float4 { vel.x, vel.y, vel.z, life }, float4 { rgba.x * glow, rgba.y * glow, rgba.z * glow, rgba.w * glow }, float4 { size1, size0, 0.0, 0.0 } });
 	pending_slot.push(next);
 	next = (next + 1) % capacity;
 }
@@ -64,7 +66,7 @@ fn emit(pos float3, vel float3, life f32, rgba float4, size0 f32, size1 f32) {
 fn burst(pos float3, dir float3, n int, speed f32, spread f32, life f32, rgba float4, size f32, seed int) {
 	var s = seed as uint * 2654435761 + 12345;
 	fn rnd(s uint&) f32 { s = s * 1103515245 + 12345; ((s >> 8) & 0xFFFF) as f32 / 65535.0 }
-	for k in n {
+	for k in (n as f32 * min(amount, 1.0) + 0.5) as int {
 		let jx = (rnd(s) * 2.0 - 1.0) * spread;
 		let jy = (rnd(s) * 2.0 - 1.0) * spread;
 		let jz = (rnd(s) * 2.0 - 1.0) * spread;

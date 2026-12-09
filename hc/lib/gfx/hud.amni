@@ -3,7 +3,7 @@ import vec;
 import math;
 import gfx;
 import gfx.sdf_font;
-struct Node { parent int, dir int, jus int, ali int, gap f32, pd f32, mar f32, wm int, wv f32, hm int, hv f32, grow f32, shrink f32, basis f32, minw f32, maxw f32, minh f32, maxh f32, abs bool, l f32, t f32, r f32, x f32, y f32, w f32, h f32, dw bool, dh bool, color float4, border float4, bw f32, radius f32, focusable bool, text int, opacity f32, ox f32, oy f32, scale f32, visible bool, text_len int = 0, first_kid int = -1, last_kid int = -1, next_sib int = -1 }
+struct Node { parent int, dir int, jus int, ali int, gap f32, pd f32, mar f32, wm int, wv f32, hm int, hv f32, grow f32, shrink f32, basis f32, minw f32, maxw f32, minh f32, maxh f32, abs bool, l f32, t f32, r f32, x f32, y f32, w f32, h f32, dw bool, dh bool, color float4, border float4, bw f32, radius f32, focusable bool, text int, opacity f32, ox f32, oy f32, scale f32, visible bool, text_len int = 0, first_kid int = -1, last_kid int = -1, next_sib int = -1, img int = -1 }
 let ROW = 0; let COL = 1;
 let START = 0; let END = 1; let CENTER = 2; let BETWEEN = 3; let AROUND = 4; let EVENLY = 5; let STRETCH = 3;
 let AUTO = 0; let PX = 1; let PCT = 2;
@@ -28,9 +28,10 @@ fn spec(n int, ax int, cb f32, cdef bool) f32 {
 }
 var TEXT_DROP f32 = 0.2;
 fn text_size(n int) float2 { rich(TEXT_POOL[N[n].text..N[n].text + N[n].text_len], 16.0, 0xffffff as u32); var w f32 = 0.0; var hh f32 = 0.0; for i in TXT.len { w += char_w(i); hh = max(hh, CSZ[i]); } float2 { w, hh * 1.55 } }
+fn wrapped_h(width f32) f32 { wrap(width); var tot f32 = 0.0; var last f32 = 0.0; var q = 0; while q < LINES.len { last = 0.0; for i in LINES[q]..LINES[q + 1] { last = max(last, CSZ[i]); } tot += last * 1.25; q += 2; } tot + last * 0.3 }
 fn intrinsic(n int, ax int) f32 {
 	let d = N[n].dir; let p = N[n].pd;
-	if N[n].text >= 0 && N[n].first_kid < 0 { let t = text_size(n); return (if ax == 0 { t.x } else { t.y }) + 2.0 * p; }
+	if N[n].text >= 0 && N[n].first_kid < 0 { let t = text_size(n); if ax == 1 && N[n].maxw >= 0.0 && t.x + 2.0 * p > N[n].maxw { return wrapped_h(N[n].maxw - 2.0 * p) + 2.0 * p; } return (if ax == 0 { t.x } else { t.y }) + 2.0 * p; }
 	var s f32 = 0.0; var k = 0;
 	var c = N[n].first_kid;
 	while c >= 0 {
@@ -271,6 +272,29 @@ fn set_text(n int, s const byte[:]) { let o = TEXT_POOL.len; TEXT_POOL.append(s)
 fn rgba(c float4, a f32) byte[4] { [(clamp(c.x, 0.0, 1.0) * 255.0 + 0.5) as byte, (clamp(c.y, 0.0, 1.0) * 255.0 + 0.5) as byte, (clamp(c.z, 0.0, 1.0) * 255.0 + 0.5) as byte, (clamp(c.w * a, 0.0, 1.0) * 255.0 + 0.5) as byte] }
 fn alpha_of(n int) f32 { var a f32 = 1.0; var p = n; while p >= 0 { a *= N[p].opacity; p = N[p].parent; } a }
 fn shown(n int) bool { var p = n; while p >= 0 { if !N[p].visible { return false; } p = N[p].parent; } true }
+struct ImgVtx { pos float2, uv float2, tint byte[4] }
+var IMG_READY = false; var IMG_PIPE gfx::Pipeline; var IMG_VB gfx::Buffer; var IMG_CAP = 0; var IMG_SMP gfx::Sampler;
+var IMGS gfx::Texture[>..] = [];
+fn image(w int, h int, rgba const byte[:]) int { let t = gfx::texture2d(w, h, gfx::RGBA8, gfx::SAMPLED); gfx::update_texture(t, rgba); IMGS.push(t); IMGS.len - 1 }
+fn set_image(n int, i int) { N[n].img = i; }
+fn draw_images(target gfx::Texture, w int, h int, iv const ImgVtx[:], which const int[:]) {
+	if !IMG_READY {
+		var d = gfx::PipelineDesc { cull: gfx::CULL_NONE, depth_test: false, depth_write: false, blend: gfx::BLEND_ALPHA };
+		d.formats[2] = gfx::VERTEX_UBYTE4_NORM;
+		IMG_PIPE = gfx::pipeline(embed_shader("shaders/hud_image.vert"), embed_shader("shaders/hud_image.frag"), d);
+		IMG_SMP = gfx::sampler(gfx::LINEAR, gfx::CLAMP);
+		IMG_READY = true;
+	}
+	if iv.len > IMG_CAP { if IMG_CAP > 0 { gfx::release(IMG_VB); } IMG_CAP = max(iv.len, 192); IMG_VB = gfx::buffer(gfx::BUFFER_VERTEX as int, IMG_CAP * 20, []); }
+	gfx::update_buffer(IMG_VB, 0, bytes_of(iv)[..iv.len * 20]);
+	let t0 = gfx::Texture { 0 };
+	guard gfx::begin_pass(gfx::PassDesc { color: [target, t0, t0, t0], clear_color: false, .. }) else { return; }
+	gfx::bind(IMG_PIPE);
+	gfx::uniforms(gfx::VERTEX as int, 0, HudProj { proj: gfx::ortho(0.0, w as f32, h as f32, 0.0, -1.0, 1.0) });
+	gfx::bind_vertex_buffer(IMG_VB);
+	for i, k in which { gfx::bind_texture(gfx::FRAGMENT, 0, IMGS[i], IMG_SMP); gfx::draw(6, 1, k * 6, 0); }
+	gfx::end_pass();
+}
 fn draw(target gfx::Texture, w int, h int, clear bool, bg float4) {
 	if !PAN_READY {
 		var d = gfx::PipelineDesc { cull: gfx::CULL_NONE, depth_test: false, depth_write: false, blend: gfx::BLEND_ALPHA };
@@ -278,7 +302,7 @@ fn draw(target gfx::Texture, w int, h int, clear bool, bg float4) {
 		PAN_PIPE = gfx::pipeline(embed_shader("shaders/hud_panel.vert"), embed_shader("shaders/hud_panel.frag"), d);
 		PAN_READY = true;
 	}
-	var vs PanVtx[>..] = []; var tv TextVtx[>..] = [];
+	var vs PanVtx[>..] = []; var tv TextVtx[>..] = []; var iv ImgVtx[>..] = []; var which int[>..] = [];
 	for n in N.len {
 		if !shown(n) { continue; }
 		let a = alpha_of(n); let s = N[n].scale;
@@ -292,6 +316,14 @@ fn draw(target gfx::Texture, w int, h int, clear bool, bg float4) {
 			let p2 = PanVtx { pos: float2 { x1, y1 }, loc: float2 { x1 - cx, y1 - cy }, half: hh, rb: rb, fill: f, edge: e };
 			let p3 = PanVtx { pos: float2 { x0, y1 }, loc: float2 { x0 - cx, y1 - cy }, half: hh, rb: rb, fill: f, edge: e };
 			vs.append([p0, p1, p2, p0, p2, p3]);
+		}
+		if N[n].img >= 0 && N[n].img < IMGS.len {
+			let f = rgba(float4 { 1.0, 1.0, 1.0, 1.0 }, a); which.push(N[n].img);
+			let p0 = ImgVtx { pos: float2 { cx - hx, cy - hy }, uv: float2 { 0.0, 0.0 }, tint: f };
+			let p1 = ImgVtx { pos: float2 { cx + hx, cy - hy }, uv: float2 { 1.0, 0.0 }, tint: f };
+			let p2 = ImgVtx { pos: float2 { cx + hx, cy + hy }, uv: float2 { 1.0, 1.0 }, tint: f };
+			let p3 = ImgVtx { pos: float2 { cx - hx, cy + hy }, uv: float2 { 0.0, 1.0 }, tint: f };
+			iv.append([p0, p1, p2, p0, p2, p3]);
 		}
 		if N[n].text >= 0 {
 			rich(TEXT_POOL[N[n].text..N[n].text + N[n].text_len], 16.0 * s, 0xffffff as u32);
@@ -326,5 +358,6 @@ fn draw(target gfx::Texture, w int, h int, clear bool, bg float4) {
 		gfx::draw(vs.len);
 		gfx::end_pass();
 	}
+	if iv.len > 0 { draw_images(target, w, h, iv[..], which[..]); }
 	sdf_draw(target, w, h, tv);
 }
