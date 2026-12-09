@@ -104,9 +104,9 @@ Where Helium trails: `ack` (call-bound recursion) needs 1.93 times gcc's cycles,
 
 On nbody the Helium executable is 20,448 bytes with a 72 KB peak working set and builds in 69 ms; `gcc -O2` gives 16,416 bytes, 2,492 KB and 51 ms, Rust 4.5 MB, Zig 1.1 MB and Go 2.4 MB. Claude Sonnet 5.5 wrote typed-Python-style Helium from a 621-token primer and passed 32 of 32 held-out tasks on the first try, at 227 output tokens per task against 305 for Rust and 212 for Python ([bench/llm](bench/llm/README.md)).
 
-![minimum user cycles relative to gcc -O2, portable and native tiers](bench/heavyweights/chart.svg)
+![Helium's minimum user cycles divided by the fastest other language's, per program, portable and native builds](bench/heavyweights/chart.svg)
 
-Both tiers in full, wall times, memory, executable sizes, compile times and notes on each row are in [bench/heavyweights/RESULTS.md](bench/heavyweights/RESULTS.md); [bench/heavyweights/README.md](bench/heavyweights/README.md) has the commands to rerun everything. Java, Node.js and CPython were last measured in [bench/beyond](bench/beyond/RESULTS.md), round 4 on 2026-11-01 with an older compiler.
+[chart-all.svg](bench/heavyweights/chart-all.svg) plots every toolchain on every program. Both tiers in full, wall times, memory, executable sizes, compile times and notes on each row are in [bench/heavyweights/RESULTS.md](bench/heavyweights/RESULTS.md); [bench/heavyweights/README.md](bench/heavyweights/README.md) has the commands to rerun everything. Java, Node.js and CPython were last measured in [bench/beyond](bench/beyond/RESULTS.md), round 4 on 2026-11-01 with an older compiler.
 
 ## Tests
 

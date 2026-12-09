@@ -3,7 +3,8 @@
 Eight small programs, each written with the same algorithm in C, Rust, Zig, Go and Helium. `run.he` is a Helium program that builds every program with every toolchain, checks that all outputs are byte for byte identical, times the builds in interleaved rounds on one pinned core with the CPU's hardware cycle counter, and writes the results:
 
 - [RESULTS.md](RESULTS.md): the tables, the machine and the exact toolchain versions
-- [chart.svg](chart.svg): cycles relative to gcc -O2 for every program and toolchain
+- [chart.svg](chart.svg): Helium's cycles divided by the fastest other language's, per program and tier
+- [chart-all.svg](chart-all.svg): every toolchain's cycles relative to gcc -O2
 - `results.json`: every cell (median and minimum wall time, minimum user cycles, peak memory, executable size, compile time)
 
 ## Run it
@@ -25,6 +26,7 @@ It needs `gcc`, `clang`, `rustc`, `zig` and `go` on the path (`--zig PATH` and `
 | `--only ID` | only this toolchain (repeatable; ids are in the first column of `VARS` in `run.he`) |
 | `--hc`, `--zig`, `--go` | compiler paths |
 | `--root`, `--out`, `--work` | sources, results and scratch directories |
+| `--chart FILE` | redraw both charts from a saved `results.json` and run nothing |
 
 ## Two tiers
 

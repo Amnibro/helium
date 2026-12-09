@@ -20,6 +20,7 @@ var OUTD byte[>..]
 var HC byte[>..]
 var ZIG byte[>..]
 var GOB byte[>..]
+var CHARTF byte[>..]
 var RUNS = 7
 var CPU = -1
 var NICE = 0
@@ -248,6 +249,49 @@ vindex(id const byte[:]) int:
 	r ~= -1
 	for vi NV { if VID[vi][..] == id { r = vi } }
 	r
+SCOL := "#257de0|#f47230|#00b894|#f2a600|#ee7fac|#008a17"
+SNM := "Helium|gcc|clang|Rust|Zig|Go"
+TKL := "0.5|0.25|0.125|0.0625"
+tc_slot(vi int) int: if VLG[vi][..] == "helium" { 0 } else if VID[vi][..] == "gcc2" || VID[vi][..] == "gcc3n" { 1 } else if VLG[vi][..] == "c" { 2 } else if VLG[vi][..] == "rust" { 3 } else if VLG[vi][..] == "zig" { 4 } else { 5 }
+verd(r real) int: if r < 0.97 { 0 } else if r > 1.03 { 2 } else { 1 }
+helium_of(tier int) int:
+	hv ~= -1
+	for vi NV { if VTR[vi] == tier && VLG[vi][..] == "helium" { hv = vi } }
+	hv
+best_other(bi int, tier int) int:
+	best ~= -1
+	for vi NV { if VTR[vi] == tier && VLG[vi][..] != "helium" && STAT[cell(bi, vi)] == 0 && (best < 0 || key(cell(bi, vi)) < key(cell(bi, best))) { best = vi } }
+	best
+verd_n(tier int, k int) int:
+	n ~= 0
+	hv := helium_of(tier)
+	for bi NB { b := best_other(bi, tier); if b >= 0 && hv >= 0 && STAT[cell(bi, hv)] == 0 && verd(key(cell(bi, hv)) as real / key(cell(bi, b)) as real) == k { n += 1 } }
+	n
+bindex(id const byte[:]) int:
+	r ~= -1
+	for bi NB { if BNM[bi][..] == id { r = bi } }
+	r
+jv(l const byte[:], k const byte[:]) byte[>..]:
+	p := find(l, str("\"", k, "\": ")[..], 0)
+	r byte[>..] ~= []
+	if p >= 0:
+		s := p + k.len + 4
+		e ~= s
+		for c l[s..] { if c == 44 || c == 125 { break }; e += 1 }
+		for c l[s..e] { if c != 34 { r.push(c) } }
+	r
+load(path const byte[:]):
+	t byte[>..] ~= []
+	read_file(path, t)
+	PFD = if find(t[..], "\"cycles\": true", 0) >= 0 { 0 } else { -1 }
+	for l split(t[..], '\n'):
+		bi := bindex(jv(l, "bench")[..])
+		vi := vindex(jv(l, "variant")[..])
+		if bi >= 0 && vi >= 0:
+			ci := cell(bi, vi)
+			STAT[ci] = 0
+			v := num(jv(l, "cycles_min")[..], 0)
+			for r RUNS { CYC[ci * RUNS + r] = v }
 tbl(o byte[>..]&, tier int, bv int, rt bool):
 	cols int[>..] ~= []
 	for vi NV { if VTR[vi] == tier { cols.push(vi) } }
@@ -270,23 +314,17 @@ tbl(o byte[>..]&, tier int, bv int, rt bool):
 			for vi cols { gv := geo(vi, bv, g); gs := if gv > 0.0 { fl(gv, 3) } else { str("n/a") }; format(o, " ", gs[..], " |") }
 			format(o, "\n")
 verdict(o byte[>..]&, tier int):
-	hv ~= -1
-	for vi NV { if VTR[vi] == tier && VLG[vi][..] == "helium" { hv = vi } }
-	w ~= 0
-	t ~= 0
-	l ~= 0
+	hv := helium_of(tier)
 	format(o, "| benchmark | best other | Helium vs best other | result |\n|---|---|---:|---|\n")
 	for bi NB:
-		best ~= -1
-		for vi NV { if VTR[vi] == tier && VLG[vi][..] != "helium" && STAT[cell(bi, vi)] == 0 && (best < 0 || key(cell(bi, vi)) < key(cell(bi, best))) { best = vi } }
+		best := best_other(bi, tier)
 		if best < 0 || hv < 0 || STAT[cell(bi, hv)] != 0 { continue }
 		r := key(cell(bi, hv)) as real / key(cell(bi, best)) as real
-		res := if r < 0.97 { "faster" } else if r > 1.03 { "slower" } else { "level" }
-		w += if r < 0.97 { 1 } else { 0 }
-		l += if r > 1.03 { 1 } else { 0 }
-		t += if r >= 0.97 && r <= 1.03 { 1 } else { 0 }
-		format(o, "| ", BNM[bi][..], " | ", VLB[best][..], " | ", fl(r, 3)[..], " | ", res, " |\n")
-	format(o, "\nHelium is faster on ", w, ", level (within 3%) on ", t, " and slower on ", l, " of ", w + t + l, " programs against the best other language in this tier.\n")
+		format(o, "| ", BNM[bi][..], " | ", VLB[best][..], " | ", fl(r, 3)[..], " | ", fld("faster|level|slower", verd(r)), " |\n")
+	nf := verd_n(tier, 0)
+	nl := verd_n(tier, 1)
+	ns := verd_n(tier, 2)
+	format(o, "\nHelium is faster on ", nf, ", level (within 3%) on ", nl, " and slower on ", ns, " of ", nf + nl + ns, " programs against the best other language in this tier.\n")
 line_of(t const byte[:], key const byte[:]) byte[>..]:
 	r byte[>..] ~= []
 	for l split(t, '\n') { if r.len == 0 && starts_with(l, key) { p := find(l, ":", 0); r.append(trim(l[p + 1..])) } }
@@ -320,37 +358,88 @@ json(o byte[>..]&):
 			format(o, if first { "" } else { ",\n" }, "{\"bench\": \"", BNM[bi][..], "\", \"variant\": \"", VID[vi][..], "\", \"wall_ms_median\": ", fl(med(samples(WALL[..], ci)) as real * 1.0e-6, 3)[..], ", \"wall_ms_min\": ", fl(mn(samples(WALL[..], ci)) as real * 1.0e-6, 3)[..], ", \"cycles_min\": ", mn(samples(CYC[..], ci)), ", \"cpu_ms_min\": ", fl(mn(samples(CPUT[..], ci)) as real * 1.0e-6, 3)[..], ", \"rss_kb\": ", PEAK[ci], ", \"size\": ", BSZ[ci], ", \"compile_ms\": ", CMS[ci] / 1000000, "}")
 			first = false
 	format(o, "]}\n")
-col(vi int) const byte[:]: if VID[vi][..] == "clang2" || VID[vi][..] == "clang3n" { "#9db0c4" } else if VLG[vi][..] == "c" { "#4a5a6b" } else if VLG[vi][..] == "rust" { "#b5562b" } else if VLG[vi][..] == "zig" { "#6a8f3a" } else if VLG[vi][..] == "go" { "#2a8fb5" } else { "#d4a017" }
-bar_x(r real) real: 190.0 + 650.0 * (log(r) - log(0.05)) / (log(4.0) - log(0.05))
-chart(o byte[>..]&, bv int):
-	hh ~= 30
-	for tier 2 { nt ~= 0; for vi NV { if VTR[vi] == tier { nt += 1 } } hh += 70 + NB * (nt * 11 + 12) }
-	format(o, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1100 ", hh, "\" font-family=\"DejaVu Sans, Arial, sans-serif\" font-size=\"11\"><rect width=\"1100\" height=\"", hh, "\" fill=\"#ffffff\"/>")
-	y ~= 24
+ch_lg(r real) real: log(r) * 1.4426950408889634
+ch_val(bi int, vi int, kind int, bv int) real:
+	b := if kind == 0 { best_other(bi, VTR[vi]) } else { bv }
+	if (kind == 0 && VLG[vi][..] != "helium") || b < 0 { 0.0 } else { ratio(bi, vi, b) }
+ch_tx(o byte[>..]&, x real, y real, a const byte[:], sz int, wt int, fill const byte[:], s const byte[:]): format(o, "<text x=\"", fl(x, 1)[..], "\" y=\"", fl(y, 1)[..], "\" text-anchor=\"", a, "\" font-size=\"", sz, "\" font-weight=\"", wt, "\" fill=\"", fill, "\">", s, "</text>")
+ch_bar(o byte[>..]&, x0 real, x1 real, y real, h real, fill const byte[:]):
+	d := if x1 < x0 { -1.0 } else { 1.0 }
+	r := min(4.0, max(x1 - x0, x0 - x1) / 2.0)
+	format(o, "<path d=\"M", fl(x0, 1)[..], " ", fl(y, 1)[..], "H", fl(x1 - d * r, 1)[..], "Q", fl(x1, 1)[..], " ", fl(y, 1)[..], " ", fl(x1, 1)[..], " ", fl(y + r, 1)[..], "V", fl(y + h - r, 1)[..], "Q", fl(x1, 1)[..], " ", fl(y + h, 1)[..], " ", fl(x1 - d * r, 1)[..], " ", fl(y + h, 1)[..], "H", fl(x0, 1)[..], "Z\" fill=\"", fill, "\"/>")
+chart(o byte[>..]&, kind int, bv int):
+	pw := if kind == 0 { 226.0 } else { 282.0 }
+	rp := if kind == 0 { 27 } else { 33 }
+	hh := 148 + NB * rp + 50
+	lim ~= 1.0
+	for bi NB { for vi NV { r := ch_val(bi, vi, kind, bv); if r > 0.0 { lim = max(lim, max(r, 1.0 / r)) } } }
+	m ~= 2
+	for _ 4 { if exp(m as real * 0.6931471805599453) < lim { m += 1 } }
+	hd := if kind == 0 { "Helium against the fastest other language" } else { "Every toolchain on every program" }
+	format(o, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 840 ", hh, "\" role=\"img\" font-family=\"system-ui, -apple-system, 'Segoe UI', sans-serif\"><title>", hd, "</title><rect width=\"840\" height=\"", hh, "\" fill=\"#ffffff\"/>")
+	ch_tx(o, 8.0, 26.0, "start", 15, 700, "#191919", hd)
+	ch_tx(o, 8.0, 45.0, "start", 11, 400, "#666666", if kind == 0 { "Minimum user cycles: Helium divided by the fastest of gcc, clang, Rust, Zig and Go. Bars left of 1.00 are Helium wins." } else { "Minimum user cycles relative to gcc -O2 (1.00). Further left is faster." })
+	lx ~= 8.0
+	for k 6:
+		if kind == 0 && k > 2 { break }
+		nm := if kind == 0 { fld("Helium faster|Level (within 3%)|Helium slower", k) } else { fld(SNM, k) }
+		fc := if kind == 0 { fld("#257de0|#9c9c9c|#ec4647", k) } else { fld(SCOL, k) }
+		if kind == 0 { format(o, "<rect x=\"", fl(lx, 1)[..], "\" y=\"57\" width=\"10\" height=\"10\" rx=\"2\" fill=\"", fc, "\"/>") } else { format(o, "<circle cx=\"", fl(lx + 5.0, 1)[..], "\" cy=\"62\" r=\"5\" fill=\"", fc, "\"/>") }
+		ch_tx(o, lx + 15.0, 66.0, "start", 11, 400, "#191919", nm)
+		lx += 33.0 + nm.len as real * 7.0
 	for tier 2:
-		cols int[>..] ~= []
-		for vi NV { if VTR[vi] == tier { cols.push(vi) } }
-		format(o, "<text x=\"10\" y=\"", y, "\" font-size=\"14\" font-weight=\"bold\">", if tier == 0 { "Portable builds" } else { "Native builds" }, ": minimum user cycles relative to gcc -O2 (shorter is faster)</text>")
-		lx ~= 10
-		for vi cols { format(o, "<rect x=\"", lx, "\" y=\"", y + 10, "\" width=\"10\" height=\"10\" fill=\"", col(vi), "\"/><text x=\"", lx + 14, "\" y=\"", y + 19, "\">", VLB[vi][..], "</text>"); lx += 24 + VLB[vi].len * 8 }
-		y += 40
-		top := y
+		hv := helium_of(tier)
+		x0 := 130.0 + tier as real * 352.0
+		ch_tx(o, x0, 100.0, "start", 13, 700, "#191919", if tier == 0 { "Portable builds" } else { "Native builds" })
+		sub := if kind == 0 { str("faster on ", verd_n(tier, 0), ", level on ", verd_n(tier, 1), ", slower on ", verd_n(tier, 2), " of ", NB) } else if tier == 0 { str("baseline x86-64, runs on any 64-bit PC") } else { str("whole instruction set of this CPU") }
+		ch_tx(o, x0, 117.0, "start", 11, 400, "#666666", sub[..])
+		ch_tx(o, x0, 140.0, "start", 10, 400, "#666666", "&#8592; faster")
+		ch_tx(o, x0 + pw, 140.0, "end", 10, 400, "#666666", "slower &#8594;")
+		ch_tx(o, x0 + pw + 54.0, 140.0, "end", 10, 400, "#666666", if kind == 0 { "ratio" } else { "Helium" })
+		if kind == 0 { ch_tx(o, x0 + pw + 62.0, 140.0, "start", 10, 400, "#666666", "vs") }
+		for k 2 * m + 1:
+			gx := x0 + pw * k as real / (2.0 * m as real)
+			e := k - m
+			lab := if e >= 0 { str(1 << e) } else { str(fld(TKL, -e - 1)) }
+			format(o, "<line x1=\"", fl(gx, 1)[..], "\" y1=\"148\" x2=\"", fl(gx, 1)[..], "\" y2=\"", 148 + NB * rp, "\" stroke=\"", if e == 0 { "#c2c2c2" } else { "#e7e7e7" }, "\"/>")
+			ch_tx(o, gx, 164.0 + (NB * rp) as real, "middle", 10, 400, "#666666", lab[..])
+		ch_tx(o, x0 + pw / 2.0, 184.0 + (NB * rp) as real, "middle", 10, 400, "#666666", if kind == 0 { "cycles, Helium divided by the fastest other (log scale)" } else { "cycles relative to gcc -O2 (log scale)" })
 		for bi NB:
-			format(o, "<text x=\"10\" y=\"", y + 10, "\" font-weight=\"bold\">", BNM[bi][..], "</text>")
-			for vi cols:
-				r := ratio(bi, vi, bv)
-				if r > 0.0:
-					x1 := bar_x(max(min(r, 4.0), 0.05))
-					format(o, "<rect x=\"190\" y=\"", y, "\" width=\"", fl(x1 - 190.0, 1)[..], "\" height=\"9\" fill=\"", col(vi), "\"/><text x=\"", fl(x1 + 4.0, 1)[..], "\" y=\"", y + 8, "\">", fl(r, 2)[..], "</text>")
-				y += 11
-			y += 12
-		format(o, "<line x1=\"", fl(bar_x(1.0), 1)[..], "\" y1=\"", top - 4, "\" x2=\"", fl(bar_x(1.0), 1)[..], "\" y2=\"", y, "\" stroke=\"#222\" stroke-dasharray=\"3 3\"/>")
-		y += 30
+			cy := 148.0 + (bi * rp) as real + rp as real / 2.0
+			if tier == 0 { ch_tx(o, 8.0, cy + 4.0, "start", 12, 400, "#191919", BNM[bi][..]) }
+			if kind == 1 { yy := 148 + (bi + 1) * rp; format(o, "<line x1=\"", fl(x0, 1)[..], "\" y1=\"", yy, "\" x2=\"", fl(x0 + pw, 1)[..], "\" y2=\"", yy, "\" stroke=\"#f1f1f1\"/>") }
+			hr := if hv >= 0 { ch_val(bi, hv, kind, bv) } else { 0.0 }
+			bo := best_other(bi, tier)
+			if kind == 0 && hr > 0.0:
+				zx := x0 + pw / 2.0
+				bx := x0 + pw * (ch_lg(hr) + m as real) / (2.0 * m as real)
+				sg := if bx < zx { -2.5 } else { 2.5 }
+				ex := if max(bx - zx, zx - bx) < 2.5 { zx + sg } else { bx }
+				format(o, "<g><title>", BNM[bi][..], ": ", fl(hr, 2)[..], "x the fastest other (", VLB[bo][..], ")</title>")
+				ch_bar(o, zx, ex, cy - 6.5, 13.0, fld("#257de0|#9c9c9c|#ec4647", verd(hr)))
+				format(o, "</g>")
+				ch_tx(o, x0 + pw + 54.0, cy + 4.0, "end", 12, 700, "#191919", str(fl(hr, 2)[..], "&#215;")[..])
+				ch_tx(o, x0 + pw + 62.0, cy + 4.0, "start", 11, 400, "#666666", fld(SNM, tc_slot(bo)))
+			if kind == 1:
+				for pass 2:
+					for vi NV:
+						r := ch_val(bi, vi, 1, bv)
+						pick := if pass == 1 { tc_slot(vi) == 0 } else { tc_slot(vi) != 0 }
+						if VTR[vi] == tier && r > 0.0 && pick:
+							dx := x0 + pw * (ch_lg(r) + m as real) / (2.0 * m as real)
+							format(o, "<g><title>", BNM[bi][..], ", ", VLB[vi][..], ": ", fl(r, 2)[..], "x gcc -O2</title><circle cx=\"", fl(dx, 1)[..], "\" cy=\"", fl(if pass == 1 { cy - 7.0 } else { cy + 7.0 }, 1)[..], "\" r=\"", if pass == 1 { "5" } else { "4" }, "\" fill=\"", fld(SCOL, tc_slot(vi)), "\" stroke=\"#ffffff\" stroke-width=\"2\"/></g>")
+				if hr > 0.0 { ch_tx(o, x0 + pw + 54.0, cy + 4.0, "end", 12, 700, "#191919", str(fl(hr, 2)[..], "&#215;")[..]) }
 	format(o, "</svg>\n")
+charts():
+	bv := vindex("gcc2")
+	for k 2:
+		c byte[>..] ~= []
+		chart(c, k, bv)
+		write_file(str(OUTD[..], if k == 0 { "/chart.svg" } else { "/chart-all.svg" })[..], c[..])
 report():
 	bv := vindex("gcc2")
 	o byte[>..] ~= []
-	format(o, "# Heavyweights\n\n")
+	format(o, "# Heavyweights\n\n![Helium against the fastest other language](chart.svg)\n\n![Every toolchain on every program](chart-all.svg)\n\n")
 	meta(o)
 	for tier 2:
 		format(o, if tier == 0 { "## Portable builds\n\nEvery compiler targets the baseline x86-64 instruction set, so the binaries run on any 64-bit PC.\n\n" } else { "## Native builds\n\nEvery compiler may use this machine's whole instruction set (gcc and clang -march=native, rustc target-cpu=native, Zig mcpu=native, Go GOAMD64=v3, Helium --vhost).\n\n" })
@@ -368,9 +457,7 @@ report():
 	j byte[>..] ~= []
 	json(j)
 	write_file(str(OUTD[..], "/results.json")[..], j[..])
-	c byte[>..] ~= []
-	chart(c, bv)
-	write_file(str(OUTD[..], "/chart.svg")[..], c[..])
+	charts()
 main():
 	a := args()
 	ROOT.append("bench/heavyweights")
@@ -390,10 +477,8 @@ main():
 		if i + 1 < a.len && s == "--root" { ROOT.clear(); ROOT.append(a[i + 1]) }
 		if i + 1 < a.len && s == "--out" { OUTD.clear(); OUTD.append(a[i + 1]) }
 		if i + 1 < a.len && s == "--work" { WORK.clear(); WORK.append(a[i + 1]) }
+		if i + 1 < a.len && s == "--chart" { CHARTF.clear(); CHARTF.append(a[i + 1]) }
 	if OUTD.len == 0 { OUTD.append(ROOT[..]) }
 	setup()
-	build_all()
-	verify()
-	measure()
-	report()
+	if CHARTF.len > 0 { load(CHARTF[..]); charts() } else { build_all(); verify(); measure(); report() }
 	print("run: ok ", RUNS)

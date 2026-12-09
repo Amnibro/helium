@@ -1,5 +1,9 @@
 # Heavyweights
 
+![Helium against the fastest other language](chart.svg)
+
+![Every toolchain on every program](chart-all.svg)
+
 Date 2026-12-09. CPU AMD Ryzen 9 9950X3D 16-Core Processor. Kernel 7.3.6-arch1-2. 7 interleaved rounds per program, user cycles from the hardware counter, output verified byte for byte against the first build.
 
 Toolchains: gcc (GCC) 16.2.1 20260810; clang version 23.1.5; rustc 1.98.1 (48a229cea 2026-09-01); Zig 0.17.0; go version go1.27.3 linux/amd64; Helium commit 6ef1614a.
