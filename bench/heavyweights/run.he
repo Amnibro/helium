@@ -320,7 +320,7 @@ json(o byte[>..]&):
 			format(o, if first { "" } else { ",\n" }, "{\"bench\": \"", BNM[bi][..], "\", \"variant\": \"", VID[vi][..], "\", \"wall_ms_median\": ", fl(med(samples(WALL[..], ci)) as real * 1.0e-6, 3)[..], ", \"wall_ms_min\": ", fl(mn(samples(WALL[..], ci)) as real * 1.0e-6, 3)[..], ", \"cycles_min\": ", mn(samples(CYC[..], ci)), ", \"cpu_ms_min\": ", fl(mn(samples(CPUT[..], ci)) as real * 1.0e-6, 3)[..], ", \"rss_kb\": ", PEAK[ci], ", \"size\": ", BSZ[ci], ", \"compile_ms\": ", CMS[ci] / 1000000, "}")
 			first = false
 	format(o, "]}\n")
-col(lg const byte[:]) const byte[:]: if lg == "c" { "#5b6b7a" } else if lg == "rust" { "#b5562b" } else if lg == "zig" { "#6a8f3a" } else if lg == "go" { "#2a8fb5" } else { "#d4a017" }
+col(vi int) const byte[:]: if VID[vi][..] == "clang2" || VID[vi][..] == "clang3n" { "#9db0c4" } else if VLG[vi][..] == "c" { "#4a5a6b" } else if VLG[vi][..] == "rust" { "#b5562b" } else if VLG[vi][..] == "zig" { "#6a8f3a" } else if VLG[vi][..] == "go" { "#2a8fb5" } else { "#d4a017" }
 bar_x(r real) real: 190.0 + 650.0 * (log(r) - log(0.05)) / (log(4.0) - log(0.05))
 chart(o byte[>..]&, bv int):
 	hh ~= 30
@@ -332,7 +332,7 @@ chart(o byte[>..]&, bv int):
 		for vi NV { if VTR[vi] == tier { cols.push(vi) } }
 		format(o, "<text x=\"10\" y=\"", y, "\" font-size=\"14\" font-weight=\"bold\">", if tier == 0 { "Portable builds" } else { "Native builds" }, ": minimum user cycles relative to gcc -O2 (shorter is faster)</text>")
 		lx ~= 10
-		for vi cols { format(o, "<rect x=\"", lx, "\" y=\"", y + 10, "\" width=\"10\" height=\"10\" fill=\"", col(VLG[vi][..]), "\"/><text x=\"", lx + 14, "\" y=\"", y + 19, "\">", VLB[vi][..], "</text>"); lx += 24 + VLB[vi].len * 8 }
+		for vi cols { format(o, "<rect x=\"", lx, "\" y=\"", y + 10, "\" width=\"10\" height=\"10\" fill=\"", col(vi), "\"/><text x=\"", lx + 14, "\" y=\"", y + 19, "\">", VLB[vi][..], "</text>"); lx += 24 + VLB[vi].len * 8 }
 		y += 40
 		top := y
 		for bi NB:
@@ -341,7 +341,7 @@ chart(o byte[>..]&, bv int):
 				r := ratio(bi, vi, bv)
 				if r > 0.0:
 					x1 := bar_x(max(min(r, 4.0), 0.05))
-					format(o, "<rect x=\"190\" y=\"", y, "\" width=\"", fl(x1 - 190.0, 1)[..], "\" height=\"9\" fill=\"", col(VLG[vi][..]), "\"/><text x=\"", fl(x1 + 4.0, 1)[..], "\" y=\"", y + 8, "\">", fl(r, 2)[..], "</text>")
+					format(o, "<rect x=\"190\" y=\"", y, "\" width=\"", fl(x1 - 190.0, 1)[..], "\" height=\"9\" fill=\"", col(vi), "\"/><text x=\"", fl(x1 + 4.0, 1)[..], "\" y=\"", y + 8, "\">", fl(r, 2)[..], "</text>")
 				y += 11
 			y += 12
 		format(o, "<line x1=\"", fl(bar_x(1.0), 1)[..], "\" y1=\"", top - 4, "\" x2=\"", fl(bar_x(1.0), 1)[..], "\" y2=\"", y, "\" stroke=\"#222\" stroke-dasharray=\"3 3\"/>")
@@ -361,7 +361,7 @@ report():
 		format(o, "\nHelium against the best other language per program:\n\n")
 		verdict(o, tier)
 		format(o, "\n")
-	format(o, "## Notes\n\n- fib: Helium's optimizer inlines the recursion into itself and merges the repeated calls, so the compiled program makes far fewer calls than the source writes (HC_NOSI=1 turns that off). ack is the call-bound program.\n- bintrees: Helium builds each tree in a pool and frees it in one step. The other programs allocate and free node by node.\n- bintrees_arena: every program allocates one block per tree and hands out nodes from it, which is the design of Helium's pool.\n- ack: gcc clones the function for constant arguments and folds the inner loops. Helium removes tail calls and does not clone.\n- geomean core leaves out fib and bintrees.\n\n")
+	format(o, "## Notes\n\n- fib: Helium's optimizer inlines the recursion into itself, so the compiled program makes far fewer calls than the source writes (HC_NOSI=1 turns that off). ack is the call-bound program.\n- bintrees: Helium builds each tree in a pool and frees it in one step. The other programs allocate and free node by node.\n- bintrees_arena: every program allocates one block per tree and hands out nodes from it, which is the design of Helium's pool.\n- ack: gcc compiles the three recursive calls in the source into one 123-instruction function with a single call instruction. Helium also turns tail calls into loops and is slower here.\n- geomean core leaves out fib and bintrees.\n\n")
 	format(o, "## Size, memory and compile time (nbody)\n\n")
 	res_tbl(o)
 	write_file(str(OUTD[..], "/RESULTS.md")[..], o[..])

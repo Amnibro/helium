@@ -47,11 +47,11 @@ It needs `gcc`, `clang`, `rustc`, `zig` and `go` on the path (`--zig PATH` and `
 
 ## Reading the results fairly
 
-- **fib** is mostly a test of the optimizer. `hc` inlines the recursion into itself and merges the repeated calls, so the compiled program makes far fewer calls than the source writes (`HC_NOSI=1` turns that off and `fib 38` runs about 12 times slower). The linter reports the same pattern as W1 and shows the linear `seq` form. `ack` is the call-bound program.
+- **fib** is mostly a test of the optimizer. `hc` inlines the recursion into itself, so the compiled program makes far fewer calls than the source writes (`HC_NOSI=1` turns that off and `fib 38` runs about 12 times slower). The linter reports the same pattern as W1 and shows the linear `seq` form. `ack` is the call-bound program.
 - **bintrees** compares Helium's per-tree region pool with per-node allocation in the other languages (malloc and free, Rust's allocator, Zig's allocator, Go's collector). Helium frees a whole tree in one step; the others free it node by node, the way their standard libraries do.
 - **spectral** under `-O3 -march=native` lets gcc vectorize the whole inner loop. Helium under `--vhost` lands within a few percent of that build and is about twice as fast as every other portable build.
 - **strmap** times string hashing and probing. Helium's dictionary and Zig's hash map finish level, ahead of the C, Rust and Go builds.
-- **ack** is where gcc wins: it clones the function for the constant first argument, turns the tail calls into loops and folds them. Helium removes tail calls and does not clone functions for constant arguments. clang, rustc and Zig land well behind gcc and behind Helium.
+- **ack** is where gcc wins: it compiles the three recursive calls in the source into one 123-instruction function with a single call instruction. Helium also turns tail calls into loops and is slower here. Integer width does not explain the gap: the C, Rust, Zig and Go sources use 32-bit ints and Helium's uses its 64-bit `int`, and measured separately gcc with 64-bit ints needs 0.063 s against 0.058 s with 32-bit ones, while Helium with 32-bit ints needs 0.121 s against 0.108 s. clang, rustc and Zig land well behind both.
 - Every program is plain single-threaded source: no intrinsics, no inline assembly, no SIMD types and nothing beyond each language's standard library, so the comparison is between compilers.
 - Output is verified against the first available build before any timing starts; a build whose output differs is reported and excluded.
 - Numbers that move with the machine (cycles under load, frequency changes) are why the tables use the minimum of the rounds for cycles and the median for wall time.
