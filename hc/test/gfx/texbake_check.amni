@@ -1,10 +1,13 @@
 import math;
 import gfx.texbake;
 var bad int = 0;
-fn judge(name const byte[:], ok bool) {
-	let s = if ok { "ok" } else { "FAIL" };
-	print("texbake: ", name, " ", s);
-	if !ok { bad += 1; }
+fn judge(name, ok bool) {
+	if ok {
+		print("texbake: ", name, " ok");
+	} else {
+		print("texbake: ", name, " FAIL");
+		bad += 1;
+	}
 }
 fn proc(u real, v real, out real[:]) {
 	out[0] = 255.0 * u;
@@ -244,6 +247,31 @@ fn check_second() {
 	format(name, " unseen ", c1, " now ", c2, " red ", reds);
 	judge(name, m && v1 && v2 && n1 >= 0 && n2 >= 0 && reds == 0 && c2 < c1);
 }
+fn check_silhouette() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var uv f32[>..] = [];
+	var ids int[>..] = [];
+	scene(false, pos, nrm, uv, ids);
+	let m = texbake::mesh(pos, nrm, uv, ids);
+	let v = addview(0.0, 0.0, 5.0, false);
+	let nn real[3] = [0.0, 0.0, 1.0];
+	let xs real[4] = [0.0, 0.9, 0.97, 0.999];
+	var inner int = 0;
+	var edge int = 0;
+	var out real[4] = [0.0; 4];
+	for i in 4 {
+		let p real[3] = [xs[i], 0.0, 0.0];
+		texbake::texel(0, p, nn, 0.01, out);
+		if out[3] > 0.0 {
+			if i < 2 { inner += 1; } else { edge += 1; }
+		}
+	}
+	var name byte[>..] = [];
+	name.append("silhouette refuses edge inner ");
+	format(name, inner, " edge ", edge);
+	judge(name, m && v && inner == 2 && edge == 0);
+}
 fn check_bad() {
 	var pos f32[>..] = [];
 	var nrm f32[>..] = [];
@@ -274,6 +302,7 @@ fn main() {
 	check_two();
 	check_occl();
 	check_second();
+	check_silhouette();
 	check_bad();
 	if bad == 0 {
 		print("texbake: ok");
