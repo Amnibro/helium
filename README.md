@@ -4,7 +4,7 @@
 
 Helium is designed and implemented by Anthony Reffelt ([Amniscient](https://github.com/Amnibro)). Its compiler, `hc`, is written in Helium and builds itself. It writes x86-64 executables directly (its own code generator, optimizer and ELF writer, no C compiler, assembler or linker), WebAssembly for the browser and node, or C.
 
-A draft formal specification, derived from `hc` and backed by test programs, is in [spec/](spec/README.md). Nothing in it is proven yet; it lists the known gaps where `hc` accepts programs the rules forbid.
+A draft formal specification, derived from `hc` and backed by test programs, is in [spec/](spec/README.md). Nothing in it is proven yet; it lists the known gaps where `hc` accepts programs the rules forbid. Separately, [tools/prove](tools/prove/README.md) turns pure integer functions of Helium source into Lean 4 definitions and checks theorems about the shipped code (14 today, over four functions: value ranges, low bits and 64-bit overflow safety).
 
 ## Build
 
@@ -47,7 +47,7 @@ fn main() {
 }
 ```
 
-`hc run words.amni` prints `the 3`. There are no allocation calls, no `free` and no lifetime annotations.
+`hc run words.amni` prints `the 3`. There are no allocation calls, no `free` and no lifetime annotations. [docs/tour.md](docs/tour.md) walks through six more programs.
 
 `hc` also reads your code for wasted work. A plain recursive `fib` builds with this warning, and the rewrite it names runs in linear time:
 
@@ -57,7 +57,7 @@ fib.amni:2: warning: W1 fib recomputes itself exponentially on n - k; it is a li
 
 ## Gold: plain English in, checked native code out
 
-[Gold](https://github.com/Amnibro/gold) is the companion tool that writes Helium from plain English, checks it with `hc` and locks the result so the same English always builds the same program. All eight programs in `bench/heavyweights/helium` below were built that way, for $0.06 to $0.19 each. This is `fib.gold`, complete:
+[Gold](https://github.com/Amnibro/gold) is the companion tool that writes Helium from plain English, checks it with `hc` and locks the result so the same English always builds the same program. All eight programs in `bench/heavyweights/helium` below were built that way, for $0.06 to $0.28 each. This is `fib.gold`, complete:
 
 ```
 use std

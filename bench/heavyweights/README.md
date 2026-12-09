@@ -39,6 +39,7 @@ It needs `gcc`, `clang`, `rustc`, `zig` and `go` on the path (`--zig PATH` and `
 | nbody | 10,000,000 | Benchmarks Game n-body, five bodies, double precision |
 | spectral | 3,000 | Benchmarks Game spectral-norm |
 | bintrees | 18 | Benchmarks Game binary-trees |
+| bintrees_arena | 18 | the same program with one block of memory per tree, nodes handed out from it, in every language (Helium runs the same `bintrees.amni`) |
 | fannkuch | 11 | Benchmarks Game fannkuch-redux |
 | mandelbrot | 4,000 | count of grid points that stay bounded for 50 iterations |
 | strmap | 5,000,000 | insert or count 200,000 distinct text keys in a string-keyed hash map |
@@ -51,6 +52,7 @@ It needs `gcc`, `clang`, `rustc`, `zig` and `go` on the path (`--zig PATH` and `
 - **spectral** under `-O3 -march=native` lets gcc vectorize the whole inner loop. Helium under `--vhost` lands within a few percent of that build and is about twice as fast as every other portable build.
 - **strmap** times string hashing and probing. Helium's dictionary and Zig's hash map finish level, ahead of the C, Rust and Go builds.
 - **ack** is where gcc wins: it clones the function for the constant first argument, turns the tail calls into loops and folds them. Helium removes tail calls and does not clone functions for constant arguments. clang, rustc and Zig land well behind gcc and behind Helium.
+- Every program is plain single-threaded source: no intrinsics, no inline assembly, no SIMD types and nothing beyond each language's standard library, so the comparison is between compilers.
 - Output is verified against the first available build before any timing starts; a build whose output differs is reported and excluded.
 - Numbers that move with the machine (cycles under load, frequency changes) are why the tables use the minimum of the rounds for cycles and the median for wall time.
 
