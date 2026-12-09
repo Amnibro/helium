@@ -28,6 +28,49 @@ build/hcn check hc/hc.he
 
 Options: `--debug` (overflow, range and tag checks naming the source line), `-DNAME=V` (runtime defines), `--offline` (fetch nothing). The library directory is `HC_LIB`, else `lib` beside the executable.
 
+## A taste
+
+```amni
+import os;
+import dictionary;
+
+fn main() {
+	var counts = dictionary<const byte[:], int> {};
+	let text = "the quick brown fox jumps over the lazy dog the end";
+	for w in words(text) {
+		update(counts, w, 0) { it += 1; }
+	}
+	var top = "";
+	var best = 0;
+	each(counts) { k, v => if v > best { best = v; top = k; } }
+	print(top, " ", best);
+}
+```
+
+`hc run words.amni` prints `the 3`. There are no allocation calls, no `free` and no lifetime annotations.
+
+`hc` also reads your code for wasted work. A plain recursive `fib` builds with this warning, and the rewrite it names runs in linear time:
+
+```
+fib.amni:2: warning: W1 fib recomputes itself exponentially on n - k; it is a linear recurrence, n - 1 steps (rewrite: seq(n, x0, x1) { a, b => ... })
+```
+
+## Gold: plain English in, checked native code out
+
+[Gold](https://github.com/Amnibro/gold) is the companion tool that writes Helium from plain English, checks it with `hc` and locks the result so the same English always builds the same program. All eight programs in `bench/heavyweights/helium` below were built that way, for $0.06 to $0.19 each. This is `fib.gold`, complete:
+
+```
+use std
+into fib.amni
+lang amni
+
+Imports os.
+
+Recursive `fib(n int) int`: returns n when n is below 2, otherwise `fib(n - 1) + fib(n - 2)`.
+
+`main()` reads `args()` (index 0 is the program name); `n` starts at 30, and when `args()[1]` exists and `parse_int` succeeds on it, `n` takes that value. Prints `fib(n)`.
+```
+
 ## The language
 
 Two syntaxes with the same semantics: `.amni` (braces and `;`) and `.he` (indentation, no `;`, `x := e`, `fn` optional), which hc and its library are written in. [HELIUM.md](HELIUM.md) teaches the whole language in about 3.9k tokens; `hc/TODO.md` §0 lists what `.he` changes.

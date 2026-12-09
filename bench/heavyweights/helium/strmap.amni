@@ -1,0 +1,37 @@
+import os;
+import dictionary;
+fn main() {
+	let argv = args();
+	var n = 1000;
+	if argv.len > 1 {
+		let v, ok = parse_int(argv[1]);
+		if ok { n = v; }
+	}
+	var arena byte[>..] = [];
+	var d = dictionary<const byte[:], int> {};
+	var x uint = 1;
+	var buf byte[..32] = [];
+	for i in n {
+		x = (x * 1103515245 + 12345) & 0x7fffffff;
+		buf.clear();
+		buf.append("key");
+		format_int(buf, (x % 200000) as int, 10, 0, ' ');
+		if d.contains(buf) {
+			d.update(buf, 0) { it += 1; };
+		} else {
+			let start = arena.len;
+			arena.append(buf);
+			d.insert(arena[start..arena.len], 1);
+		}
+	}
+	var maxc = 0;
+	d.each() { k, v => if v > maxc { maxc = v; } };
+	var sum = 0;
+	for i in 1000 {
+		buf.clear();
+		buf.append("key");
+		format_int(buf, i, 10, 0, ' ');
+		sum += d.get(buf, 0);
+	}
+	print(d.count, " ", maxc, " ", sum);
+}

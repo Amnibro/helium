@@ -1,0 +1,56 @@
+=== 735569d3e65e4667
+import os;
+import math;
+=== 08ea808a40ff7286
+fn a(i int, j int) real { 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) as real }
+=== -70db87686f50758a
+fn mul_av(v real[:], av real[:]) {
+	let n = v.len;
+	for i in n {
+		var s = 0.0;
+		for j in n { s += a(i, j) * v[j]; }
+		av[i] = s;
+	}
+}
+=== -525af2f3dd3212ed
+fn mul_atv(v real[:], atv real[:]) {
+	let n = v.len;
+	for i in n {
+		var s = 0.0;
+		for j in n { s += a(j, i) * v[j]; }
+		atv[i] = s;
+	}
+}
+=== 72b7cc7b1ba3b89c
+fn mul_atav(v real[:], out real[:], tmp real[:]) {
+	mul_av(v, tmp);
+	mul_atv(tmp, out);
+}
+=== 1ca3469a9f02082e
+fn main() {
+	var n = 100;
+	let argv = args();
+	if argv.len > 1 {
+		let p, ok = parse_int(argv[1]);
+		if ok { n = p; }
+	}
+	var u real[>..] = [];
+	var v real[>..] = [];
+	var tmp real[>..] = [];
+	u.resize(n, 1.0);
+	v.resize(n, 0.0);
+	tmp.resize(n, 0.0);
+	for r in 10 {
+		mul_atav(u, v, tmp);
+		mul_atav(v, u, tmp);
+	}
+	var vbv = 0.0;
+	var vv = 0.0;
+	for i in n {
+		vbv += u[i] * v[i];
+		vv += v[i] * v[i];
+	}
+	var out byte[>..] = [];
+	format_flt(out, sqrt(vbv / vv), 9);
+	print(out);
+}

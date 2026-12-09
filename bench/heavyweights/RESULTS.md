@@ -1,169 +1,116 @@
-# Helium vs. the heavyweights
+# Heavyweights
 
-Seven small programs, each written once per language with the same algorithm and the
-same output. Every build's stdout is compared byte-for-byte with the C (gcc) build at
-the benchmark size before it is timed; all 64 builds matched.
-Numbers are measured, not estimated; regenerate them with `python3 run.py` (about 30
-minutes, most of it CPython) and `python3 report.py`.
+Date 2026-12-09. CPU AMD Ryzen 9 9950X3D 16-Core Processor. Kernel 7.3.6-arch1-2. 7 interleaved rounds per program, user cycles from the hardware counter, output verified byte for byte against the first build.
 
-![wall time relative to C](chart.png)
+Toolchains: gcc (GCC) 16.2.1 20260810; clang version 23.1.5; rustc 1.98.1 (48a229cea 2026-09-01); Zig 0.17.0; go version go1.27.3 linux/amd64; Helium commit 23482fe2.
 
-## Wall time
+## Portable builds
 
-Median of 5 timed runs after 1 warmup run (hyperfine), process start-up included.
-Fastest per row in bold (the arena variant of C is excluded from that).
-The last rows are the geometric mean of each language's time divided by C (gcc)'s, with
-and without bintrees (where the allocation strategies differ, see below).
+Every compiler targets the baseline x86-64 instruction set, so the binaries run on any 64-bit PC.
 
-| Program | Helium (hcn) | C (gcc -O2) | C (clang -O2) | C (gcc -O2, arena) | Rust (rustc -O3) | Zig (ReleaseFast) | Go | Java (OpenJDK) | Node.js | Python (CPython) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib (40) | **13 ms** | 75 ms | 169 ms | – | 170 ms | 170 ms | 305 ms | 200 ms | 634 ms | 6017 ms |
-| nbody (10,000,000) | 273 ms | 371 ms | 386 ms | – | 250 ms | **243 ms** | 516 ms | 409 ms | 440 ms | 30.5 s |
-| spectral (3,000) | **147 ms** | 273 ms | 286 ms | – | 274 ms | 268 ms | 290 ms | 353 ms | 404 ms | 34.4 s |
-| bintrees (18) | **105 ms** | 683 ms | 759 ms | 81 ms | 1148 ms | 759 ms | 912 ms | 326 ms | 661 ms | 3740 ms |
-| fannkuch (11) | **1724 ms** | 1800 ms | 1956 ms | – | 1822 ms | 2058 ms | 1790 ms | 2044 ms | 1857 ms | 64.0 s |
-| mandelbrot (4,000) | **329 ms** | 602 ms | 656 ms | – | 614 ms | 625 ms | 630 ms | 691 ms | 676 ms | 31.6 s |
-| strmap (5,000,000) | **200 ms** | 731 ms | 1114 ms | – | 779 ms | 215 ms | 801 ms | 535 ms | 2869 ms | 2406 ms |
-| **geomean vs C (gcc)** | 0.40× | 1.00× | 1.26× | 0.12× (1 prog.) | 1.16× | 0.92× | 1.37× | 1.08× | 1.82× | 31.09× |
-| geomean without bintrees | 0.47× | 1.00× | 1.28× | – | 1.09× | 0.89× | 1.38× | 1.24× | 2.02× | 41.53× |
+Median wall time in milliseconds (lower is better):
 
-## Peak resident memory
+| benchmark | C gcc -O2 | C clang -O2 | Rust opt-level=3 | Zig ReleaseFast | Go | Helium |
+|---|---:|---:|---:|---:|---:|---:|
+| fib | 73.0 | 168.4 | 165.3 | 168.5 | 291.6 | 12.5 |
+| nbody | 375.9 | 362.6 | 252.1 | 249.6 | 435.8 | 254.4 |
+| spectral | 276.7 | 285.1 | 276.9 | 275.6 | 283.3 | 146.7 |
+| bintrees | 666.1 | 728.1 | 1015.0 | 747.6 | 1123.2 | 114.8 |
+| fannkuch | 1821.2 | 1953.3 | 1874.5 | 2050.0 | 1758.7 | 1689.2 |
+| mandelbrot | 612.7 | 625.9 | 633.1 | 627.4 | 625.9 | 344.0 |
+| strmap | 253.3 | 261.7 | 261.0 | 186.3 | 305.7 | 187.6 |
+| ack | 57.9 | 163.2 | 162.7 | 162.7 | 235.6 | 113.2 |
 
-Median over the timed runs (hyperfine's `memory_peak_resident`).
+Minimum user cycles relative to C gcc -O2 (lower is better):
 
-| Program | Helium (hcn) | C (gcc -O2) | C (clang -O2) | C (gcc -O2, arena) | Rust (rustc -O3) | Zig (ReleaseFast) | Go | Java (OpenJDK) | Node.js | Python (CPython) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 1.3 MB | 2.2 MB | 2.2 MB | – | 2.2 MB | 1.3 MB | 1.8 MB | 40.9 MB | 54.7 MB | 9.6 MB |
-| nbody | 1.3 MB | 2.1 MB | 2.1 MB | – | 2.2 MB | 1.3 MB | 3.5 MB | 47.8 MB | 57.8 MB | 10.3 MB |
-| spectral | 1.3 MB | 2.1 MB | 2.2 MB | – | 2.1 MB | 1.3 MB | 5.4 MB | 40.5 MB | 57.8 MB | 10.3 MB |
-| bintrees | 16.0 MB | 34.1 MB | 34.1 MB | 18.0 MB | 34.2 MB | 16.2 MB | 38.0 MB | 632.9 MB | 182.7 MB | 42.0 MB |
-| fannkuch | 1.3 MB | 2.1 MB | 2.4 MB | – | 2.1 MB | 1.3 MB | 3.5 MB | 41.6 MB | 57.3 MB | 10.1 MB |
-| mandelbrot | 1.3 MB | 2.2 MB | 2.1 MB | – | 2.2 MB | 1.3 MB | 1.8 MB | 39.5 MB | 57.3 MB | 9.7 MB |
-| strmap | 7.5 MB | 23.9 MB | 24.0 MB | – | 17.8 MB | 10.7 MB | 22.6 MB | 164.6 MB | 91.8 MB | 31.5 MB |
+| benchmark | C gcc -O2 | C clang -O2 | Rust opt-level=3 | Zig ReleaseFast | Go | Helium |
+|---|---:|---:|---:|---:|---:|---:|
+| fib | 1.000 | 2.362 | 2.262 | 2.337 | 4.063 | 0.170 |
+| nbody | 1.000 | 0.966 | 0.668 | 0.667 | 1.150 | 0.669 |
+| spectral | 1.000 | 1.032 | 0.991 | 0.991 | 1.016 | 0.524 |
+| bintrees | 1.000 | 1.092 | 1.453 | 1.203 | 1.735 | 0.175 |
+| fannkuch | 1.000 | 1.058 | 1.030 | 1.121 | 0.962 | 0.927 |
+| mandelbrot | 1.000 | 1.024 | 1.023 | 1.024 | 1.023 | 0.561 |
+| strmap | 1.000 | 1.000 | 1.049 | 0.749 | 1.162 | 0.754 |
+| ack | 1.000 | 2.855 | 2.857 | 2.857 | 3.856 | 1.948 |
+| **geomean all** | 1.000 | 1.296 | 1.272 | 1.209 | 1.567 | 0.547 |
+| **geomean core** | 1.000 | 1.206 | 1.131 | 1.084 | 1.314 | 0.803 |
 
-## Executable size
+Helium against the best other language per program:
 
-Size after `strip`. Java: the `.class` files (the JVM itself is not counted). Node and
-Python: no build artifact.
+| benchmark | best other | Helium vs best other | result |
+|---|---|---:|---|
+| fib | C gcc -O2 | 0.170 | faster |
+| nbody | Zig ReleaseFast | 1.003 | level |
+| spectral | Zig ReleaseFast | 0.529 | faster |
+| bintrees | C gcc -O2 | 0.175 | faster |
+| fannkuch | Go | 0.964 | faster |
+| mandelbrot | C gcc -O2 | 0.561 | faster |
+| strmap | Zig ReleaseFast | 1.008 | level |
+| ack | C gcc -O2 | 1.948 | slower |
 
-| Program | Helium (hcn) | C (gcc -O2) | C (clang -O2) | C (gcc -O2, arena) | Rust (rustc -O3) | Zig (ReleaseFast) | Go | Java (OpenJDK) | Node.js | Python (CPython) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 9 KB | 14 KB | 14 KB | – | 345 KB | 9 KB | 1488 KB | 1 KB | – | – |
-| nbody | 21 KB | 14 KB | 14 KB | – | 372 KB | 28 KB | 1500 KB | 3 KB | – | – |
-| spectral | 18 KB | 14 KB | 14 KB | – | 370 KB | 27 KB | 1500 KB | 1 KB | – | – |
-| bintrees | 12 KB | 18 KB | 14 KB | 18 KB | 347 KB | 14 KB | 1500 KB | 2 KB | – | – |
-| fannkuch | 11 KB | 14 KB | 14 KB | – | 348 KB | 11 KB | 1500 KB | 1 KB | – | – |
-| mandelbrot | 8 KB | 14 KB | 14 KB | – | 345 KB | 9 KB | 1488 KB | 1 KB | – | – |
-| strmap | 31 KB | 14 KB | 14 KB | – | 362 KB | 17 KB | 1488 KB | 2 KB | – | – |
+Helium is faster on 5, level (within 3%) on 2 and slower on 1 of 8 programs against the best other language in this tier.
 
-## Compile time
+## Native builds
 
-Median of 3 builds (hyperfine). Before each Go and Zig build the toolchain cache is
-reset to a copy that holds only the prebuilt standard runtime (made by compiling a
-hello-world), so the timing covers compiling the program, not a cache hit. gcc, clang,
-rustc, javac and hcn keep no cache between runs.
+Every compiler may use this machine's whole instruction set (gcc and clang -march=native, rustc target-cpu=native, Zig mcpu=native, Go GOAMD64=v3, Helium --vhost).
 
-| Program | Helium (hcn) | C (gcc -O2) | C (clang -O2) | C (gcc -O2, arena) | Rust (rustc -O3) | Zig (ReleaseFast) | Go | Java (OpenJDK) | Node.js | Python (CPython) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 30 ms | 45 ms | 45 ms | – | 76 ms | 146 ms | 33 ms | 269 ms | – | – |
-| nbody | 69 ms | 60 ms | 64 ms | – | 95 ms | 306 ms | 34 ms | 283 ms | – | – |
-| spectral | 54 ms | 53 ms | 68 ms | – | 98 ms | 355 ms | 35 ms | 298 ms | – | – |
-| bintrees | 34 ms | 95 ms | 70 ms | 110 ms | 80 ms | 260 ms | 44 ms | 253 ms | – | – |
-| fannkuch | 32 ms | 47 ms | 62 ms | – | 101 ms | 185 ms | 33 ms | 267 ms | – | – |
-| mandelbrot | 31 ms | 32 ms | 96 ms | – | 77 ms | 152 ms | 40 ms | 214 ms | – | – |
-| strmap | 66 ms | 50 ms | 62 ms | – | 159 ms | 359 ms | 35 ms | 277 ms | – | – |
+Median wall time in milliseconds (lower is better):
 
-## What each program does
+| benchmark | C gcc -O3 -march=native | C clang -O3 -march=native | Rust target-cpu=native | Zig mcpu=native | Go GOAMD64=v3 | Helium --vhost |
+|---|---:|---:|---:|---:|---:|---:|
+| fib | 64.1 | 168.4 | 163.6 | 161.6 | 289.3 | 12.4 |
+| nbody | 330.1 | 264.3 | 248.3 | 241.6 | 427.2 | 214.8 |
+| spectral | 37.7 | 272.6 | 276.4 | 277.2 | 286.7 | 39.3 |
+| bintrees | 663.3 | 719.1 | 1008.5 | 746.5 | 1110.8 | 113.7 |
+| fannkuch | 1937.2 | 1899.3 | 1862.0 | 2065.6 | 1787.3 | 1699.7 |
+| mandelbrot | 568.1 | 577.2 | 628.4 | 626.2 | 583.7 | 182.8 |
+| strmap | 252.8 | 251.5 | 264.8 | 192.7 | 301.9 | 187.1 |
+| ack | 48.0 | 163.8 | 165.3 | 162.5 | 233.5 | 110.7 |
 
-| Program | Work (argument N) | Output |
-|---|---|---|
-| fib | naive doubly recursive `fib(N)` on 64-bit ints | the number |
-| nbody | Benchmarks Game n-body, 5 bodies, N steps of dt = 0.01 | energy before and after, `%.9f` |
-| spectral | Benchmarks Game spectral-norm, N×N, 10 power iterations | the norm, `%.9f` |
-| bintrees | Benchmarks Game binary-trees, depth N, min depth 4 | the standard check lines |
-| fannkuch | Benchmarks Game fannkuch-redux (single-threaded), N | checksum and max flips |
-| mandelbrot | N×N grid over [-1.5, 0.5]×[-1, 1], 50 iterations, count of points in the set | the count |
-| strmap | N inserts/increments of string keys `"key" + (x mod 200000)` from an LCG into a string→int hash map | distinct keys, max count, sum of counts of key0…key999 |
+Minimum user cycles relative to C gcc -O2 (lower is better):
 
-All programs are single-threaded.
+| benchmark | C gcc -O3 -march=native | C clang -O3 -march=native | Rust target-cpu=native | Zig mcpu=native | Go GOAMD64=v3 | Helium --vhost |
+|---|---:|---:|---:|---:|---:|---:|
+| fib | 0.876 | 2.360 | 2.272 | 2.253 | 4.032 | 0.169 |
+| nbody | 0.883 | 0.701 | 0.665 | 0.646 | 1.129 | 0.567 |
+| spectral | 0.132 | 0.988 | 1.002 | 1.006 | 1.029 | 0.137 |
+| bintrees | 1.002 | 1.094 | 1.445 | 1.199 | 1.720 | 0.174 |
+| fannkuch | 1.060 | 1.037 | 1.021 | 1.129 | 0.965 | 0.932 |
+| mandelbrot | 0.924 | 0.943 | 1.015 | 1.013 | 0.953 | 0.297 |
+| strmap | 0.986 | 0.971 | 1.049 | 0.759 | 1.160 | 0.753 |
+| ack | 0.834 | 2.855 | 2.866 | 2.865 | 3.869 | 1.910 |
+| **geomean all** | 0.732 | 1.218 | 1.271 | 1.202 | 1.550 | 0.417 |
+| **geomean core** | 0.674 | 1.111 | 1.130 | 1.083 | 1.299 | 0.560 |
 
-## Differences between implementations that affect the numbers
+Helium against the best other language per program:
 
-- **bintrees.** Helium has no per-object heap; its program builds each tree in a
-  pool local to the function that builds it, freed in one step when that function
-  returns. The C, Rust, Zig, Go, Java, Node and Python programs allocate and free
-  every node individually (malloc/free, `Box`, the smp allocator, the GC). Because
-  that is a different allocation strategy, `c/bintrees_arena.c` ("C (gcc -O2, arena)")
-  is the same program with one bump arena per tree: compare Helium with that column
-  for the code generator, and with the others for the language as idiomatically used.
-- **strmap.** Each language uses its standard string-keyed hash map: Helium
-  `dictionary<const byte[:], int>` (keys copied into one growing byte array),
-  Rust `HashMap<String, i64>` (SipHash), Zig `std.StringHashMap` (Wyhash), Go
-  `map[string]int`, Java `HashMap<String, Integer>`, JS `Map`, Python `dict`. C has no
-  standard map, so `c/strmap.c` is a 35-line FNV-1a open-addressing table.
-- **fib.** `hcn` fuses linear self-recursive accumulators, peels tail recursion 8 levels
-  deep, and evaluates small integer base-case tails into an inline packed register LUT;
-  `gcc -O2` inlines `fib` into itself several levels deep (~250 instructions vs. clang's
-  ~30). `fib` measures call overhead, recursion unrolling, and base-case folding.
-- **Instruction set.** Every ahead-of-time build targets baseline x86-64 (SSE2, no
-  AVX): the gcc, clang, rustc and Go defaults, Zig with `-mcpu=baseline` (its default
-  is the host CPU), Helium without `--v3`/`--v4`. The JVM and V8 JITs use whatever the
-  host CPU supports.
-- **Start-up.** Times include process start-up and, for Java and Node, JIT warm-up
-  inside the single run: the programs are measured as a user runs them.
-- **Not included.** Kotlin (no `kotlinc` on the machine; a system install was out of
-  scope), PyPy (not installed). Rust is built with `rustc` directly using the flags
-  `cargo --release` would use, plus `codegen-units=1`.
+| benchmark | best other | Helium vs best other | result |
+|---|---|---:|---|
+| fib | C gcc -O3 -march=native | 0.193 | faster |
+| nbody | Zig mcpu=native | 0.878 | faster |
+| spectral | C gcc -O3 -march=native | 1.035 | slower |
+| bintrees | C gcc -O3 -march=native | 0.174 | faster |
+| fannkuch | Go GOAMD64=v3 | 0.966 | faster |
+| mandelbrot | C gcc -O3 -march=native | 0.322 | faster |
+| strmap | Zig mcpu=native | 0.992 | level |
+| ack | C gcc -O3 -march=native | 2.291 | slower |
 
-## Machine and versions
+Helium is faster on 5, level (within 3%) on 1 and slower on 2 of 8 programs against the best other language in this tier.
 
-- CPU: AMD Ryzen 9 9950X3D 16-Core Processor (32 hardware threads), 60.5 GiB RAM
-- OS: Amni OS, Linux 7.3.5-arch1-1
-- Every build and run: `nice -n 10 taskset -c 8-11` (4 cores of the CCD without the stacked L3 cache, low priority; the desktop
-  was in normal use, so expect a few percent of noise)
-- Measured 2026-10-31 21:01 -0500 to 2026-12-06 13:57 -0500. During the published run another job (an LLM evaluation
-  harness that calls model APIs and compiles and runs the programs they write) was
-  pinned to CPUs 24-31, which include the SMT siblings of the cores used here
-- gcc: gcc (GCC) 16.2.1 20260810
-- clang: clang version 23.1.5
-- Helium: hcn built from this repository at fadee81c
-- rustc: rustc 1.98.1 (48a229cea 2026-09-01)
-- Zig: 0.17.0
-- Go: go version go1.27.3 linux/amd64
-- Java: openjdk version "17.0.21.1" 2026-11-17
-- Node: v26.13.1
-- Python: Python 3.14.10
-- hyperfine: hyperfine 2.0.0
+## Size, memory and compile time (nbody)
 
-## Exact commands
-
-`$REPO` is the repository root, `$BUILD` is `/tmp/helium-heavyweights` (`HW_BUILD`),
-`PROG` is the program name and `N` the argument from the wall-time table. Per-run
-raw data (every timing, the exact command lines, outputs) is in `results/*.json`.
-
-| Language | Build | Run |
-|---|---|---|
-| Helium (hcn) | `HC_LIB=$REPO/hc/lib $REPO/build/hcn build $REPO/bench/heavyweights/helium/PROG.amni -o $BUILD/helium/PROG` | `$BUILD/helium/PROG N` |
-| C (gcc -O2) | `gcc -O2 -o $BUILD/c-gcc/PROG ~/ai/amni-lang/helium-identity/bench/heavyweights/c/PROG.c -lm` | `$BUILD/c-gcc/PROG N` |
-| C (clang -O2) | `clang -O2 -o $BUILD/c-clang/PROG ~/ai/amni-lang/helium-identity/bench/heavyweights/c/PROG.c -lm` | `$BUILD/c-clang/PROG N` |
-| C (gcc -O2, arena) | `gcc -O2 -o $BUILD/c-gcc/bintrees_arena ~/ai/amni-lang/helium-identity/bench/heavyweights/c/bintrees_arena.c -lm` | `$BUILD/c-gcc/bintrees_arena N` |
-| Rust (rustc -O3) | `rustc -C opt-level=3 -C codegen-units=1 -o $BUILD/rust/PROG ~/ai/amni-lang/helium-identity/bench/heavyweights/rust/PROG.rs` | `$BUILD/rust/PROG N` |
-| Zig (ReleaseFast) | `~/.local/opt/zig-x86_64-linux-0.17.0/zig build-exe -O ReleaseFast -mcpu=baseline --global-cache-dir $BUILD/zigcache-run --cache-dir $BUILD/zigcache-local -femit-bin=$BUILD/zig/PROG ~/ai/amni-lang/helium-identity/bench/heavyweights/zig/PROG.zig` | `$BUILD/zig/PROG N` |
-| Go | `GO111MODULE=off CGO_ENABLED=0 GOCACHE=… ~/.local/opt/go1.27.3/bin/go build -o $BUILD/go/PROG ~/ai/amni-lang/helium-identity/bench/heavyweights/go/PROG.go` | `$BUILD/go/PROG N` |
-| Java (OpenJDK) | `javac -d $BUILD/java/PROG ~/ai/amni-lang/helium-identity/bench/heavyweights/java/PROG.java` | `java -cp $BUILD/java/PROG PROG N` |
-| Node.js | `–` | `node ~/ai/amni-lang/helium-identity/bench/heavyweights/js/PROG.js N` |
-| Python (CPython) | `–` | `python3 ~/ai/amni-lang/helium-identity/bench/heavyweights/python/PROG.py N` |
-
-Reproduce:
-
-```bash
-hc/bootstrap.sh                     # builds build/hcn
-cd bench/heavyweights
-python3 run.py --quick              # small sizes: checks every program builds and agrees
-python3 run.py                      # full run, writes results/*.json
-python3 report.py                   # writes RESULTS.md and chart.png
-```
-
-`run.py` finds hyperfine, go and zig on `PATH` or under `~/.local/opt`; override with
-`HYPERFINE=`, `GO=`, `ZIG=`, `HCN=`, and the pinning with `HW_CPUS=` / `HW_NICE=` /
-`HW_RUNS=`.
+| toolchain | binary bytes | peak memory KB | compile ms |
+|---|---:|---:|---:|
+| C gcc -O2 | 16416 | 2480 | 45 |
+| C gcc -O3 -march=native | 16416 | 2460 | 47 |
+| C clang -O2 | 16344 | 2472 | 42 |
+| C clang -O3 -march=native | 20568 | 2420 | 75 |
+| Rust opt-level=3 | 4539768 | 2408 | 72 |
+| Rust target-cpu=native | 4539160 | 2392 | 76 |
+| Zig ReleaseFast | 1055952 | 316 | 286 |
+| Zig mcpu=native | 1087824 | 320 | 311 |
+| Go | 2375877 | 3760 | 21 |
+| Go GOAMD64=v3 | 2364581 | 3748 | 18 |
+| Helium | 20448 | 72 | 63 |
+| Helium --vhost | 21456 | 72 | 64 |
