@@ -79,33 +79,34 @@ The library in `hc/lib` is Helium throughout: `std`, `os`, `math`, `json`, `rege
 
 ## Performance
 
-Seven programs (Benchmarks Game n-body, spectral-norm, binary-trees, fannkuch-redux, plus
-recursive fib, a Mandelbrot count and a string-keyed hash map), each written with the same
-algorithm in Helium, C, Rust, Zig, Go, Java, JavaScript and Python and checked for identical
-output. Median wall time of 5 runs on an AMD Ryzen 9 9950X3D, single-threaded:
+Nine benchmark rows, each the same algorithm in Helium, C, Rust, Zig and Go, with every output checked byte for byte ([bench/heavyweights](bench/heavyweights/README.md)). Cycles come from the CPU's hardware counter: seven interleaved rounds per program on one pinned core, minimum kept. Machine: AMD Ryzen 9 9950X3D. Toolchains: gcc 16.2.1, clang 23.1.5, rustc 1.98.1, Zig 0.17.0, Go 1.27.3.
 
-| Program | Helium (hcn) | C (gcc -O2) | C (clang -O2) | Rust (rustc -O3) | Zig (ReleaseFast) | Go | Java (OpenJDK) | Node.js | Python (CPython) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 13 ms | 75 ms | 169 ms | 170 ms | 170 ms | 305 ms | 200 ms | 634 ms | 6017 ms |
-| nbody | 273 ms | 371 ms | 386 ms | 250 ms | 243 ms | 516 ms | 409 ms | 440 ms | 30.5 s |
-| spectral | 147 ms | 273 ms | 286 ms | 274 ms | 268 ms | 290 ms | 353 ms | 404 ms | 34.4 s |
-| bintrees | 105 ms | 683 ms | 759 ms | 1148 ms | 759 ms | 912 ms | 326 ms | 661 ms | 3740 ms |
-| fannkuch | 1724 ms | 1800 ms | 1956 ms | 1822 ms | 2058 ms | 1790 ms | 2044 ms | 1857 ms | 64.0 s |
-| mandelbrot | 329 ms | 602 ms | 656 ms | 614 ms | 625 ms | 630 ms | 691 ms | 676 ms | 31.6 s |
-| strmap | 200 ms | 731 ms | 1114 ms | 779 ms | 215 ms | 801 ms | 535 ms | 2869 ms | 2406 ms |
-| geomean vs C (gcc) | 0.40× | 1.00× | 1.26× | 1.16× | 0.92× | 1.37× | 1.08× | 1.82× | 31.09× |
-| geomean without bintrees | 0.47× | 1.00× | 1.28× | 1.09× | 0.89× | 1.38× | 1.24× | 2.02× | 41.53× |
+- **Portable builds** (baseline x86-64 for every compiler: gcc and clang `-O2`, rustc `opt-level=3`, Zig `ReleaseFast`, Go default): Helium is faster than the best other language on 5 of 9 rows, level (within 3%) on 2 and slower on 2.
+- **Native builds** (every compiler may use the whole instruction set, Helium with `--vhost`): faster on 6 of 9 and slower on 3.
+- **Core geomean** (the seven rows other than fib and plain binary-trees): Helium needs 0.87 times `gcc -O2`'s cycles, against 1.22 for clang, 1.18 for Rust, 1.14 for Zig and 1.65 for Go. In the native tier Helium is at 0.64 and `gcc -O3 -march=native` at 0.68.
 
-Helium leads six of the seven programs and finishes at 0.40× C's geometric mean wall time across all seven (2.5× faster than `gcc -O2`), or 0.47× without binary-trees (2.1× faster than `gcc -O2` and 1.9× faster than Zig). On binary-trees its region model pools each tree naturally; against a hand-written C bump arena it runs at 105 ms vs. 81 ms (1.3×). On nbody it beats `gcc -O2` and `clang -O2` by 1.4× while trailing Zig (`243 ms`) and Rust (`250 ms`) by ~10%. Helium also records the lowest peak resident memory on every benchmark (1.3 MB baseline, 16.0 MB on binary-trees, 7.5 MB on strmap), emits 8–31 KB stripped binaries, and compiles each program natively in 30–69 ms.
+Minimum user cycles relative to `gcc -O2`, portable tier (lower is faster, the best of each row in bold):
 
-The Helium sources of all seven programs, and the nbody programs in C, Rust, Go and Zig, are being rewritten and are not in this repository yet.
+| Program | gcc -O2 | clang -O2 | Rust | Zig | Go | Helium |
+|---|---:|---:|---:|---:|---:|---:|
+| fib | 1.00 | 2.36 | 2.28 | 2.38 | 4.13 | **0.17** |
+| nbody | 1.00 | 0.97 | **0.67** | **0.67** | 1.15 | **0.67** |
+| spectral | 1.00 | 1.03 | 0.99 | 0.99 | 1.02 | **0.53** |
+| bintrees | 1.00 | 1.20 | 1.51 | 1.19 | 1.77 | **0.17** |
+| bintrees_arena | **1.00** | 1.36 | 1.60 | 1.61 | 6.33 | 1.56 |
+| fannkuch | 1.00 | 1.07 | 1.03 | 1.15 | 0.97 | **0.93** |
+| mandelbrot | 1.00 | 1.03 | 1.02 | 1.02 | 1.02 | **0.56** |
+| strmap | 1.00 | 0.94 | 0.99 | **0.70** | 1.07 | **0.69** |
+| ack | **1.00** | 2.86 | 2.85 | 2.88 | 4.20 | 1.93 |
+| core geomean | 1.00 | 1.22 | 1.18 | 1.14 | 1.65 | **0.87** |
 
-![wall time relative to C](bench/heavyweights/chart.png)
+Where Helium trails: `ack` (call-bound recursion) needs 1.93 times gcc's cycles, `bintrees_arena` (every language allocating from one block per tree) 1.56 times, and in the native tier `spectral` needs 3.6% more cycles than gcc's vectorized build. The largest leads are fib and bintrees: the first measures the optimizer's self-inlining, the second Helium's per-tree pool against per-node allocation, which is why the core geomean leaves both out.
 
-Peak memory, executable size, compile time, machine details, the exact commands and the
-differences between the implementations (notably binary-trees, where Helium's per-tree pool
-is compared both with per-node allocation and with a C arena) are in
-[bench/heavyweights/RESULTS.md](bench/heavyweights/RESULTS.md).
+On nbody the Helium executable is 20,448 bytes with a 72 KB peak working set and builds in 69 ms; `gcc -O2` gives 16,416 bytes, 2,492 KB and 51 ms, Rust 4.5 MB, Zig 1.1 MB and Go 2.4 MB. Claude Sonnet 5.5 wrote typed-Python-style Helium from a 621-token primer and passed 32 of 32 held-out tasks on the first try, at 227 output tokens per task against 305 for Rust and 212 for Python ([bench/llm](bench/llm/README.md)).
+
+![minimum user cycles relative to gcc -O2, portable and native tiers](bench/heavyweights/chart.svg)
+
+Both tiers in full, wall times, memory, executable sizes, compile times and notes on each row are in [bench/heavyweights/RESULTS.md](bench/heavyweights/RESULTS.md); [bench/heavyweights/README.md](bench/heavyweights/README.md) has the commands to rerun everything. Java, Node.js and CPython were last measured in [bench/beyond](bench/beyond/RESULTS.md), round 4 on 2026-11-01 with an older compiler.
 
 ## Tests
 
