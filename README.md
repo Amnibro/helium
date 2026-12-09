@@ -83,24 +83,24 @@ Nine benchmark rows, each the same algorithm in Helium, C, Rust, Zig and Go, wit
 
 - **Portable builds** (baseline x86-64 for every compiler: gcc and clang `-O2`, rustc `opt-level=3`, Zig `ReleaseFast`, Go default): Helium is faster than the best other language on 5 of 9 rows, level (within 3%) on 2 and slower on 2.
 - **Native builds** (every compiler may use the whole instruction set, Helium with `--vhost`): faster on 6 of 9 and slower on 3.
-- **Core geomean** (the seven rows other than fib and plain binary-trees): Helium needs 0.87 times `gcc -O2`'s cycles, against 1.22 for clang, 1.18 for Rust, 1.14 for Zig and 1.65 for Go. In the native tier Helium is at 0.64 and `gcc -O3 -march=native` at 0.68.
+- **Core geomean** (the seven rows other than fib and plain binary-trees): Helium needs 0.77 times `gcc -O2`'s cycles, against 1.22 for clang, 1.17 for Rust, 1.14 for Zig and 1.65 for Go. In the native tier Helium is at 0.56 and `gcc -O3 -march=native` at 0.68.
 
 Minimum user cycles relative to `gcc -O2`, portable tier (lower is faster, the best of each row in bold):
 
 | Program | gcc -O2 | clang -O2 | Rust | Zig | Go | Helium |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | 1.00 | 2.36 | 2.28 | 2.38 | 4.13 | **0.17** |
+| fib | 1.00 | 2.37 | 2.37 | 2.36 | 4.08 | **0.17** |
 | nbody | 1.00 | 0.97 | **0.67** | **0.67** | 1.15 | **0.67** |
 | spectral | 1.00 | 1.03 | 0.99 | 0.99 | 1.02 | **0.53** |
-| bintrees | 1.00 | 1.20 | 1.51 | 1.19 | 1.77 | **0.17** |
-| bintrees_arena | **1.00** | 1.36 | 1.60 | 1.61 | 6.33 | 1.56 |
-| fannkuch | 1.00 | 1.07 | 1.03 | 1.15 | 0.97 | **0.93** |
-| mandelbrot | 1.00 | 1.03 | 1.02 | 1.02 | 1.02 | **0.56** |
-| strmap | 1.00 | 0.94 | 0.99 | **0.70** | 1.07 | **0.69** |
-| ack | **1.00** | 2.86 | 2.85 | 2.88 | 4.20 | 1.93 |
-| core geomean | 1.00 | 1.22 | 1.18 | 1.14 | 1.65 | **0.87** |
+| bintrees | 1.00 | 1.11 | 1.46 | 1.20 | 1.75 | **0.13** |
+| bintrees_arena | **1.00** | 1.35 | 1.58 | 1.62 | 6.20 | 1.16 |
+| fannkuch | 1.00 | 1.06 | 1.02 | 1.13 | 0.96 | **0.93** |
+| mandelbrot | 1.00 | 1.03 | 1.03 | 1.04 | 1.04 | **0.56** |
+| strmap | 1.00 | 0.98 | 1.01 | **0.72** | 1.19 | **0.70** |
+| ack | **1.00** | 2.71 | 2.63 | 2.73 | 3.84 | 1.10 |
+| core geomean | 1.00 | 1.22 | 1.17 | 1.14 | 1.65 | **0.77** |
 
-Where Helium trails: `ack` (call-bound recursion) needs 1.93 times gcc's cycles, `bintrees_arena` (every language allocating from one block per tree) 1.56 times, and in the native tier `spectral` needs 3.6% more cycles than gcc's vectorized build. The largest leads are fib and bintrees: the first measures the optimizer's self-inlining, the second Helium's per-tree pool against per-node allocation, which is why the core geomean leaves both out.
+Where Helium trails: `ack` (call-bound recursion) needs 1.10 times gcc's cycles (1.24 times against gcc's native build), `bintrees_arena` (every language allocating from one block per tree) 1.16 times (1.62 native), and in the native tier `spectral` needs 3.6% more cycles than gcc's vectorized build. `nbody` and `strmap` are level with the best other language in the portable tier. The largest leads are fib and bintrees: the first measures the optimizer's self-inlining, the second Helium's per-tree pool against per-node allocation, which is why the core geomean leaves both out.
 
 On nbody the Helium executable is 20,448 bytes with a 72 KB peak working set and builds in 69 ms; `gcc -O2` gives 16,416 bytes, 2,492 KB and 51 ms, Rust 4.5 MB, Zig 1.1 MB and Go 2.4 MB. Claude Sonnet 5.5 wrote typed-Python-style Helium from a 621-token primer and passed 32 of 32 held-out tasks on the first try, at 227 output tokens per task against 305 for Rust and 212 for Python ([bench/llm](bench/llm/README.md)).
 
