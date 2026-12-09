@@ -60,6 +60,9 @@ var AUTO bool = false;
 var SLOW_MS real = 40.0;
 var FAST_MS real = 20.0;
 var TOO_MS real = 33.0;
+var LOCK_S real = 0.0;
+var LOCK_T real = 0.0;
+var LOCKS int = 0;
 var W int = 0;
 var H int = 0;
 var LAST_W int = 0;
@@ -336,6 +339,8 @@ fn govern() {
 	if GOV == 0 { return; }
 	let dt real = gfx::delta_time();
 	FROZEN -= dt;
+	LOCK_T -= dt;
+	if RAISE_LOCK && LOCK_S > 0.0 && LOCK_T <= 0.0 { RAISE_LOCK = false; }
 	if T_SKIP < 0.0 { T_SKIP = 7.0; }
 	if s3d::textures_pending() > 0 {
 		T_SKIP = max(T_SKIP, 1.0);
@@ -366,6 +371,8 @@ fn govern() {
 	} else if RAISED && LAST_MS > TOO_MS {
 		step(LEVEL - 1, "too slow after raise");
 		RAISE_LOCK = true;
+		LOCK_T = LOCK_S * pow(2.0, min(LOCKS, 3) as real);
+		LOCKS += 1;
 	} else if LAST_MS > SLOW_MS && LEVEL > 0 && FROZEN <= 0.0 {
 		DROP_FROM = -1;
 		SLOW += 1;
