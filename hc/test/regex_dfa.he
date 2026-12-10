@@ -1,0 +1,30 @@
+use std
+use regex
+main():
+	pats := ["agggtaaa|tttaccct", "[cgt]gggtaaa|tttaccc[acg]", "a[act]ggtaaa|tttacc[agt]t", "agggtaa[cgt]|[acg]ttaccct", "a+c", "a*", "a*?g", "a*t*", "(a|ac)(g|cgt)(t*)", "ac|a", "a|ac", "[^ac]+", "g{2,4}", "(ac)+g?", "a.c", "a.*c", "a.*?c", "c(a|g)*?t", "", "<[^>]*>", "\\|[^|][^|]*\\|", "a[NSt]|BY", "aND|caN|Ha[DS]|WaS", "tHa[Nt]", "(a|c|aa)*g", "[acg]{3}", "t|a(c|g)*t", "(?i)acg", "(a(c(g)?)?)+t", "gg|g(g|a)a|a", "a[ac]{13}t"]
+	mixed := "acgtacgtaaNSHDWBYtHacaNDWaS<>| \n"
+	seed ~= 7
+	total ~= 0
+	bad ~= 0
+	for round 6:
+		abc := if round % 2 == 0 { "acgtaacg" } else { mixed }
+		text byte[>..] ~= []
+		for k 600 + round * 977:
+			seed = (seed * 1103515245 + 12345) & 2147483647
+			text.push(abc[(seed >> 16) % abc.len])
+		for p pats:
+			re := regex::compile(p)
+			fast int[>..] ~= []
+			slow int[>..] ~= []
+			regex::each_match(re, text[..]) { s, e => fast.push(s); fast.push(e) }
+			regex::each_captures(re, text[..]) { c => slow.push(c.slots[0]); slow.push(c.slots[1]) }
+			total += fast.len / 2
+			same ~= fast.len == slow.len
+			for k min(fast.len, slow.len):
+				if fast[k] != slow[k]: same = false
+			a, b := regex::find(re, text[..])
+			if slow.len > 0 && (a != slow[0] || b != slow[1]): same = false
+			if !same:
+				bad += 1
+				print(str("mismatch ", p, " round ", round, ": ", fast.len / 2, " vs ", slow.len / 2))
+	print(str("matches ", total, " mismatches ", bad))

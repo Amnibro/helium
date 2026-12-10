@@ -40,7 +40,7 @@ AT_END := 1
 AT_WORD_EDGE := 2
 AT_NOT_WORD_EDGE := 3
 
-struct Regex { prog Op[>..] = [], sets ByteSet[>..] = [], groups int = 1, first int = -1 }
+struct Regex { prog Op[>..] = [], sets ByteSet[>..] = [], groups int = 1, first int = -1, back Op[>..] = [], plain bool = false }
 
 struct Parser {
 	pat const byte[:],
@@ -333,6 +333,18 @@ build(pattern byte[:], err byte[>..]&, fold bool) Regex:
 	lay_out(re, p.tree[..], root)
 	op(re, OP_SAVE, 1, 0)
 	op(re, OP_MATCH, 0, 0)
+	re.plain = true
+	for o re.prog:
+		if o.kind == OP_ASSERT: re.plain = false
+	for n p.tree.len:
+		if p.tree[n].kind == T_CAT:
+			t := p.tree[n].a
+			p.tree[n].a = p.tree[n].b
+			p.tree[n].b = t
+	bk ~= Regex{}
+	lay_out(bk, p.tree[..], root)
+	op(bk, OP_MATCH, 0, 0)
+	re.back.append(bk.prog[..])
 	starts(re)
 	re
 
@@ -378,7 +390,8 @@ compile_ignore_case(pattern byte[:]) Regex:
 # ---- the machine
 
 struct Threads { pcs int[>..] = [], slots int[>..] = [] }
-struct Machine { now Threads, later Threads, seen int[>..], stamp int, work int[>..], best int[>..], width int, vis u32[>..], stk int[>..] }
+struct Dfa { cls int[256] = [0; 256], nc int = 1, start int = 0, pcs int[>..] = [], off int[>..] = [], accept bool[>..] = [], seek bool[>..] = [], next int[>..] = [], slot int[>..] = [], buf int[>..] = [], mark int[>..] = [], stamp int = 0, cut bool = false, done bool = false, skip int = -1 }
+struct Machine { now Threads, later Threads, seen int[>..], stamp int, work int[>..], best int[>..], width int, vis u32[>..], stk int[>..], fwd Dfa, rev Dfa, mode int }
 # the most instruction and position pairs the backtracking search may mark
 BACK_BITS := 1 << 21
 
@@ -420,7 +433,7 @@ machine(re Regex&) Machine:
 	work.resize(w, -1)
 	best int[>..] ~= []
 	best.resize(w, -1)
-	Machine{Threads{}, Threads{}, seen, 0, work, best, w, [], []}
+	Machine{Threads{}, Threads{}, seen, 0, work, best, w, [], [], Dfa{}, Dfa{}, 0}
 
 # the first match starting at or after from; its slots are left in m.best
 run(re Regex&, m Machine&, text byte[:], from int) bool:
@@ -551,23 +564,149 @@ pike(re Regex&, m Machine&, text byte[:], from int) bool:
 		m.now.slots.clear(); m.now.slots.append(m.later.slots[..])
 		i += 1
 	found
-
+spread(prog Op[:], d Dfa&, pc int):
+	if d.done || d.mark[pc] == d.stamp: return
+	d.mark[pc] = d.stamp
+	o := prog[pc]
+	if o.kind == OP_JMP:
+		spread(prog, d, o.a)
+	else if o.kind == OP_SPLIT:
+		spread(prog, d, o.a)
+		spread(prog, d, o.b)
+	else if o.kind == OP_SAVE:
+		spread(prog, d, pc + 1)
+	else:
+		d.buf.push(pc)
+		if o.kind == OP_MATCH && d.cut: d.done = true
+intern(prog Op[:], d Dfa&, seek bool) int:
+	hit ~= false
+	for pc d.buf:
+		if prog[pc].kind == OP_MATCH: hit = true
+	live := seek && !hit
+	h ~= if live { 1 } else { 0 }
+	for pc d.buf: h = (h * 131 + pc + 1) & 8191
+	while d.slot[h] > 0:
+		k := d.slot[h] - 1
+		if d.seek[k] == live && d.off[k + 1] - d.off[k] == d.buf.len:
+			same ~= true
+			for j d.buf.len:
+				if d.pcs[d.off[k] + j] != d.buf[j]: same = false
+			if same: return k
+		h = (h + 1) & 8191
+	id := d.accept.len
+	if id >= 4096: return -3
+	d.pcs.append(d.buf[..])
+	d.off.push(d.pcs.len)
+	d.accept.push(hit)
+	d.seek.push(live)
+	d.next.resize((id + 1) * d.nc, -1)
+	d.slot[h] = id + 1
+	id
+dfa_next(prog Op[:], sets ByteSet[:], d Dfa&, s int, c int, b byte) int:
+	d.stamp += 1
+	d.buf.clear()
+	d.done = false
+	for k d.off[s]..d.off[s + 1]:
+		pc := d.pcs[k]
+		o := prog[pc]
+		if o.kind == OP_SET && sets[o.a].members[b]: spread(prog, d, pc + 1)
+	if d.seek[s]: spread(prog, d, 0)
+	t := intern(prog, d, d.seek[s])
+	if t < 0: return -1
+	v := if d.accept[t] || d.off[t + 1] == d.off[t] || t == d.start && d.skip >= 0 { -2 - t } else { t * d.nc }
+	d.next[s * d.nc + c] = v
+	v
+rare(s ByteSet&) bool:
+	n ~= 0
+	for b 256:
+		if s.members[b]:
+			if b == ' ' || b >= 'a' && b <= 'z': return false
+			n += 1
+	n < 8
+setup(re Regex&, d Dfa&, prog Op[:], forward bool):
+	d.cut = forward
+	d.skip = if forward && re.first >= 0 && rare(re.sets[re.first]) { re.first } else { -1 }
+	for s re.sets.len:
+		map int[512] ~= [-1; 512]
+		n ~= 0
+		for b 256:
+			k := d.cls[b] * 2 + (if re.sets[s].members[b] { 1 } else { 0 })
+			if map[k] < 0:
+				map[k] = n
+				n += 1
+			d.cls[b] = map[k]
+		d.nc = n
+	d.off.push(0)
+	d.slot.resize(8192, 0)
+	d.mark.resize(prog.len, 0)
+	d.stamp = 1
+	spread(prog, d, 0)
+	d.start = intern(prog, d, forward)
+walk(prog Op[:], sets ByteSet[:], d Dfa&, text byte[:], at int, stop int) int:
+	first := d.skip
+	step := if stop >= at { 1 } else { -1 }
+	back := if step > 0 { 0 } else { -1 }
+	nc := d.nc
+	row ~= d.start * nc
+	hit ~= if d.accept[d.start] { at } else { -1 }
+	i ~= at
+	if first >= 0:
+		while i != stop && !sets[first].members[text[i]]: i += 1
+	nx ~= d.next[..]
+	while i != stop:
+		b := text[i + back]
+		t ~= nx[row + d.cls[b]]
+		if t >= 0:
+			row = t
+			i += step
+			continue
+		if t == -1:
+			t = dfa_next(prog, sets, d, row / nc, d.cls[b] as int, b as byte)
+			if t == -1: return -3
+			nx = d.next[..]
+		i += step
+		if t >= 0:
+			row = t
+			continue
+		k := -2 - t
+		row = k * nc
+		if d.accept[k]: hit = i
+		else if d.off[k + 1] == d.off[k]: break
+		else if first >= 0 && k == d.start:
+			while i != stop && !sets[first].members[text[i]]: i += 1
+	hit
+scan(re Regex&, m Machine&, text byte[:], from int, spans bool) bool:
+	if spans && m.mode == 0 && re.plain && text.len - from >= 512:
+		setup(re, m.fwd, re.prog[..], true)
+		setup(re, m.rev, re.back[..], false)
+		m.mode = 1
+	if spans && m.mode == 1:
+		e := walk(re.prog[..], re.sets[..], m.fwd, text, from, text.len)
+		if e == -1: return false
+		if e >= 0:
+			s := walk(re.back[..], re.sets[..], m.rev, text, e, from)
+			if s >= 0:
+				m.best[0] = s
+				m.best[1] = e
+				return true
+		m.mode = 2
+	run(re, m, text, from)
 # start and end of the first match, or -1, -1
 find(re Regex&, text byte[:]) int, int:
 	m ~= machine(re)
-	if run(re, m, text, 0): return m.best[0], m.best[1]
+	if scan(re, m, text, 0, true): return m.best[0], m.best[1]
 	return -1, -1
 matches(re Regex&, text byte[:]) bool:
 	m ~= machine(re)
-	run(re, m, text, 0)
+	scan(re, m, text, 0, true)
 
 # walks the matches left to right without overlap. An empty match is not
 # taken where the previous match ended; the scan steps one byte instead
-each_slots<F>(re Regex&, text byte[:]):
+each_slots<F>(re Regex&, text byte[:], spans bool):
 	m ~= machine(re)
 	at ~= 0
 	last ~= -1
-	while at <= text.len && run(re, m, text, at):
+	while at <= text.len && scan(re, m, text, at, spans):
 		s := m.best[0]; e := m.best[1]
 		if s == e && e == last:
 			at = e + 1
@@ -578,10 +717,10 @@ each_slots<F>(re Regex&, text byte[:]):
 
 # calls the block with the start and end of each match
 each_match<F>(re Regex&, text byte[:]):
-	each_slots(re, text) { sl => F(sl[0], sl[1]) }
+	each_slots(re, text, true) { sl => F(sl[0], sl[1]) }
 count(re Regex&, text byte[:]) int:
 	n ~= 0
-	each_slots(re, text) { sl => n += 1 }
+	each_slots(re, text, true) { sl => n += 1 }
 	n
 
 # a match with its groups: group 0 is the whole match, an unset group is empty
@@ -590,9 +729,9 @@ group(c Captures, k int) const byte[:]:
 	if k < 0 || 2 * k + 1 >= c.slots.len || c.slots[2 * k] < 0: return c.text[0..0]
 	c.text[c.slots[2 * k]..c.slots[2 * k + 1]]
 each_captures<F>(re Regex&, text byte[:]):
-	each_slots(re, text) { sl => c ~= Captures{text, []}; c.slots.append(sl); F(c) }
+	each_slots(re, text, false) { sl => c ~= Captures{text, []}; c.slots.append(sl); F(c) }
 # copies text to out with each match replaced by what the block appends
 format_replaced<F>(out byte[>..]&, re Regex&, text byte[:]):
 	done ~= 0
-	each_slots(re, text) { sl => out.append(text[done..sl[0]]); c ~= Captures{text, []}; c.slots.append(sl); F(c); done = sl[1] }
+	each_slots(re, text, false) { sl => out.append(text[done..sl[0]]); c ~= Captures{text, []}; c.slots.append(sl); F(c); done = sl[1] }
 	out.append(text[done..])
