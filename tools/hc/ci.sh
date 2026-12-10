@@ -24,6 +24,7 @@ step physkit sh -c 'for t in mover_test ragdoll_test; do HC_LIB=hc/lib "$0" buil
 step crowd sh -c 'HC_LIB=hc/lib "$0" build hc/test/nav/crowd_test.amni -o "$1/ct" 2>/dev/null && "$1/ct"' "$HN" "$W"
 step meshpack sh -c 'HC_LIB=hc/lib "$0" build hc/test/gfx/meshpack_test.amni -o "$1/mp" 2>/dev/null && "$1/mp"' "$HN" "$W"
 step v4 sh -c 'HC_LIB=hc/lib "$0" build bench/heavyweights/helium/mandelbrot.amni -o "$1/m4" --vhost 2>/dev/null && HC_LIB=hc/lib "$0" build bench/heavyweights/helium/mandelbrot.amni -o "$1/m0" 2>/dev/null && for n in 1 2 3 5 7 13 50 201 333 1000; do [ "$("$1/m4" $n)" = "$("$1/m0" $n)" ] || { echo "v4 differs at $n"; exit 1; }; done; echo "v4: mandelbrot matches the default build at 10 sizes"' "$HN" "$W"
+step vecsmall sh -c 'HC_LIB=hc/lib "$0" build hc/test/vec_small_array.he -o "$1/vs" --v3 2>/dev/null && [ "$("$1/vs")" = "$(cat hc/test/vec_small_array.out)" ] && objdump -D -b binary -mi386:x86-64 -M intel "$1/vs" | grep -qE "v(mul|add|sub)pd +ymm" || { echo "small fixed-array loops wrong or no longer vectorized"; exit 1; }; echo "vecsmall: constant loops over 32-element arrays use packed doubles"' "$HN" "$W"
 step noise sh -c 'HC_LIB=hc/lib "$0" build hc/test/noise/noise_test.amni -o "$1/nz" 2>/dev/null && "$1/nz"' "$HN" "$W"
 step terrain sh -c 'HC_LIB=hc/lib "$0" build hc/test/terrain/terrain_test.amni -o "$1/tr" 2>/dev/null && "$1/tr"' "$HN" "$W"
 step voxel sh -c 'HC_LIB=hc/lib "$0" build hc/test/voxel/voxel_test.amni -o "$1/vx" 2>/dev/null && "$1/vx"' "$HN" "$W"
