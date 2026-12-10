@@ -56,6 +56,14 @@ var USER int = 1;
 var LEVEL int = 1;
 var CAP int = 3;
 var MOB bool = false;
+var AUTO bool = false;
+var SLOW_MS real = 40.0;
+var FAST_MS real = 20.0;
+var TOO_MS real = 33.0;
+var PCT real = 0.5;
+var LOCK_S real = 0.0;
+var LOCK_T real = 0.0;
+var LOCKS int = 0;
 var W int = 0;
 var H int = 0;
 var LAST_W int = 0;
@@ -92,6 +100,10 @@ fn index(name const byte[:]) int {
 		if n == name { return i; }
 	}
 	-1
+}
+fn tweak(name const byte[:], mobile bool, q int, v real) {
+	let k = index(name);
+	if k >= 0 && q >= 0 && q < 4 { GRID[k * 8 + (if mobile { 0 } else { 4 }) + q] = v; }
 }
 fn fix(name const byte[:], v real) {
 	let k = index(name);
@@ -317,7 +329,7 @@ fn step(to int, why const byte[:]) {
 }
 fn govern() {
 	if GOV < 0 {
-		var on = MOB;
+		var on = MOB || AUTO;
 		var forced byte[>..] = [];
 		if env("HELIUM_GFX_GOV", forced) {
 			if forced == "1" { on = true; }
@@ -328,6 +340,8 @@ fn govern() {
 	if GOV == 0 { return; }
 	let dt real = gfx::delta_time();
 	FROZEN -= dt;
+	LOCK_T -= dt;
+	if RAISE_LOCK && LOCK_S > 0.0 && LOCK_T <= 0.0 { RAISE_LOCK = false; }
 	if T_SKIP < 0.0 { T_SKIP = 7.0; }
 	if s3d::textures_pending() > 0 {
 		T_SKIP = max(T_SKIP, 1.0);
@@ -344,7 +358,7 @@ fn govern() {
 	if T_LEFT > 0.0 { return; }
 	var c = 0;
 	var k = 0;
-	while c * 2 < T_N {
+	while (c as real) < (T_N as real) * PCT {
 		c += HIST[k];
 		k += 1;
 	}
@@ -355,10 +369,12 @@ fn govern() {
 		step(back, "cpu bound");
 		FROZEN = 30.0 * pow(2.0, min(CPUB, 4) as real);
 		CPUB += 1;
-	} else if RAISED && LAST_MS > 33.0 {
+	} else if RAISED && LAST_MS > TOO_MS {
 		step(LEVEL - 1, "too slow after raise");
 		RAISE_LOCK = true;
-	} else if LAST_MS > 40.0 && LEVEL > 0 && FROZEN <= 0.0 {
+		LOCK_T = LOCK_S * pow(2.0, min(LOCKS, 3) as real);
+		LOCKS += 1;
+	} else if LAST_MS > SLOW_MS && LEVEL > 0 && FROZEN <= 0.0 {
 		DROP_FROM = -1;
 		SLOW += 1;
 		if SLOW >= 2 {
@@ -368,7 +384,7 @@ fn govern() {
 			DROP_FROM = before;
 			RETRY = true;
 		}
-	} else if LEVEL < USER && !RAISE_LOCK && (LAST_MS < 20.0 || (RETRY && LAST_MS < 33.0)) {
+	} else if LEVEL < USER && !RAISE_LOCK && (LAST_MS < FAST_MS || (RETRY && LAST_MS < TOO_MS)) {
 		DROP_FROM = -1;
 		RAISED = false;
 		SLOW = 0;
