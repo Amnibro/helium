@@ -1,0 +1,161 @@
+=== 23ad5e85d7433ec8
+import os;
+import math;
+import gfx.video;
+import gfx.vdec;
+=== -3c28b05b523f30f2
+var bad int = 0;
+fn judge(name, ok bool) {
+	if ok {
+		print("vdec: ", name, " ", "ok");
+	} else {
+		print("vdec: ", name, " ", "FAIL");
+		bad += 1;
+	}
+}
+fn summary() {
+	if bad == 0 {
+		print("vdec: ok");
+	} else {
+		print("vdec: FAIL ", bad);
+	}
+}
+=== 0ee6db720aaf28ab
+fn scene(w int, h int, f int, kind int, out byte[:]) {
+	var state = f * 7919 + 17;
+	for y in h {
+		for x in w {
+			let o = (y * w + x) * 4;
+			if kind == 0 {
+				out[o] = ((4 * (x + 3 * f)) % 256) as byte;
+				out[o + 1] = ((3 * y) % 256) as byte;
+				out[o + 2] = 128 as byte;
+				let sx = 3 * f + 5;
+				let sy = 2 * f + 4;
+				if x >= sx && x < sx + 20 && y >= sy && y < sy + 20 {
+					out[o] = 255 as byte;
+					out[o + 1] = 255 as byte;
+					out[o + 2] = 255 as byte;
+				}
+			} else if kind == 1 {
+				for c in 3 {
+					state = (state * 1103515245 + 12345) % 2147483648;
+					out[o + c] = ((state >> 16) % 256) as byte;
+				}
+			} else {
+				out[o] = ((x * 5) % 256) as byte;
+				out[o + 1] = ((y * 7) % 256) as byte;
+				out[o + 2] = (((x + y) * 3) % 256) as byte;
+				if kind == 3 {
+					let sx = 2 * f + 3;
+					let sy = f + 5;
+					if x >= sx && x < sx + 12 && y >= sy && y < sy + 12 {
+						out[o] = 255 as byte;
+						out[o + 1] = 255 as byte;
+						out[o + 2] = 255 as byte;
+					}
+				}
+			}
+			out[o + 3] = 255 as byte;
+		}
+	}
+}
+=== -4c916785ec967116
+fn same(f int, len int, ref const byte[:]) bool {
+	if !vdec::decode(f) { return false; }
+	if vdec::pic.len != len { return false; }
+	if ref.len < f * len + len { return false; }
+	for i in len {
+		if vdec::pic[i] != ref[f * len + i] { return false; }
+	}
+	return true;
+}
+fn trial(name const byte[:], w int, h int, n int, q int, g int, kind int) {
+	var ok = true;
+	video::keep_recon = true;
+	video::recon.clear();
+	if !video::start(w, h, 30, q, g) { ok = false; }
+	var px byte[>..] = [];
+	px.resize(w * h * 4, 0);
+	for f in n {
+		scene(w, h, f, kind, px);
+		if !video::add(px) { ok = false; }
+	}
+	var mp4 byte[>..] = [];
+	if !video::finish(mp4) { ok = false; }
+	var ref byte[>..] = [];
+	ref.append(video::recon);
+	let len = w * h * 3 / 2;
+	let opened = vdec::open(mp4);
+	if !opened {
+		ok = false;
+	} else {
+		if vdec::count() != n { ok = false; }
+		for f in n {
+			if !same(f, len, ref) { ok = false; }
+		}
+		if !same(n - 1, len, ref) { ok = false; }
+		if !same(0, len, ref) { ok = false; }
+		if !same(n / 2, len, ref) { ok = false; }
+	}
+	var label byte[>..] = [];
+	format(label, name, " ", w, "x", h, " q", q, " ", mp4.len, " bytes ", n, " frames");
+	judge(label, ok);
+}
+=== -3bcd7bdaa22fcf7a
+fn run_cases() {
+	trial("move", 64, 48, 10, 26, 30, 0);
+	trial("noise", 48, 32, 6, 10, 30, 1);
+	trial("noise", 64, 64, 6, 51, 30, 1);
+	trial("noise", 32, 32, 5, 35, 2, 1);
+	trial("crop", 50, 34, 8, 30, 30, 3);
+	trial("still", 32, 32, 6, 24, 30, 2);
+	trial("gops", 64, 48, 10, 22, 3, 0);
+	trial("one macroblock", 16, 16, 4, 26, 30, 0);
+	trial("large", 130, 98, 4, 22, 30, 0);
+}
+=== 139495001c007d20
+fn robust() {
+	video::keep_recon = false;
+	var mp4 byte[>..] = [];
+	var px byte[>..] = [];
+	px.resize(64 * 48 * 4, 0);
+	video::start(64, 48, 30, 26, 3);
+	for f in 6 {
+		scene(64, 48, f, 0, px);
+		video::add(px);
+	}
+	video::finish(mp4);
+	var len = 0;
+	while len <= mp4.len {
+		let cut = mp4[..len];
+		if vdec::open(cut) {
+			for f in vdec::count() {
+				vdec::decode(f);
+			}
+		}
+		len += 7;
+	}
+	judge("truncated files survived", true);
+	for p in 60 {
+		var c byte[>..] = [];
+		c.append(mp4);
+		let at = p * mp4.len / 60;
+		c[at] = c[at] ^ 0x5a;
+		if vdec::open(c) {
+			for f in vdec::count() {
+				vdec::decode(f);
+			}
+		}
+	}
+	judge("damaged files survived", true);
+	let zeros byte[12] = [0; 12];
+	let a = vdec::open(zeros);
+	let b = vdec::open(mp4[..0]);
+	judge("garbage refused", !a && !b);
+}
+fn main() {
+	run_cases();
+	robust();
+	summary();
+}
