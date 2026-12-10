@@ -16,7 +16,7 @@ layout(location = 6) in vec4 in_prev;   // unjittered clip position, last frame
 layout(location = 7) flat in float in_fade;
 layout(set = 2, binding = 0) uniform sampler2D tex_base;
 #endif
-layout(set = 3, binding = 0) uniform Cutout { vec4 base; vec4 alpha; vec4 uv_sets; vec4 xm; vec4 xo; mat4 view; };
+layout(set = 3, binding = 0) uniform Cutout { vec4 base; vec4 alpha; vec4 uv_sets; vec4 xm; vec4 xo; mat4 view; vec4 near_fade; };
 layout(location = 0) out vec4 out_nd;
 // xy: uv now minus uv last frame (x right, y down); z: view depth now; w: view depth of
 // the same surface point last frame (clip w). A point that was behind the camera last
@@ -27,7 +27,7 @@ void main() {
 #ifdef SURF_IMPOSTOR
 	imp_main();
 #else
-	if (in_fade > 0.0 && imp_dither(gl_FragCoord.xy) < in_fade) discard;
+	if (imp_dither(gl_FragCoord.xy) < max(in_fade, near_cut((view * vec4(in_world, 1.0)).xyz, normalize(in_nrm).y, in_world.y, distance((view * vec4(in_world, 1.0)).xyz, vec3(0.0, 0.0, -near_fade.w)), near_fade))) discard;
 	if (alpha.x > 0.5 && alpha.x < 1.5) {
 		vec2 u0 = uv_sets.x > 0.5 ? in_uv.zw : in_uv.xy;
 		vec2 uv = vec2(dot(xm.xy, u0), dot(xm.zw, u0)) + xo.xy;

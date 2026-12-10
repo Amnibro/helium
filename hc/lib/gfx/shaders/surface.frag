@@ -89,6 +89,7 @@ layout(set = 3, binding = 0) uniform Frame {
 	vec4 vsm_x;
 	vec4 rain;
 	vec4 ripples_u[8];
+	vec4 near_fade;
 };
 vec3 eval_ripples(vec2 xz, float now) {
 	vec2 grad = vec2(0.0);
@@ -986,7 +987,7 @@ void main() {
 #ifdef SURF_IMPOSTOR
 	imp_main();
 #elif defined(SURF_FADE)
-	if (in_fade > 0.0 && imp_dither(gl_FragCoord.xy) < in_fade) discard;
+	if (imp_dither(gl_FragCoord.xy) < max(in_fade, near_cut(in_world - eye.xyz, normalize(in_nrm).y, in_world.y, distance(in_world, eye.xyz + view_dir.xyz * near_fade.w), near_fade))) discard;
 #endif
 	float cst = eye.w > 1.5 ? texture(tex_ao, gl_FragCoord.xy * screen.xy).g : 1.0;
 	if (misc.x > 0.0) { out_rgba = vec4(0.0, 0.0, 0.0, misc.x * (1.0 - sun_visibility(in_world, normalize(in_nrm)) * cst)); return; }
