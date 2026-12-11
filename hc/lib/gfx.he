@@ -258,6 +258,11 @@ var DROPS byte[>..][>..] = []
 var START uint = 0
 var LAST uint = 0
 var BREATH uint = 0
+var COVER uint = 0
+var COVERED uint = 0
+var WARM = -1
+struct CJob { dev uint, ci CGP }
+struct CDone { gp uint }
 var DELTA real = 0.0
 var FRAMES = 0
 var OPENS = 0
@@ -306,7 +311,49 @@ hint(name const byte[:], value const byte[:]): CZ2.clear(); CZ2.append(value[..m
 hint_of(name const byte[:]) byte[>..]: p := s_ghint(cz(name, 128)); if p != 0 { ffi::cstr(p) } else { [] }
 loading(key const byte[:], label const byte[:]): hint("HELIUM_LOADING_LABEL", label); hint("HELIUM_LOADING", key)
 loading_busy() bool: hint_of("HELIUM_FETCHING").len > 0
-breathe(): if DEV != 0 && s_ns() - BREATH > 70000000 { s_idle(DEV); BREATH = s_ns() }
+breathe():
+	if DEV != 0 && s_ns() - BREATH > 70000000 { s_idle(DEV); BREATH = s_ns() }
+	if COVER != 0 && WIN != 0 && PASS == 0 && CPASS == 0 && s_ns() - COVERED > 17000000: cover_frame()
+cover(draw uint): COVER = draw; COVERED = s_ns()
+covering() bool: COVER != 0
+compiler_thread():
+	if WARM < 0: WARM = thread_spawn(compile_work)
+thread_fn compile_work():
+	while true:
+		j := qget<CJob>()
+		ci ~= j.ci
+		qput(CDone{s_mkgp(j.dev, pp(ci))})
+compile_covered(ci CGP) uint:
+	qput(CJob{DEV, ci})
+	while true:
+		r, got := qpoll<CDone>()
+		if got: return r.gp
+		breathe()
+		sleep(0.002)
+	0
+prime(p Pipeline, d const PassDesc&):
+	if PASS != 0 || CPASS != 0: return
+	i := tget(TPIP, p.id)
+	if i < 0: return
+	t ~= Tg{0, [0; 4], 0, false, 0}; samples ~= 1
+	for k 4:
+		if d.color[k].id == 0: break
+		j := tslot(d.color[k])
+		if j < 0: return
+		t.c[k] = TEXS[j].fmt; t.nc = k + 1; samples = TEXS[j].d.samples as int
+	if d.depth.id != 0:
+		j := tslot(d.depth)
+		if j < 0: return
+		t.hd = true; t.d = TEXS[j].fmt; samples = TEXS[j].d.samples as int
+	t.sc = nsamp(samples)
+	old := TG
+	TG = t
+	pipeline_for(i)
+	TG = old
+cover_frame():
+	f := COVER; COVER = 0
+	c_call(f); present(); submit(); s_poll(0)
+	COVER = f; COVERED = s_ns()
 ieq(a const byte[:], b const byte[:]) bool:
 	if a.len != b.len: return false
 	for i a.len: x := if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] }; y := if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }; if x != y { return false }
@@ -680,12 +727,20 @@ copy_cmd(fresh bool, what const byte[:]) uint:
 copy_done(c uint, fresh bool) bool: !fresh || s_submit(c) || sdl_fail("submitting an upload")
 upload_buffer(buf uint, off int, data const byte[:], zeros int, fresh bool, cyc bool, what const byte[:]) bool:
 	total := data.len + zeros
-	if total == 0: return true
+	o ~= 0
+	while o < total:
+		n := min(total - o, 7 << 20)
+		if o > 0: breathe()
+		if !upload_chunk(buf, off + o, data[min(o, data.len)..min(o + n, data.len)], n, fresh, cyc && o == 0, what): return false
+		o += n
+	true
+upload_chunk(buf uint, off int, data const byte[:], total int, fresh bool, cyc bool, what const byte[:]) bool:
 	c := copy_cmd(fresh, what)
 	if c == 0: return false
 	tb := transfer(total, true)
 	if tb == 0: if fresh { s_cancel(c) } return false
 	p := s_map(DEV, tb, false); ffi::write(p, data)
+	zeros := total - data.len
 	if zeros > 0: z byte[>..] ~= []; z.resize(min(zeros, 1 << 20), 0); o ~= 0; while o < zeros { k := min(zeros - o, z.len); ffi::write(p + (data.len + o) as uint, z[..k]); o += k }
 	s_unmap(DEV, tb); cp := s_bcopy(c); src ~= CLoc{tb, 0}; dst ~= CBReg{buf, off as u32, total as u32}; s_upb(cp, pp(src), pp(dst), cyc); s_ecopy(cp); s_rmtb(DEV, tb); copy_done(c, fresh)
 buffer(usage int, size int, data const byte[:]) Buffer:
@@ -926,6 +981,7 @@ fnv(b const byte[:]) uint:
 	for x b: h = (h ^ x as uint) * 0x100000001b3
 	h
 get_shader(b const byte[:], stage int) int:
+	breathe()
 	o ~= default<Info>()
 	if !read_blob(b, o): return -1
 	if o.stage != stage: misuse(str("a ", stage_name(o.stage), " shader where a ", stage_name(stage), " shader goes")); return -1
@@ -962,7 +1018,7 @@ pipeline_for(pi int) uint:
 	d := p.desc; cols CCTD[>..] ~= []
 	for i TG.nc: cols.push(cctd(TG.c[i], d.blend as int, d.alpha_to_coverage && TG.sc > 0))
 	ci ~= CGP{SHS[p.vs].sh, SHS[p.fs].sh, ffi::ptr(bytes_of(p.vbufs[..])), p.vbufs.len as u32, ffi::ptr(bytes_of(p.attrs[..])), p.attrs.len as u32, d.primitive, if d.wireframe { 1 } else { 0 }, d.cull, if d.clockwise { 1 } else { 0 }, d.depth_bias, 0.0, d.depth_bias_slope, d.depth_bias != 0.0 || d.depth_bias_slope != 0.0, true, TG.sc as i32, 0, false, d.alpha_to_coverage && TG.sc > 0, if d.depth_compare != 0 { d.depth_compare } else { 2 }, 0, 0, d.depth_test && TG.hd, d.depth_write && TG.hd, false, ffi::ptr(bytes_of(cols[..])), TG.nc as u32, TG.d as i32, TG.hd, 0}
-	gp := s_mkgp(DEV, pp(ci))
+	gp := if WARM >= 0 && COVER != 0 && PASS == 0 && CPASS == 0 { compile_covered(ci) } else { s_mkgp(DEV, pp(ci)) }
 	if gp == 0: misuse(str("creating a pipeline: ", sdlerr())); return 0
 	p.vt.push(TG); p.vp.push(gp); gp
 create_pipeline(vs const byte[:], fs const byte[:], d const PipelineDesc&) Pipeline:

@@ -15,6 +15,7 @@ import gfx.bc;
 import gfx.ktx2;
 import gfx.meshopt;
 import gfx.draco;
+import ffi;
 
 // One vertex is 26 floats: position 3, normal 3, uv0 2, uv1 2, tangent 4,
 // color 4, joints 4, weights 4.
@@ -85,6 +86,18 @@ var bad_images = 0;
 var coded byte[>..];
 var decoded byte[>..];
 var decoded_of = -1;
+let POOL_IN = 1 << 21;
+let POOL_OUT = 1 << 22;
+struct PoolJob { slot int, len int, ktx bool }
+struct PoolDone { slot int, w int, h int, ok bool, len int }
+shared var pool_in byte[>..];
+shared var pool_out byte[>..];
+var pool_team int[>..];
+var pool_img int[>..];
+var pool_res PoolDone[>..];
+var pool_ready bool[>..];
+var pool_queue int[>..];
+var pool_pos = 0;
 var names byte[>..];
 var meshes Mesh[>..];
 var prims Primitive[>..];
@@ -120,6 +133,7 @@ fn fail(msg const byte[:]) int {
 }
 
 fn reset() {
+	pool_flush();
 	verts.clear(); indices.clear(); morphs.clear(); floats.clear(); ints.clear(); matrices.clear();
 	pixels.clear(); coded.clear(); decoded.clear(); decoded_of = -1; names.clear(); meshes.clear(); prims.clear(); nodes.clear(); materials.clear();
 	textures.clear(); images.clear(); skins.clear(); channels.clear(); animations.clear(); assets.clear();
@@ -326,30 +340,114 @@ fn texref(d json::Doc&, n int, tex_base int) TexRef {
 	TexRef { if i < 0 { -1 } else { tex_base + i }, whole(d, x, "texCoord", whole(d, n, "texCoord", 0)), float4 { c * sx, -s * sy, s * sx, c * sy }, float2 { item_num(d, of, 0, 0.0) as f32, item_num(d, of, 1, 0.0) as f32 } }
 }
 
+fn decode_coded(src const byte[:], ktx bool, out byte[>..]&) int, int, bool {
+	out.clear();
+	var w = 0;
+	var h = 0;
+	var ok = false;
+	if ktx {
+		let info = ktx2::read(src);
+		var lv byte[>..] = [];
+		ok = ktx2::level(src, info, 0, lv) && (if info.kind == 0 { out.append(lv[..]); true } else { bc::decode(info.kind, lv[..], info.width, info.height, out) });
+		w = info.width; h = info.height;
+	} else if codec_png::is_png(src) {
+		let a, b, c = codec_png::decode(src, out);
+		w = a; h = b; ok = c;
+	} else if codec_webp::is_webp(src) {
+		let a, b, c = codec_webp::decode(src, out);
+		w = a; h = b; ok = c;
+	} else {
+		let a, b, c = codec_jpeg::decode(src, out);
+		w = a; h = b; ok = c;
+	}
+	return w, h, ok;
+}
+fn pool_on() bool { pool_team.len > 0 }
+thread_fn pool_work() {
+	var out byte[>..] = [];
+	loop {
+		let j = qget<PoolJob>();
+		guard j.slot >= 0 else { break; }
+		let a = j.slot * POOL_IN;
+		let w, h, ok = decode_coded(pool_in[a..a + j.len], j.ktx, out);
+		let fits = ok && out.len <= POOL_OUT;
+		let b = j.slot * POOL_OUT;
+		if fits { ffi::write(ffi::ptr(pool_out[b..b + out.len]), out[..]); }
+		qput(PoolDone { slot: j.slot, w: w, h: h, ok: fits, len: out.len });
+	}
+}
+fn pool_start(n int) {
+	if pool_team.len > 0 || n <= 0 { return; }
+	pool_in.resize(n * POOL_IN, 0 as byte);
+	pool_out.resize(n * POOL_OUT, 0 as byte);
+	for s in n { pool_img.push(-1); pool_ready.push(false); pool_res.push(PoolDone { slot: s, w: 0, h: 0, ok: false, len: 0 }); }
+	for _ in n { pool_team.push(thread_spawn(pool_work)); }
+}
+fn pool_note(d PoolDone) { pool_res[d.slot] = d; pool_ready[d.slot] = true; }
+fn pool_wait(s int) {
+	while pool_img[s] >= 0 && !pool_ready[s] {
+		let d, got = qget<PoolDone>(4);
+		if got { pool_note(d); }
+		gfx::breathe();
+	}
+}
+fn pool_feed() {
+	for s in pool_img.len {
+		while pool_img[s] < 0 && pool_pos < pool_queue.len {
+			let i = pool_queue[pool_pos];
+			pool_pos += 1;
+			if i < 0 || images[i].coded.count <= 0 || images[i].coded.count > POOL_IN || images[i].width * images[i].height * 4 > POOL_OUT { continue; }
+			let c = images[i].coded;
+			let a = s * POOL_IN;
+			ffi::write(ffi::ptr(pool_in[a..a + c.count]), coded[c.first..c.first + c.count]);
+			pool_img[s] = i;
+			pool_ready[s] = false;
+			qput(PoolJob { slot: s, len: c.count, ktx: images[i].ktx });
+		}
+	}
+}
+fn pool_prefetch(list const int[:]) {
+	if !pool_on() { return; }
+	loop {
+		let d, got = qpoll<PoolDone>();
+		guard got else { break; }
+		pool_note(d);
+	}
+	for s in pool_img.len { if pool_img[s] >= 0 && pool_ready[s] && !list.contains(pool_img[s]) { pool_img[s] = -1; } }
+	if pool_pos >= pool_queue.len { pool_queue.clear(); pool_pos = 0; }
+	for i in list { if !pool_img.contains(i) && !pool_queue[pool_pos..].contains(i) { pool_queue.push(i); } }
+	pool_feed();
+}
+fn pool_take(i int) bool {
+	var s = -1;
+	for k in pool_img.len { if pool_img[k] == i { s = k; } }
+	if s < 0 {
+		for k in pool_pos..pool_queue.len { if pool_queue[k] == i { pool_queue[k] = -1; } }
+		return false;
+	}
+	pool_wait(s);
+	let r = pool_res[s];
+	let good = r.ok && r.w == images[i].width && r.h == images[i].height && r.len == r.w * r.h * 4;
+	if good {
+		decoded.clear();
+		decoded.append(pool_out[s * POOL_OUT..s * POOL_OUT + r.len]);
+		decoded_of = i;
+	}
+	pool_img[s] = -1;
+	pool_feed();
+	good
+}
+fn pool_flush() {
+	for s in pool_img.len { pool_wait(s); pool_img[s] = -1; }
+	pool_queue.clear();
+	pool_pos = 0;
+}
 fn need_pixels(i int) {
 	let im = images[i];
 	if im.coded.count > 0 && decoded_of != i {
 		gfx::breathe();
-		decoded.clear();
-		let src = coded[im.coded.first..im.coded.first + im.coded.count];
-		var w = 0;
-		var h = 0;
-		var ok = false;
-		if im.ktx {
-			let info = ktx2::read(src);
-			var lv byte[>..] = [];
-			ok = ktx2::level(src, info, 0, lv) && (if info.kind == 0 { decoded.append(lv[..]); true } else { bc::decode(info.kind, lv[..], info.width, info.height, decoded) });
-			w = info.width; h = info.height;
-		} else if codec_png::is_png(src) {
-			let a, b, c = codec_png::decode(src, decoded);
-			w = a; h = b; ok = c;
-		} else if codec_webp::is_webp(src) {
-			let a, b, c = codec_webp::decode(src, decoded);
-			w = a; h = b; ok = c;
-		} else {
-			let a, b, c = codec_jpeg::decode(src, decoded);
-			w = a; h = b; ok = c;
-		}
+		if pool_take(i) { return; }
+		let w, h, ok = decode_coded(coded[im.coded.first..im.coded.first + im.coded.count], im.ktx, decoded);
 		if !ok || w != im.width || h != im.height || decoded.len != w * h * 4 {
 			bad_images += 1;
 			decoded.clear();
@@ -566,8 +664,8 @@ fn load_bytes(data const byte[:], dir const byte[:]) int {
 				if b < 0 || im.width * im.height > images[b].width * images[b].height { if png { big_png = j; } else { big_jpg = j; } }
 			}
 		}
-		if big_jpg >= 0 { need_pixels(big_jpg); }
-		if big_png >= 0 { need_pixels(big_png); }
+		if big_jpg >= 0 && !pool_on() { need_pixels(big_jpg); }
+		if big_png >= 0 && !pool_on() { need_pixels(big_png); }
 	}
 
 	// textures with their samplers

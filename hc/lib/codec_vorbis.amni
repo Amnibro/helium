@@ -1086,12 +1086,18 @@ fn packet(k int, out f32[>..]&) int {
 	prev = n;
 	frames
 }
-fn decode(data const byte[:], pcm f32[>..]&) int, int, bool {
+var dec_k = 0;
+var dec_total = 0;
+var dec_skip = 0;
+var dec_first = 0;
+var dec_seen = false;
+var dec_last = -1;
+fn decode_open(data const byte[:], pcm f32[>..]&) bool {
 	pcm.clear();
 	src.clear();
 	src.append(data);
-	if !pages() { return 0, 0, false; }
-	if !headers() { return 0, 0, false; }
+	if !pages() { return false; }
+	if !headers() { return false; }
 	prev = 0;
 	tab_n0 = 0;
 	tab_n1 = 0;
@@ -1103,33 +1109,43 @@ fn decode(data const byte[:], pcm f32[>..]&) int, int, bool {
 	fy.clear();
 	fused.clear();
 	dnd.clear();
-	var total = 0;
-	var skip = 0;
-	var firstg = 0;
-	var seen = false;
-	var lastg = -1;
-	for k in 3..pk_at.len {
+	dec_k = 3; dec_total = 0; dec_skip = 0; dec_first = 0; dec_seen = false; dec_last = -1;
+	return true;
+}
+fn decode_more(pcm f32[>..]&, packets int) bool {
+	let end = min(pk_at.len, dec_k + packets);
+	for k in dec_k..end {
 		let fr = packet(k, pcm);
-		total += fr;
+		dec_total += fr;
 		let g = pk_gran[k];
 		if g != -1 {
-			if !seen {
-				seen = true;
-				if !pk_last[k] && total > g {
-					skip = total - g;
-					firstg = 0;
+			if !dec_seen {
+				dec_seen = true;
+				if !pk_last[k] && dec_total > g {
+					dec_skip = dec_total - g;
+					dec_first = 0;
 				} else {
-					firstg = if g - total > 0 { g - total } else { 0 };
+					dec_first = if g - dec_total > 0 { g - dec_total } else { 0 };
 				}
 			}
-			lastg = g;
+			dec_last = g;
 		}
 	}
-	var avail = total - skip;
+	dec_k = max(end, dec_k);
+	return dec_k < pk_at.len;
+}
+fn decode(data const byte[:], pcm f32[>..]&) int, int, bool {
+	if !decode_open(data, pcm) { return 0, 0, false; }
+	while decode_more(pcm, 4096) {}
+	return decode_close(pcm);
+}
+fn decode_close(pcm f32[>..]&) int, int, bool {
+	let skip = dec_skip;
+	var avail = dec_total - skip;
 	if avail < 0 { avail = 0; }
 	var keep = avail;
-	if lastg >= 0 {
-		let lim = lastg - firstg;
+	if dec_last >= 0 {
+		let lim = dec_last - dec_first;
 		if lim >= 0 && lim < avail { keep = lim; }
 	}
 	if skip > 0 || keep < avail {

@@ -1440,11 +1440,15 @@ recursive lbuiltin1(n int, b int, dst int, total int) int:
 		return rtcall("rt_spawn", [fa as i32, ta as i32, pk as i32, nb as i32, imm(if b == B_SPAWNC { 1 } else { 0 }) as i32])
 	if b == B_CCB:
 		inst := trip(CCB, n)
-		if inst < 0 || WEB: lerr(n, if WEB { "c_callback is not available in WebAssembly builds" } else { "unresolved c_callback" }); return imm(0)
+		if WEB: return imm(0)
+		if inst < 0: lerr(n, "unresolved c_callback"); return imm(0)
 		fa := nv(); ir(I_FADDR, 8, fa, -1, -1, syn_of(CBT, CBN, inst)); return fa
 	if b == B_CCALL:
-		if WEB: lerr(n, "c_call is not available in WebAssembly builds"); return imm(0)
-		fp := lx(barg(n, 0)); pts i32[>..<] ~= []; args i32[>..<] ~= []; for j 1..total { c := barg(n, j); pts.push(at(c)); args.push(lx(c)) }
+		if WEB:
+			if at(n) != T_VOID: lerr(n, "c_call with a result is not available in WebAssembly builds")
+			for j 0..total { lx(barg(n, j)) }
+			return imm(0)
+		fp := lx(barg(n, 0));pts i32[>..<] ~= []; args i32[>..<] ~= []; for j 1..total { c := barg(n, j); pts.push(at(c)); args.push(lx(c)) }
 		return lcptr(n, at(n), pts, args, -1, fp)
 	if b == B_TWAIT: id := lx(barg(n, 0)); mv := if total > 1 { m := barg(n, 1); if TY[at(m)].k == TY_REF { lx(m) } else { laddr(m) } } else { imm(0) }; lp, ln := locsl(n); return rtcall("rt_twait", [id as i32, mv as i32, lp as i32, ln as i32])
 	if b == B_HWT: return rtcall("rt_hwt", [])
