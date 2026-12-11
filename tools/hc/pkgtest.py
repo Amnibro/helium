@@ -3,7 +3,7 @@ from pathlib import Path
 exe = str(Path(sys.argv[1]).resolve()); base = Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="hcpkg")).resolve(); shutil.rmtree(base, ignore_errors=True)
 home = base / "home"; work = base / "work"; work.mkdir(parents=True)
 def g(*a, cwd=work):
-    r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *a], cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", f"core.hooksPath={base / 'nohooks'}", *a], cwd=cwd, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr; return r.stdout.strip()
 def entry(code): (work / "gitpkg.amni").write_text(f"namespace gitpkg;\nimport .sub.helper;\nfn code() i64 {{ return helper() + {code}; }}\n")
 sub = base / "subrepo"; sub.mkdir(); (sub / "helper.amni").write_text("namespace gitpkg;\nfn helper() i64 { return 0; }\n")
