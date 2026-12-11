@@ -153,6 +153,9 @@ extern "libSDL3.so.0" {
 	s_mksh(d uint, ci uint) uint = "SDL_CreateGPUShader";
 	s_rmsh(d uint, s uint) = "SDL_ReleaseGPUShader";
 	s_mkgp(d uint, ci uint) uint = "SDL_CreateGPUGraphicsPipeline";
+	s_thread(f uint, name uint, data uint, b uint, e uint) uint = "SDL_CreateThreadRuntime";
+	s_tstate(t uint) i32 = "SDL_GetThreadState";
+	s_twait(t uint, status uint) = "SDL_WaitThread";
 	s_rmgp(d uint, p uint) = "SDL_ReleaseGPUGraphicsPipeline";
 	s_mkcp(d uint, ci uint) uint = "SDL_CreateGPUComputePipeline";
 	s_rmcp(d uint, p uint) = "SDL_ReleaseGPUComputePipeline";
@@ -260,9 +263,8 @@ var LAST uint = 0
 var BREATH uint = 0
 var COVER uint = 0
 var COVERED uint = 0
-var WARM = -1
-struct CJob { dev uint, ci CGP }
-struct CDone { gp uint }
+var WARM = false
+var CJOB byte[>..] = []
 var DELTA real = 0.0
 var FRAMES = 0
 var OPENS = 0
@@ -316,21 +318,27 @@ breathe():
 	if COVER != 0 && WIN != 0 && PASS == 0 && CPASS == 0 && s_ns() - COVERED > 17000000: cover_frame()
 cover(draw uint): COVER = draw; COVERED = s_ns()
 covering() bool: COVER != 0
-compiler_thread():
-	if WARM < 0: WARM = thread_spawn(compile_work)
-thread_fn compile_work():
-	while true:
-		j := qget<CJob>()
-		ci ~= j.ci
-		qput(CDone{s_mkgp(j.dev, pp(ci))})
+cover_beat(): if COVER != 0: breathe()
+compiler_thread(): WARM = true
+compile_job(job uint) int:
+	head uint[2] ~= [0, 0]
+	ffi::read(job, bytes_of(head))
+	gp uint[1] ~= [s_mkgp(head[0], job + 16)]
+	ffi::write(job + 8, bytes_of(gp))
+	0
 compile_covered(ci CGP) uint:
-	qput(CJob{DEV, ci})
-	while true:
-		r, got := qpoll<CDone>()
-		if got: return r.gp
+	head uint[2] ~= [DEV, 0]
+	CJOB.clear(); CJOB.append(bytes_of(head)); CJOB.append(bytes_of(ci))
+	job := ffi::ptr(CJOB[..])
+	t := s_thread(c_callback(compile_job), ffi::ptr("he-shaders\0"), job, 0, 0)
+	if t == 0: return s_mkgp(DEV, pp(ci))
+	while s_tstate(t) != 3:
 		breathe()
 		sleep(0.002)
-	0
+	s_twait(t, 0)
+	head2 uint[2] ~= [0, 0]
+	ffi::read(job, bytes_of(head2))
+	head2[1]
 prime(p Pipeline, d const PassDesc&):
 	if PASS != 0 || CPASS != 0: return
 	i := tget(TPIP, p.id)
@@ -351,9 +359,9 @@ prime(p Pipeline, d const PassDesc&):
 	pipeline_for(i)
 	TG = old
 cover_frame():
-	f := COVER; COVER = 0
+	f := COVER; COVER = 0; old := TG
 	c_call(f); present(); submit(); s_poll(0)
-	COVER = f; COVERED = s_ns()
+	TG = old; COVER = f; COVERED = s_ns()
 ieq(a const byte[:], b const byte[:]) bool:
 	if a.len != b.len: return false
 	for i a.len: x := if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] }; y := if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }; if x != y { return false }
@@ -1018,7 +1026,7 @@ pipeline_for(pi int) uint:
 	d := p.desc; cols CCTD[>..] ~= []
 	for i TG.nc: cols.push(cctd(TG.c[i], d.blend as int, d.alpha_to_coverage && TG.sc > 0))
 	ci ~= CGP{SHS[p.vs].sh, SHS[p.fs].sh, ffi::ptr(bytes_of(p.vbufs[..])), p.vbufs.len as u32, ffi::ptr(bytes_of(p.attrs[..])), p.attrs.len as u32, d.primitive, if d.wireframe { 1 } else { 0 }, d.cull, if d.clockwise { 1 } else { 0 }, d.depth_bias, 0.0, d.depth_bias_slope, d.depth_bias != 0.0 || d.depth_bias_slope != 0.0, true, TG.sc as i32, 0, false, d.alpha_to_coverage && TG.sc > 0, if d.depth_compare != 0 { d.depth_compare } else { 2 }, 0, 0, d.depth_test && TG.hd, d.depth_write && TG.hd, false, ffi::ptr(bytes_of(cols[..])), TG.nc as u32, TG.d as i32, TG.hd, 0}
-	gp := if WARM >= 0 && COVER != 0 && PASS == 0 && CPASS == 0 { compile_covered(ci) } else { s_mkgp(DEV, pp(ci)) }
+	gp := if WARM && COVER != 0 && PASS == 0 && CPASS == 0 { compile_covered(ci) } else { s_mkgp(DEV, pp(ci)) }
 	if gp == 0: misuse(str("creating a pipeline: ", sdlerr())); return 0
 	p.vt.push(TG); p.vp.push(gp); gp
 create_pipeline(vs const byte[:], fs const byte[:], d const PipelineDesc&) Pipeline:

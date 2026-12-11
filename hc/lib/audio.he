@@ -185,16 +185,22 @@ error_into(out byte[:]) int:
 	for i min(ERR.len, out.len): out[i] = ERR[i]
 	ERR.len
 error() byte[>..]: t byte[>..] ~= []; t.append(ERR[..min(ERR.len, 1024)]); t
-create_sound_raw(samples const f32[:], sample_rate int, channels int) Sound:
+create_sound_raw(samples const f32[:], sample_rate int, channels int, tick uint = 0) Sound:
 	if !OPEN: fail("audio is not open"); return Sound{0}
 	if !okrate(sample_rate): fail("sample rate must be 8000..192000 Hz"); return Sound{0}
 	if channels != 1 && channels != 2: fail("a sound must have one or two channels"); return Sound{0}
 	if samples.len <= 0 || samples.len % channels != 0: fail("PCM must contain nonempty complete frames of mono or stereo samples"); return Sound{0}
 	k ~= -1; for s, i SND: if s.id == 0 && k < 0 { k = i }
 	if k < 0: fail("all 256 sound slots are in use"); return Sound{0}
-	for x samples: if !(x >= -1.0 && x <= 1.0) { fail("PCM samples must be finite and within [-1, 1]"); return Sound{0} }
-	id := nid(); if id != 0 { SND[k] = Snd{id, copy(samples), samples.len / channels, sample_rate, channels} } pump(); Sound{id}
-create_sound(samples const f32[:], sample_rate int = 48000, channels int = 1) Sound: create_sound_raw(samples, sample_rate, channels)
+	for x, i samples:
+		if !(x >= -1.0 && x <= 1.0) { fail("PCM samples must be finite and within [-1, 1]"); return Sound{0} }
+		if tick != 0 && i % 131072 == 0: c_call(tick)
+	id := nid()
+	if id != 0:
+		SND[k] = Snd{id, [], samples.len / channels, sample_rate, channels}; SND[k].pcm.reserve(samples.len); o ~= 0
+		while o < samples.len { n := min(samples.len - o, 131072); SND[k].pcm.append(samples[o..o + n]); o += n; if tick != 0 { c_call(tick) } }
+	pump(); Sound{id}
+create_sound(samples const f32[:], sample_rate int = 48000, channels int = 1, tick uint = 0) Sound: create_sound_raw(samples, sample_rate, channels, tick)
 release_sound(sound Sound) bool:
 	if sound.id == 0: return true
 	k := find_sound(sound); if k < 0: return false
