@@ -5,7 +5,7 @@ import gfx.gltf;
 import gfx.motion;
 import math;
 struct Spec { stiffness f32 = 0.25, damping f32 = 0.12, gravity f32 = 1.8, radius f32 = 0.04, cone_cos f32 = 0.35, squash f32 = 0.15, drag f32 = 0.85, tier int = 0 }
-struct Node { bone int, parent int, local_dir float3, length f32, pos float3, prev float3, vel float3, spec Spec, group int, warm bool }
+struct Node { bone int, parent int, asset int, local_dir float3, length f32, pos float3, prev float3, vel float3, spec Spec, group int, warm bool, active bool, out gfx::mat4 }
 struct Sphere { bone int, offset float3, radius f32, wpos float3, group int }
 struct Capsule { bone int, a float3, b float3, radius f32, wa float3, wb float3, group int }
 var nodes Node[>..];
@@ -30,18 +30,18 @@ fn add_capsule(bone int, a float3, b float3, radius f32, group int = 0) int {
 	capsules.push(Capsule { bone: bone, a: a, b: b, radius: radius, wa: a, wb: b, group: group });
 	id
 }
-fn add_bone(bone int, parent int, local_dir float3, length f32, spec Spec, group int = 0) int {
+fn add_bone(bone int, parent int, local_dir float3, length f32, spec Spec, group int = 0, asset int = -1) int {
 	let id = nodes.len;
 	let d = linalg::unit3(local_dir);
 	let l = if length > 0.001 { length } else { 0.08 };
-	nodes.push(Node { bone: bone, parent: parent, local_dir: d, length: l, pos: float3 { 0.0, 0.0, 0.0 }, prev: float3 { 0.0, 0.0, 0.0 }, vel: float3 { 0.0, 0.0, 0.0 }, spec: spec, group: group, warm: false });
+	nodes.push(Node { bone: bone, parent: parent, asset: asset, local_dir: d, length: l, pos: float3 { 0.0, 0.0, 0.0 }, prev: float3 { 0.0, 0.0, 0.0 }, vel: float3 { 0.0, 0.0, 0.0 }, spec: spec, group: group, warm: false, active: false, out: gfx::mat4_identity });
 	id
 }
-fn preset_hair() Spec { Spec { stiffness: 0.18, damping: 0.14, gravity: 3.2, radius: 0.035, cone_cos: 0.15, squash: 0.05, drag: 0.88, tier: 0 } }
-fn preset_skirt() Spec { Spec { stiffness: 0.22, damping: 0.15, gravity: 4.5, radius: 0.04, cone_cos: 0.25, squash: 0.04, drag: 0.85, tier: 0 } }
+fn preset_hair() Spec { Spec { stiffness: 0.16, damping: 0.12, gravity: 3.5, radius: 0.025, cone_cos: 0.10, squash: 0.04, drag: 0.90, tier: 0 } }
+fn preset_skirt() Spec { Spec { stiffness: 0.20, damping: 0.14, gravity: 4.5, radius: 0.03, cone_cos: 0.25, squash: 0.04, drag: 0.88, tier: 0 } }
 fn preset_soft(direct bool) Spec {
-	if direct { Spec { stiffness: 0.28, damping: 0.09, gravity: 1.4, radius: 0.05, cone_cos: 0.55, squash: 0.22, drag: 0.92, tier: 1 } }
-	else { Spec { stiffness: 0.42, damping: 0.18, gravity: 0.7, radius: 0.045, cone_cos: 0.78, squash: 0.08, drag: 0.82, tier: 0 } }
+	if direct { Spec { stiffness: 0.24, damping: 0.08, gravity: 1.5, radius: 0.035, cone_cos: 0.50, squash: 0.22, drag: 0.94, tier: 1 } }
+	else { Spec { stiffness: 0.45, damping: 0.20, gravity: 0.5, radius: 0.035, cone_cos: 0.85, squash: 0.05, drag: 0.80, tier: 0 } }
 }
 fn preset_slime() Spec { Spec { stiffness: 0.14, damping: 0.07, gravity: 2.4, radius: 0.07, cone_cos: -0.25, squash: 0.35, drag: 0.95, tier: 0 } }
 fn qbetween(a float3, b float3) linalg::Quat {
@@ -106,6 +106,56 @@ fn poke(origin float3, impulse float3, radius f32) {
 		}
 	}
 }
+fn nstr(s gltf::Span) const byte[:] { gltf::names[s.first..s.first + s.count] }
+fn auto_rig_vrm(asset int, direct bool, group int = 0) int {
+	if asset < 0 || asset >= gltf::assets.len { return 0; }
+	let a = gltf::assets[asset];
+	var parent int[>..] = [];
+	parent.resize(a.nodes.count, -1);
+	for k in a.nodes.count {
+		let ni = a.nodes.first + k;
+		let ch = gltf::nodes[ni].children;
+		for ci in ch.count {
+			let c = gltf::ints[ch.first + ci];
+			if c >= a.nodes.first && c < a.nodes.first + a.nodes.count { parent[c - a.nodes.first] = ni; }
+		}
+	}
+	var added = 0;
+	for k in a.nodes.count {
+		let ni = a.nodes.first + k;
+		let nm = nstr(gltf::nodes[ni].name);
+		if find(nm, "Bip_C_Head") >= 0 { add_sphere(ni, float3 { 0.0, 0.08, 0.0 }, 0.11, group); }
+		if find(nm, "Bip_C_UpperChest") >= 0 { add_capsule(ni, float3 { 0.0, -0.05, 0.0 }, float3 { 0.0, 0.12, 0.0 }, 0.10, group); }
+		if find(nm, "Bip_C_Hips") >= 0 { add_capsule(ni, float3 { -0.07, -0.04, 0.0 }, float3 { 0.07, -0.04, 0.0 }, 0.10, group); }
+		if find(nm, "Bip_L_UpperLeg") >= 0 || find(nm, "Bip_R_UpperLeg") >= 0 { add_capsule(ni, float3 { 0.0, 0.0, 0.0 }, float3 { 0.0, -0.35, 0.0 }, 0.075, group); }
+	}
+	for k in a.nodes.count {
+		let ni = a.nodes.first + k;
+		let nm = nstr(gltf::nodes[ni].name);
+		let is_hair = find(nm, "HairJoint") >= 0 || find(nm, "Sec_Hair") >= 0;
+		let is_bust = find(nm, "Bust1") >= 0 || find(nm, "Breast") >= 0;
+		let is_skirt = find(nm, "Skirt") >= 0 || find(nm, "Coat") >= 0 || find(nm, "Ribbon") >= 0;
+		if !is_hair && !is_bust && !is_skirt { continue; }
+		if find(nm, "_end") >= 0 { continue; }
+		let p = parent[k];
+		if p < 0 { continue; }
+		let ch = gltf::nodes[ni].children;
+		var ld = float3 { 0.0, -1.0, 0.0 };
+		var len f32 = 0.07;
+		if ch.count > 0 {
+			let ct = gltf::nodes[gltf::ints[ch.first]].t;
+			let cl = linalg::length3(ct);
+			if cl > 0.005 { ld = linalg::unit3(ct); len = cl; }
+		} else if is_bust {
+			ld = float3 { 0.0, -0.15, -0.98 };
+			len = 0.08;
+		}
+		let sp = if is_bust { preset_soft(direct) } else if is_skirt { preset_skirt() } else { preset_hair() };
+		add_bone(ni, p, ld, len, sp, group, asset);
+		added += 1;
+	}
+	added
+}
 fn step_one(n Node&, pm gfx::mat4, dt f32) {
 	let origin = mpos(pm);
 	let rest_dir = linalg::unit3(linalg::direction(pm, n.local_dir));
@@ -118,9 +168,9 @@ fn step_one(n Node&, pm gfx::mat4, dt f32) {
 		return;
 	}
 	let capped = n.spec.tier > sku_tier;
-	let damp = if capped { min(0.95, n.spec.damping + 0.12) } else { n.spec.damping };
-	let stiff = if capped { min(0.85, n.spec.stiffness * 1.75) } else { n.spec.stiffness };
-	let cone = if capped { max(n.spec.cone_cos, 0.82) } else { n.spec.cone_cos };
+	let damp = if capped { min(0.95, n.spec.damping + 0.14) } else { n.spec.damping };
+	let stiff = if capped { min(0.85, n.spec.stiffness * 1.85) } else { n.spec.stiffness };
+	let cone = if capped { max(n.spec.cone_cos, 0.85) } else { n.spec.cone_cos };
 	let grav = if capped { n.spec.gravity * store_amp } else { n.spec.gravity };
 	let v = vmul(vadd(vsub(n.pos, n.prev), vmul(n.vel, dt)), (1.0 - damp) * n.spec.drag);
 	n.vel = float3 { 0.0, 0.0, 0.0 };
@@ -137,27 +187,51 @@ fn step_one(n Node&, pm gfx::mat4, dt f32) {
 	let dir = linalg::unit3(vsub(next, origin));
 	n.pos = vadd(origin, vmul(dir, n.length));
 }
+fn prop_children(bone int) {
+	if bone < 0 || bone >= gltf::nodes.len || bone >= motion::world.len { return; }
+	let ch = gltf::nodes[bone].children;
+	for k in ch.count {
+		let c = gltf::ints[ch.first + k];
+		if c >= 0 && c < motion::world.len { motion::world[c] = gfx::mul(motion::world[bone], motion::local_matrix(c)); }
+	}
+}
 fn apply_motion(dt f32) {
 	let sdt = clamp(dt, 0.001, 0.033);
 	sync_colliders();
 	for &n in nodes {
 		let okp = n.parent >= 0 && n.parent < motion::world.len;
+		let okb = n.bone >= 0 && n.bone < motion::world.len;
 		let pm = if okp { motion::world[n.parent] } else { gfx::mat4_identity };
-		step_one(n, pm, sdt);
-		if n.bone >= 0 && n.bone < motion::world.len {
-			let base = motion::world[n.bone];
-			let origin = mpos(base);
-			let rest_dir = linalg::unit3(linalg::direction(base, n.local_dir));
-			let cur_dir = linalg::unit3(vsub(n.pos, mpos(pm)));
+		let bm = if okb { motion::world[n.bone] } else { pm };
+		let step_m = if okb && n.asset >= 0 { bm } else { pm };
+		step_one(n, step_m, sdt);
+		if okb {
+			let origin = mpos(bm);
+			let rest_dir = linalg::unit3(linalg::direction(bm, n.local_dir));
+			let cur_dir = linalg::unit3(vsub(n.pos, mpos(step_m)));
 			let dq = qbetween(rest_dir, cur_dir);
 			let spd = linalg::length3(vsub(n.pos, n.prev)) / sdt;
 			let sq_k = if n.spec.tier > sku_tier { n.spec.squash * store_amp } else { n.spec.squash };
 			let stretch = clamp(1.0 + spd * sq_k * 0.15, 0.85, 1.25);
 			let squeeze = 1.0 / linalg::f(sqrt(stretch as real));
 			let rm = gfx::mul(linalg::qmatrix(dq), linalg::compose(float3 { 0.0, 0.0, 0.0 }, linalg::quat_identity(), float3 { squeeze, stretch, squeeze }));
-			var out = gfx::mul(rm, base);
+			var out = gfx::mul(rm, bm);
 			out.c3 = float4 { origin.x, origin.y, origin.z, 1.0 };
 			motion::world[n.bone] = out;
+			n.out = out;
+			n.active = true;
+			if n.asset >= 0 { prop_children(n.bone); }
+		}
+	}
+}
+fn reset_active(asset int) {
+	for &n in nodes { if n.asset == asset || asset < 0 { n.active = false; } }
+}
+fn apply_cached(asset int) {
+	for n in nodes {
+		if n.active && n.asset == asset && n.bone >= 0 && n.bone < motion::world.len {
+			motion::world[n.bone] = n.out;
+			prop_children(n.bone);
 		}
 	}
 }
