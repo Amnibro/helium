@@ -361,11 +361,13 @@ vec3 mat_term(vec3 n, vec3 v, vec3 l, vec3 e, vec3 albedo, vec3 f0, float rough,
 		float wet_k = clamp(shade_c.w + vwet, 0.0, 1.0);
 		vec3 base_c = albedo;
 		if (mode >= 2.5 && wet_k > 0.01) {
-			vec3 dark_c = pow(max(albedo, vec3(1e-4)), vec3(1.0 + 1.65 * wet_k)) * (1.0 - 0.30 * wet_k);
+			vec3 dark_c = pow(max(albedo, vec3(1e-4)), vec3(1.0 + 1.55 * wet_k)) * (1.0 - 0.32 * wet_k);
 			base_c = mix(albedo, dark_c, wet_k);
 			if (mode >= 3.5) {
-				vec3 skin_u = vec3(0.96, 0.72, 0.64) * (0.58 + 0.42 * lit);
-				base_c = mix(base_c, skin_u * (0.65 + 0.35 * dark_c), wet_k * 0.45);
+				float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+				float sheer = smoothstep(0.14, 0.52, lum) * wet_k * 0.45;
+				vec3 skin_u = vec3(0.95, 0.72, 0.64) * (0.58 + 0.42 * lit);
+				base_c = mix(base_c, skin_u * (0.65 + 0.35 * dark_c), sheer);
 			}
 		}
 		vec3 sh_col = mix(shade_a.rgb, vec3(1.0), lit);
