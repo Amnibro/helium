@@ -3,6 +3,7 @@
 #define HR_SX(x) HR_SS(x)
 #define HR_SYM(s) HR_SX(__USER_LABEL_PREFIX__) s
 #ifdef _WIN32
+#define __USE_MINGW_ANSI_STDIO 1
 #define _CRT_RAND_S
 #endif
 #include <stdint.h>
@@ -23,8 +24,6 @@ __attribute__((weak)) uint64_t __errno_location(void) { return (uint64_t)(uintpt
 #include <dirent.h>
 #include <pthread.h>
 #include <setjmp.h>
-#include <setjmp.h>
-#include <sys/stat.h>
 #include <sys/time.h>
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -41,6 +40,7 @@ __attribute__((weak)) uint64_t __errno_location(void) { return (uint64_t)(uintpt
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#define NOGDI
 #include <windows.h>
 #include <io.h>
 #include <direct.h>
@@ -60,25 +60,42 @@ __attribute__((weak)) uint64_t __errno_location(void) { return (uint64_t)(uintpt
 #define PROT_READ 1
 #define PROT_WRITE 2
 #define MAP_PRIVATE 2
-#define MAP_ANONYMOUS 0x20
-#define MAP_NORESERVE 0x4000
+#define MAP_ANONYMOUS 32
+#define MAP_NORESERVE 16384
 #define MAP_FAILED ((void *)-1)
 #define MADV_DONTNEED 4
+#define _SC_NPROCESSORS_ONLN 84
 #define WIFEXITED(s) 1
 #define WEXITSTATUS(s) (s)
 #define WTERMSIG(s) 0
-#define mkdir(p, m) _mkdir(p)
-#define _SC_NPROCESSORS_ONLN 0
 static char hr_dle[64];
 static void *dlopen(const char *n, int f) { (void)f; void *h = (void *)LoadLibraryA(n); snprintf(hr_dle, sizeof hr_dle, "error %lu", (unsigned long)GetLastError()); return h; }
 static void *dlsym(void *h, const char *s) { return (void *)GetProcAddress((HMODULE)h, s); }
 static char *dlerror(void) { return hr_dle; }
-static LONG CALLBACK hr_wfault(PEXCEPTION_POINTERS e) { if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH; uintptr_t a = (uintptr_t)e->ExceptionRecord->ExceptionInformation[1] & ~(uintptr_t)4095; MEMORY_BASIC_INFORMATION m; if (!VirtualQuery((void *)a, &m, sizeof m) || m.State != MEM_RESERVE) return EXCEPTION_CONTINUE_SEARCH; uintptr_t z = (uintptr_t)m.BaseAddress + m.RegionSize, n = z - a < 65536 ? z - a : 65536; return VirtualAlloc((void *)a, n, MEM_COMMIT, PAGE_READWRITE) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH; }
-static void *mmap(void *a, size_t n, int p, int f, int fd, int64_t o) { static volatile LONG up; (void)a; (void)fd; (void)o; if (!InterlockedExchange(&up, 1)) AddVectoredExceptionHandler(1, hr_wfault); void *r = VirtualAlloc(0, n, f & MAP_NORESERVE ? MEM_RESERVE : MEM_RESERVE | MEM_COMMIT, p ? PAGE_READWRITE : PAGE_NOACCESS); return r ? r : MAP_FAILED; }
-static int mprotect(void *a, size_t n, int p) { return VirtualAlloc(a, n, MEM_COMMIT, p ? PAGE_READWRITE : PAGE_NOACCESS) ? 0 : -1; }
-static int munmap(void *a, size_t n) { (void)n; return VirtualFree(a, 0, MEM_RELEASE) ? 0 : -1; }
-static int madvise(void *a, size_t n, int f) { (void)f; return VirtualFree(a, n, MEM_DECOMMIT) ? 0 : -1; }
-static long sysconf(int k) { (void)k; SYSTEM_INFO i; GetSystemInfo(&i); return (long)i.dwNumberOfProcessors; }
+static SRWLOCK hr_wl = SRWLOCK_INIT; static void **hr_wr; static int64_t hr_wn, hr_wc;
+static bool hr_wmine(void *b) { bool f = false; AcquireSRWLockShared(&hr_wl); for (int64_t i = 0; i < hr_wn && !f; i++) f = hr_wr[i] == b; ReleaseSRWLockShared(&hr_wl); return f; }
+static LONG CALLBACK hr_wfault(EXCEPTION_POINTERS *x) {
+	MEMORY_BASIC_INFORMATION m; uintptr_t a = (uintptr_t)x->ExceptionRecord->ExceptionInformation[1], p = a & ~(uintptr_t)65535;
+	if (x->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || !VirtualQuery((void *)a, &m, sizeof m) || m.State != MEM_RESERVE || !hr_wmine(m.AllocationBase)) return EXCEPTION_CONTINUE_SEARCH;
+	uintptr_t o = (p - (uintptr_t)m.AllocationBase) / 2 & ~(uintptr_t)65535, k = o < 65536 ? 65536 : o > ((uintptr_t)1 << 25) ? (uintptr_t)1 << 25 : o, e = (uintptr_t)m.BaseAddress + m.RegionSize;
+	return VirtualAlloc((void *)p, (p + k < e ? p + k : e) - p, MEM_COMMIT, PAGE_READWRITE) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+static void *hr_wmap(void *a, size_t n, int p, int f, int fd, int64_t o) { (void)a; (void)p; (void)f; (void)fd; (void)o; void *r = VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_READWRITE); if (!r) return MAP_FAILED; AcquireSRWLockExclusive(&hr_wl); if (hr_wn == hr_wc) { hr_wc = hr_wc ? hr_wc * 2 : 64; hr_wr = realloc(hr_wr, (size_t)hr_wc * sizeof *hr_wr); } hr_wr[hr_wn++] = r; ReleaseSRWLockExclusive(&hr_wl); return r; }
+static int hr_wunmap(void *b, size_t n) { (void)n; AcquireSRWLockExclusive(&hr_wl); for (int64_t i = 0; i < hr_wn; i++) if (hr_wr[i] == b) { hr_wr[i] = hr_wr[--hr_wn]; break; } ReleaseSRWLockExclusive(&hr_wl); return VirtualFree(b, 0, MEM_RELEASE) ? 0 : -1; }
+static int hr_wprot(void *a, size_t n, int p) { DWORD o; return VirtualAlloc(a, n, MEM_COMMIT, PAGE_NOACCESS) && VirtualProtect(a, n, p ? PAGE_READWRITE : PAGE_NOACCESS, &o) ? 0 : -1; }
+static int hr_wadv(void *a, size_t n, int f) { (void)f; return VirtualFree(a, n, MEM_DECOMMIT) ? 0 : -1; }
+static void hr_wtouch(const void *b, size_t n) { for (uintptr_t p = (uintptr_t)b & ~(uintptr_t)4095, e = (uintptr_t)b + n; p < e; p += 4096) (void)*(volatile const uint8_t *)p; }
+static long hr_wsysconf(int n) { (void)n; SYSTEM_INFO s; GetSystemInfo(&s); return (long)s.dwNumberOfProcessors; }
+__attribute__((constructor)) static void hr_winit(void) { AddVectoredExceptionHandler(1, hr_wfault); _fmode = _O_BINARY; }
+#define mmap hr_wmap
+#define munmap hr_wunmap
+#define mprotect hr_wprot
+#define madvise hr_wadv
+#define sysconf hr_wsysconf
+#define mkdir(p, m) _mkdir(p)
+#define rename(a, b) (MoveFileExA((a), (b), MOVEFILE_REPLACE_EXISTING) ? 0 : -1)
+#define read(f, b, n) (hr_wtouch((b), (n)), read((f), (b), (n)))
+#define write(f, b, n) (hr_wtouch((b), (n)), write((f), (b), (n)))
 #elif defined(__APPLE__)
 #define HR_OSK 1
 #define HR_DLN(l, m, w) m
@@ -86,17 +103,33 @@ static long sysconf(int k) { (void)k; SYSTEM_INFO i; GetSystemInfo(&i); return (
 #define HR_OSK 0
 #define HR_DLN(l, m, w) l
 #endif
-typedef struct { uint8_t *p; int64_t n; } hsl;
-typedef struct { uint8_t *b; int64_t n; int64_t top; int64_t *fl; int64_t fln, flc; } hrv;
+#ifdef HR_PROTO_libSDL3_so_0
+#include "hrt_sdl.h"
+#endif
+#if __SIZEOF_POINTER__ == 4
+#define HR_P32 1
+#define HR_PF(T, n) union { T n; uint64_t n##_w; }
+#pragma pack(push, 1)
+#else
+#define HR_P32 0
+#define HR_PF(T, n) T n
+#endif
+typedef struct { HR_PF(uint8_t *, p); int64_t n; } hsl;
+typedef struct { HR_PF(uint8_t *, b); int64_t n; int64_t top; HR_PF(int64_t *, fl); int64_t fln, flc; } hrv;
+#if HR_P32 || defined(HR_TIGHT)
+#pragma pack(pop)
+#endif
 #ifdef GS_STACK_RESERVE
 #define HR_RSZ ((int64_t)(GS_STACK_RESERVE) & ~(int64_t)4095)
+#elif HR_P32
+#define HR_RSZ ((int64_t)1 << 28)
 #elif defined(__ANDROID__)
 #define HR_RSZ ((int64_t)3 << 26)
 #else
 #define HR_RSZ ((int64_t)1 << 31)
 #endif
 #ifndef HR_ALIAS
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if defined(__APPLE__) && TARGET_OS_IPHONE || HR_P32
 #define HR_ALIAS 1
 #else
 #define HR_ALIAS 0
@@ -108,9 +141,18 @@ typedef struct { uint8_t *b; int64_t n; int64_t top; int64_t *fl; int64_t fln, f
 #define hr_system(b) system(b)
 #endif
 #ifndef HR_ASZ
-#define HR_ASZ ((int64_t)1 << 17)
+#define HR_ASZ ((int64_t)1 << (HR_P32 ? 14 : 17))
 #endif
-#define HR_GRD ((int64_t)(HR_ALIAS ? 16384 : 65536))
+#ifndef HR_HDR
+#define HR_HDR ((int64_t)(HR_P32 ? 4096 : 16384))
+#endif
+#ifndef HR_GRD
+#define HR_GRD ((int64_t)(HR_ALIAS ? HR_HDR : 65536))
+#endif
+#ifndef HR_GROW
+#define HR_GROW 4
+#endif
+#define HR_CHP(b) (*(hr_ch **)((uint8_t *)(b) - 16))
 #define HR_LIKELY(x) __builtin_expect(!!(x), 1)
 #define HR_UNLIKELY(x) __builtin_expect(!!(x), 0)
 static int hr_argc; static char **hr_argv;
@@ -159,30 +201,60 @@ static int64_t hr_rcap(const uint8_t *b) { return ((const int64_t *)b)[-1]; }
 #define HR_MADV MADV_REMOVE
 #include <sys/syscall.h>
 #include <sys/resource.h>
-static int hr_mfd(void) { static int up; if (!__atomic_exchange_n(&up, 1, __ATOMIC_RELAXED)) { struct rlimit r; if (!getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur < r.rlim_max) { r.rlim_cur = r.rlim_max; setrlimit(RLIMIT_NOFILE, &r); } } int fd = (int)syscall(SYS_memfd_create, "hr", 1u); if (fd < 0) { fprintf(stderr, "helium runtime error: could not make array storage (%s)\n", strerror(errno)); exit(1); } return fd; }
+#ifdef __ANDROID__
+#include <sys/ioctl.h>
+#include <linux/ashmem.h>
+#include <sys/system_properties.h>
+static int hr_ash;
+__attribute__((constructor)) static void hr_ash_init(void) { char v[PROP_VALUE_MAX] = {0}; __system_property_get("ro.build.version.sdk", v); hr_ash = atoi(v) < 29; }
+static int hr_mfd1(void) { int fd = hr_ash ? open("/dev/ashmem", O_RDWR) : -1; if (fd >= 0 && ioctl(fd, ASHMEM_SET_SIZE, (size_t)HR_RSZ) < 0) { close(fd); fd = -1; } if (fd < 0) { hr_ash = 0; fd = (int)syscall(SYS_memfd_create, "hr", 1u); } return fd; }
+#else
+#define hr_ash 0
+#define hr_mfd1() ((int)syscall(SYS_memfd_create, "hr", 1u))
 #endif
-static uint8_t *hr_mapf(int64_t s, int64_t fd) { s = (s + 16383) & ~(int64_t)16383; void *p = mmap(NULL, (size_t)(16384 + s + HR_GRD), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) { fprintf(stderr, "helium runtime error: out of address space\n"); exit(1); } uint8_t *b = (uint8_t *)p + 16384; mprotect(b + s, HR_GRD, PROT_NONE);
+static int hr_mfd(void) { static int up; if (!__atomic_exchange_n(&up, 1, __ATOMIC_RELAXED)) { struct rlimit r; if (!getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur < r.rlim_max) { r.rlim_cur = r.rlim_max; setrlimit(RLIMIT_NOFILE, &r); } } int fd = hr_mfd1(); if (fd < 0) { fprintf(stderr, "helium runtime error: could not make array storage (%s)\n", strerror(errno)); exit(1); } return fd; }
+#endif
+#ifdef HR_VASTAT
+static int64_t hr_va, hr_vapk, hr_vn, hr_vnpk;
+static void hr_vadd(int64_t d, int64_t k) { int64_t a = __atomic_add_fetch(&hr_va, d, __ATOMIC_RELAXED), n = __atomic_add_fetch(&hr_vn, k, __ATOMIC_RELAXED); if (a > hr_vapk) hr_vapk = a; if (n > hr_vnpk) hr_vnpk = n; }
+__attribute__((destructor)) static void hr_vasay(void) { fprintf(stderr, "hr va: peak %lld MB in %lld maps, now %lld MB in %lld\n", (long long)(hr_vapk >> 20), (long long)hr_vnpk, (long long)(hr_va >> 20), (long long)hr_vn); }
+#else
+#define hr_vadd(d, k) ((void)0)
+#endif
+static uint8_t *hr_mapf(int64_t s, int64_t fd) { s = (s + HR_HDR - 1) & ~(HR_HDR - 1); void *p = mmap(NULL, (size_t)(HR_HDR + s + HR_GRD), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) { fprintf(stderr, "helium runtime error: out of address space\n"); exit(1); } uint8_t *b = (uint8_t *)p + HR_HDR; mprotect(b + s, HR_GRD, PROT_NONE); hr_vadd(HR_HDR + s + HR_GRD, 1);
 #if HR_MFD
-	fd = fd < 0 ? hr_mfd() : fd; if (ftruncate((int)fd, (off_t)s) || mmap(b, (size_t)s, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)fd, 0) == MAP_FAILED) { fprintf(stderr, "helium runtime error: out of memory for an array (%s)\n", strerror(errno)); exit(1); } ((int64_t *)b)[-3] = fd;
+	fd = fd < 0 ? hr_mfd() : fd; if (!hr_ash && ftruncate((int)fd, (off_t)s) || mmap(b, (size_t)s, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)fd, 0) == MAP_FAILED) { fprintf(stderr, "helium runtime error: out of memory for an array (%s)\n", strerror(errno)); exit(1); } ((int64_t *)b)[-3] = fd;
 #endif
 	((int64_t *)b)[-1] = s; return b; }
 #define hr_map(s) hr_mapf((s), -1)
 static void hr_rtedit(const uint8_t *s, int64_t c, hr_ch *ch) { pthread_mutex_lock(&hr_smu); hr_rtab *o = hr_rt; int64_t n = o ? o->n : 0, k = 0, put = s != NULL; hr_rtab *t = malloc(sizeof *t + (size_t)(n + 1) * sizeof(hr_ret)); for (int64_t i = 0; i <= n; i++) { if (put && (i == n || o->e[i].s > s)) { t->e[k++] = (hr_ret){ s, s + c, ch }; put = 0; } if (i < n && (s || o->e[i].ch != ch)) t->e[k++] = o->e[i]; } t->n = k; if (!k) { free(t); t = NULL; } __atomic_store_n(&hr_rt, t, __ATOMIC_RELEASE); if (o) { free(hr_rold[hr_roldn & 63]); hr_rold[hr_roldn++ & 63] = o; } pthread_mutex_unlock(&hr_smu); }
-static void hr_unmap(uint8_t *b) { hr_ch *ch = ((hr_ch **)b)[-2]; int64_t c = hr_rcap(b), fd = HR_MFD ? ((int64_t *)b)[-3] : -1; if (ch) hr_rtedit(NULL, 0, ch); munmap(b - 16384, (size_t)(16384 + c + HR_GRD)); if (ch) { for (int64_t i = 0; i < ch->n; i++) munmap(ch->mb[i] - 16384, (size_t)(16384 + ch->mc[i] + HR_GRD)); free(ch->mb); free(ch->mc); free(ch); } if (fd >= 0) close((int)fd); }
+static void hr_unmap(uint8_t *b) { hr_ch *ch = HR_CHP(b); int64_t c = hr_rcap(b), fd = HR_MFD ? ((int64_t *)b)[-3] : -1; if (ch) hr_rtedit(NULL, 0, ch); munmap(b - HR_HDR, (size_t)(HR_HDR + c + HR_GRD)); hr_vadd(-(HR_HDR + c + HR_GRD), -1); if (ch) { for (int64_t i = 0; i < ch->n; i++) { munmap(ch->mb[i] - HR_HDR, (size_t)(HR_HDR + ch->mc[i] + HR_GRD)); hr_vadd(-(HR_HDR + ch->mc[i] + HR_GRD), -1); } free(ch->mb); free(ch->mc); free(ch); } if (fd >= 0) close((int)fd); }
+#ifdef HR_DS0
+static __thread hrv hr_ds;
+#endif
 static __attribute__((noinline, cold, pure)) uint8_t *hr_regrow(uint8_t *b, int64_t x, const char *loc) {
-	int64_t c = hr_rcap(b), s = c; if (x > HR_RSZ) hr_die("array grew past its reservation; build with -DGS_STACK_RESERVE=<bytes> to raise it", loc); while (s < x) s *= 4; s = s < HR_RSZ ? s : HR_RSZ;
+	int64_t c = hr_rcap(b), s = c; if (x > HR_RSZ) hr_die("array grew past its reservation; build with -DGS_STACK_RESERVE=<bytes> to raise it", loc);
+#if HR_P32 || defined(HR_TIGHT)
+	while (s < x) s *= s < ((int64_t)1 << 22) ? 4 : 2; int64_t f = (x + x / 8 + 1048575) & ~(int64_t)1048575; if (c >= ((int64_t)1 << 22) && s > f) s = f > c * 2 ? f : c * 2;
+#else
+	while (s < x) s *= HR_GROW;
+#endif
+#ifdef HR_DS0
+	if (b == hr_ds.b && s > ((int64_t)1 << 22) && s < (int64_t)(HR_DS0)) s = (int64_t)(HR_DS0);
+#endif
+	s = s < HR_RSZ ? s : HR_RSZ;
 	uint8_t *nb = hr_mapf(s, HR_MFD ? ((int64_t *)b)[-3] : -1);
 #if !HR_MFD
 	vm_address_t a = (vm_address_t)nb; vm_prot_t cp, mp;
 	if (vm_remap(mach_task_self(), &a, (vm_size_t)c, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)b, FALSE, &cp, &mp, VM_INHERIT_NONE) != KERN_SUCCESS || a != (vm_address_t)nb) hr_die("could not grow an array's storage", loc);
 #endif
-	hr_ch *ch = ((hr_ch **)b)[-2]; if (!ch) ch = calloc(1, sizeof *ch);
+	hr_ch *ch = HR_CHP(b); if (!ch) ch = calloc(1, sizeof *ch);
 	ch->mb = realloc(ch->mb, (size_t)(ch->n + 1) * sizeof *ch->mb); ch->mc = realloc(ch->mc, (size_t)(ch->n + 1) * sizeof *ch->mc); ch->mb[ch->n] = b; ch->mc[ch->n++] = c;
-	__atomic_store_n(&ch->head, nb, __ATOMIC_RELEASE); ((hr_ch **)nb)[-2] = ch; hr_rtedit(b, c, ch);
+	__atomic_store_n(&ch->head, nb, __ATOMIC_RELEASE); HR_CHP(nb) = ch; hr_rtedit(b, c, ch);
 	return nb;
 }
 #define HR_OVER(b, x, loc) do { if (HR_UNLIKELY((x) > hr_rcap(b))) (b) = hr_regrow((b), (x), (loc)); } while (0)
-#define HR_CHAINED(b) (((hr_ch **)(b))[-2] != NULL)
+#define HR_CHAINED(b) (HR_CHP(b) != NULL)
 static uint8_t *hr_take(void) { return hr_nfree ? hr_free[--hr_nfree] : hr_map(HR_ASZ < HR_RSZ ? HR_ASZ : HR_RSZ); }
 #else
 #define HR_CHAINED(b) 0
@@ -421,7 +493,14 @@ static void hr_fu(hrv *o, uint64_t v) { char b[24]; int i = 24; do { b[--i] = (c
 static void hr_fi(hrv *o, int64_t v) { if (v < 0) { hr_fb(o, '-'); hr_fu(o, (uint64_t)0 - (uint64_t)v); } else hr_fu(o, (uint64_t)v); }
 static uint64_t hr_p5i[342][2], hr_p5[326][2];
 static inline int hr_p5b(int e) { return (int)(((uint32_t)e * 1217359) >> 19) + 1; }
-static void hr_bx(const uint32_t *b, int nl, int s, uint64_t *o) { unsigned __int128 r = 0; for (int k = nl - 1; k >= 0; k--) { int p = 32 * k - s; if (p >= 128 || p <= -32) continue; r |= p >= 0 ? (unsigned __int128)b[k] << p : (unsigned __int128)(b[k] >> -p); } o[0] = (uint64_t)r; o[1] = (uint64_t)(r >> 64); }
+static inline uint64_t hr_mul128(uint64_t a, uint64_t b, uint64_t *hi) {
+#ifdef __SIZEOF_INT128__
+	unsigned __int128 r = (unsigned __int128)a * b; *hi = (uint64_t)(r >> 64); return (uint64_t)r;
+#else
+	uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32, p0 = al * bl, p1 = al * bh, p2 = ah * bl, m = (p0 >> 32) + (uint32_t)p1 + (uint32_t)p2; *hi = ah * bh + (p1 >> 32) + (p2 >> 32) + (m >> 32); return (m << 32) | (uint32_t)p0;
+#endif
+}
+static void hr_bx(const uint32_t *b, int nl, int s, uint64_t *o) { uint64_t lo = 0, hi = 0; for (int k = nl - 1; k >= 0; k--) { int p = 32 * k - s; uint64_t v = b[k]; if (p >= 128 || p <= -32) continue; if (p < 0) lo |= v >> -p; else if (p < 64) { lo |= v << p; if (p > 32) hi |= v >> (64 - p); } else hi |= v << (p - 64); } o[0] = lo; o[1] = hi; }
 __attribute__((constructor)) static void hr_ryu_init(void) {
 	uint32_t a[34] = {1}, d[34] = {0}; int na = 1; d[32] = 1;
 	for (int i = 0; i < 342; i++) {
@@ -431,7 +510,7 @@ __attribute__((constructor)) static void hr_ryu_init(void) {
 		uint64_t r = 0; for (int k = 32; k >= 0; k--) { r = (r << 32) | d[k]; d[k] = (uint32_t)(r / 5); r %= 5; }
 	}
 }
-static inline uint64_t hr_ms64(uint64_t m, const uint64_t *mul, int j) { unsigned __int128 b0 = (unsigned __int128)m * mul[0], b2 = (unsigned __int128)m * mul[1]; return (uint64_t)(((b0 >> 64) + b2) >> (j - 64)); }
+static inline uint64_t hr_ms64(uint64_t m, const uint64_t *mul, int j) { uint64_t h0, h2, l2 = (hr_mul128(m, mul[0], &h0), hr_mul128(m, mul[1], &h2)), sl = l2 + h0; h2 += sl < l2; return j == 64 ? sl : (h2 << (128 - j)) | (sl >> (j - 64)); }
 static inline int hr_p5f(uint64_t v) { int c = 0; while (v % 5 == 0) { v /= 5; c++; } return c; }
 static inline uint32_t hr_l10p2(int e) { return ((uint32_t)e * 78913) >> 18; }
 static inline uint32_t hr_l10p5(int e) { return ((uint32_t)e * 732923) >> 20; }
@@ -658,7 +737,7 @@ static int64_t hr_match16(hsl s, int64_t i, int64_t w) { return hr_bm16((int64_t
 static int64_t hr_match32(hsl s, int64_t i, int64_t w) { return hr_match16(s, i, w) | (hr_match16(s, i + 16, w) << 16); }
 static int64_t hr_match_set32(hsl s, int64_t i, const void *set) { const bool *m = set; int64_t r = 0; for (int k = 0; k < 32; k++) if (m[s.p[i + k]]) r |= (int64_t)1 << k; return r; }
 static bool hr_simd256(void) { return false; }
-static uint64_t hr_mulhi(uint64_t a, uint64_t b) { return (uint64_t)((unsigned __int128)a * b >> 64); }
+static uint64_t hr_mulhi(uint64_t a, uint64_t b) { uint64_t h; hr_mul128(a, b, &h); return h; }
 static uint64_t hr_ld8(int64_t p) { uint64_t v; memcpy(&v, (const void *)(uintptr_t)p, 8); return v; }
 static void hr_st8(int64_t p, uint64_t v) { memcpy((void *)(uintptr_t)p, &v, 8); }
 static void hr_st1(int64_t p, int64_t v) { *(uint8_t *)(uintptr_t)p = (uint8_t)v; }
@@ -695,7 +774,11 @@ static __attribute__((noreturn, cold)) void hr_castf(const char *loc) { hr_die("
 #define HR_SNEG(T, a, loc) ({ T _ha = (a), _hr; if (__builtin_sub_overflow((T)0, _ha, &_hr)) hr_ovf(loc); _hr; })
 #define HR_SINC(T, p, d, loc) ({ T *_hp = (p), _hr; if (__builtin_add_overflow(*_hp, (T)(d), &_hr)) hr_ovf(loc); *_hp = _hr; })
 #define HR_CF2I(T, x, loc) ({ double _hv = (x); T _hr = (T)hr_f2i(_hv); if (!(_hv == (double)_hr)) hr_castf(loc); _hr; })
+#ifdef __SIZEOF_INT128__
 #define HR_CI2I(T, x, loc) ({ __typeof__(x) _hv = (x); T _hr = (T)_hv; if ((__int128)_hv != (__int128)_hr) hr_castf(loc); _hr; })
+#else
+#define HR_CI2I(T, x, loc) ({ __typeof__(x) _hv = (x); T _hr = (T)_hv; if (_hv != (__typeof__(_hv))_hr || (_hv < 0) != (_hr < 0)) hr_castf(loc); _hr; })
+#endif
 #define HR_DBG 1
 #else
 #define HR_SADD(T, a, b, loc) ((T)((int64_t)(a) + (int64_t)(b)))
@@ -847,7 +930,7 @@ static int64_t hr_thread_spawn(void (*fn)(uint8_t *), uint8_t *pkt, int containe
 	hr_tr[id] = (hr_trec){0};
 	pthread_mutex_unlock(&hr_tmu);
 	hr_targ *a = malloc(sizeof *a); a->fn = fn; a->pkt = pkt; a->id = id; a->contained = contained;
-	pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, 64 << 20);
+	pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_attr_setstacksize(&at, (size_t)(HR_P32 ? 16 : 64) << 20);
 	pthread_t th;
 	if (pthread_create(&th, &at, hr_tstart, a) != 0) hr_die("could not start a worker", "thread_spawn");
 	pthread_attr_destroy(&at);
@@ -885,7 +968,7 @@ static void hr_init_globals(void);
 static void *hr_bigmain(void *a) { hr_init_globals(); hr_main(); hr_flush(); return a; }
 #endif
 #ifdef __ANDROID__
-int main(int argc, char **argv) { hr_argc = argc; hr_argv = argv; pthread_attr_t at; pthread_t th; pthread_attr_init(&at); pthread_attr_setstacksize(&at, (size_t)1 << 28); if (pthread_create(&th, &at, hr_bigmain, 0)) { hr_bigmain(0); return 0; } pthread_join(th, 0); return 0; }
+int main(int argc, char **argv) { hr_argc = argc; hr_argv = argv; pthread_attr_t at; pthread_t th; pthread_attr_init(&at); pthread_attr_setstacksize(&at, (size_t)1 << (HR_P32 ? 25 : 28)); if (pthread_create(&th, &at, hr_bigmain, 0)) { hr_bigmain(0); return 0; } pthread_join(th, 0); return 0; }
 #elif HR_ALIAS && defined(__aarch64__)
 __attribute__((naked, noinline)) static void hr_onstack(void *top, void *(*fn)(void *)) { __asm__ volatile("mov x9, sp\n\tmov sp, x0\n\tstp x9, x30, [sp, #-16]!\n\tblr x1\n\tldp x9, x30, [sp], #16\n\tmov sp, x9\n\tret"); }
 int main(int argc, char **argv) { hr_argc = argc; hr_argv = argv; size_t s = (size_t)1 << 26; uint8_t *p = mmap(NULL, s + 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) hr_bigmain(0); else { mprotect(p, 16384, PROT_NONE); hr_onstack(p + 16384 + s, hr_bigmain); } return 0; }

@@ -63,7 +63,7 @@ struct Sky { zenith float3, horizon float3, ground float3, ambient f32, draw boo
 struct Look { exposure f32, white f32, bloom f32, bloom_cut f32, desaturate f32, ssao bool, ao_radius f32, ao_power f32, ao_samples int, curve int = 0, auto_exposure bool = false, ae_key f32 = 0.18, ae_low f32 = 0.5, ae_high f32 = 0.95, ae_min f32 = -4.0, ae_max f32 = 4.0, ae_up f32 = 3.0, ae_down f32 = 1.0, ae_center f32 = 3.0, lut f32 = 0.0, vignette f32 = 0.0, chroma f32 = 0.0, grain f32 = 0.0, sharpen f32 = 0.0, saturation f32 = 1.0, contrast f32 = 1.0, warmth f32 = 0.0, lens_rain f32 = 0.0, letterbox f32 = 0.0 }
 struct NodeOv { item int, node int, t float3, r linalg::Quat, sc float3 }
 struct WeightOv { item int, node int, k int, w f32 }
-struct Item { asset int, place gfx::mat4, prev_place gfx::mat4, anim int, time f32, visible bool, anim2 int = -1, time2 f32 = 0.0, blend f32 = 1.0, bend_node int = -1, bend linalg::Quat = linalg::Quat { 0.0, 0.0, 0.0, 1.0 }, track int[4] = [-1, -1, -1, -1], tracked gfx::mat4[4] = [gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity], light_base int = -1, sway f32 = 0.0, top f32 = 0.0, shadow bool = true, remap int = -1, worlds int = 1 }
+struct Item { asset int, place gfx::mat4, prev_place gfx::mat4, anim int, time f32, visible bool, anim2 int = -1, time2 f32 = 0.0, blend f32 = 1.0, bend_node int = -1, bend linalg::Quat = linalg::Quat { 0.0, 0.0, 0.0, 1.0 }, track int[4] = [-1, -1, -1, -1], tracked gfx::mat4[4] = [gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity], light_base int = -1, sway f32 = 0.0, top f32 = 0.0, shadow bool = true, remap int = -1, worlds int = 1, shadow_only bool = false }
 struct InstSet { asset int, first int, count int, lod_asset int = -1, lod_distance f32 = 0.0, sway f32 = 0.0, visible bool = true, top f32 = 0.0, c float3 = float3 { 0.0, 0.0, 0.0 }, r f32 = 0.0, lo float3 = float3 { 0.0, 0.0, 0.0 }, hi float3 = float3 { 0.0, 0.0, 0.0 }, ia int[3] = [0, 0, 0], na int[3] = [0, 0, 0], iv int[3] = [0, 0, 0], nv int[3] = [0, 0, 0], ic int[9] = [0, 0, 0, 0, 0, 0, 0, 0, 0], nc int[9] = [0, 0, 0, 0, 0, 0, 0, 0, 0], smax f32 = 1.0, shadow bool = true, dirty bool = true, rev int = 0, imp int = -1, imp_distance f32 = 0.0, imp_band f32 = 0.0, imp_auto int = 0, imp_h int = -1, rpx f32[4] = [0.0, 0.0, 0.0, 0.0], rq f32[8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], iq int[8] = [0, 0, 0, 0, 0, 0, 0, 0], nq int[8] = [-1, 0, 0, 0, 0, 0, 0, 0], tri int = -1, worlds int = 1 }
 struct Caustics { on bool = false, manual bool = false, strength f32 = 1.0, focus f32 = 1.0, cap f32 = 7.0, level f32 = 0.0, waves float4 = float4 { 1.1, 0.062, 1.0, 0.7 }, absorb float3 = float3 { 0.45, 0.09, 0.07 }, lo float3 = float3 { -1.0e9, 0.0, -1.0e9 }, hi float3 = float3 { 1.0e9, 0.0, 1.0e9 } }
 struct Sea { reflect bool = true, steps int = 24, under bool = true, march int = 24, shafts f32 = 1.0, scatter float3 = float3 { 0.012, 0.07, 0.08 } }
@@ -792,6 +792,19 @@ var cascade_skip = 0;
 var taa_native = false;
 var cull_px f32 = 0.0;
 var cull_k f32 = 0.0;
+var draw_far f32 = 0.0;
+var skin_lod f32 = 0.0;
+var skin_lod_cell f32 = 0.05;
+var lod_first int[>..] = [];
+var lod_count int[>..] = [];
+var prepass_unshadowed = true;
+var st_draws = 0;
+var st_tris = 0;
+var st_sdraws = 0;
+var st_stris = 0;
+var st_itris = 0;
+var st_ktris = 0;
+var st_ftris = 0;
 var lod_bias f32 = 1.0;
 var lod_px f32 = 0.0;
 var lod_shadow f32 = 4.0;
@@ -1932,6 +1945,32 @@ fn bind_slot(slot int, r gltf::TexRef, srgb bool, fallback gfx::Texture) {
 }
 
 var item_remap int[>..] = [];
+fn prim_lod(pi int) int {
+	while lod_count.len < gltf::prims.len { lod_first.push(0); lod_count.push(-1); }
+	if lod_count[pi] >= 0 { return lod_count[pi]; }
+	let pr = gltf::prims[pi];
+	let vf = gltf::VERTEX_FLOATS;
+	let ex = pr.hi.x - pr.lo.x; let ey = pr.hi.y - pr.lo.y; let ez = pr.hi.z - pr.lo.z;
+	let cell = max(skin_lod_cell, max(ex, max(ey, ez)) / 64.0);
+	let nx = (ex / cell) as int + 1; let ny = (ey / cell) as int + 1; let nz = (ez / cell) as int + 1;
+	var grid int[>..] = [];
+	for _ in nx * ny * nz { grid.push(-1); }
+	let first = gltf::indices.len;
+	for t in pr.icount / 3 {
+		var r int[3] = [0; 3];
+		for q in 3 {
+			let i = gltf::indices[pr.ifirst + t * 3 + q] as int;
+			let v = (pr.vfirst + i) * vf;
+			let g = (clamp(((gltf::verts[v + 2] - pr.lo.z) / cell) as int, 0, nz - 1) * ny + clamp(((gltf::verts[v + 1] - pr.lo.y) / cell) as int, 0, ny - 1)) * nx + clamp(((gltf::verts[v] - pr.lo.x) / cell) as int, 0, nx - 1);
+			if grid[g] < 0 { grid[g] = i; }
+			r[q] = grid[g];
+		}
+		if r[0] != r[1] && r[1] != r[2] && r[0] != r[2] { for q in 3 { gltf::indices.push(r[q] as u32); } }
+	}
+	lod_first[pi] = first;
+	lod_count[pi] = gltf::indices.len - first;
+	lod_count[pi]
+}
 fn remap_new(asset int) int { let r = item_remap.len; let ms = gltf::assets[asset].materials; for k in ms.count { item_remap.push(ms.first + k); } r }
 fn item_mat(ii int, prim int) int { let m = gltf::prims[prim].material; if ii < 0 || m < 0 || items[ii].remap < 0 { return m; } let ms = gltf::assets[items[ii].asset].materials; if m >= ms.first && m < ms.first + ms.count { item_remap[items[ii].remap + m - ms.first] } else { m } }
 fn item_material(item int, k int) gltf::Material { let ms = gltf::assets[items[item].asset].materials; let m = if items[item].remap < 0 { ms.first + k } else { item_remap[items[item].remap + k] }; gltf::materials[m] }
@@ -2299,16 +2338,19 @@ fn gather() {
 				let pi = mesh.prims.first + pk;
 				let pr = gltf::prims[pi];
 				let model = if joint_base >= 0 { gfx::mat4_identity } else { motion::world[ni] };
-				let c = linalg::point(model, linalg::mix3(pr.lo, pr.hi, 0.5));
-				if joint_base < 0 && sizecull::too_small(c, linalg::length3(pr.hi - pr.lo) * 0.5 * sizecull::scale_of(model), view.eye, cull_k) { continue; }
-				let d = linalg::dot3(linalg::v3(c.x - view.eye.x, c.y - view.eye.y, c.z - view.eye.z), forward());
+				let c = if joint_base >= 0 { linalg::v3(items[ii].place.c3.x, items[ii].place.c3.y, items[ii].place.c3.z) } else { linalg::point(model, linalg::mix3(pr.lo, pr.hi, 0.5)) };
 				let rr = linalg::length3(pr.hi - pr.lo) * 0.5 * sizecull::scale_of(model);
-				let dn = linalg::length3(linalg::v3(c.x - view.eye.x, c.y - view.eye.y, c.z - view.eye.z)) - rr;
+				let dist = linalg::length3(linalg::v3(c.x - view.eye.x, c.y - view.eye.y, c.z - view.eye.z));
+				if joint_base < 0 && ((draw_far > 0.0 && dist - rr > draw_far) || sizecull::too_small(c, rr, view.eye, cull_k)) { continue; }
+				let d = linalg::dot3(linalg::v3(c.x - view.eye.x, c.y - view.eye.y, c.z - view.eye.z), forward());
+				let dn = dist - rr;
 				let rp = if joint_base >= 0 || lod_px <= 0.0 || dn <= 0.0 { 1.0e15 } else { dl_k * rr / dn };
 				let im = item_mat(ii, pi);
 				if im == -2 { continue; }
 				let mo = if im >= 0 { gltf::materials[im] } else { gltf::default_material() };
-				batch.push(Batch { pi, ii, ni, joint_base, model, d, mo.alpha_mode, prev_model, prev_base, joint_base >= 0 || in_view(gfx::mul(view_proj, model), pr.lo, pr.hi), mo.trans > 0.0, wb, pwb, -1, 0, if joint_base < 0 { meshlet_slot(pi, model, mo.double_sided, mo.no_shadow) } else { -1 }, dlod_level(pi, rp, lod_px), dlod_level(pi, rp, lod_px * lod_shadow), -1, true });
+				let far_skin = joint_base >= 0 && skin_lod > 0.0 && mo.alpha_mode == gltf::ALPHA_OPAQUE && (items[ii].shadow_only || dist > skin_lod) && prim_lod(pi) >= 0 && lod_first[pi] + lod_count[pi] <= uploaded_indices;
+				if far_skin && lod_count[pi] == 0 { continue; }
+				batch.push(Batch { pi, ii, ni, joint_base, model, d, mo.alpha_mode, prev_model, prev_base, !items[ii].shadow_only && (joint_base >= 0 || in_view(gfx::mul(view_proj, model), pr.lo, pr.hi)), mo.trans > 0.0, wb, pwb, -1, if far_skin { 1 } else { 0 }, if joint_base < 0 { meshlet_slot(pi, model, mo.double_sided, mo.no_shadow) } else { -1 }, dlod_level(pi, rp, lod_px), dlod_level(pi, rp, lod_px * lod_shadow), -1, true });
 			}
 		}
 	}
@@ -2583,10 +2625,11 @@ fn dlod_level(pi int, rpx f32, per f32) int {
 	lodgen::pick(counts[..n + 1], n, a, per)
 }
 fn draw_prim(b const Batch&) {
-	if b.inst >= 0 && b.lod == 2 { imp_draw(b); return; }
+	if b.inst >= 0 && b.lod == 2 { imp_draw(b); st_draws += 1; return; }
 	if b.ml >= 0 {
 		let ak = (b.ml * 2 + (if inst_all { 1 } else { 0 })) * 8;
 		if ml_plain && (ak + 3 >= ml_args.len || ml_args[ak] == 0) { return; }
+		st_draws += 1;
 		gfx::bind_index_buffer(ml_out_buf, 4);
 		if ml_plain { gfx::draw_indexed(ml_args[ak] as int, 1, ml_args[ak + 2] as int, ml_args[ak + 3] as int, 0); } else { gfx::draw_indexed_indirect(ml_args_buf, ak * 4); }
 		gfx::bind_index_buffer(ibuf, 4);
@@ -2596,8 +2639,16 @@ fn draw_prim(b const Batch&) {
 	var n = 1;
 	if b.inst >= 0 { let _, cnt = inst_slice(b); n = cnt; if n <= 0 { return; } }
 	let lv = if inst_cascade >= 0 || inst_all || inst_local_base >= 0 { b.dls } else { b.dl };
-	if lv > 0 { let o = dl_at[b.prim] + lv * 2 - 1; gfx::draw_indexed(dl_span[o + 1], n, dl_span[o], pr.vfirst, 0); return; }
-	gfx::draw_indexed(pr.icount, n, pr.ifirst, pr.vfirst, 0);
+	let lo = b.inst < 0 && b.lod > 0;
+	let ic = if lv > 0 { dl_span[dl_at[b.prim] + lv * 2] } else if lo { lod_count[b.prim] } else { pr.icount };
+	let fi = if lv > 0 { dl_span[dl_at[b.prim] + lv * 2 - 1] } else if lo { lod_first[b.prim] } else { pr.ifirst };
+	st_draws += 1;
+	let tn = ic / 3 * n;
+	st_tris += tn;
+	st_itris += if b.inst >= 0 { tn } else { 0 };
+	st_ktris += if b.joint_base >= 0 { tn } else { 0 };
+	st_ftris += if b.depth > 30.0 { tn } else { 0 };
+	gfx::draw_indexed(ic, n, fi, pr.vfirst, 0);
 }
 fn asset_batches(asset int, si int, l int, d f32, vis bool, sub int, lead bool) Batch[>..] {
 	var out Batch[>..] = [];
@@ -3857,7 +3908,7 @@ fn ao_pass() {
 	bind_geometry();
 	for ph in 2 { for bi in batch.len {
 		let b .= batch[bi];
-		if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis || (b.inst >= 0 && b.lod == 2) != (ph == 1) { continue; }
+		if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis || (b.inst >= 0 && b.lod == 2) != (ph == 1) || (!prepass_unshadowed && b.inst >= 0 && !instances[b.inst].shadow) { continue; }
 		let m = bmat(b);
 		let want = if m.double_sided { 1 } else { 0 };
 		if want != current {
@@ -4763,6 +4814,7 @@ fn render(target gfx::Texture) {
 }
 fn render_begin() bool {
 	if !ready { return false; }
+	st_draws = 0; st_tris = 0; st_itris = 0; st_ktris = 0; st_ftris = 0;
 	passlog::start();
 	if !gfx::has_compute() { gi_on = false; ssgi_on = false; look.auto_exposure = false; }
 	ml_plain = !gfx::has_compute();
@@ -4779,7 +4831,9 @@ fn render_begin() bool {
 	fill_frame();
 	light_upload();
 	cull_instance_shadows();
+	let sd0 = st_draws; let st0 = st_tris;
 	shadow_pass(); passlog::mark("shadow");
+	st_sdraws = st_draws - sd0; st_stris = st_tris - st0;
 	local_shadow_pass(); passlog::mark("local_shadow");
 	imp_auto(); passlog::mark("imp_auto");
 	ao_pass(); passlog::mark("ao");

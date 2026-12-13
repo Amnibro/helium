@@ -2116,7 +2116,13 @@ gen_program(out byte[>..]&) bool:
 	out.append(HF[..])
 	out.append(O[..])
 	if GDLF.len > 0 && STC:
-		lb byte[>..] ~= []; lb.append("static int64_t hr_dlmiss(void) { return -1; }\n"); for f GDLF { nmb := dl_lib(f as int); op := nmb.len > 0 && nmb[nmb.len - 1] == '?'; format(lb, "extern void hr_x", f, "(void) __asm__(HR_SYM(\"", dl_sym(f as int), "\"))", if op { " __attribute__((weak))" } else { "" }, ";\n") }
+		lb byte[>..] ~= []; lb.append("static int64_t hr_dlmiss(void) { return -1; }\n"); for f GDLF:
+			fi := f as int; nmb := dl_lib(fi); op := nmb.len > 0 && nmb[nmb.len - 1] == '?'; rt := FI_[fi].ret; vd := rt < 0 || rt == T_VOID || TY[rt].k == TY_VOID; np := ND[FI_[fi].node].n
+			if nmb.len > 0:
+				lb.append("#ifdef HR_PROTO_"); for c nmb { lb.push(if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { c } else { '_' }) }
+				format(lb, "\nstatic ", if vd { "void" } else { cn(rt) }, " hr_x", f, "("); for j np { if j > 0 { lb.append(", ") } format(lb, cn(ptype_of(fi, j)), " a", j) } if np == 0 { lb.append("void") }
+				format(lb, ") { ", if vd { "" } else { str("return (", cn(rt), ")") }, dl_sym(fi), "("); for j np { pt := cn(ptype_of(fi, j)); if j > 0 { lb.append(", ") } if pt == "hsl" { format(lb, "a", j, ".p, a", j, ".n") } else { format(lb, if pt.len > 0 && pt[pt.len - 1] == '*' { "(void *)a" } else { "a" }, j) } } lb.append("); }\n#else\n")
+			format(lb, "extern void hr_x", f, "(void) __asm__(HR_SYM(\"", dl_sym(fi), "\"))", if op { " __attribute__((weak))" } else { "" }, ";\n"); if nmb.len > 0: lb.append("#endif\n")
 		lb.append("static void hr_dl_bind(void) {\n"); for f GDLF { format(lb, "*(void **)&hr_dl", f, " = (void *)&hr_x", f, "; if (!*(void **)&hr_dl", f, ") *(void **)&hr_dl", f, " = (void *)hr_dlmiss;\n") } lb.append("}\n"); out.append(lb[..])
 	if GDLF.len > 0 && !STC:
 		lb byte[>..] ~= []; lb.append("static int64_t hr_dlmiss(void) { return -1; }\nstatic void hr_dl_bind(void) { void *h;\n"); dn i32[>..] ~= []; for f GDLF:
