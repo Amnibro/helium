@@ -349,7 +349,7 @@ vec3 mat_term(vec3 n, vec3 v, vec3 l, vec3 e, vec3 albedo, vec3 f0, float rough,
 		float soft = max(shade_b.x, 0.005);
 		float lit = smoothstep(thr - soft, thr + soft, nl) * mix(0.35, 1.0, vis);
 		if (mode > 0.5 && mode < 1.5) {
-			float sdf = smp(tex_occ, xuv(uv_sets.w, xm_occ, xo1.zw)).r;
+			float sdf = smp(tex_occlusion, xuv(uv_sets.w, xm_occ, xo1.zw)).r;
 			float fl = dot(normalize(vec2(q.gn.x, q.gn.z) + vec2(1e-5)), normalize(vec2(l.x, l.z) + vec2(1e-5)));
 			float sdf_lit = smoothstep(thr - soft, thr + soft, (sdf - 0.5) * 2.0 + fl * 0.85);
 			lit = mix(lit, sdf_lit * mix(0.55, 1.0, vis), 0.75);
