@@ -1,0 +1,84 @@
+layout(local_size_x = 64) in;
+struct Part { vec4 pos_r; vec4 vel_inv; vec4 rest_stiff; vec4 meta; };
+struct Cap { vec4 a_r; vec4 b_adh; };
+layout(std430, set = 0, binding = 0) readonly buffer Caps { Cap caps[]; };
+layout(std430, set = 1, binding = 0) buffer Parts { Part parts[]; };
+layout(set = 2, binding = 0) uniform Step { vec4 gravity_dt; vec4 world; vec4 fluid; vec4 extra; };
+vec3 cap_push(vec3 p, float pr, Cap c, out float hit, out float adh) {
+	vec3 ab = c.b_adh.xyz - c.a_r.xyz;
+	float l2 = dot(ab, ab);
+	float t = l2 > 1e-6 ? clamp(dot(p - c.a_r.xyz, ab) / l2, 0.0, 1.0) : 0.0;
+	vec3 q = c.a_r.xyz + ab * t;
+	vec3 d = p - q;
+	float dist = length(d);
+	float rr = c.a_r.w + pr;
+	hit = dist < rr ? 1.0 : 0.0;
+	adh = dist < rr + 0.03 ? c.b_adh.w : 0.0;
+	if (dist < rr && dist > 1e-5) return q + d * (rr / dist);
+	return p;
+}
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	uint n = uint(world.w);
+	if (i >= n) return;
+	Part s = parts[i];
+	if (s.vel_inv.w <= 0.0) return;
+	float dt = clamp(gravity_dt.w, 0.001, 0.033);
+	vec3 p = s.pos_r.xyz;
+	vec3 v = s.vel_inv.xyz;
+	float r = max(s.pos_r.w, 0.01);
+	int phase = int(s.meta.x + 0.5);
+	vec3 acc = gravity_dt.xyz + vec3(extra.z, 0.0, extra.w);
+	v += acc * dt;
+	v *= exp(-world.x * dt);
+	vec3 np = p + v * dt;
+	if (phase == 0) {
+		float stiff = clamp(s.rest_stiff.w, 0.0, 1.0);
+		np = mix(np, s.rest_stiff.xyz, stiff);
+	} else {
+		float h = max(fluid.x, r * 2.5);
+		float h2 = h * h;
+		vec3 dp = vec3(0.0);
+		vec3 dv = vec3(0.0);
+		float wsum = 0.0;
+		uint lim = min(n, 512u);
+		for (uint j = 0u; j < lim; j++) {
+			if (j == i) continue;
+			Part o = parts[j];
+			if (o.vel_inv.w <= 0.0 || o.meta.x < 0.5) continue;
+			vec3 diff = np - o.pos_r.xyz;
+			float d2 = dot(diff, diff);
+			if (d2 >= h2 || d2 < 1e-8) continue;
+			float d = sqrt(d2);
+			float q = 1.0 - d / h;
+			float rr = r + o.pos_r.w;
+			if (d < rr) dp += (diff / d) * ((rr - d) * 0.45);
+			else dp -= (diff / d) * (extra.x * q * q * 0.04);
+			dv += (o.vel_inv.xyz - v) * (q * q);
+			wsum += q * q;
+		}
+		np += dp;
+		if (wsum > 1e-5) v += dv * (clamp(s.meta.y, 0.0, 0.85) / (1.0 + wsum));
+	}
+	uint nc = uint(fluid.w);
+	float stick = 0.0;
+	for (uint k = 0u; k < nc; k++) {
+		float hit = 0.0;
+		float adh = 0.0;
+		np = cap_push(np, r, caps[k], hit, adh);
+		if (hit > 0.5 || adh > 0.0) {
+			stick = max(stick, adh * s.meta.z);
+			s.meta.w = min(1.0, s.meta.w + 0.35);
+		}
+	}
+	if (np.y < world.y + r) {
+		np.y = world.y + r;
+		if (v.y < 0.0) v.y = -v.y * world.z;
+		v.xz *= 0.82;
+	}
+	vec3 nv = (np - p) / dt;
+	nv *= (1.0 - clamp(stick * 0.75, 0.0, 0.85));
+	s.pos_r.xyz = np;
+	s.vel_inv.xyz = mix(v, nv, 0.85);
+	parts[i] = s;
+}

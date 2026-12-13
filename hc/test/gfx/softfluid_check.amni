@@ -1,0 +1,27 @@
+import gfx;
+import gfx.linalg;
+import gfx.softfluid;
+import os;
+fn main() {
+	softfluid::clear();
+	softfluid::set_ground(0.0, 0.35);
+	let cap = softfluid::add_capsule(float3 { 0.0, 0.4, 0.0 }, float3 { 0.0, 1.1, 0.0 }, 0.18, 0.85);
+	let slime = softfluid::spawn_slime_blob(float3 { 0.9, 0.75, 0.0 }, 0.22, 0.18);
+	let fl = softfluid::emit_fluid(float3 { 0.0, 1.38, 0.02 }, float3 { 0.0, -0.8, 0.0 }, 24, 0.45, 0.85, 0.035, 77);
+	softfluid::poke(float3 { 0.9, 0.75, 0.0 }, float3 { 1.4, 2.2, 0.0 }, 0.45);
+	if false { softfluid::gpu_init(128); softfluid::gpu_step(0.015); }
+	for k in 90 { softfluid::step(0.015); }
+	var min_y f32 = 99.0;
+	var slime_r_avg f32 = 0.0;
+	let sc = float3 { softfluid::parts[slime].pos_r.x, softfluid::parts[slime].pos_r.y, softfluid::parts[slime].pos_r.z };
+	for i in 1..15 {
+		let p = softfluid::parts[slime + i].pos_r;
+		slime_r_avg += linalg::length3(float3 { p.x - sc.x, p.y - sc.y, p.z - sc.z });
+	}
+	slime_r_avg /= 14.0;
+	for p in softfluid::parts { if p.pos_r.y < min_y { min_y = p.pos_r.y; } }
+	let wet = softfluid::cap_wet[cap];
+	let ok = min_y >= 0.0 && slime_r_avg > 0.15 && slime_r_avg < 0.30 && wet > 0.25 && fl > 0;
+	print("softfluid_check min_y=", min_y, " slime_r=", slime_r_avg, " cap_wet=", wet, " parts=", softfluid::parts.len, " edges=", softfluid::edges.len, " ok=", ok);
+	if !ok { exit(1); }
+}

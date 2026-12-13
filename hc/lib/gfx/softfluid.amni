@@ -1,0 +1,241 @@
+namespace softfluid;
+import gfx;
+import gfx.linalg;
+import gfx.jiggle;
+import math;
+let PHASE_SOFT = 0;
+let PHASE_FLUID = 1;
+struct Part { pos_r float4, vel_inv float4, rest_stiff float4, meta float4 }
+struct Edge { a int, b int, rest f32, compliance f32 }
+struct Cap { a_r float4, b_adh float4 }
+struct StepU { gravity_dt float4, world float4, fluid float4, extra float4 }
+var parts Part[>..];
+var edges Edge[>..];
+var caps Cap[>..];
+var cap_wet f32[>..];
+var gravity float3 = float3 { 0.0, -9.8, 0.0 };
+var wind float3 = float3 { 0.0, 0.0, 0.0 };
+var ground_y f32 = 0.0;
+var bounce f32 = 0.25;
+var drag f32 = 0.55;
+var smooth_r f32 = 0.14;
+var cohesion f32 = 0.35;
+var gpu_ready bool = false;
+var gpu_cap int = 0;
+var p_buf gfx::Buffer;
+var c_buf gfx::Buffer;
+var sim gfx::ComputePipeline;
+fn clear() { parts.clear(); edges.clear(); caps.clear(); cap_wet.clear(); }
+fn set_wind(w float3) { wind = w; }
+fn set_ground(y f32, b f32) { ground_y = y; bounce = b; }
+fn add_capsule(a float3, b float3, r f32, adhesion f32 = 0.75) int {
+	let id = caps.len;
+	caps.push(Cap { a_r: float4 { a.x, a.y, a.z, r }, b_adh: float4 { b.x, b.y, b.z, adhesion } });
+	cap_wet.push(0.0);
+	id
+}
+fn sync_jiggle_capsules(adhesion f32 = 0.75) {
+	jiggle::sync_colliders();
+	caps.clear();
+	cap_wet.clear();
+	for c in jiggle::capsules { add_capsule(c.wa, c.wb, c.radius, adhesion); }
+	for s in jiggle::spheres { add_capsule(s.wpos, s.wpos, s.radius, adhesion); }
+}
+fn add_part(pos float3, vel float3, r f32, inv_m f32, stiff f32, phase int, visc f32, adh f32) int {
+	let id = parts.len;
+	parts.push(Part { pos_r: float4 { pos.x, pos.y, pos.z, r }, vel_inv: float4 { vel.x, vel.y, vel.z, inv_m }, rest_stiff: float4 { pos.x, pos.y, pos.z, stiff }, meta: float4 { phase as f32, visc, adh, 0.0 } });
+	id
+}
+fn add_edge(a int, b int, compliance f32 = 0.02) {
+	let pa = float3 { parts[a].pos_r.x, parts[a].pos_r.y, parts[a].pos_r.z };
+	let pb = float3 { parts[b].pos_r.x, parts[b].pos_r.y, parts[b].pos_r.z };
+	let l = linalg::length3(float3 { pb.x - pa.x, pb.y - pa.y, pb.z - pa.z });
+	edges.push(Edge { a: a, b: b, rest: max(l, 0.005), compliance: compliance });
+}
+fn spawn_slime_blob(center float3, radius f32, stiff f32 = 0.18) int {
+	let root = add_part(center, float3 { 0.0, 0.0, 0.0 }, radius * 0.35, 1.0, stiff, PHASE_SOFT, 0.15, 0.2);
+	let dirs float3[14] = [
+		float3 { 1.0, 0.0, 0.0 }, float3 { -1.0, 0.0, 0.0 }, float3 { 0.0, 1.0, 0.0 }, float3 { 0.0, -1.0, 0.0 }, float3 { 0.0, 0.0, 1.0 }, float3 { 0.0, 0.0, -1.0 },
+		float3 { 0.577, 0.577, 0.577 }, float3 { -0.577, 0.577, 0.577 }, float3 { 0.577, -0.577, 0.577 }, float3 { -0.577, -0.577, 0.577 },
+		float3 { 0.577, 0.577, -0.577 }, float3 { -0.577, 0.577, -0.577 }, float3 { 0.577, -0.577, -0.577 }, float3 { -0.577, -0.577, -0.577 }
+	];
+	for d in dirs {
+		let p = float3 { center.x + d.x * radius, center.y + d.y * radius, center.z + d.z * radius };
+		let id = add_part(p, float3 { 0.0, 0.0, 0.0 }, radius * 0.28, 1.0, stiff * 0.5, PHASE_SOFT, 0.12, 0.25);
+		add_edge(root, id, 0.015);
+	}
+	for i in 1..15 {
+		for j in i + 1..15 {
+			let a = root + i;
+			let b = root + j;
+			let d = linalg::length3(float3 { parts[a].pos_r.x - parts[b].pos_r.x, parts[a].pos_r.y - parts[b].pos_r.y, parts[a].pos_r.z - parts[b].pos_r.z });
+			if d < radius * 1.45 { add_edge(a, b, 0.025); }
+		}
+	}
+	root
+}
+fn emit_fluid(origin float3, vel float3, count int, visc f32, adh f32, radius f32, seed int) int {
+	let first = parts.len;
+	var s = (seed as uint) * 2654435761 + 12345;
+	fn rnd(s uint&) f32 { s = s * 1103515245 + 12345; ((s >> 8) & 0xFFFF) as f32 / 65535.0 }
+	for k in count {
+		let jx = (rnd(s) * 2.0 - 1.0) * radius * 2.5;
+		let jy = (rnd(s) * 2.0 - 1.0) * radius * 2.5;
+		let jz = (rnd(s) * 2.0 - 1.0) * radius * 2.5;
+		add_part(float3 { origin.x + jx, origin.y + jy, origin.z + jz }, float3 { vel.x + jx * 2.0, vel.y + jy * 2.0, vel.z + jz * 2.0 }, radius, 1.0, 0.0, PHASE_FLUID, visc, adh);
+	}
+	first
+}
+fn poke(origin float3, impulse float3, radius f32) {
+	let r = max(radius, 0.001);
+	for &p in parts {
+		if p.vel_inv.w <= 0.0 { continue; }
+		let d = linalg::length3(float3 { p.pos_r.x - origin.x, p.pos_r.y - origin.y, p.pos_r.z - origin.z });
+		if d < r {
+			let w = 1.0 - d / r;
+			p.vel_inv = float4 { p.vel_inv.x + impulse.x * w, p.vel_inv.y + impulse.y * w, p.vel_inv.z + impulse.z * w, p.vel_inv.w };
+		}
+	}
+}
+fn gpu_init(max_parts int) bool {
+	if gpu_ready { return true; }
+	let n = max((max_parts + 63) / 64 * 64, 64);
+	var zp byte[>..] = [];
+	zp.resize(n * 64, 0);
+	var zc byte[>..] = [];
+	zc.resize(64 * 32, 0);
+	p_buf = gfx::buffer(gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_WRITE, n * 64, zp[..]);
+	c_buf = gfx::buffer(gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ, 64 * 32, zc[..]);
+	sim = gfx::compute_pipeline(embed_shader("shaders/soft_sim.comp"));
+	gpu_cap = n;
+	gpu_ready = true;
+	true
+}
+fn gpu_step(dt f32) {
+	if !gpu_ready || parts.len == 0 || dt <= 0.0 { return; }
+	let n = min(parts.len, gpu_cap);
+	gfx::update_buffer(p_buf, 0, bytes_of(parts)[..n * 64]);
+	let nc = min(caps.len, 64);
+	if nc > 0 { gfx::update_buffer(c_buf, 0, bytes_of(caps)[..nc * 32]); }
+	let rw = [p_buf];
+	guard gfx::begin_compute(rw[..]) else { return; }
+	gfx::bind(sim);
+	gfx::bind_storage_buffer(gfx::COMPUTE, 0, c_buf);
+	gfx::uniforms(gfx::COMPUTE, 0, StepU {
+		gravity_dt: float4 { gravity.x, gravity.y, gravity.z, dt },
+		world: float4 { drag, ground_y, bounce, n as f32 },
+		fluid: float4 { smooth_r, 1.0, 0.25, nc as f32 },
+		extra: float4 { cohesion, 0.15, wind.x, wind.z }
+	});
+	gfx::dispatch((n + 63) / 64, 1, 1);
+	gfx::end_compute();
+}
+fn step(dt f32) {
+	if parts.len == 0 { return; }
+	let sdt = clamp(dt, 0.001, 0.033);
+	let e = linalg::f(exp((-drag * sdt) as real));
+	var old float3[>..] = [];
+	for &p in parts {
+		let op = float3 { p.pos_r.x, p.pos_r.y, p.pos_r.z };
+		old.push(op);
+		if p.vel_inv.w <= 0.0 { continue; }
+		let vx = (p.vel_inv.x + (gravity.x + wind.x) * sdt) * e;
+		let vy = (p.vel_inv.y + (gravity.y + wind.y) * sdt) * e;
+		let vz = (p.vel_inv.z + (gravity.z + wind.z) * sdt) * e;
+		p.vel_inv = float4 { vx, vy, vz, p.vel_inv.w };
+		p.pos_r = float4 { op.x + vx * sdt, op.y + vy * sdt, op.z + vz * sdt, p.pos_r.w };
+	}
+	for iter in 2 {
+		for ed in edges {
+			let wa = parts[ed.a].vel_inv.w;
+			let wb = parts[ed.b].vel_inv.w;
+			let wsum = wa + wb + ed.compliance / (sdt * sdt);
+			if wsum <= 0.00001 { continue; }
+			let dx = parts[ed.b].pos_r.x - parts[ed.a].pos_r.x;
+			let dy = parts[ed.b].pos_r.y - parts[ed.a].pos_r.y;
+			let dz = parts[ed.b].pos_r.z - parts[ed.a].pos_r.z;
+			let d = linalg::length3(float3 { dx, dy, dz });
+			if d <= 0.00001 { continue; }
+			let corr = (d - ed.rest) / (d * wsum);
+			parts[ed.a].pos_r = float4 { parts[ed.a].pos_r.x + dx * corr * wa, parts[ed.a].pos_r.y + dy * corr * wa, parts[ed.a].pos_r.z + dz * corr * wa, parts[ed.a].pos_r.w };
+			parts[ed.b].pos_r = float4 { parts[ed.b].pos_r.x - dx * corr * wb, parts[ed.b].pos_r.y - dy * corr * wb, parts[ed.b].pos_r.z - dz * corr * wb, parts[ed.b].pos_r.w };
+		}
+		for &p, i in parts {
+			if p.vel_inv.w <= 0.0 || p.meta.x < 0.5 { continue; }
+			let h = max(smooth_r, p.pos_r.w * 2.5);
+			let h2 = h * h;
+			var dpx f32 = 0.0;
+			var dpy f32 = 0.0;
+			var dpz f32 = 0.0;
+			var dvx f32 = 0.0;
+			var dvy f32 = 0.0;
+			var dvz f32 = 0.0;
+			var wsum f32 = 0.0;
+			for j in parts.len {
+				if j == i || parts[j].vel_inv.w <= 0.0 || parts[j].meta.x < 0.5 { continue; }
+				let rx = p.pos_r.x - parts[j].pos_r.x;
+				let ry = p.pos_r.y - parts[j].pos_r.y;
+				let rz = p.pos_r.z - parts[j].pos_r.z;
+				let d2 = rx * rx + ry * ry + rz * rz;
+				if d2 >= h2 || d2 < 0.0000001 { continue; }
+				let d = linalg::f(sqrt(d2 as real));
+				let q = 1.0 - d / h;
+				let rr = p.pos_r.w + parts[j].pos_r.w;
+				let k = if d < rr { (rr - d) * 0.45 / d } else { -cohesion * q * q * 0.04 / d };
+				dpx += rx * k; dpy += ry * k; dpz += rz * k;
+				let w = q * q;
+				dvx += (parts[j].vel_inv.x - p.vel_inv.x) * w;
+				dvy += (parts[j].vel_inv.y - p.vel_inv.y) * w;
+				dvz += (parts[j].vel_inv.z - p.vel_inv.z) * w;
+				wsum += w;
+			}
+			p.pos_r = float4 { p.pos_r.x + dpx, p.pos_r.y + dpy, p.pos_r.z + dpz, p.pos_r.w };
+			if wsum > 0.0001 {
+				let vk = clamp(p.meta.y, 0.0, 0.85) / (1.0 + wsum);
+				p.vel_inv = float4 { p.vel_inv.x + dvx * vk, p.vel_inv.y + dvy * vk, p.vel_inv.z + dvz * vk, p.vel_inv.w };
+			}
+		}
+	}
+	for &p, i in parts {
+		if p.vel_inv.w <= 0.0 { continue; }
+		var px = p.pos_r.x;
+		var py = p.pos_r.y;
+		var pz = p.pos_r.z;
+		let r = p.pos_r.w;
+		var stick f32 = 0.0;
+		for c, ci in caps {
+			let abx = c.b_adh.x - c.a_r.x;
+			let aby = c.b_adh.y - c.a_r.y;
+			let abz = c.b_adh.z - c.a_r.z;
+			let l2 = abx * abx + aby * aby + abz * abz;
+			let t = if l2 > 0.000001 { clamp(((px - c.a_r.x) * abx + (py - c.a_r.y) * aby + (pz - c.a_r.z) * abz) / l2, 0.0, 1.0) } else { 0.0 };
+			let qx = c.a_r.x + abx * t;
+			let qy = c.a_r.y + aby * t;
+			let qz = c.a_r.z + abz * t;
+			let dx = px - qx;
+			let dy = py - qy;
+			let dz = pz - qz;
+			let dist = linalg::length3(float3 { dx, dy, dz });
+			let rr = c.a_r.w + r;
+			if dist < rr && dist > 0.00001 {
+				px = qx + dx * (rr / dist);
+				py = qy + dy * (rr / dist);
+				pz = qz + dz * (rr / dist);
+				stick = max(stick, c.b_adh.w * p.meta.z);
+				p.meta = float4 { p.meta.x, p.meta.y, p.meta.z, min(1.0, p.meta.w + 0.35) };
+				if p.meta.x > 0.5 { cap_wet[ci] = min(1.0, cap_wet[ci] + 0.08); }
+			} else if dist < rr + 0.03 {
+				stick = max(stick, c.b_adh.w * p.meta.z * 0.5);
+			}
+		}
+		if py < ground_y + r {
+			py = ground_y + r;
+			if p.vel_inv.y < 0.0 { p.vel_inv = float4 { p.vel_inv.x * 0.82, -p.vel_inv.y * bounce, p.vel_inv.z * 0.82, p.vel_inv.w }; }
+		}
+		let nvx = ((px - old[i].x) / sdt) * (1.0 - clamp(stick * 0.75, 0.0, 0.85));
+		let nvy = ((py - old[i].y) / sdt) * (1.0 - clamp(stick * 0.75, 0.0, 0.85));
+		let nvz = ((pz - old[i].z) / sdt) * (1.0 - clamp(stick * 0.75, 0.0, 0.85));
+		p.pos_r = float4 { px, py, pz, r };
+		p.vel_inv = float4 { p.vel_inv.x * 0.15 + nvx * 0.85, p.vel_inv.y * 0.15 + nvy * 0.85, p.vel_inv.z * 0.15 + nvz * 0.85, p.vel_inv.w };
+	}
+}
