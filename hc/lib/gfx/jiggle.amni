@@ -5,9 +5,9 @@ import gfx.gltf;
 import gfx.motion;
 import math;
 struct Spec { stiffness f32 = 0.25, damping f32 = 0.12, gravity f32 = 1.8, radius f32 = 0.04, cone_cos f32 = 0.35, squash f32 = 0.15, drag f32 = 0.85, tier int = 0 }
-struct Node { bone int, parent int, local_dir float3, length f32, pos float3, prev float3, vel float3, spec Spec, warm bool }
-struct Sphere { bone int, offset float3, radius f32, wpos float3 }
-struct Capsule { bone int, a float3, b float3, radius f32, wa float3, wb float3 }
+struct Node { bone int, parent int, local_dir float3, length f32, pos float3, prev float3, vel float3, spec Spec, group int, warm bool }
+struct Sphere { bone int, offset float3, radius f32, wpos float3, group int }
+struct Capsule { bone int, a float3, b float3, radius f32, wa float3, wb float3, group int }
 var nodes Node[>..];
 var spheres Sphere[>..];
 var capsules Capsule[>..];
@@ -20,21 +20,21 @@ fn vmul(a float3, s f32) float3 { float3 { a.x * s, a.y * s, a.z * s } }
 fn set_sku(direct bool) { sku_tier = if direct { 1 } else { 0 }; }
 fn set_wind(w float3) { wind = w; }
 fn clear() { nodes.clear(); spheres.clear(); capsules.clear(); }
-fn add_sphere(bone int, offset float3, radius f32) int {
+fn add_sphere(bone int, offset float3, radius f32, group int = 0) int {
 	let id = spheres.len;
-	spheres.push(Sphere { bone: bone, offset: offset, radius: radius, wpos: offset });
+	spheres.push(Sphere { bone: bone, offset: offset, radius: radius, wpos: offset, group: group });
 	id
 }
-fn add_capsule(bone int, a float3, b float3, radius f32) int {
+fn add_capsule(bone int, a float3, b float3, radius f32, group int = 0) int {
 	let id = capsules.len;
-	capsules.push(Capsule { bone: bone, a: a, b: b, radius: radius, wa: a, wb: b });
+	capsules.push(Capsule { bone: bone, a: a, b: b, radius: radius, wa: a, wb: b, group: group });
 	id
 }
-fn add_bone(bone int, parent int, local_dir float3, length f32, spec Spec) int {
+fn add_bone(bone int, parent int, local_dir float3, length f32, spec Spec, group int = 0) int {
 	let id = nodes.len;
 	let d = linalg::unit3(local_dir);
 	let l = if length > 0.001 { length } else { 0.08 };
-	nodes.push(Node { bone: bone, parent: parent, local_dir: d, length: l, pos: float3 { 0.0, 0.0, 0.0 }, prev: float3 { 0.0, 0.0, 0.0 }, vel: float3 { 0.0, 0.0, 0.0 }, spec: spec, warm: false });
+	nodes.push(Node { bone: bone, parent: parent, local_dir: d, length: l, pos: float3 { 0.0, 0.0, 0.0 }, prev: float3 { 0.0, 0.0, 0.0 }, vel: float3 { 0.0, 0.0, 0.0 }, spec: spec, group: group, warm: false });
 	id
 }
 fn preset_hair() Spec { Spec { stiffness: 0.18, damping: 0.14, gravity: 3.2, radius: 0.035, cone_cos: 0.15, squash: 0.05, drag: 0.88, tier: 0 } }
@@ -131,8 +131,8 @@ fn step_one(n Node&, pm gfx::mat4, dt f32) {
 	for iter in 2 {
 		let dir = clamp_cone(vsub(next, origin), rest_dir, cone);
 		next = vadd(origin, vmul(dir, n.length));
-		for s in spheres { next = push_sphere(next, s.wpos, s.radius + n.spec.radius); }
-		for c in capsules { next = push_capsule(next, c.wa, c.wb, c.radius + n.spec.radius); }
+		for s in spheres { if s.group == n.group || s.group < 0 { next = push_sphere(next, s.wpos, s.radius + n.spec.radius); } }
+		for c in capsules { if c.group == n.group || c.group < 0 { next = push_capsule(next, c.wa, c.wb, c.radius + n.spec.radius); } }
 	}
 	let dir = linalg::unit3(vsub(next, origin));
 	n.pos = vadd(origin, vmul(dir, n.length));
