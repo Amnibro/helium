@@ -230,13 +230,13 @@ fn step(dt f32) {
 				let d = linalg::f(sqrt(d2 as real));
 				let w = w_poly6(d2, h2, k_poly);
 				let wr = w / wdq;
-				let scorr = -0.0022 * cohesion * wr * wr * wr * wr;
+				let scorr = -0.0012 * cohesion * wr * wr * wr * wr;
 				let t = h - d;
 				let c = (lam[i] + lam[j] + scorr) * (k_spiky * t * t) / (d * rho0);
 				sx += rx * c; sy += ry * c; sz += rz * c;
 			}
 			let l = linalg::length3(float3 { sx, sy, sz });
-			let cap = h * 0.35;
+			let cap = h * 0.14;
 			if l > cap { let sc = cap / l; sx *= sc; sy *= sc; sz *= sc; }
 			dpx[i] = sx; dpy[i] = sy; dpz[i] = sz;
 		}
@@ -271,13 +271,17 @@ fn step(dt f32) {
 		}
 		if py < ground_y + r * 0.55 {
 			py = ground_y + r * 0.55;
-			if p.vel_inv.y < 0.0 { p.vel_inv = float4 { p.vel_inv.x * 0.94, -p.vel_inv.y * bounce, p.vel_inv.z * 0.94, p.vel_inv.w }; }
+			if p.vel_inv.y < 0.0 { p.vel_inv = float4 { p.vel_inv.x * 0.90, -p.vel_inv.y * bounce, p.vel_inv.z * 0.90, p.vel_inv.w }; }
 		}
-		let nvx = ((px - old[i].x) / sdt) * (1.0 - clamp(stick * 0.62, 0.0, 0.78));
-		let nvy = ((py - old[i].y) / sdt) * (1.0 - clamp(stick * 0.62, 0.0, 0.78));
-		let nvz = ((pz - old[i].z) / sdt) * (1.0 - clamp(stick * 0.62, 0.0, 0.78));
+		if p.meta.x > 0.5 {
+			let hr = linalg::f(sqrt((px * px + pz * pz) as real));
+			if hr > 0.78 { let sc = 0.78 / hr; px *= sc; pz *= sc; }
+		}
+		let nvx = clamp(((px - old[i].x) / sdt) * (1.0 - clamp(stick * 0.62, 0.0, 0.78)), -3.5, 3.5);
+		let nvy = clamp(((py - old[i].y) / sdt) * (1.0 - clamp(stick * 0.62, 0.0, 0.78)), -4.5, 3.5);
+		let nvz = clamp(((pz - old[i].z) / sdt) * (1.0 - clamp(stick * 0.62, 0.0, 0.78)), -3.5, 3.5);
 		p.pos_r = float4 { px, py, pz, r };
-		p.vel_inv = float4 { p.vel_inv.x * 0.12 + nvx * 0.88, p.vel_inv.y * 0.12 + nvy * 0.88, p.vel_inv.z * 0.12 + nvz * 0.88, p.vel_inv.w };
+		p.vel_inv = float4 { p.vel_inv.x * 0.15 + nvx * 0.85, p.vel_inv.y * 0.15 + nvy * 0.85, p.vel_inv.z * 0.15 + nvz * 0.85, p.vel_inv.w };
 	}
 	for i in parts.len {
 		if parts[i].vel_inv.w <= 0.0 || parts[i].meta.x < 0.5 { continue; }
@@ -384,7 +388,7 @@ fn build_isosurface(asset int, phase_filter int, cell f32, iso f32, blob_scale f
 		lo = float3 { lo.x - margin, lo.y - margin, lo.z - margin };
 		hi = float3 { hi.x + margin, hi.y + margin, hi.z + margin };
 		let span = float3 { max(hi.x - lo.x, cell * 3.0), max(hi.y - lo.y, cell * 3.0), max(hi.z - lo.z, cell * 3.0) };
-		let max_dim = 42;
+		let max_dim = 50;
 		let step_c = max(cell, max(span.x, max(span.y, span.z)) / ((max_dim - 2) as f32));
 		let nx = min(max_dim, ((span.x / step_c) as int) + 2);
 		let ny = min(max_dim, ((span.y / step_c) as int) + 2);
@@ -394,7 +398,7 @@ fn build_isosurface(asset int, phase_filter int, cell f32, iso f32, blob_scale f
 		for p in parts {
 			if p.vel_inv.w <= 0.0 { continue; }
 			if phase_filter >= 0 && ((p.meta.x + 0.5) as int) != phase_filter { continue; }
-			let r = max(p.pos_r.w * blob_scale, step_c * 1.95);
+			let r = min(max(p.pos_r.w * blob_scale, step_c * 1.45), 0.145);
 			let r2 = r * r;
 			let ix0 = max(1, (((p.pos_r.x - r - lo.x) / step_c) as int));
 			let ix1 = min(nx - 2, (((p.pos_r.x + r - lo.x) / step_c) as int) + 1);

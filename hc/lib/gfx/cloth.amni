@@ -651,23 +651,28 @@ fn step(c int, dt real, wx real, wy real, wz real) {
 			}
 			rule(ea, eb, edge_len[e], cl.stretch, h);
 		}
-		for s in cl.seam0..cl.seam0 + cl.nseam {
-			if seam_dead[s] { continue; }
-			let sa = seams[s * 2];
-			let sb = seams[s * 2 + 1];
-			let d = pdist(sa, sb);
-			if cl.tear_gap > 0.0 && d > cl.tear_gap {
-				seam_dead[s] = true;
-				cloths[c].tear_cnt += 1;
-				continue;
+		for sp in 4 {
+			for s in cl.seam0..cl.seam0 + cl.nseam {
+				if seam_dead[s] { continue; }
+				let sa = seams[s * 2];
+				let sb = seams[s * 2 + 1];
+				let d = pdist(sa, sb);
+				let w = inv[sa] + inv[sb];
+				if w > 0.0 && d > 1e-12 {
+					let ao = sa * 3; let bo = sb * 3;
+					let dx = pos[bo] - pos[ao]; let dy = pos[bo + 1] - pos[ao + 1]; let dz = pos[bo + 2] - pos[ao + 2];
+					let m = 1.0 / w;
+					pos[ao] += dx * (m * inv[sa]); pos[ao + 1] += dy * (m * inv[sa]); pos[ao + 2] += dz * (m * inv[sa]);
+					pos[bo] -= dx * (m * inv[sb]); pos[bo + 1] -= dy * (m * inv[sb]); pos[bo + 2] -= dz * (m * inv[sb]);
+				}
 			}
-			let w = inv[sa] + inv[sb];
-			if w > 0.0 && d > 1e-12 {
-				let ao = sa * 3; let bo = sb * 3;
-				let dx = pos[bo] - pos[ao]; let dy = pos[bo + 1] - pos[ao + 1]; let dz = pos[bo + 2] - pos[ao + 2];
-				let m = 1.0 / w;
-				pos[ao] += dx * (m * inv[sa]); pos[ao + 1] += dy * (m * inv[sa]); pos[ao + 2] += dz * (m * inv[sa]);
-				pos[bo] -= dx * (m * inv[sb]); pos[bo + 1] -= dy * (m * inv[sb]); pos[bo + 2] -= dz * (m * inv[sb]);
+		}
+		if cl.tear_gap > 0.0 {
+			for s in cl.seam0..cl.seam0 + cl.nseam {
+				if !seam_dead[s] && pdist(seams[s * 2], seams[s * 2 + 1]) > cl.tear_gap {
+					seam_dead[s] = true;
+					cloths[c].tear_cnt += 1;
+				}
 			}
 		}
 		for e in cl.b0..cl.b0 + cl.nb {
