@@ -1,0 +1,262 @@
+namespace waterflow;
+import gfx;
+import gfx.gltf;
+import gfx.linalg;
+import gfx.shapes;
+import gfx.scene3d;
+import math;
+struct Riv { p float3, v float3, r f32, life f32, cling bool }
+struct Cap { a float3, b float3, r f32 }
+struct WetTarget { vfirst int, vcount int, base_y f32 }
+var rivs Riv[>..];
+var caps Cap[>..];
+var wet_targets WetTarget[>..];
+var v_wet f32[>..];
+var v_off int[>..];
+var stream_asset = -1;
+var stream_item = -1;
+var riv_asset = -1;
+var riv_item = -1;
+var puddle_asset = -1;
+var puddle_item = -1;
+var puddle_r f32 = 0.14;
+var puddle_cx f32 = 0.0;
+var puddle_cz f32 = 0.0;
+var floor_y f32 = 0.005;
+var rng_s uint = 77713;
+let STREAM_SEGS = 10;
+let STREAM_RINGS = 24;
+let MAX_RIVS = 95;
+fn rnd() f32 { rng_s = rng_s * 1103515245 + 12345; ((rng_s >> 8) & 0xFFFF) as f32 / 65535.0 }
+fn clear() {
+	rivs.clear(); caps.clear(); wet_targets.clear(); v_wet.clear(); v_off.clear();
+	stream_asset = -1; stream_item = -1; riv_asset = -1; riv_item = -1; puddle_asset = -1; puddle_item = -1;
+	puddle_r = 0.14;
+}
+fn add_capsule(a float3, b float3, r f32) { caps.push(Cap { a: a, b: b, r: r }); }
+fn register_body_mesh(asset int) {
+	let a = gltf::assets[asset];
+	for k in a.nodes.count {
+		let ni = a.nodes.first + k;
+		let m = gltf::nodes[ni].mesh;
+		if m < 0 { continue; }
+		let mesh = gltf::meshes[m];
+		for pk in mesh.prims.count {
+			let pr = gltf::prims[mesh.prims.first + pk];
+			let nm = gltf::text_of(gltf::materials[pr.material].name);
+			if find(nm, "Eye") >= 0 || find(nm, "FaceEyeline") >= 0 || find(nm, "FaceEyelash") >= 0 || find(nm, "FaceBrow") >= 0 || find(nm, "FaceMouth") >= 0 || find(nm, "Face_") >= 0 || nm == "face" || nm == "eyes" || nm == "lashes" { continue; }
+			v_off.push(v_wet.len);
+			wet_targets.push(WetTarget { vfirst: pr.vfirst, vcount: pr.vcount, base_y: pr.lo.y });
+			for i in pr.vcount { v_wet.push(0.0); }
+		}
+	}
+}
+fn clear_water_mat() gltf::Material {
+	var m = shapes::material(float3 { 0.85, 0.96, 1.0 }, 0.0, 0.02);
+	m.ext = true; m.trans = 0.96; m.ior = 1.333; m.thick = 0.04; m.att_d = 1.8; m.att_c = float3 { 0.72, 0.94, 1.0 }; m.spec_f = 1.0; m.double_sided = true; m.no_shadow = true;
+	m
+}
+fn init_meshes(puddle_x f32, puddle_z f32, fy f32) {
+	puddle_cx = puddle_x; puddle_cz = puddle_z; floor_y = fy;
+	let wm = clear_water_mat();
+	let sv0 = gltf::verts.len / gltf::VERTEX_FLOATS;
+	let si0 = gltf::indices.len;
+	let nv_s = (STREAM_RINGS + 1) * (STREAM_SEGS + 1);
+	for k in nv_s { shapes::vertex(float3 { 0.0, -50.0, 0.0 }, float3 { 0.0, 0.0, 1.0 }, 0.0, 0.0, float4 { 1.0, 0.0, 0.0, 1.0 }); }
+	for j in STREAM_RINGS {
+		for i in STREAM_SEGS {
+			let a = (j * (STREAM_SEGS + 1) + i) as u32;
+			let b = a + (STREAM_SEGS + 1) as u32;
+			gltf::indices.append([a, b, a + 1, a + 1, b, b + 1]);
+		}
+	}
+	stream_asset = shapes::finish(sv0, si0, float3 { -1.5, -0.2, -1.5 }, float3 { 1.5, 2.5, 1.5 }, wm);
+	stream_item = s3d::add(stream_asset);
+	let rv0 = gltf::verts.len / gltf::VERTEX_FLOATS;
+	let ri0 = gltf::indices.len;
+	for k in MAX_RIVS {
+		let base = (k * 6) as u32;
+		for q in 6 { shapes::vertex(float3 { 0.0, -50.0, 0.0 }, float3 { 0.0, 0.0, 1.0 }, 0.0, 0.0, float4 { 1.0, 0.0, 0.0, 1.0 }); }
+		gltf::indices.append([base, base + 2, base + 3, base, base + 3, base + 4, base, base + 4, base + 5, base, base + 5, base + 2, base + 1, base + 3, base + 2, base + 1, base + 4, base + 3, base + 1, base + 5, base + 4, base + 1, base + 2, base + 5]);
+	}
+	riv_asset = shapes::finish(rv0, ri0, float3 { -1.5, -0.2, -1.5 }, float3 { 1.5, 2.5, 1.5 }, wm);
+	riv_item = s3d::add(riv_asset);
+	let pv0 = gltf::verts.len / gltf::VERTEX_FLOATS;
+	let pi0 = gltf::indices.len;
+	let segs = 36;
+	let up = float3 { 0.0, 1.0, 0.0 };
+	let tan = float4 { 1.0, 0.0, 0.0, 1.0 };
+	shapes::vertex(float3 { 0.0, 0.0, 0.0 }, up, 0.5, 0.5, tan);
+	for i in segs + 1 {
+		let ang = ((i as f32) / (segs as f32)) * 6.2831853;
+		let ca = linalg::f(cos(ang as real));
+		let sa = linalg::f(sin(ang as real));
+		let wob = 1.0 + 0.08 * linalg::f(sin((ang * 3.0) as real)) + 0.05 * linalg::f(cos((ang * 5.0) as real));
+		shapes::vertex(float3 { ca * wob, 0.0, sa * wob }, up, 0.5 + 0.5 * ca, 0.5 + 0.5 * sa, tan);
+	}
+	for i in segs { gltf::indices.append([0 as u32, (i + 1) as u32, (i + 2) as u32]); }
+	var pm = shapes::water_material(0.0);
+	pm.shade_a = float4 { 0.45, 0.14, 0.10, 0.0 };
+	pm.shade_b = float4 { 0.025, 0.008, 0.0, 0.35 };
+	pm.shade_c = float4 { 0.08, 0.24, 0.32, 0.0 };
+	puddle_asset = shapes::finish(pv0, pi0, float3 { -1.2, -0.05, -1.2 }, float3 { 1.2, 0.05, 1.2 }, pm);
+	puddle_item = s3d::add(puddle_asset);
+	s3d::place(puddle_item, linalg::compose(float3 { puddle_cx, floor_y, puddle_cz }, linalg::quat_identity(), float3 { puddle_r, 1.0, puddle_r }));
+}
+fn set_v(vfirst int, idx int, p float3, n float3) {
+	let at = (vfirst + idx) * gltf::VERTEX_FLOATS;
+	gltf::verts[at + gltf::AT_POS] = p.x; gltf::verts[at + gltf::AT_POS + 1] = p.y; gltf::verts[at + gltf::AT_POS + 2] = p.z;
+	gltf::verts[at + gltf::AT_NRM] = n.x; gltf::verts[at + gltf::AT_NRM + 1] = n.y; gltf::verts[at + gltf::AT_NRM + 2] = n.z;
+}
+fn update_stream(spout float3, v0 float3, hit_y f32, r0 f32, t f32) float3 {
+	if stream_asset < 0 { return spout; }
+	let pr = gltf::prims[gltf::meshes[gltf::nodes[gltf::assets[stream_asset].nodes.first].mesh].prims.first];
+	let g f32 = 9.8;
+	let dy = max(spout.y - hit_y, 0.05);
+	let t_hit = (-v0.y + linalg::f(sqrt((v0.y * v0.y + 2.0 * g * dy) as real))) / g;
+	var hit_p = spout;
+	for j in STREAM_RINGS + 1 {
+		let u = (j as f32) / (STREAM_RINGS as f32);
+		let tt = u * t_hit;
+		let cx = spout.x + v0.x * tt;
+		let cy = spout.y + v0.y * tt - 0.5 * g * tt * tt;
+		let cz = spout.z + v0.z * tt;
+		if j == STREAM_RINGS { hit_p = float3 { cx, cy, cz }; }
+		let spd = linalg::f(sqrt((v0.x * v0.x + (v0.y - g * tt) * (v0.y - g * tt) + v0.z * v0.z) as real));
+		let spd0 = max(linalg::length3(v0), 0.35);
+		let rad = r0 * linalg::f(sqrt((spd0 / max(spd, spd0)) as real)) * (1.0 + 0.14 * linalg::f(sin(((u * 18.0 - t * 22.0) as real))));
+		let flare = if u > 0.88 { 1.0 + ((u - 0.88) / 0.12) * 1.45 } else { 1.0 };
+		let tan = linalg::unit3(float3 { v0.x, v0.y - g * tt, v0.z });
+		let side = linalg::unit3(linalg::cross3(tan, float3 { 0.0, 0.0, 1.0 }));
+		let bin = linalg::unit3(linalg::cross3(tan, side));
+		for i in STREAM_SEGS + 1 {
+			let ang = ((i as f32) / (STREAM_SEGS as f32)) * 6.2831853;
+			let ca = linalg::f(cos(ang as real));
+			let sa = linalg::f(sin(ang as real));
+			let nr = float3 { side.x * ca + bin.x * sa, side.y * ca + bin.y * sa, side.z * ca + bin.z * sa };
+			let rr = rad * flare;
+			set_v(pr.vfirst, j * (STREAM_SEGS + 1) + i, float3 { cx + nr.x * rr, cy + nr.y * rr, cz + nr.z * rr }, nr);
+		}
+	}
+	s3d::touch_verts(pr.vfirst, pr.vcount);
+	hit_p
+}
+fn wet_body_point(wp float3, rad f32, amount f32, vrm_flip bool) {
+	let lx = if vrm_flip { -wp.x } else { wp.x };
+	let lz = if vrm_flip { -wp.z } else { wp.z };
+	let vf = gltf::VERTEX_FLOATS;
+	let r2 = rad * rad;
+	for wt, wi in wet_targets {
+		let off = v_off[wi];
+		var dirty = false;
+		for k in wt.vcount {
+			let at = (wt.vfirst + k) * vf;
+			let vx = gltf::verts[at + gltf::AT_POS];
+			let vy = gltf::verts[at + gltf::AT_POS + 1];
+			let vz = gltf::verts[at + gltf::AT_POS + 2];
+			let dx = vx - lx; let dy = vy - wp.y; let dz = vz - lz;
+			let d2 = dx * dx + dy * dy + dz * dz;
+			if d2 < r2 {
+				let w = (1.0 - linalg::f(sqrt(d2 as real)) / rad) * amount;
+				let nw = clamp(v_wet[off + k] + w, 0.0, 1.0);
+				if nw > v_wet[off + k] {
+					v_wet[off + k] = nw;
+					gltf::verts[at + gltf::AT_COL + 3] = 1.0 - nw;
+					dirty = true;
+				}
+			}
+		}
+		if dirty { s3d::touch_verts(wt.vfirst, wt.vcount); }
+	}
+}
+fn step(spout float3, v0 float3, hit_y f32, r0 f32, dt f32, t f32, vrm_flip bool) {
+	s3d::world_time = t;
+	let hit = update_stream(spout, v0, hit_y, r0, t);
+	wet_body_point(hit, 0.22, 0.45, vrm_flip);
+	for s in 3 {
+		if rivs.len < MAX_RIVS {
+			let ang = rnd() * 6.2831853;
+			let sp = 0.015 + rnd() * 0.045;
+			let ox = linalg::f(cos(ang as real)) * sp;
+			let oz = linalg::f(sin(ang as real)) * sp;
+			rivs.push(Riv { p: float3 { hit.x + ox, hit.y, hit.z + oz }, v: float3 { ox * 4.5, -0.55 - rnd() * 0.45, oz * 4.5 + 0.06 }, r: 0.0042 + rnd() * 0.0024, life: 1.0, cling: true });
+		}
+	}
+	var puddle_hits = 0;
+	for &rv, i in rivs {
+		if rv.life <= 0.0 { continue; }
+		var on_body = false;
+		rv.v = float3 { rv.v.x * 0.94, rv.v.y - 9.8 * dt * (if rv.cling { 0.62 } else { 1.0 }), rv.v.z * 0.94 };
+		var np = float3 { rv.p.x + rv.v.x * dt, rv.p.y + rv.v.y * dt, rv.p.z + rv.v.z * dt };
+		for c in caps {
+			let ab = float3 { c.b.x - c.a.x, c.b.y - c.a.y, c.b.z - c.a.z };
+			let l2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+			let u = if l2 > 1e-6 { clamp(((np.x - c.a.x) * ab.x + (np.y - c.a.y) * ab.y + (np.z - c.a.z) * ab.z) / l2, 0.0, 1.0) } else { 0.0 };
+			let q = float3 { c.a.x + ab.x * u, c.a.y + ab.y * u, c.a.z + ab.z * u };
+			let d = float3 { np.x - q.x, np.y - q.y, np.z - q.z };
+			let dl = linalg::length3(d);
+			let rr = c.r + rv.r;
+			if dl < rr + 0.045 && dl > 1e-5 {
+				let nrm = float3 { d.x / dl, d.y / dl, d.z / dl };
+				if dl < rr { np = float3 { q.x + nrm.x * rr, q.y + nrm.y * rr, q.z + nrm.z * rr }; }
+				else if nrm.y >= -0.30 { np = float3 { q.x + nrm.x * rr, q.y + nrm.y * rr, q.z + nrm.z * rr }; }
+				if nrm.y >= -0.30 {
+					let vn = min(0.0, rv.v.x * nrm.x + rv.v.y * nrm.y + rv.v.z * nrm.z);
+					let wob = linalg::f(sin(((t * 9.0 + (i as f32) * 1.7) as real))) * 0.16;
+					rv.v = float3 { (rv.v.x - nrm.x * vn) * 0.72 + wob * 0.10, clamp(rv.v.y - nrm.y * vn, -2.05, -0.45), (rv.v.z - nrm.z * vn) * 0.72 };
+					on_body = true;
+				}
+				break;
+			}
+		}
+		rv.cling = on_body;
+		rv.p = np;
+		if on_body { wet_body_point(rv.p, 0.14, 0.35, vrm_flip); }
+		if rv.p.y <= floor_y + 0.012 {
+			puddle_hits += 1;
+			if puddle_hits <= 3 { s3d::add_ripple(rv.p.x, rv.p.z, 0.85 + rnd() * 0.55); }
+			let ang = rnd() * 6.2831853;
+			let sp = 0.015 + rnd() * 0.042;
+			rv.p = float3 { hit.x + linalg::f(cos(ang as real)) * sp, hit.y, hit.z + linalg::f(sin(ang as real)) * sp };
+			rv.v = float3 { (rnd() - 0.5) * 0.30, -0.55 - rnd() * 0.45, 0.06 + (rnd() - 0.5) * 0.22 };
+			rv.cling = true;
+		}
+	}
+	if puddle_hits > 0 {
+		puddle_r = min(0.95, puddle_r + (puddle_hits as f32) * 0.0095);
+		s3d::place(puddle_item, linalg::compose(float3 { puddle_cx, floor_y, puddle_cz }, linalg::quat_identity(), float3 { puddle_r, 1.0, puddle_r }));
+	}
+	if riv_asset >= 0 {
+		let pr = gltf::prims[gltf::meshes[gltf::nodes[gltf::assets[riv_asset].nodes.first].mesh].prims.first];
+		for k in MAX_RIVS {
+			let base = k * 6;
+			if k < rivs.len && rivs[k].life > 0.0 {
+				let rv = rivs[k];
+				let spd = max(linalg::length3(rv.v), 0.15);
+				let dir = float3 { rv.v.x / spd, rv.v.y / spd, rv.v.z / spd };
+				let refv = if abs(dir.y) < 0.9 { float3 { 0.0, 1.0, 0.0 } } else { float3 { 1.0, 0.0, 0.0 } };
+				let s1 = linalg::unit3(linalg::cross3(dir, refv));
+				let s2 = linalg::unit3(linalg::cross3(dir, s1));
+				let len = clamp(spd * 0.032, 0.018, 0.058);
+				let rad = rv.r * (if rv.cling { 1.25 } else { 0.90 });
+				let head = float3 { rv.p.x + dir.x * len * 0.45, rv.p.y + dir.y * len * 0.45, rv.p.z + dir.z * len * 0.45 };
+				let tail = float3 { rv.p.x - dir.x * len * 0.85, rv.p.y - dir.y * len * 0.85, rv.p.z - dir.z * len * 0.85 };
+				set_v(pr.vfirst, base, head, dir);
+				set_v(pr.vfirst, base + 1, tail, float3 { -dir.x, -dir.y, -dir.z });
+				set_v(pr.vfirst, base + 2, float3 { rv.p.x + s1.x * rad, rv.p.y + s1.y * rad, rv.p.z + s1.z * rad }, s1);
+				set_v(pr.vfirst, base + 3, float3 { rv.p.x + s2.x * rad, rv.p.y + s2.y * rad, rv.p.z + s2.z * rad }, s2);
+				set_v(pr.vfirst, base + 4, float3 { rv.p.x - s1.x * rad, rv.p.y - s1.y * rad, rv.p.z - s1.z * rad }, float3 { -s1.x, -s1.y, -s1.z });
+				set_v(pr.vfirst, base + 5, float3 { rv.p.x - s2.x * rad, rv.p.y - s2.y * rad, rv.p.z - s2.z * rad }, float3 { -s2.x, -s2.y, -s2.z });
+			} else {
+				for q in 6 { set_v(pr.vfirst, base + q, float3 { 0.0, -50.0, 0.0 }, float3 { 0.0, 1.0, 0.0 }); }
+			}
+		}
+		s3d::touch_verts(pr.vfirst, pr.vcount);
+	}
+}
+fn mean_wet() f32 {
+	if v_wet.len == 0 { return 0.0; }
+	var s f32 = 0.0;
+	for w in v_wet { s += w; }
+	s / (v_wet.len as f32)
+}

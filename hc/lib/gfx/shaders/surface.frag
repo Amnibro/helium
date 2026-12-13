@@ -357,7 +357,7 @@ vec3 mat_term(vec3 n, vec3 v, vec3 l, vec3 e, vec3 albedo, vec3 f0, float rough,
 				lit = mix(lit, smoothstep(thr - soft, thr + soft, (sdf - 0.5) * 1.4 + fl * 0.75), 0.75);
 			}
 		}
-		float vwet = mode >= 2.5 ? clamp(1.0 - in_col.a, 0.0, 1.0) : 0.0;
+		float vwet = (mode < 0.5 || mode >= 2.5) ? clamp(1.0 - in_col.a, 0.0, 1.0) : 0.0;
 		float wet_k = clamp(shade_c.w + vwet, 0.0, 1.0);
 		vec3 base_c = albedo;
 		if (mode >= 2.5 && wet_k > 0.01) {
@@ -1077,7 +1077,7 @@ void main() {
 #endif
 	vec2 buv = xuv(uv_sets.x, xm_base, xo0.xy);
 	if (model == 2) buv = eye_uv(buv, normalize(eye.xyz - in_world), normalize(in_nrm));
-	vec4 vcol = (model == 3 && shade_a.w > 0.5) || (model == 8 && shade_b.w >= 2.5) ? vec4(in_col.rgb, 1.0) : in_col;
+	vec4 vcol = (model == 3 && shade_a.w > 0.5) || (model == 8 && (shade_b.w < 0.5 || shade_b.w >= 2.5)) ? vec4(in_col.rgb, 1.0) : in_col;
 	bool sp = sp_s.x + sp_s.y + sp_s.z + sp_s.w > 0.0;
 	vec4 vc = sp ? (mod(sp_p.w, 2.0) > 0.5 ? vec4(in_tan.xyz, 1.0) : vec4(1.0)) : vcol;
 	vec2 at_dx = dFdx(in_world.xz);
