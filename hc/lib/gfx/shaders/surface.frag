@@ -343,35 +343,37 @@ vec3 mat_term(vec3 n, vec3 v, vec3 l, vec3 e, vec3 albedo, vec3 f0, float rough,
 		return ((dif + mix(shade_a.z, 1.0, 0.6 * fw) * light_term(n, v, l, e, vec3(0.0), f0, mix(rough, 0.15, fw * fw), ms, kd)) * sheen_keep() + sheen_term(n, v, l, e) * sw + fz) * vis * q.cav;
 	}
 	if (model == 8) {
-		float nl = dot(n, l);
 		float mode = shade_b.w;
+		vec3 sn = mode > 0.5 && mode < 1.5 ? normalize(vec3(q.gn.x, q.gn.y * 0.20, q.gn.z) + vec3(0.0, 0.0, 1e-4)) : n;
+		float nl = dot(sn, l);
 		float thr = shade_a.w;
-		float soft = max(shade_b.x, 0.005);
-		float svis = mode > 0.5 && mode < 1.5 ? mix(0.78, 1.0, vis) : mix(0.48, 1.0, vis);
+		float soft = max(shade_b.x, 0.01);
+		float svis = mode > 0.5 && mode < 1.5 ? mix(0.88, 1.0, vis) : mix(0.62, 1.0, vis);
 		float lit = smoothstep(thr - soft, thr + soft, nl) * svis;
 		if (mode > 0.5 && mode < 1.5) {
 			float sdf = smp(tex_occlusion, xuv(uv_sets.w, xm_occ, xo1.zw)).r;
-			float fl = dot(normalize(vec2(q.gn.x, q.gn.z) + vec2(1e-5)), normalize(vec2(l.x, l.z) + vec2(1e-5)));
-			float sdf_lit = smoothstep(thr - soft, thr + soft, (sdf - 0.5) * 1.4 + fl * 0.75);
-			lit = mix(lit, sdf_lit * svis, 0.55);
+			if (sdf < 0.99) {
+				float fl = dot(normalize(vec2(q.gn.x, q.gn.z) + vec2(1e-5)), normalize(vec2(l.x, l.z) + vec2(1e-5)));
+				lit = mix(lit, smoothstep(thr - soft, thr + soft, (sdf - 0.5) * 1.4 + fl * 0.75) * svis, 0.75);
+			}
 		}
 		float wet_k = clamp(shade_c.w + clamp(in_col.a - 0.01, 0.0, 1.0) * 0.5, 0.0, 1.0);
 		vec3 sh_col = mix(shade_a.rgb, vec3(1.0), lit);
-		vec3 dif = albedo * sh_col * e / PI_F * (0.92 - 0.14 * wet_k);
+		vec3 dif = albedo * sh_col * (e * 0.42) * (1.0 - 0.10 * wet_k);
 		vec3 h = normalize(l + v);
 		float nh = max(dot(n, h), 0.0);
 		vec3 sp = vec3(0.0);
 		if (mode > 1.5) {
 			float th = dot(in_tan.xyz, h);
-			float ring = pow(max(1.0 - th * th, 0.0), 18.0) * smoothstep(0.20, 0.60, nh);
-			sp = shade_c.rgb * e * ring * (0.28 + 0.35 * lit);
-		} else {
-			float sp_band = smoothstep(0.86 - 0.14 * wet_k, 0.92 - 0.12 * wet_k, nh) * (0.10 + 0.58 * wet_k);
-			sp = shade_c.rgb * e * sp_band * lit;
+			float ring = pow(max(1.0 - th * th, 0.0), 22.0) * smoothstep(0.25, 0.65, nh);
+			sp = shade_c.rgb * e * ring * (0.18 + 0.24 * lit);
+		} else if (wet_k > 0.05) {
+			float sp_band = smoothstep(0.86 - 0.16 * wet_k, 0.92 - 0.14 * wet_k, nh) * (0.48 * wet_k);
+			sp = shade_c.rgb * e * sp_band * (0.4 + 0.6 * lit);
 		}
 		float nv = max(dot(n, v), 0.0);
-		float rm = smoothstep(0.52, 0.84, 1.0 - nv) * shade_b.y * (0.25 + 0.75 * lit);
-		return dif + sp + shade_c.rgb * e * rm * 0.25;
+		float rm = smoothstep(0.58, 0.88, 1.0 - nv) * shade_b.y * (0.25 + 0.75 * lit);
+		return dif + sp + shade_c.rgb * e * rm * 0.18;
 	}
 	vec3 tr = model == 5 ? albedo * shade_a.rgb * e * clamp((shade_a.w - dot(n, l)) / ((1.0 + shade_a.w) * (1.0 + shade_a.w)), 0.0, 1.0) * 0.36 / (PI_F * pow(1.0 - 0.64 * pow(clamp(-dot(v, l), 0.0, 1.0), 2.0), 2.0)) : vec3(0.0);
 	return (light_term(n, v, l, e, albedo, f0, rough, ms, kd) * sheen_keep() + sheen_term(n, v, l, e) + tr) * vis;
@@ -789,6 +791,7 @@ vec4 amb_lobe(vec3 nn, vec3 v, vec3 l, float rough, vec3 irr, vec3 gi_irr, bool 
 }
 vec3 ambient_light(vec3 n, vec3 v, vec3 l, vec3 base_rgb, float metal, float rough, vec3 gi_irr, bool use_gi, vec3 gn, vec3 oc, float dao, vec4 sr, vec4 rr, Mat q) {
 	int model = int(misc.y + 0.5);
+	if (model == 8) return base_rgb * mix(shade_a.rgb, vec3(1.0), 0.55) * (screen.w * 0.68) * dao;
 	vec3 irr = mix(ground.rgb, zenith.rgb, n.y * 0.5 + 0.5);
 	irr = mix(irr, horizon.rgb, 0.5 * (1.0 - abs(n.y))) * screen.w;
 	if (use_gi) irr = gi_irr;
