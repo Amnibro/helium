@@ -256,7 +256,7 @@ fn make_tearable(p const f32[:], stride int, at int, nv int, indices const u32[:
 	let mask = (cap - 1) as uint;
 	for li in np {
 		let pid = p0 + li;
-		var key f32[3] = [(pos[pid * 3] as f32) + 0.0, (pos[pid * 3 + 1] as f32) + 0.0, (pos[pid * 3 + 2] as f32) + 0.0];
+		var key int[3] = [round(pos[pid * 3] * 10000.0) as int, round(pos[pid * 3 + 1] * 10000.0) as int, round(pos[pid * 3 + 2] * 10000.0) as int];
 		var h uint = 1469598103934665603;
 		for b in bytes_of(key) { h = (h ^ b) * 1099511628211; }
 		h = h ^ (h >> 32);
@@ -270,7 +270,7 @@ fn make_tearable(p const f32[:], stride int, at int, nv int, indices const u32[:
 				head.push(pid);
 			} else {
 				let hp = head[q];
-				if abs(pos[hp * 3] - pos[pid * 3]) < 1e-5 && abs(pos[hp * 3 + 1] - pos[pid * 3 + 1]) < 1e-5 && abs(pos[hp * 3 + 2] - pos[pid * 3 + 2]) < 1e-5 {
+				if abs(pos[hp * 3] - pos[pid * 3]) < 1e-4 && abs(pos[hp * 3 + 1] - pos[pid * 3 + 1]) < 1e-4 && abs(pos[hp * 3 + 2] - pos[pid * 3 + 2]) < 1e-4 {
 					found = q;
 					nxt[li] = hp;
 					head[q] = pid;
@@ -282,16 +282,12 @@ fn make_tearable(p const f32[:], stride int, at int, nv int, indices const u32[:
 		rep[li] = found;
 	}
 	for q in head.len {
-		var cur = head[q];
+		let hub = head[q];
+		var cur = nxt[hub - p0];
 		while cur >= 0 {
-			let n1 = nxt[cur - p0];
-			if n1 >= 0 { seams.push(cur); seams.push(n1); seam_dead.push(false); }
-			cur = n1;
+			seams.push(hub); seams.push(cur); seam_dead.push(false);
+			cur = nxt[cur - p0];
 		}
-		let first = head[q];
-		var lastp = first;
-		while lastp >= 0 && nxt[lastp - p0] >= 0 { lastp = nxt[lastp - p0]; }
-		if first >= 0 && lastp >= 0 && first != lastp && nxt[first - p0] != lastp { seams.push(first); seams.push(lastp); seam_dead.push(false); }
 	}
 	let tn = tris.len / 3;
 	let ne = edges.len / 2 - e0;
