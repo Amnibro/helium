@@ -1,0 +1,65 @@
+import gfx;
+import gfx.linalg;
+import gfx.motion;
+import gfx.jiggle;
+import math;
+import os;
+fn main() {
+	motion::world.clear();
+	for i in 8 { motion::world.push(gfx::mat4_identity); }
+	let c0 = jiggle::add_capsule(0, float3 { 0.0, 0.0, 0.0 }, float3 { 0.0, -0.4, 0.0 }, 0.12);
+	let s0 = jiggle::add_sphere(0, float3 { 0.0, -0.1, 0.05 }, 0.08);
+	let b_hair = jiggle::add_bone(1, 0, float3 { 0.0, -1.0, 0.2 }, 0.25, jiggle::preset_hair());
+	let b_soft = jiggle::add_bone(2, 0, float3 { 0.0, 0.0, 1.0 }, 0.14, jiggle::preset_soft(true));
+	let b_slime = jiggle::add_bone(3, 0, float3 { 0.0, 1.0, 0.0 }, 0.32, jiggle::preset_slime());
+	jiggle::set_sku(true);
+	jiggle::set_wind(float3 { 1.5, 0.0, 0.5 });
+	jiggle::apply_motion(0.015);
+	jiggle::poke(jiggle::nodes[b_soft].pos, float3 { 0.0, 3.5, 2.5 }, 0.5);
+	var max_len_err f32 = 0.0;
+	var max_pen f32 = 0.0;
+	var max_disp_direct f32 = 0.0;
+	var min_dot_direct f32 = 1.0;
+	for k in 120 {
+		let ang = (k as f32) * 0.08;
+		motion::world[0] = linalg::compose(float3 { linalg::f(sin(ang as real)) * 0.25, linalg::f(cos((ang * 2.0) as real)) * 0.08, 0.0 }, linalg::quat_identity(), float3 { 1.0, 1.0, 1.0 });
+		motion::world[1] = motion::world[0];
+		motion::world[2] = motion::world[0];
+		motion::world[3] = motion::world[0];
+		jiggle::apply_motion(0.015);
+		let orig = jiggle::mpos(motion::world[0]);
+		for n in jiggle::nodes {
+			let l = linalg::length3(jiggle::vsub(n.pos, orig));
+			let err = abs(l - n.length);
+			if err > max_len_err { max_len_err = err; }
+		}
+		let sn = jiggle::nodes[b_soft];
+		let ds = linalg::length3(jiggle::vsub(sn.pos, jiggle::spheres[s0].wpos));
+		let pen = (jiggle::spheres[s0].radius + sn.spec.radius) - ds;
+		if pen > max_pen { max_pen = pen; }
+		let rest_z = float3 { 0.0, 0.0, 1.0 };
+		let cur_d = linalg::unit3(jiggle::vsub(sn.pos, orig));
+		let dp = linalg::dot3(cur_d, rest_z);
+		if dp < min_dot_direct { min_dot_direct = dp; }
+		let disp = linalg::length3(jiggle::vsub(sn.pos, jiggle::vadd(orig, jiggle::vmul(rest_z, sn.length))));
+		if disp > max_disp_direct { max_disp_direct = disp; }
+	}
+	jiggle::set_sku(false);
+	jiggle::nodes[b_soft].warm = false;
+	jiggle::apply_motion(0.015);
+	jiggle::poke(jiggle::nodes[b_soft].pos, float3 { 0.0, 3.5, 2.5 }, 0.5);
+	var max_disp_store f32 = 0.0;
+	for k in 120 {
+		let ang = (k as f32) * 0.08;
+		motion::world[0] = linalg::compose(float3 { linalg::f(sin(ang as real)) * 0.25, linalg::f(cos((ang * 2.0) as real)) * 0.08, 0.0 }, linalg::quat_identity(), float3 { 1.0, 1.0, 1.0 });
+		motion::world[2] = motion::world[0];
+		jiggle::apply_motion(0.015);
+		let orig = jiggle::mpos(motion::world[0]);
+		let sn = jiggle::nodes[b_soft];
+		let disp = linalg::length3(jiggle::vsub(sn.pos, jiggle::vadd(orig, float3 { 0.0, 0.0, sn.length })));
+		if disp > max_disp_store { max_disp_store = disp; }
+	}
+	let ok = max_len_err < 0.0005 && max_pen < 0.001 && min_dot_direct >= 0.54 && max_disp_store < max_disp_direct && c0 == 0 && b_hair == 0 && b_slime == 2;
+	print("jiggle_check len_err=", max_len_err, " pen=", max_pen, " min_dot=", min_dot_direct, " disp_direct=", max_disp_direct, " disp_store=", max_disp_store, " ok=", ok);
+	if !ok { exit(1); }
+}
