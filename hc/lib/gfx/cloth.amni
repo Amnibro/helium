@@ -1,7 +1,7 @@
 import math;
 import dictionary;
 namespace cloth;
-struct Cloth { p0 int, np int, e0 int, ne int, b0 int, nb int, t0 int, nt int, v0 int, nv int, density real = 0.2, gravity real = 9.81, thickness real = 0.005, damping real = 1.0, air real = 1.2, drag real = 1.28, friction real = 0.5, stretch real = 0.0, bend real = 1.0, substeps int = 8, limit bool = true, stale bool = true, keep bool = false }
+struct Cloth { p0 int, np int, e0 int, ne int, b0 int, nb int, t0 int, nt int, v0 int, nv int, density real = 0.2, gravity real = 9.81, thickness real = 0.005, damping real = 1.0, air real = 1.2, drag real = 1.28, friction real = 0.5, stretch real = 0.0, bend real = 1.0, substeps int = 8, limit bool = true, stale bool = true, keep bool = false, tear_strain real = 0.0, tear_gap real = 0.0, wet_heavy real = 1.45, wet_cling real = 0.85, seam0 int = 0, nseam int = 0, tear_cnt int = 0 }
 var cloths Cloth[>..];
 var pos real[>..];
 var old real[>..];
@@ -14,13 +14,18 @@ var from real[>..];
 var push real[>..];
 var inv real[>..];
 var inv0 real[>..];
+var wet real[>..];
 var held bool[>..];
 var reach_to int[>..];
 var reach real[>..];
 var edges int[>..];
 var edge_len real[>..];
+var edge_dead bool[>..];
 var bends int[>..];
 var bend_len real[>..];
+var bend_dead bool[>..];
+var seams int[>..];
+var seam_dead bool[>..];
 var tris int[>..];
 var vmap int[>..];
 var skin_on bool[>..];
@@ -84,6 +89,7 @@ fn make(p const f32[:], stride int, at int, nv int, indices const u32[:]) int {
 				add3(nrm, 0.0, 1.0, 0.0);
 				add3(skin_n, 0.0, 1.0, 0.0);
 				held.push(false);
+				wet.push(0.0);
 				skin_on.push(false);
 				skin_gap.push(0.0);
 				tie_on.push(false);
@@ -159,6 +165,7 @@ fn make(p const f32[:], stride int, at int, nv int, indices const u32[:]) int {
 				edges.push(lo);
 				edges.push(hi);
 				edge_len.push(pdist(lo, hi));
+				edge_dead.push(false);
 				ecnt.push(0);
 				eo1.push(-1);
 				eo2.push(-1);
@@ -176,10 +183,121 @@ fn make(p const f32[:], stride int, at int, nv int, indices const u32[:]) int {
 			bends.push(eo1[li]);
 			bends.push(eo2[li]);
 			bend_len.push(pdist(eo1[li], eo2[li]));
+			bend_dead.push(false);
 		}
 	}
 	let nb = bends.len / 2 - b0;
-	cloths.push(Cloth { p0: p0, np: np, e0: e0, ne: ne, b0: b0, nb: nb, t0: t0, nt: tn - t0, v0: v0, nv: nv, .. });
+	cloths.push(Cloth { p0: p0, np: np, e0: e0, ne: ne, b0: b0, nb: nb, t0: t0, nt: tn - t0, v0: v0, nv: nv, seam0: seams.len / 2, nseam: 0, .. });
+	cloths.len - 1
+}
+fn make_tearable(p const f32[:], stride int, at int, nv int, indices const u32[:], tear_strain real, tear_gap real) int {
+	let p0 = pos.len / 3;
+	let v0 = vmap.len;
+	let t0 = tris.len / 3;
+	let e0 = edges.len / 2;
+	let b0 = bends.len / 2;
+	let seam0 = seams.len / 2;
+	for v in nv {
+		let base = v * stride + at;
+		let rx = p[base] as real;
+		let ry = p[base + 1] as real;
+		let rz = p[base + 2] as real;
+		let pid = pos.len / 3;
+		add3(pos, rx, ry, rz);
+		add3(old, rx, ry, rz);
+		add3(last, rx, ry, rz);
+		add3(rest, rx, ry, rz);
+		add3(goal, rx, ry, rz);
+		add3(from, rx, ry, rz);
+		add3(skin_p, rx, ry, rz);
+		add3(tie_p, rx, ry, rz);
+		add3(vel, 0.0, 0.0, 0.0);
+		add3(push, 0.0, 0.0, 0.0);
+		add3(nrm, 0.0, 1.0, 0.0);
+		add3(skin_n, 0.0, 1.0, 0.0);
+		held.push(false);
+		wet.push(0.0);
+		skin_on.push(false);
+		skin_gap.push(0.0);
+		tie_on.push(false);
+		tie_len.push(0.0);
+		reach_to.push(-1);
+		reach.push(0.0);
+		vmap.push(pid);
+	}
+	let np = pos.len / 3 - p0;
+	var mass real[>..] = [];
+	mass.resize(np, 0.0);
+	for t in indices.len / 3 {
+		let a = vmap[v0 + (indices[t * 3] as int)];
+		let b = vmap[v0 + (indices[t * 3 + 1] as int)];
+		let c = vmap[v0 + (indices[t * 3 + 2] as int)];
+		if a == b || b == c || a == c { continue; }
+		tris.push(a); tris.push(b); tris.push(c);
+		let oa = a * 3; let ob = b * 3; let oc = c * 3;
+		let ux = pos[ob] - pos[oa]; let uy = pos[ob + 1] - pos[oa + 1]; let uz = pos[ob + 2] - pos[oa + 2];
+		let wx = pos[oc] - pos[oa]; let wy = pos[oc + 1] - pos[oa + 1]; let wz = pos[oc + 2] - pos[oa + 2];
+		let nx = uy * wz - uz * wy; let ny = uz * wx - ux * wz; let nz = ux * wy - uy * wx;
+		let share = 0.5 * sqrt(nx * nx + ny * ny + nz * nz) / 3.0 * 0.2;
+		mass[a - p0] += share; mass[b - p0] += share; mass[c - p0] += share;
+		edges.push(a); edges.push(b); edge_len.push(pdist(a, b)); edge_dead.push(false);
+		edges.push(b); edges.push(c); edge_len.push(pdist(b, c)); edge_dead.push(false);
+		edges.push(c); edges.push(a); edge_len.push(pdist(c, a)); edge_dead.push(false);
+	}
+	for i in np { let w = 1.0 / max(mass[i], 1e-9); inv.push(w); inv0.push(w); }
+	var rep int[>..] = [];
+	rep.resize(np, -1);
+	var head int[>..] = [];
+	var nxt int[>..] = [];
+	nxt.resize(np, -1);
+	let cap = next_pow2(np * 2 + 2);
+	var table int[>..] = [];
+	table.resize(cap, -1);
+	let mask = (cap - 1) as uint;
+	for li in np {
+		let pid = p0 + li;
+		var key f32[3] = [(pos[pid * 3] as f32) + 0.0, (pos[pid * 3 + 1] as f32) + 0.0, (pos[pid * 3 + 2] as f32) + 0.0];
+		var h uint = 1469598103934665603;
+		for b in bytes_of(key) { h = (h ^ b) * 1099511628211; }
+		h = h ^ (h >> 32);
+		var s = (h & mask) as int;
+		var found = -1;
+		while found < 0 {
+			let q = table[s];
+			if q < 0 {
+				found = head.len;
+				table[s] = found;
+				head.push(pid);
+			} else {
+				let hp = head[q];
+				if abs(pos[hp * 3] - pos[pid * 3]) < 1e-5 && abs(pos[hp * 3 + 1] - pos[pid * 3 + 1]) < 1e-5 && abs(pos[hp * 3 + 2] - pos[pid * 3 + 2]) < 1e-5 {
+					found = q;
+					nxt[li] = hp;
+					head[q] = pid;
+				} else {
+					s = (s + 1) % cap;
+				}
+			}
+		}
+		rep[li] = found;
+	}
+	for q in head.len {
+		var cur = head[q];
+		while cur >= 0 {
+			let n1 = nxt[cur - p0];
+			if n1 >= 0 { seams.push(cur); seams.push(n1); seam_dead.push(false); }
+			cur = n1;
+		}
+		let first = head[q];
+		var lastp = first;
+		while lastp >= 0 && nxt[lastp - p0] >= 0 { lastp = nxt[lastp - p0]; }
+		if first >= 0 && lastp >= 0 && first != lastp && nxt[first - p0] != lastp { seams.push(first); seams.push(lastp); seam_dead.push(false); }
+	}
+	let tn = tris.len / 3;
+	let ne = edges.len / 2 - e0;
+	let nb = bends.len / 2 - b0;
+	let nseam = seams.len / 2 - seam0;
+	cloths.push(Cloth { p0: p0, np: np, e0: e0, ne: ne, b0: b0, nb: nb, t0: t0, nt: tn - t0, v0: v0, nv: nv, limit: false, tear_strain: tear_strain, tear_gap: tear_gap, seam0: seam0, nseam: nseam, .. });
 	cloths.len - 1
 }
 fn pin(c int, vertex int, x real, y real, z real) {
@@ -200,6 +318,40 @@ fn unpin(c int, vertex int) {
 		inv[i] = inv0[i];
 		cloths[c].stale = true;
 	}
+}
+fn set_wet(c int, vertex int, w real) {
+	let i = vmap[cloths[c].v0 + vertex];
+	wet[i] = clamp(w, 0.0, 1.0);
+}
+fn soak_area(c int, cx real, cy real, cz real, r real, amount real) {
+	let cl = cloths[c];
+	let rr = max(r, 1e-4);
+	for i in cl.p0..cl.p0 + cl.np {
+		let o = i * 3;
+		let d = sqrt((pos[o] - cx) * (pos[o] - cx) + (pos[o + 1] - cy) * (pos[o + 1] - cy) + (pos[o + 2] - cz) * (pos[o + 2] - cz));
+		if d < rr { wet[i] = clamp(wet[i] + amount * (1.0 - d / rr), 0.0, 1.0); }
+	}
+}
+fn rip(c int, ox real, oy real, oz real, rad real, fx real, fy real, fz real) int {
+	let cl = cloths[c];
+	var cut = 0;
+	for s in cl.seam0..cl.seam0 + cl.nseam {
+		if seam_dead[s] { continue; }
+		let a = seams[s * 2];
+		let b = seams[s * 2 + 1];
+		let mx = 0.5 * (pos[a * 3] + pos[b * 3]) - ox;
+		let my = 0.5 * (pos[a * 3 + 1] + pos[b * 3 + 1]) - oy;
+		let mz = 0.5 * (pos[a * 3 + 2] + pos[b * 3 + 2]) - oz;
+		if mx * mx + my * my + mz * mz <= rad * rad {
+			seam_dead[s] = true;
+			cut += 1;
+			let side = if mx >= 0.0 { 1.0 } else { -1.0 };
+			if !held[a] { vel[a * 3] += fx * side; vel[a * 3 + 1] += fy; vel[a * 3 + 2] += fz; }
+			if !held[b] { vel[b * 3] -= fx * side; vel[b * 3 + 1] += fy; vel[b * 3 + 2] += fz; }
+		}
+	}
+	cloths[c].tear_cnt += cut;
+	cut
 }
 fn skin(c int, vertex int, px real, py real, pz real, nx real, ny real, nz real, gap real) {
 	let i = vmap[cloths[c].v0 + vertex];
@@ -244,13 +396,18 @@ fn reset() {
 	push.clear();
 	inv.clear();
 	inv0.clear();
+	wet.clear();
 	held.clear();
 	reach_to.clear();
 	reach.clear();
 	edges.clear();
 	edge_len.clear();
+	edge_dead.clear();
 	bends.clear();
 	bend_len.clear();
+	bend_dead.clear();
+	seams.clear();
+	seam_dead.clear();
 	tris.clear();
 	vmap.clear();
 	clear_colliders();
@@ -295,27 +452,29 @@ fn normals(c int) {
 		let nx = uy * wz - uz * wy;
 		let ny = uz * wx - ux * wz;
 		let nz = ux * wy - uy * wx;
-		nrm[a] += nx;
-		nrm[a + 1] += ny;
-		nrm[a + 2] += nz;
-		nrm[b] += nx;
-		nrm[b + 1] += ny;
-		nrm[b + 2] += nz;
-		nrm[d] += nx;
-		nrm[d + 1] += ny;
-		nrm[d + 2] += nz;
+		nrm[a] += nx; nrm[a + 1] += ny; nrm[a + 2] += nz;
+		nrm[b] += nx; nrm[b + 1] += ny; nrm[b + 2] += nz;
+		nrm[d] += nx; nrm[d + 1] += ny; nrm[d + 2] += nz;
+	}
+	for pass in 2 {
+		for s in cl.seam0..cl.seam0 + cl.nseam {
+			if seam_dead[s] { continue; }
+			let a = seams[s * 2] * 3;
+			let b = seams[s * 2 + 1] * 3;
+			let sx = 0.5 * (nrm[a] + nrm[b]);
+			let sy = 0.5 * (nrm[a + 1] + nrm[b + 1]);
+			let sz = 0.5 * (nrm[a + 2] + nrm[b + 2]);
+			nrm[a] = sx; nrm[a + 1] = sy; nrm[a + 2] = sz;
+			nrm[b] = sx; nrm[b + 1] = sy; nrm[b + 2] = sz;
+		}
 	}
 	for i in cl.p0..cl.p0 + cl.np {
 		let o = i * 3;
 		let l = sqrt(nrm[o] * nrm[o] + nrm[o + 1] * nrm[o + 1] + nrm[o + 2] * nrm[o + 2]);
 		if l < 1e-20 {
-			nrm[o] = 0.0;
-			nrm[o + 1] = 1.0;
-			nrm[o + 2] = 0.0;
+			nrm[o] = 0.0; nrm[o + 1] = 1.0; nrm[o + 2] = 0.0;
 		} else {
-			nrm[o] /= l;
-			nrm[o + 1] /= l;
-			nrm[o + 2] /= l;
+			nrm[o] /= l; nrm[o + 1] /= l; nrm[o + 2] /= l;
 		}
 	}
 }
@@ -345,12 +504,14 @@ fn limits(c int) {
 	}
 	cloths[c].stale = false;
 }
-fn contact(i int, cx real, cy real, cz real, r real, friction real) {
+fn contact(i int, cx real, cy real, cz real, r real, friction real, cling real) {
 	let o = i * 3;
 	let dx = pos[o] - cx;
 	let dy = pos[o + 1] - cy;
 	let dz = pos[o + 2] - cz;
 	let d = sqrt(dx * dx + dy * dy + dz * dz);
+	let wi = wet[i];
+	let eff_f = friction + wi * cling * 1.4;
 	if d < r && d > 1e-12 {
 		let nx = dx / d;
 		let ny = dy / d;
@@ -367,11 +528,16 @@ fn contact(i int, cx real, cy real, cz real, r real, friction real) {
 		let sz = mz - along * nz;
 		let sl = sqrt(sx * sx + sy * sy + sz * sz);
 		if sl > 1e-12 {
-			let f = min(sl, friction * (r - d));
+			let f = min(sl, eff_f * (r - d));
 			pos[o] -= sx / sl * f;
 			pos[o + 1] -= sy / sl * f;
 			pos[o + 2] -= sz / sl * f;
 		}
+	} else if wi > 0.05 && cling > 0.0 && d > r && d < r + 0.055 * wi {
+		let pull = (d - r) * clamp(wi * cling * 0.42, 0.0, 0.45) / d;
+		pos[o] -= dx * pull;
+		pos[o + 1] -= dy * pull;
+		pos[o + 2] -= dz * pull;
 	}
 }
 fn rule(a int, b int, rl real, soft real, h real) {
@@ -428,7 +594,8 @@ fn step(c int, dt real, wx real, wy real, wz real) {
 		let my = (vel[a + 1] + vel[b + 1] + vel[d + 1]) / 3.0;
 		let mz = (vel[a + 2] + vel[b + 2] + vel[d + 2]) / 3.0;
 		let s = (wx - mx) * nx + (wy - my) * ny + (wz - mz) * nz;
-		let f = min(0.5 * cl.air * cl.drag * area * s * s, cl.density * area * abs(s) / dt);
+		let wt = (wet[pa] + wet[pb] + wet[pc]) / 3.0;
+		let f = min(0.5 * cl.air * cl.drag * area * s * s, cl.density * (1.0 + cl.wet_heavy * wt) * area * abs(s) / dt) * (1.0 - 0.55 * wt);
 		let fs = if s > 0.0 { f } else { -f };
 		let share = fs / 3.0;
 		push[a] += share * nx * inv[pa];
@@ -460,24 +627,52 @@ fn step(c int, dt real, wx real, wy real, wz real) {
 					pos[o + 1] = from[o + 1] + (goal[o + 1] - from[o + 1]) * fr;
 					pos[o + 2] = from[o + 2] + (goal[o + 2] - from[o + 2]) * fr;
 				}
-				vel[o] = 0.0;
-				vel[o + 1] = 0.0;
-				vel[o + 2] = 0.0;
+				vel[o] = 0.0; vel[o + 1] = 0.0; vel[o + 2] = 0.0;
 			} else {
+				let wi = wet[i];
 				vel[o] += h * push[o];
-				vel[o + 1] += h * push[o + 1] - h * cl.gravity;
+				vel[o + 1] += h * push[o + 1] - h * cl.gravity * (1.0 + cl.wet_heavy * wi);
 				vel[o + 2] += h * push[o + 2];
-				let damp = max(1.0 - cl.damping * h, 0.0);
-				vel[o] *= damp;
-				vel[o + 1] *= damp;
-				vel[o + 2] *= damp;
+				let damp = max(1.0 - (cl.damping + wi * 2.4) * h, 0.0);
+				vel[o] *= damp; vel[o + 1] *= damp; vel[o + 2] *= damp;
 				pos[o] += h * vel[o];
 				pos[o + 1] += h * vel[o + 1];
 				pos[o + 2] += h * vel[o + 2];
 			}
 		}
-		for e in cl.e0..cl.e0 + cl.ne { rule(edges[e * 2], edges[e * 2 + 1], edge_len[e], cl.stretch, h); }
-		for e in cl.b0..cl.b0 + cl.nb { rule(bends[e * 2], bends[e * 2 + 1], bend_len[e], cl.bend, h); }
+		for e in cl.e0..cl.e0 + cl.ne {
+			if edge_dead[e] { continue; }
+			let ea = edges[e * 2];
+			let eb = edges[e * 2 + 1];
+			if cl.tear_strain > 1.0 && pdist(ea, eb) > edge_len[e] * cl.tear_strain {
+				edge_dead[e] = true;
+				cloths[c].tear_cnt += 1;
+				continue;
+			}
+			rule(ea, eb, edge_len[e], cl.stretch, h);
+		}
+		for s in cl.seam0..cl.seam0 + cl.nseam {
+			if seam_dead[s] { continue; }
+			let sa = seams[s * 2];
+			let sb = seams[s * 2 + 1];
+			let d = pdist(sa, sb);
+			if cl.tear_gap > 0.0 && d > cl.tear_gap {
+				seam_dead[s] = true;
+				cloths[c].tear_cnt += 1;
+				continue;
+			}
+			let w = inv[sa] + inv[sb];
+			if w > 0.0 && d > 1e-12 {
+				let ao = sa * 3; let bo = sb * 3;
+				let dx = pos[bo] - pos[ao]; let dy = pos[bo + 1] - pos[ao + 1]; let dz = pos[bo + 2] - pos[ao + 2];
+				let m = 1.0 / w;
+				pos[ao] += dx * (m * inv[sa]); pos[ao + 1] += dy * (m * inv[sa]); pos[ao + 2] += dz * (m * inv[sa]);
+				pos[bo] -= dx * (m * inv[sb]); pos[bo + 1] -= dy * (m * inv[sb]); pos[bo + 2] -= dz * (m * inv[sb]);
+			}
+		}
+		for e in cl.b0..cl.b0 + cl.nb {
+			if !bend_dead[e] { rule(bends[e * 2], bends[e * 2 + 1], bend_len[e], cl.bend, h); }
+		}
 		if cl.limit {
 			for i in cl.p0..cl.p0 + cl.np {
 				let r = reach_to[i];
@@ -515,7 +710,7 @@ fn step(c int, dt real, wx real, wy real, wz real) {
 			if held[i] { continue; }
 			let o = i * 3;
 			for s in balls.len / 4 {
-				contact(i, balls[s * 4], balls[s * 4 + 1], balls[s * 4 + 2], balls[s * 4 + 3] + cl.thickness, cl.friction);
+				contact(i, balls[s * 4], balls[s * 4 + 1], balls[s * 4 + 2], balls[s * 4 + 3] + cl.thickness, cl.friction, cl.wet_cling);
 			}
 			for s in pills.len / 7 {
 				let ax = pills[s * 7];
@@ -529,7 +724,7 @@ fn step(c int, dt real, wx real, wy real, wz real) {
 				if ab2 > 1e-20 {
 					tt = clamp(((pos[o] - ax) * abx + (pos[o + 1] - ay) * aby + (pos[o + 2] - az) * abz) / ab2, 0.0, 1.0);
 				}
-				contact(i, ax + abx * tt, ay + aby * tt, az + abz * tt, pills[s * 7 + 6] + cl.thickness, cl.friction);
+				contact(i, ax + abx * tt, ay + aby * tt, az + abz * tt, pills[s * 7 + 6] + cl.thickness, cl.friction, cl.wet_cling);
 			}
 			if skin_on[i] {
 				let nx = skin_n[o];
@@ -549,7 +744,7 @@ fn step(c int, dt real, wx real, wy real, wz real) {
 					let sz = mz - along * nz;
 					let sl = sqrt(sx * sx + sy * sy + sz * sz);
 					if sl > 1e-12 {
-						let f = min(sl, cl.friction * e);
+						let f = min(sl, (cl.friction + wet[i] * cl.wet_cling) * e);
 						pos[o] -= sx / sl * f;
 						pos[o + 1] -= sy / sl * f;
 						pos[o + 2] -= sz / sl * f;
@@ -596,6 +791,21 @@ fn write(c int, p const f32[:], stride int, at int, at_n int, out f32[:]) {
 		for j in 3..8 { out[b2 + j] = 0.0; }
 	}
 }
+fn write_verts(c int, verts f32[:], stride int, at_p int, at_n int, at_c int) {
+	let cl = cloths[c];
+	for v in cl.nv {
+		let i = vmap[cl.v0 + v];
+		let b = v * stride;
+		verts[b + at_p] = pos[i * 3] as f32;
+		verts[b + at_p + 1] = pos[i * 3 + 1] as f32;
+		verts[b + at_p + 2] = pos[i * 3 + 2] as f32;
+		verts[b + at_n] = nrm[i * 3] as f32;
+		verts[b + at_n + 1] = nrm[i * 3 + 1] as f32;
+		verts[b + at_n + 2] = nrm[i * 3 + 2] as f32;
+		verts[b + at_c + 3] = clamp(1.0 - wet[i], 0.0, 1.0) as f32;
+	}
+}
+fn torn(c int) int { cloths[c].tear_cnt }
 fn count(c int) int {
 	cloths[c].np
 }

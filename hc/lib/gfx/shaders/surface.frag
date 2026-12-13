@@ -357,23 +357,34 @@ vec3 mat_term(vec3 n, vec3 v, vec3 l, vec3 e, vec3 albedo, vec3 f0, float rough,
 				lit = mix(lit, smoothstep(thr - soft, thr + soft, (sdf - 0.5) * 1.4 + fl * 0.75), 0.75);
 			}
 		}
-		float wet_k = clamp(shade_c.w + clamp(in_col.a - 0.01, 0.0, 1.0) * 0.5, 0.0, 1.0);
+		float vwet = mode >= 2.5 ? clamp(1.0 - in_col.a, 0.0, 1.0) : 0.0;
+		float wet_k = clamp(shade_c.w + vwet, 0.0, 1.0);
+		vec3 base_c = albedo;
+		if (mode >= 2.5 && wet_k > 0.01) {
+			vec3 dark_c = pow(max(albedo, vec3(1e-4)), vec3(1.0 + 1.45 * wet_k)) * (1.0 - 0.34 * wet_k);
+			base_c = mix(albedo, dark_c, wet_k);
+			if (mode >= 3.5) {
+				vec3 skin_u = vec3(0.95, 0.72, 0.65) * (0.48 + 0.52 * lit);
+				base_c = mix(base_c, mix(base_c * vec3(1.05, 0.84, 0.80), skin_u, 0.42), wet_k * 0.62);
+			}
+		}
 		vec3 sh_col = mix(shade_a.rgb, vec3(1.0), lit);
-		vec3 dif = albedo * sh_col * (e * 0.55) * (1.0 - 0.08 * wet_k);
+		vec3 dif = base_c * sh_col * (e * 0.55);
 		vec3 h = normalize(l + v);
 		float nh = max(dot(n, h), 0.0);
 		vec3 sp = vec3(0.0);
-		if (mode > 1.5) {
+		if (mode > 1.5 && mode < 2.5) {
 			float th = dot(in_tan.xyz, h);
 			float ring = pow(max(1.0 - th * th, 0.0), 22.0) * smoothstep(0.25, 0.65, nh);
-			sp = mix(albedo, shade_c.rgb, 0.55) * e * ring * (0.20 + 0.25 * lit);
+			sp = mix(base_c, shade_c.rgb, 0.55) * e * ring * (0.22 + 0.28 * lit);
 		} else if (wet_k > 0.08) {
-			float sp_band = smoothstep(0.88 - 0.14 * wet_k, 0.94 - 0.12 * wet_k, nh) * (0.42 * wet_k);
-			sp = mix(albedo, shade_c.rgb, 0.65) * e * sp_band * (0.4 + 0.6 * lit);
+			float sp_band = smoothstep(0.84 - 0.16 * wet_k, 0.93 - 0.12 * wet_k, nh) * (0.65 * wet_k);
+			float micro = pow(nh, 42.0) * (0.55 * wet_k);
+			sp = mix(base_c, shade_c.rgb, 0.72) * e * (sp_band + micro) * (0.35 + 0.65 * lit);
 		}
 		float nv = max(dot(n, v), 0.0);
-		float rm = smoothstep(0.62, 0.90, 1.0 - nv) * shade_b.y * (0.25 + 0.75 * lit);
-		return dif + sp + mix(albedo, shade_c.rgb, 0.50) * e * rm * 0.16;
+		float rm = smoothstep(0.60, 0.90, 1.0 - nv) * (shade_b.y + wet_k * 0.35) * (0.25 + 0.75 * lit);
+		return dif + sp + mix(base_c, shade_c.rgb, 0.55) * e * rm * 0.18;
 	}
 	vec3 tr = model == 5 ? albedo * shade_a.rgb * e * clamp((shade_a.w - dot(n, l)) / ((1.0 + shade_a.w) * (1.0 + shade_a.w)), 0.0, 1.0) * 0.36 / (PI_F * pow(1.0 - 0.64 * pow(clamp(-dot(v, l), 0.0, 1.0), 2.0), 2.0)) : vec3(0.0);
 	return (light_term(n, v, l, e, albedo, f0, rough, ms, kd) * sheen_keep() + sheen_term(n, v, l, e) + tr) * vis;
@@ -791,7 +802,12 @@ vec4 amb_lobe(vec3 nn, vec3 v, vec3 l, float rough, vec3 irr, vec3 gi_irr, bool 
 }
 vec3 ambient_light(vec3 n, vec3 v, vec3 l, vec3 base_rgb, float metal, float rough, vec3 gi_irr, bool use_gi, vec3 gn, vec3 oc, float dao, vec4 sr, vec4 rr, Mat q) {
 	int model = int(misc.y + 0.5);
-	if (model == 8) return base_rgb * mix(shade_a.rgb, vec3(1.0), 0.55) * (screen.w * 0.68) * dao;
+	if (model == 8) {
+		float vwet = shade_b.w >= 2.5 ? clamp(1.0 - in_col.a, 0.0, 1.0) : 0.0;
+		float wet_k = clamp(shade_c.w + vwet, 0.0, 1.0);
+		vec3 bc = shade_b.w >= 2.5 && wet_k > 0.01 ? mix(base_rgb, pow(max(base_rgb, vec3(1e-4)), vec3(1.0 + 1.45 * wet_k)) * (1.0 - 0.34 * wet_k), wet_k) : base_rgb;
+		return bc * mix(shade_a.rgb, vec3(1.0), 0.55) * (screen.w * 0.68) * dao;
+	}
 	vec3 irr = mix(ground.rgb, zenith.rgb, n.y * 0.5 + 0.5);
 	irr = mix(irr, horizon.rgb, 0.5 * (1.0 - abs(n.y))) * screen.w;
 	if (use_gi) irr = gi_irr;
@@ -1061,7 +1077,7 @@ void main() {
 #endif
 	vec2 buv = xuv(uv_sets.x, xm_base, xo0.xy);
 	if (model == 2) buv = eye_uv(buv, normalize(eye.xyz - in_world), normalize(in_nrm));
-	vec4 vcol = model == 3 && shade_a.w > 0.5 ? vec4(in_col.rgb, 1.0) : in_col;
+	vec4 vcol = (model == 3 && shade_a.w > 0.5) || (model == 8 && shade_b.w >= 2.5) ? vec4(in_col.rgb, 1.0) : in_col;
 	bool sp = sp_s.x + sp_s.y + sp_s.z + sp_s.w > 0.0;
 	vec4 vc = sp ? (mod(sp_p.w, 2.0) > 0.5 ? vec4(in_tan.xyz, 1.0) : vec4(1.0)) : vcol;
 	vec2 at_dx = dFdx(in_world.xz);
@@ -1606,6 +1622,11 @@ void main() {
 		if (wdz < 0.04) { vec4 sb0 = texelFetch(tex_trans, ivec2(clamp(floor(gl_FragCoord.xy), vec2(0.0), vec2(textureSize(tex_trans, 0)) - vec2(1.0))), 0); if (sb0.a > 0.0) rgb = mix(sb0.rgb, rgb, smoothstep(0.0, 0.04, wdz)); }
 	}
 	if (is_puff) { float ed = clamp(dot(normalize(in_nrm), normalize(eye.xyz - in_world)), 0.0, 1.0); oa *= ed * ed * ed; }
+	if (model == 8 && shade_b.w >= 3.5 && alpha.x > 1.5) {
+		float vwet = clamp(1.0 - in_col.a, 0.0, 1.0);
+		float wet_k = clamp(shade_c.w + vwet, 0.0, 1.0);
+		oa *= mix(0.98, 0.36, wet_k);
+	}
 	if (model == 8 && shade_b.z > 0.01) {
 		float ink = smoothstep(shade_b.z, shade_b.z * 0.45, max(dot(n, v), 0.0));
 		rgb = mix(rgb, rgb * shade_a.rgb * 0.25, ink * 0.85);

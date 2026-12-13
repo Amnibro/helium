@@ -4,6 +4,8 @@ struct Cap { vec4 a_r; vec4 b_adh; };
 layout(std430, set = 0, binding = 0) readonly buffer Caps { Cap caps[]; };
 layout(std430, set = 1, binding = 0) buffer Parts { Part parts[]; };
 layout(set = 2, binding = 0) uniform Step { vec4 gravity_dt; vec4 world; vec4 fluid; vec4 extra; };
+float w_poly6(float d2, float h2, float h9) { float t = max(h2 - d2, 0.0); return (315.0 / (64.0 * 3.14159265 * h9)) * t * t * t; }
+vec3 g_spiky(vec3 r, float d, float h, float h6) { float t = max(h - d, 0.0); return (-45.0 / (3.14159265 * h6)) * t * t * (r / max(d, 1e-5)); }
 vec3 cap_push(vec3 p, float pr, Cap c, out float hit, out float adh) {
 	vec3 ab = c.b_adh.xyz - c.a_r.xyz;
 	float l2 = dot(ab, ab);
@@ -13,7 +15,7 @@ vec3 cap_push(vec3 p, float pr, Cap c, out float hit, out float adh) {
 	float dist = length(d);
 	float rr = c.a_r.w + pr;
 	hit = dist < rr ? 1.0 : 0.0;
-	adh = dist < rr + 0.03 ? c.b_adh.w : 0.0;
+	adh = dist < rr + 0.045 ? c.b_adh.w : 0.0;
 	if (dist < rr && dist > 1e-5) return q + d * (rr / dist);
 	return p;
 }
@@ -23,7 +25,7 @@ void main() {
 	if (i >= n) return;
 	Part s = parts[i];
 	if (s.vel_inv.w <= 0.0) return;
-	float dt = clamp(gravity_dt.w, 0.001, 0.033);
+	float dt = clamp(gravity_dt.w, 0.001, 0.025);
 	vec3 p = s.pos_r.xyz;
 	vec3 v = s.vel_inv.xyz;
 	float r = max(s.pos_r.w, 0.01);
@@ -36,12 +38,15 @@ void main() {
 		float stiff = clamp(s.rest_stiff.w, 0.0, 1.0);
 		np = mix(np, s.rest_stiff.xyz, stiff);
 	} else {
-		float h = max(fluid.x, r * 2.5);
+		float h = max(fluid.x, r * 3.2);
 		float h2 = h * h;
-		vec3 dp = vec3(0.0);
-		vec3 dv = vec3(0.0);
-		float wsum = 0.0;
-		uint lim = min(n, 512u);
+		float h6 = h2 * h2 * h2;
+		float h9 = h6 * h2 * h;
+		float rho0 = max(fluid.y, 120.0);
+		float rho = w_poly6(0.0, h2, h9);
+		vec3 gi = vec3(0.0);
+		float s_grad = 0.0;
+		uint lim = min(n, 700u);
 		for (uint j = 0u; j < lim; j++) {
 			if (j == i) continue;
 			Part o = parts[j];
@@ -50,15 +55,36 @@ void main() {
 			float d2 = dot(diff, diff);
 			if (d2 >= h2 || d2 < 1e-8) continue;
 			float d = sqrt(d2);
-			float q = 1.0 - d / h;
-			float rr = r + o.pos_r.w;
-			if (d < rr) dp += (diff / d) * ((rr - d) * 0.45);
-			else dp -= (diff / d) * (extra.x * q * q * 0.04);
-			dv += (o.vel_inv.xyz - v) * (q * q);
-			wsum += q * q;
+			rho += w_poly6(d2, h2, h9);
+			vec3 g = g_spiky(diff, d, h, h6) / rho0;
+			gi += g;
+			s_grad += dot(g, g);
 		}
+		float ci = max(rho / rho0 - 1.0, 0.0);
+		float lam = -ci / (s_grad + dot(gi, gi) + 220.0);
+		float wdq = max(w_poly6(0.09 * h2, h2, h9), 1e-5);
+		vec3 dp = vec3(0.0);
+		vec3 dv = vec3(0.0);
+		float wsum = 0.0;
+		for (uint j = 0u; j < lim; j++) {
+			if (j == i) continue;
+			Part o = parts[j];
+			if (o.vel_inv.w <= 0.0 || o.meta.x < 0.5) continue;
+			vec3 diff = np - o.pos_r.xyz;
+			float d2 = dot(diff, diff);
+			if (d2 >= h2 || d2 < 1e-8) continue;
+			float d = sqrt(d2);
+			float w = w_poly6(d2, h2, h9);
+			float wr = w / wdq;
+			float scorr = -0.0018 * extra.x * wr * wr * wr * wr;
+			dp += (2.0 * lam + scorr) * g_spiky(diff, d, h, h6) / rho0;
+			dv += (o.vel_inv.xyz - v) * w;
+			wsum += w;
+		}
+		float dpl = length(dp);
+		if (dpl > h * 0.35) dp *= (h * 0.35 / dpl);
 		np += dp;
-		if (wsum > 1e-5) v += dv * (clamp(s.meta.y, 0.0, 0.85) / (1.0 + wsum));
+		if (wsum > 1e-5) v += dv * (clamp(s.meta.y, 0.02, 0.75) / (rho0 + wsum));
 	}
 	uint nc = uint(fluid.w);
 	float stick = 0.0;
@@ -71,13 +97,13 @@ void main() {
 			s.meta.w = min(1.0, s.meta.w + 0.35);
 		}
 	}
-	if (np.y < world.y + r) {
-		np.y = world.y + r;
+	if (np.y < world.y + r * 0.65) {
+		np.y = world.y + r * 0.65;
 		if (v.y < 0.0) v.y = -v.y * world.z;
-		v.xz *= 0.82;
+		v.xz *= 0.92;
 	}
 	vec3 nv = (np - p) / dt;
-	nv *= (1.0 - clamp(stick * 0.75, 0.0, 0.85));
+	nv *= (1.0 - clamp(stick * 0.65, 0.0, 0.78));
 	s.pos_r.xyz = np;
 	s.vel_inv.xyz = mix(v, nv, 0.85);
 	parts[i] = s;

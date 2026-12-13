@@ -760,6 +760,8 @@ var vbuf_cap = 0;
 var ibuf_cap = 0;
 var verts_dirty_lo = -1;
 var verts_dirty_hi = 0;
+var indices_dirty_lo = -1;
+var indices_dirty_hi = 0;
 var joints gfx::mat4[>..] = [];
 var frame_u FrameU;
 var view_mat gfx::mat4;
@@ -1363,6 +1365,10 @@ fn touch_verts(first int, count int) {
 	verts_dirty_lo = if verts_dirty_lo < 0 { first } else { min(verts_dirty_lo, first) };
 	verts_dirty_hi = max(verts_dirty_hi, first + count);
 }
+fn touch_indices(first int, count int) {
+	indices_dirty_lo = if indices_dirty_lo < 0 { first } else { min(indices_dirty_lo, first) };
+	indices_dirty_hi = max(indices_dirty_hi, first + count);
+}
 fn upload_geometry() {
 	if gltf::verts.len != uploaded_verts || verts_dirty_lo >= 0 {
 		let bytes = bytes_of(gltf::verts);
@@ -1376,9 +1382,16 @@ fn upload_geometry() {
 		verts_dirty_lo = -1; verts_dirty_hi = 0;
 		uploaded_verts = gltf::verts.len;
 	}
-	if gltf::indices.len != uploaded_indices {
+	if gltf::indices.len != uploaded_indices || indices_dirty_lo >= 0 {
+		let bytes = bytes_of(gltf::indices);
 		let old = uploaded_indices;
-		pool_upload(ibuf, ibuf_cap, if old >= 0 { old * 4 } else { old }, bytes_of(gltf::indices)[..], gfx::BUFFER_INDEX);
+		let full = pool_upload(ibuf, ibuf_cap, if old >= 0 { old * 4 } else { old }, bytes[..], gfx::BUFFER_INDEX);
+		if !full && indices_dirty_lo >= 0 {
+			let a = indices_dirty_lo * 4;
+			let b = min(indices_dirty_hi, old) * 4;
+			if b > a { gfx::update_buffer(ibuf, a, bytes[a..b]); }
+		}
+		indices_dirty_lo = -1; indices_dirty_hi = 0;
 		uploaded_indices = gltf::indices.len;
 	}
 	if gltf::morphs.len != uploaded_morphs {
