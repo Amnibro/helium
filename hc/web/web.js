@@ -1,4 +1,4 @@
-const td = new TextDecoder(), te = new TextEncoder(), N = Number;
+const td = new TextDecoder(), te = new TextEncoder(), N = Number, SAB = globalThis.SharedArrayBuffer, dec = v => td.decode(SAB && v.buffer instanceof SAB ? v.slice() : v);
 export async function start(o = {}) {
   const url = o.wasm || document.querySelector('script[data-wasm]')?.dataset.wasm || 'app.wasm';
   let closed = false, ex = null, mem = null, busy = 0, cur = null, frames = false, raf = 0, dead = false, gl = null, list = [], obuf = '', ebuf = '';
@@ -11,11 +11,11 @@ export async function start(o = {}) {
   const rel = i => { if (i > 4 && H[i] !== undefined) { hix.delete(H[i]); H[i] = undefined; free.push(i); } };
   const u8 = () => new Uint8Array(mem.buffer), dv = () => new DataView(mem.buffer);
   const B = (p, n) => u8().subarray(p, p + n);
-  const S = (p, n) => td.decode(B(p, n)), cz = p => { const m = u8(); let e = p; while (m[e]) e++; return td.decode(m.subarray(p, e)); };
+  const S = (p, n) => dec(B(p, n)), cz = p => { const m = u8(); let e = p; while (m[e]) e++; return dec(m.subarray(p, e)); };
   const wst = (p, n) => { u8().fill(0, p, p + 144); dv().setUint32(p + 24, 0o100644, true); dv().setBigInt64(p + 48, BigInt(n), true); };
   const put = (r, v) => { const b = typeof v === 'string' ? te.encode(v) : v, p = ex.he_grow(r, b.length); u8().set(b, p); return b.length; };
   const out = (s, err) => { let b = (err ? ebuf : obuf) + s, i; while ((i = b.indexOf('\n')) >= 0) { { const l = b.slice(0, i); err ? console.error(o.err = l) : console.log(l); } b = b.slice(i + 1); } err ? ebuf = b : obuf = b; };
-  const fail = e => { if (closed) return; dead = true; frames = false; if (e && e.helium_exit !== undefined) { e.helium_exit && o.onerror?.(e); return; } console.error('helium trapped:', e); o.onerror?.(e); };
+  const fail = e => { if (closed) return; dead = true; frames = false; if (e && e.helium_exit !== undefined) { e.helium_exit && o.onerror?.(o.err ? new Error(o.err) : e); return; } console.error('helium trapped:', e); o.onerror?.(e); };
   const run = (f, a) => { if (dead || !ex[f]) return; busy++; let r; try { r = (px[f] || ex[f])(...a); } catch (e) { busy--; fail(e); return; } if (r instanceof Promise) return r.then(v => v, fail).finally(() => { busy--; drain(); }); busy--; return r; };
   const drain = () => { while (!busy && q.length && !dead) { const [f, a, c] = q.shift(); cur = c; run(f, a); cur = null; } };
   const fire = (tag, kind, c) => { q.push(['he_event', [tag, kind], c]); drain(); };
@@ -28,7 +28,7 @@ export async function start(o = {}) {
   const sys = (n, a, b, c, d) => {
     switch (N(n)) {
       case 0: { const f = fds.get(N(a)); if (!f?.b) return -9n; const k = Math.min(N(c), f.b.length - f.o); u8().set(f.b.subarray(f.o, f.o + k), N(b)); f.o += k; return BigInt(k); }
-      case 1: { const fd = N(a), f = fds.get(fd); if (f?.w) { f.w.push(B(N(b), N(c)).slice()); return c; } if (fd !== 1 && fd !== 2) return -9n; out(td.decode(B(N(b), N(c))), fd === 2); return c; }
+      case 1: { const fd = N(a), f = fds.get(fd); if (f?.w) { f.w.push(B(N(b), N(c)).slice()); return c; } if (fd !== 1 && fd !== 2) return -9n; out(dec(B(N(b), N(c))), fd === 2); return c; }
       case 2: { const p = cz(N(a)), fl = N(b); if (fl & 0x10000 || !(fl & 3) && !files.has(p)) return -2n; fds.set(nfd, fl & 3 ? { p, w: fl & 0x400 && files.has(p) ? [fb(files.get(p))] : [] } : { b: fb(files.get(p)), o: 0 }); return BigInt(nfd++); }
       case 3: { const f = fds.get(N(a)); if (!f) return -9n; if (f.w) { const t = new Uint8Array(f.w.reduce((k, x) => k + x.length, 0)); let k = 0; for (const x of f.w) { t.set(x, k); k += x.length; } files.set(f.p, t); if (f.p.startsWith('/pref/')) try { localStorage.setItem('he_pref:' + f.p, td.decode(t)); } catch {} o.onsave?.(f.p); } fds.delete(N(a)); return 0n; }
       case 4: { const p = cz(N(a)); if (!files.has(p)) return -2n; wst(N(b), fb(files.get(p)).length); return 0n; }
