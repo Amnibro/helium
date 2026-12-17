@@ -1,0 +1,28 @@
+namespace heightmap
+into heightmap.amni
+```amni
+import math;
+import vec;
+import gfx.codec_png;
+fn unorm8(x real) byte { round(clamp(x,0.0,1.0)*255.0) as! byte }
+fn pixels<T>(w int, h int, src const T[:], normal bool, strength real, out byte[>..]&) bool {
+	if w < 1 || h < 1 || w > src.len / h { return false; }
+	if !normal { for i in w*h { out.push(unorm8(src[i] as real)); } return true; }
+	for y in h {
+		let row = y*w; let top = if y == 0 { (h-1)*w } else { row-w }; let bottom = if y+1 == h { 0 } else { row+w };
+		for x in w {
+			let left = if x == 0 { w-1 } else { x-1 }; let right = if x+1 == w { 0 } else { x+1 };
+			let dx = (src[row+left] as real) - (src[row+right] as real); let dy = (src[top+x] as real) - (src[bottom+x] as real);
+			let n = normalize(double3{dx*strength,dy*strength,1.0}) * 0.5 + double3{0.5,0.5,0.5};
+			out.push(unorm8(n.x)); out.push(unorm8(n.y)); out.push(unorm8(n.z)); out.push(255);
+		}
+	}
+	true
+}
+fn png<T>(w int, h int, src const T[:], normal bool, strength real, out byte[>..]&) bool {
+	var px byte[>..] = [];
+	if w > 32768 || h > 32768 || !pixels(w,h,src,normal,strength,px) { return false; }
+	codec_png::encode(w,h,if normal { 4 } else { 1 },px,out);
+	true
+}
+```

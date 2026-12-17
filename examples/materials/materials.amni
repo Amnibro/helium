@@ -1,0 +1,81 @@
+import os;
+import math;
+import texgen.texgen;
+import gfx.heightmap;
+import gfx.codec_png;
+import infer.linear;
+let side = 128;
+let names = ["brick","rock","planks"];
+fn features(h const f32[:]) f32[3] {
+	var dx = 0.0; var dy = 0.0; var mean = 0.0; var squares = 0.0;
+	for y in side {
+		for x in side {
+			let i = y*side+x; let a = h[i] as real;
+			dx += abs(a-(h[y*side+(x+1)%side] as real));
+			dy += abs(a-(h[((y+1)%side)*side+x] as real));
+			mean += a; squares += a*a;
+		}
+	}
+	let k = 1.0/(h.len as real);
+	return [(dx*k) as f32,(dy*k) as f32,sqrt(max(0.0,squares*k-mean*mean*k*k)) as f32];
+}
+fn sample(kind int, seed int, h f32[>..]&) {
+	var g = texgen::Graph{nodes:[]};
+	let s = seed as u64;
+	let id = if kind == 0 { texgen::preset_bricks(g,s) } else if kind == 1 { texgen::preset_rock(g,s) } else { texgen::preset_planks(g,s) };
+	h.clear(); texgen::bake(g,id,side,side,h);
+}
+fn save(h const f32[:], name const byte[:], normal bool) {
+	var png byte[>..] = []; var path byte[>..] = [];
+	format(path,name,if normal { "-normal.png" } else { ".png" });
+	if !heightmap::png(side,side,h,normal,4.0,png) || !write_file_atomic(path,png) { print("Cannot write ",path); exit(1); }
+}
+fn read_height(path const byte[:], h f32[>..]&) bool {
+	var bytes byte[>..] = []; var rgba byte[>..] = [];
+	if !read_file(path,bytes) { return false; }
+	let w,hgt,ok = codec_png::size(bytes);
+	if !ok || w != side || hgt != side { return false; }
+	let width,height,decoded = codec_png::decode(bytes,rgba);
+	if !decoded || width != w || height != hgt { return false; }
+	h.clear();
+	for i in w*hgt { h.push((rgba[i*4] as f32)/255.0); }
+	true
+}
+fn main() {
+	let argv = args();
+	let predict = argv.len == 3 && argv[1] == "--predict";
+	if argv.len > 1 && !predict && !(argv.len == 2 && argv[1] == "--export") { print("Usage: materials [--export | --predict FILE]"); exit(2); }
+	var h f32[>..] = [];
+	var weights f32[9] = [0.0;9]; var bias f32[3] = [0.0;3];
+	for c in names.len {
+		for seed in 1..8 {
+			sample(c,seed,h); let x = features(h);
+			for j in 3 { weights[3*c+j] += x[j]/7.0; }
+		}
+		for j in 3 { let m = weights[3*c+j]; bias[c] -= m*m; weights[3*c+j] = 2.0*m; }
+	}
+	var packed i8[9] = [0;9]; var scales f32[3] = [0.0;3]; var scores f32[3] = [0.0;3];
+	if !linear::quantize(weights,packed,scales) { exit(1); }
+	fn classify() int {
+		let x = features(h);
+		if !linear::affine_i8(x,packed,scales,bias,scores) { exit(1); }
+		linear::softmax(scores)
+	}
+	if predict {
+		if !read_height(argv[2],h) { print("Expected a 128 by 128 height PNG"); exit(2); }
+		print(names[classify()]); return;
+	}
+	var hits = 0;
+	for c in names.len {
+		for seed in 101..108 {
+			sample(c,seed,h); let prediction = classify();
+			if prediction == c { hits++; }
+			if seed == 101 {
+				print(names[c]," -> ",names[prediction]);
+				if argv.len == 2 { save(h,names[c],false); save(h,names[c],true); }
+			}
+		}
+	}
+	print("Held-out tiles: ",hits,"/21");
+	if hits != 21 { exit(1); }
+}

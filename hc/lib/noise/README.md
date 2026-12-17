@@ -37,6 +37,8 @@ same lattice hash and gradients as `grow`, which now calls it. Built from `noise
 | `sample(n, p)` | warp, then the fractal (`NONE`, `FBM`, `RIDGED`, `BILLOW`), clamped to [-1, 1] |
 | `layered(n, p)` | the fractal average before mapping and clamping (ridged in [0, 1]); `grow` uses it with seed step 0 |
 | `fill2(n, x0, z0, y, step, w, h, out)`, `fill3(n, origin, step, w, h, d, out)` | append `f32` grids, rows of x |
+| `periodic2(n, u, v, y)` | Wraps u and v with period one on the xz plane. Blends four samples with the quintic fade curve. Returns a value in [−1, 1]. |
+| `tile_heights(n, w, h, out)` | Writes a row-major `real` grid in [0, 1] at y = 0. Samples at (i/w, j/h) so adjacent tiles share no duplicate border. Returns false for nonpositive dimensions or a short buffer. |
 
 Cellular kinds map distances to [-1, 1]: F1 as 2 F1 - 1, F2 as F2 - 1 and the edge as 2 (F2 - F1) - 1. The
 feature point of a cell can sit anywhere in it, so F2 is never above the square root of 3; the search

@@ -1,0 +1,40 @@
+namespace linear
+into linear.amni
+```amni
+import math;
+fn quantize(weights const f32[:], packed i8[:], scales f32[:]) bool {
+	let rows = scales.len;
+	if rows == 0 || weights.len < rows || weights.len % rows != 0 || packed.len != weights.len { return false; }
+	let cols = weights.len / rows;
+	for r in rows {
+		let base = r*cols;
+		var peak f32 = 0.0;
+		for j in cols { peak = max(peak,abs(weights[base+j])); }
+		let scale = peak / 127.0;
+		scales[r] = scale;
+		for j in cols { packed[base+j] = if scale > 0.0 { round(weights[base+j]/scale) as! i8 } else { 0 as i8 }; }
+	}
+	true
+}
+fn affine_i8(x const f32[:], packed const i8[:], scales const f32[:], bias const f32[:], logits f32[:]) bool {
+	let rows = scales.len;
+	if rows == 0 || x.len == 0 || packed.len / rows != x.len || packed.len % rows != 0 || bias.len != rows || logits.len != rows { return false; }
+	for r in rows {
+		let base = r*x.len;
+		var sum f32 = 0.0;
+		for i in x.len { sum += (packed[base+i] as f32)*x[i]; }
+		logits[r] = sum*scales[r]+bias[r];
+	}
+	true
+}
+fn softmax(scores f32[:]) int {
+	if scores.len == 0 { return -1; }
+	var best = 0;
+	for i in 1..scores.len { if scores[i] > scores[best] { best = i; } }
+	let peak = scores[best]; var total = 0.0;
+	for i in scores.len { let p = exp((scores[i] as real)-(peak as real)); scores[i] = p as f32; total += p; }
+	let inv = (1.0/total) as f32;
+	for i in scores.len { scores[i] *= inv; }
+	best
+}
+```

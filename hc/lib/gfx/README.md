@@ -15,7 +15,8 @@ and in NOTICE). It sits on top of `hc/lib/gfx.he` (SDL3 GPU).
 | --- | --- |
 | `linalg` | vectors, quaternions, TRS compose, 4x4 inverse, look-at / perspective / ortho helpers |
 | `zlib` | inflate (stored, fixed and dynamic Huffman blocks) |
-| `codec_png` | PNG decode: all colour types and bit depths, palette + tRNS, Adam7 |
+| `codec_png` | Decodes all PNG color types and bit depths including palette transparency and Adam7. Encodes 8-bit images with one to four channels. |
+| [`heightmap`](heightmap.gold) | Converts a grid of heights into grayscale or wrapped tangent-space normals. [Pixel and PNG checks](../../test/gfx/heightmap_check.gold) |
 | `codec_jpeg` | baseline and progressive JPEG decode: Huffman, 4:4:4 / 4:2:2 / 4:2:0, restart markers |
 | `codec_hdr` | Radiance `.hdr` decode (flat and run-length scanlines) to RGBA float and half float |
 | `envmap` | image and physical-sky environment lighting: equirect to cube, GGX prefilter, Hillaire 2020 multi-scatter sky, cloud layer, `sun_color` |
@@ -32,6 +33,12 @@ and in NOTICE). It sits on top of `hc/lib/gfx.he` (SDL3 GPU).
 | `sparks` | GPU particles: compute-shader integration with drag, gravity and a bouncing ground plane; additive camera-facing quads |
 | `fx` | GPU particles with emitters, curl noise, depth collision, sorting, soft fades, streaks, and rain and snow that follow the camera and stay out from under roofs |
 | `sdf_font` | signed-distance-field text (glyphs generated at start-up), outline and weight |
+
+## Baking height and normal maps
+
+Import `gfx.heightmap`. Call `heightmap::pixels(w,h,src,normal,strength,out)` for raw bytes or `heightmap::png(w,h,src,normal,strength,out)` for a PNG. Both append to a growable byte buffer. They return false before writing if either dimension is nonpositive or the input is too short. The PNG path limits each dimension to 32768.
+
+Pass a row-major slice of finite `f32` or `real` heights. With `normal` false the output is a grayscale image clamped to [0, 1] and rounded to the nearest byte. With `normal` true the output is opaque RGBA. Its RGB channels encode the unit vector along `((left − right) × strength, (above − below) × strength, 1)`. Opposite edges supply the neighbors. A flat height gives (128, 128, 255, 255).
 
 ## Using it
 

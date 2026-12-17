@@ -1,0 +1,15 @@
+import math;
+import infer.linear;
+fn main() {
+	let w f32[9] = [-1.0,0.0,1.0,0.0,0.0,0.0,2.0,-2.0,0.0];
+	let x f32[3] = [1.0,2.0,4.0]; let bias f32[3] = [-1.0,1.0,0.5];
+	var q i8[9] = [0;9]; var scales f32[3] = [0.0;3]; var y f32[3] = [0.0;3];
+	if linear::quantize(w[..8],q,scales) || !linear::quantize(w,q,scales) { exit(1); }
+	if q[0] != -127 || q[2] != 127 || q[4] != 0 || scales[1] != 0.0 { exit(2); }
+	if linear::affine_i8(x[..2],q,scales,bias,y) || !linear::affine_i8(x,q,scales,bias,y) { exit(3); }
+	if abs(y[0]-2.0) > 0.00001 || y[1] != 1.0 || abs(y[2]+1.5) > 0.00001 { exit(4); }
+	y = [10000.0,10001.0,10001.0];
+	if linear::softmax(y) != 1 || y[1] != y[2] || abs(y[0]+y[1]+y[2]-1.0) > 0.00001 || !(y[0] > 0.15 && y[0] < 0.17) { exit(5); }
+	if linear::softmax(y[..0]) != -1 { exit(7); }
+	print("linear: ok");
+}

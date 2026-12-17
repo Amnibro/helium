@@ -1,0 +1,24 @@
+```amni
+import noise.noise;
+import gfx.heightmap;
+import gfx.codec_png;
+fn main() {
+	var n = noise::make(noise::PERLIN,7); n.frequency = 5.0; n.fractal = noise::FBM;
+	let v = noise::periodic2(n,0.25,-0.5,0.0);
+	if v != noise::periodic2(n,-1.75,2.5,0.0) || abs(noise::periodic2(n,-0.000001,0.25,0.0)-noise::periodic2(n,0.000001,0.25,0.0)) > 0.001 { exit(1); }
+	var grid real[35] = [0.0;35];
+	if noise::tile_heights(n,7,7,grid) || !noise::tile_heights(n,7,5,grid) || grid[1] == grid[0] { exit(2); }
+	var png byte[>..] = []; var rgba byte[>..] = [];
+	if heightmap::png(0,5,grid,false,1.0,png) || heightmap::png(7,7,grid,true,1.0,png) || png.len != 0 { exit(3); }
+	grid[0] = -1.0; grid[1] = 0.5; grid[2] = 2.0;
+	if !heightmap::png(7,5,grid,false,1.0,png) { exit(4); }
+	let w,h,ok = codec_png::decode(png,rgba);
+	if !ok || w != 7 || h != 5 || rgba[0] != 0 || rgba[4] != 128 || rgba[8] != 255 { exit(5); }
+	for i in grid.len { if rgba[4*i] != heightmap::unorm8(grid[i]) || rgba[4*i+3] != 255 { exit(7); } }
+	let slope = [0.0,1.0,0.0]; png.clear();
+	if !heightmap::png(3,1,slope,true,1.0,png) { exit(8); }
+	let a,b,good = codec_png::decode(png,rgba);
+	if !good || a != 3 || b != 1 || rgba[0] != 37 || rgba[1] != 128 || rgba[2] != 218 || rgba[4] != 128 || rgba[6] != 255 || rgba[8] != 218 { exit(9); }
+	print("heightmap: ok");
+}
+```

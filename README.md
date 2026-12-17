@@ -1,39 +1,65 @@
-# Helium
+<h1 align="center">Helium</h1>
 
-Write native programs, browser apps and graphics code in Helium.
+<p align="center"><strong>One language for native programs, browser graphics and local inference.</strong></p>
+<p align="center">
+  <a href="https://amni-scient.com/helium">Website</a> ·
+  <a href="#build-and-run">Quick start</a> ·
+  <a href="docs/tour.md">Language tour</a> ·
+  <a href="https://amni-scient.com/helium-yacht/">Live demo</a> ·
+  <a href="#performance">Benchmarks</a>
+</p>
 
-Anthony Reffelt ([Amniscient](https://github.com/Amnibro)) built `hc` in Helium. The compiler builds itself and emits x86-64 executables, WebAssembly or C.
+[![Steer the yacht in a live WebGPU scene rendered by Helium Graphics](https://amni-scient.com/assets/helium-graphics/yacht-live.webp)](https://amni-scient.com/helium-yacht/)
 
-The [draft specification](spec/README.md) documents the language rules and cases where compiler behavior differs. [tools/prove](tools/prove/README.md) checks 14 Lean 4 theorems across four integer functions, covering ranges, low bits and overflow.
+**[Steer the yacht in your browser](https://amni-scient.com/helium-yacht/)** · [See how the renderer works](hc/lib/gfx/README.md#in-the-browser-webgpu)
 
-## Build
+## The Helium stack
 
-```bash
+Helium's compiler, `hc`, builds itself. It emits native x86-64 executables, WebAssembly or C. You can start with a plain-English description in Gold or write Helium directly.
+
+| Explore | What you can do | Start here |
+| --- | --- | --- |
+| [**Helium**](#language) | Compile a program, check its types and inspect compiler diagnostics. | [Tour](docs/tour.md) · [Reference](HELIUM.md) · [Compiler](hc/hc.he) |
+| [**Gold**](#gold) | Turn English into checked Helium and keep the translation in a lockfile. | [Gold on GitHub](https://github.com/Amnibro/gold) · [Mosaic tiles](https://github.com/Amnibro/gold/tree/main/tools/mosaic) |
+| [**Helium Graphics**](#graphics) | Render a glTF scene on the GPU or bake texture maps on the CPU. | [Gallery](https://amni-scient.com/helium-graphics) · [Graphics guide](hc/lib/gfx/README.md) |
+| [**Inference**](#inference) | Run a classifier with signed 8-bit weights on images you generate locally. | [Example](examples/materials/) · [Linear layer](hc/lib/infer/) |
+
+## Build and run
+
+On x86-64 Linux with Git, Bash and Clang installed, build the compiler and run the materials example.
+
+```sh
+git clone https://github.com/Amnibro/helium.git
+cd helium
 hc/bootstrap.sh
+export HC_LIB="$PWD/hc/lib"
 build/hcn check hc/hc.he
+build/hcn run examples/materials/materials.amni
 ```
 
-`hc/bootstrap.sh` compiles the checked-in seed (`hc/seed/hc.c`) once with `cc` (clang by default, `CC=gcc` works too), rebuilds hc with itself until the output stops changing, and checks that the native build reproduces itself. `build/hcn` is the native self-built compiler; `build/hc` is the same compiler built through C.
+```text
+brick -> brick
+rock -> rock
+planks -> planks
+Held-out tiles: 21/21
+```
 
-## Use
+The example generates its own training and test images. It runs offline without a GPU or model download. [Export the PNGs and classify one from disk](examples/materials/README.md#run-from-the-helium-root).
 
-| Command | What it does |
-|---|---|
-| `hc run file [-- args]` | compile natively into `~/.cache/hc` and run (`hc file` does the same) |
-| `hc build file [-o out]` | build an executable; `-o out.c` writes C, `--web` writes `out.wasm` |
-| `hc check file` | parse and typecheck only |
-| `hc fetch [--update] file` | clone the git packages the program declares (`import name from "owner/repo@ref";`) |
-| `hc lsp` | language server: diagnostics, hover, definition, references, rename, symbols, completion, signature help, inlay hints |
-| `hc --wgsl shader out.wgsl` | translate a `.vert`, `.frag` or `.comp` GLSL shader to WGSL for WebGPU (`--blob` writes the shader blob `embed_shader` embeds: SPIR-V, MSL, HLSL and WGSL) |
+<details>
+<summary>How the compiler builds itself</summary>
 
-Options: `--debug` (overflow, range and tag checks naming the source line), `-DNAME=V` (runtime defines), `--offline` (fetch nothing). The library directory is `HC_LIB`, else `lib` beside the executable.
+`hc/bootstrap.sh` compiles the [C seed](hc/seed/hc.c) with Clang or `CC=gcc`. It rebuilds the compiler until successive outputs match and checks that the native compiler reproduces itself. The build leaves `build/hcn` (self-hosted native) and `build/hc` (built through C).
 
-## A taste
+</details>
+
+## Language
+
+The same compiler reads indentation-based [`.he`](hc/hc.he) and brace-based [`.amni`](examples/materials/materials.amni). Save this example as `words.amni`.
 
 ```amni
 import os;
 import dictionary;
-
 fn main() {
 	var counts = dictionary<const byte[:], int> {};
 	let text = "the quick brown fox jumps over the lazy dog the end";
@@ -47,17 +73,33 @@ fn main() {
 }
 ```
 
-`hc run words.amni` prints `the 3`. There are no allocation calls, no `free` and no lifetime annotations. [docs/tour.md](docs/tour.md) walks through six more programs.
+`build/hcn run words.amni` prints `the 3`. The dictionary grows without explicit allocation or lifetime annotations. The [tour](docs/tour.md) covers loops, slices and functions. The [draft specification](spec/README.md) records gaps between the rules and compiler behavior. The [Lean examples](tools/prove/README.md) check 14 theorems about four integer functions.
 
-`hc` also reads your code for wasted work. A plain recursive `fib` builds with this warning, and the rewrite it names runs in linear time:
+<details>
+<summary>Compiler commands and diagnostics</summary>
 
-```
-fib.amni:2: warning: W1 fib recomputes itself exponentially on n - k; it is a linear recurrence, n - 1 steps (rewrite: seq(n, x0, x1) { a, b => ... })
-```
+Use `build/hcn` in place of `hc` below or put it on your path.
 
-## Gold: plain English in, checked native code out
+| Command | What it does |
+|---|---|
+| `hc run file [-- args]` | compile natively into `~/.cache/hc` and run (`hc file` does the same) |
+| `hc build file [-o out]` | build an executable; `-o out.c` writes C, `--web` writes `out.wasm` |
+| `hc check file` | parse and typecheck only |
+| `hc fetch [--update] file` | clone the git packages the program declares (`import name from "owner/repo@ref";`) |
+| `hc lsp` | language server: diagnostics, navigation, rename, completion and inlay hints |
+| `hc --wgsl shader out.wgsl` | translate a `.vert`, `.frag` or `.comp` GLSL shader to WGSL for WebGPU |
 
-[Gold](https://github.com/Amnibro/gold) is the companion tool that writes Helium from plain English, checks it with `hc` and locks the result so the same English always builds the same program. All eight programs in `bench/heavyweights/helium` below were built that way, for $0.06 to $0.28 each. This is `fib.gold`, complete:
+Other options include `--debug` (overflow, range and tag checks naming the source line), `-DNAME=V` (runtime defines), `--offline` (fetch nothing). The library directory is `HC_LIB`, else `lib` beside the executable.
+
+For recursive Fibonacci, `hc` warns about repeated work and suggests a linear recurrence with `seq`. [Try the benchmark source](bench/heavyweights/helium/fib.amni).
+
+</details>
+
+## Gold
+
+[Gold](https://amni-scient.com/gold) retrieves functions from your project, writes Helium and checks the result with `hc`. A lockfile keeps the translation for each unchanged block. Compare the three files for the Fibonacci benchmark.
+
+[English source](bench/heavyweights/helium/fib.gold) · [Locked translation](bench/heavyweights/helium/fib.gold.lock) · [Compiled source](bench/heavyweights/helium/fib.amni)
 
 ```
 use std
@@ -71,21 +113,39 @@ Recursive `fib(n int) int`: returns n when n is below 2, otherwise `fib(n - 1) +
 `main()` reads `args()` (index 0 is the program name); `n` starts at 30, and when `args()[1]` exists and `parse_int` succeeds on it, `n` takes that value. Prints `fib(n)`.
 ```
 
-## The language
+The [Gold starter guide](https://github.com/Amnibro/gold/blob/main/GOLD.md) covers authoring and testing. [Gold Mosaic](https://github.com/Amnibro/gold/tree/main/tools/mosaic) pairs English descriptions with checked code for retrieval. [Helium Run](https://github.com/Amnibro/helium-run) exposes the compiler to MCP clients.
 
-Two syntaxes with the same semantics: `.amni` (braces and `;`) and `.he` (indentation, no `;`, `x := e`, `fn` optional), which hc and its library are written in. [HELIUM.md](HELIUM.md) teaches the whole language in about 3.9k tokens; `hc/TODO.md` §0 lists what `.he` changes.
+## Graphics
 
-The library in `hc/lib` is Helium throughout: `std`, `os`, `math`, `json`, `regex`, `dictionary`, `base64`, `binary`, `ffi`, `gf` (GF(2^8) and AES-round math over byte buffers, on the CPU's GFNI and VAES instructions when present); `crypto` (hashes, authenticated encryption, X25519, Ed25519, ECDSA, RSA verification, X.509); `net` (sockets, TCP, TLS, HTTP, WebSocket, Socket.IO); `gfx` straight on SDL3's GPU API with a GLSL to SPIR-V/MSL/HLSL shader compiler inside hc; `ui` (a port of Nuklear); `physics` (a port of Box3D); `audio`; `web` and `webgl` for the browser.
+[Helium Graphics](https://amni-scient.com/helium-graphics) loads glTF assets, shades materials and renders scenes through SDL3 GPU or WebGPU. Its [shader compiler](hc/shaderc.he) translates GLSL into SPIR-V, MSL, HLSL and WGSL. [Helium Play](https://github.com/Amnibro/helium-play) records input and replays game ticks for testing.
+
+You can also make textures without a graphics device. [Texgen](hc/lib/texgen/) builds a field of heights. [Heightmap](hc/lib/gfx/heightmap.gold) samples across the edges to produce a normal map for lighting. These images come from the [materials example](examples/materials/materials.gold).
+
+| | Brick | Rock | Planks |
+| --- | --- | --- | --- |
+| Height | ![Brick height](examples/materials/output/brick.png) | ![Rock height](examples/materials/output/rock.png) | ![Plank height](examples/materials/output/planks.png) |
+| Normals | ![Brick normals](examples/materials/output/brick-normal.png) | ![Rock normals](examples/materials/output/rock-normal.png) | ![Plank normals](examples/materials/output/planks-normal.png) |
+
+## Inference
+
+Can a classifier tell these materials apart from height alone? The [example](examples/materials/) measures how much the height varies horizontally, vertically and across the whole tile. It learns a center for each material and packs the resulting weights into nine signed bytes with three floating-point scales.
+
+The [linear layer](hc/lib/infer/) computes the scores. Softmax normalizes them and returns the winning index. The test correctly classified **21 of 21 synthetic tiles** from fresh seeds of the same three generators. This measures variation within those presets. [Read the method](examples/materials/README.md#how-the-model-works) or [run the numeric checks](hc/test/infer/linear_test.gold).
+
+For language model inference, explore the separate [Adam local model server](https://github.com/Amnibro/Amni-Ai) and [Amni-LLM browser client](https://github.com/Amnibro/amni-llm). Amni-LLM uses llama.cpp through WebAssembly.
 
 ## Performance
 
-Nine benchmark rows, each the same algorithm in Helium, C, Rust, Zig and Go, with every output checked byte for byte ([bench/heavyweights](bench/heavyweights/README.md)). Cycles come from the CPU's hardware counter: seven interleaved rounds per program on one pinned core, minimum kept. Machine: AMD Ryzen 9 9950X3D. Toolchains: gcc 16.2.1, clang 23.1.5, rustc 1.98.1, Zig 0.17.0, Go 1.27.3.
+On the AMD Ryzen 9 9950X3D, Helium used **23% fewer cycles** than `gcc -O2` on the portable core geometric mean. That comparison covers seven rows. It excludes recursive Fibonacci and the binary tree test with per-node allocations. The full suite includes both, plus a tree benchmark that gives every language an arena.
 
-- **Portable builds** (baseline x86-64 for every compiler: gcc and clang `-O2`, rustc `opt-level=3`, Zig `ReleaseFast`, Go default): Helium is faster than the best other language on 5 of 9 rows, level (within 3%) on 2 and slower on 2.
-- **Native builds** (every compiler may use the whole instruction set, Helium with `--vhost`): faster on 6 of 9 and slower on 3.
-- **Core geomean** (the seven rows other than fib and plain binary-trees): Helium needs 0.77 times `gcc -O2`'s cycles, against 1.22 for clang, 1.17 for Rust, 1.14 for Zig and 1.65 for Go. In the native tier Helium is at 0.56 and `gcc -O3 -march=native` at 0.68.
+![Minimum user cycles relative to the fastest alternative for each program, portable and native builds](bench/heavyweights/chart.svg)
 
-Minimum user cycles relative to `gcc -O2`, portable tier (lower is faster, the best of each row in bold):
+[Full results and toolchains](bench/heavyweights/RESULTS.md) · [Reproduce the benchmarks](bench/heavyweights/README.md) · [All compilers](bench/heavyweights/chart-all.svg) · [Code generation study](bench/llm/README.md)
+
+<details>
+<summary>Portable results for all nine rows</summary>
+
+Minimum user cycles relative to `gcc -O2` on a pinned core over seven interleaved rounds. Lower is faster. All programs had to match output byte for byte.
 
 | Program | gcc -O2 | clang -O2 | Rust | Zig | Go | Helium |
 |---|---:|---:|---:|---:|---:|---:|
@@ -100,21 +160,13 @@ Minimum user cycles relative to `gcc -O2`, portable tier (lower is faster, the b
 | ack | **1.00** | 2.71 | 2.63 | 2.73 | 3.84 | 1.10 |
 | core geomean | 1.00 | 1.22 | 1.17 | 1.14 | 1.65 | **0.77** |
 
-Where Helium trails: `ack` (call-bound recursion) needs 1.10 times gcc's cycles (1.24 times against gcc's native build), `bintrees_arena` (every language allocating from one block per tree) 1.16 times (1.62 native), and in the native tier `spectral` needs 3.6% more cycles than gcc's vectorized build. `nbody` and `strmap` are level with the best other language in the portable tier. The largest leads are fib and bintrees: the first measures the optimizer's self-inlining, the second Helium's per-tree pool against per-node allocation, which is why the core geomean leaves both out.
+The largest leads come from recursive inlining in `fib` and region allocation in `bintrees`. GCC wins on `ack` and `bintrees_arena`. The [benchmark notes](bench/heavyweights/README.md#reading-the-results-fairly) explain why the allocation strategy changes the comparison.
 
-On nbody the Helium executable is 20,448 bytes with a 72 KB peak working set and builds in 69 ms; `gcc -O2` gives 16,416 bytes, 2,492 KB and 51 ms, Rust 4.5 MB, Zig 1.1 MB and Go 2.4 MB. Claude Sonnet 5.5 wrote typed-Python-style Helium from a 621-token primer and passed 32 of 32 held-out tasks on the first try, at 227 output tokens per task against 305 for Rust and 212 for Python ([bench/llm](bench/llm/README.md)).
-
-![Helium's minimum user cycles divided by the fastest other language's, per program, portable and native builds](bench/heavyweights/chart.svg)
-
-[chart-all.svg](bench/heavyweights/chart-all.svg) plots every toolchain on every program. Both tiers in full, wall times, memory, executable sizes, compile times and notes on each row are in [bench/heavyweights/RESULTS.md](bench/heavyweights/RESULTS.md); [bench/heavyweights/README.md](bench/heavyweights/README.md) has the commands to rerun everything. Java, Node.js and CPython were last measured in [bench/beyond](bench/beyond/RESULTS.md), round 4 on 2026-11-01 with an older compiler.
+</details>
 
 ## Tests
 
-```bash
-tools/hc/ci.sh
-```
-
-Bootstraps if needed, then runs the corpus in `test/` and `samples/` natively, through C and as WebAssembly (each against the pass lists in `tools/hc/baseline/`), hc's own tests in `hc/test`, the vectorizer fuzzer, the language server fixtures, the web host and git package fetching. The pass lists include additional programs outside this checkout. `HELIUM_GFX_TEST=1` adds the GPU renderer checks, and `HELIUM_WGSL_TEST=1` translates every shader in `hc/lib` and `hc/test/wgsl` to WGSL and has headless Chrome's WebGPU compile each one and build the pipelines `hc/lib/gfx` makes from them (`node tools/hc/wgsltest.mjs build/hcn`). CI runs on your machine; nothing uses hosted runners.
+Run `tools/hc/ci.sh` locally. The suite covers native, C and WebAssembly output, the vectorizer, language server, package fetching and library tests. Some pass lists include programs outside the checkout. Set `HELIUM_GFX_TEST=1` for the renderer or `HELIUM_WGSL_TEST=1` for browser shader and pipeline checks.
 
 ## License
 

@@ -314,3 +314,18 @@ fn fill3(n Noise, origin double3, step real, w int, h int, d int, out f32[>..]&)
 		}
 	}
 }
+fn periodic2(n Noise, u real, v real, y real) real {
+	let x = u - floor(u); let z = v - floor(v); let t = fade(x);
+	let a = lerp(sample(n, double3{x,y,z}), sample(n, double3{x-1.0,y,z}), t);
+	let b = lerp(sample(n, double3{x,y,z-1.0}), sample(n, double3{x-1.0,y,z-1.0}), t);
+	clamp(lerp(a,b,fade(z)), -1.0, 1.0)
+}
+fn tile_heights(n Noise, w int, h int, out real[:]) bool {
+	if w < 1 || h < 1 || w > out.len / h { return false; }
+	let du = 1.0 / (w as real); let dv = 1.0 / (h as real);
+	for j in h {
+		let v = (j as real) * dv;
+		for i in w { out[j*w+i] = 0.5 + 0.5 * periodic2(n, (i as real)*du, v, 0.0); }
+	}
+	true
+}
