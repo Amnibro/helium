@@ -77,7 +77,7 @@ export async function start(o = {}) {
     he_timer: (ms, tag) => { const id = nid++; timers.set(id, setTimeout(() => { timers.delete(id); fire(tag, 2, { id }); }, ms)); return id; },
     he_clear_timer: id => { clearTimeout(timers.get(id)); timers.delete(id); },
     he_win_w: () => innerWidth, he_win_h: () => innerHeight, he_dpr: () => devicePixelRatio || 1, he_device_memory: () => navigator.deviceMemory || 0,
-    he_user_agent: r => { put(r, navigator.userAgent); }, he_secure: () => isSecureContext ? 1 : 0, he_has_webgpu: () => navigator.gpu ? 1 : 0, he_gpu_readback: () => jspi && G?.compute?.() ? 1 : 0,
+    he_user_agent: r => { put(r, navigator.userAgent); }, he_secure: () => isSecureContext ? 1 : 0, he_has_webgpu: () => navigator.gpu ? 1 : 0, he_gpu_readback: () => jspi && G?.compute?.() ? 1 : 0, he_gpu_name: r => put(r, G?.stats()?.gpu || ''),
     he_prefers_dark: () => matchMedia('(prefers-color-scheme: dark)').matches ? 1 : 0, he_reduced_motion: () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0,
     he_location: (p, n, r) => { put(r, (loc[S(p, n)] || (() => ''))()); },
     he_param: (p, n, r) => { const v = new URLSearchParams(location.search).get(S(p, n)); if (v == null) return 0; put(r, v); return 1; },
