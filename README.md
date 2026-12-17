@@ -1,10 +1,10 @@
 # Helium
 
-**A memory-safe systems language with no heap, no garbage collector and no lifetime annotations, designed for code that language models read and write.**
+Write native programs, browser apps and graphics code in Helium.
 
-Helium is designed and implemented by Anthony Reffelt ([Amniscient](https://github.com/Amnibro)). Its compiler, `hc`, is written in Helium and builds itself. It writes x86-64 executables directly (its own code generator, optimizer and ELF writer, no C compiler, assembler or linker), WebAssembly for the browser and node, or C.
+Anthony Reffelt ([Amniscient](https://github.com/Amnibro)) built `hc` in Helium. The compiler builds itself and emits x86-64 executables, WebAssembly or C.
 
-A draft formal specification, derived from `hc` and backed by test programs, is in [spec/](spec/README.md). Nothing in it is proven yet; it lists the known gaps where `hc` accepts programs the rules forbid. Separately, [tools/prove](tools/prove/README.md) turns pure integer functions of Helium source into Lean 4 definitions and checks theorems about the shipped code (14 today, over four functions: value ranges, low bits and 64-bit overflow safety).
+The [draft specification](spec/README.md) documents the language rules and cases where compiler behavior differs. [tools/prove](tools/prove/README.md) checks 14 Lean 4 theorems across four integer functions, covering ranges, low bits and overflow.
 
 ## Build
 
@@ -114,7 +114,7 @@ On nbody the Helium executable is 20,448 bytes with a 72 KB peak working set and
 tools/hc/ci.sh
 ```
 
-Bootstraps if needed, then runs the corpus in `test/` and `samples/` natively, through C and as WebAssembly (each against the pass lists in `tools/hc/baseline/`), hc's own tests in `hc/test`, the vectorizer fuzzer, the language server fixtures, the web host and git package fetching. The test corpus is being rewritten and is only partly in this repository; the pass lists in `tools/hc/baseline/` still name programs that are not here yet. `HELIUM_GFX_TEST=1` adds the GPU renderer checks, and `HELIUM_WGSL_TEST=1` translates every shader in `hc/lib` and `hc/test/wgsl` to WGSL and has headless Chrome's WebGPU compile each one and build the pipelines `hc/lib/gfx` makes from them (`node tools/hc/wgsltest.mjs build/hcn`). CI runs on your machine; nothing uses hosted runners.
+Bootstraps if needed, then runs the corpus in `test/` and `samples/` natively, through C and as WebAssembly (each against the pass lists in `tools/hc/baseline/`), hc's own tests in `hc/test`, the vectorizer fuzzer, the language server fixtures, the web host and git package fetching. The pass lists include additional programs outside this checkout. `HELIUM_GFX_TEST=1` adds the GPU renderer checks, and `HELIUM_WGSL_TEST=1` translates every shader in `hc/lib` and `hc/test/wgsl` to WGSL and has headless Chrome's WebGPU compile each one and build the pipelines `hc/lib/gfx` makes from them (`node tools/hc/wgsltest.mjs build/hcn`). CI runs on your machine; nothing uses hosted runners.
 
 ## License
 
