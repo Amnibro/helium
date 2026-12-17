@@ -5,6 +5,9 @@ layout(set = 2, binding = 2) uniform sampler2D tex_ao;
 layout(set = 2, binding = 3) uniform sampler2D tex_cloud;
 layout(set = 3, binding = 0) uniform Contact { vec4 lens; vec4 jit; vec4 sun_v; vec4 tune; vec4 cl_u; vec4 cl_v; vec4 cl; };
 layout(location = 0) out vec4 out_rg;
+#ifdef GROUND_CONTACT
+#include "gtao_blur.frag"
+#endif
 float cloud_t(vec3 p) {
 	vec2 uv = vec2(dot(cl_u.xyz, p) + cl_u.w, dot(cl_v.xyz, p) + cl_v.w);
 	vec2 e = smoothstep(vec2(0.5), vec2(0.45), abs(uv - 0.5));
@@ -14,7 +17,11 @@ vec3 view_pos(vec2 px, float z) { vec2 c = vec2(px.x * lens.z * 2.0 - 1.0, 1.0 -
 void main() {
 	ivec2 x = ivec2(gl_FragCoord.xy);
 	ivec2 lim = ivec2(jit.zw) - 1;
+#ifdef GROUND_CONTACT
+	float a = filter_ao(lens.zw);
+#else
 	float a = tune.z > 0.5 ? texture(tex_ao, in_uv).r : 1.0;
+#endif
 	float z = texelFetch(tex_depth, x, 0).r;
 	vec3 n = texelFetch(tex_nd, x, 0).xyz;
 	vec3 l = sun_v.xyz;

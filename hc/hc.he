@@ -6,7 +6,8 @@ use lsp
 use wasm
 use prov
 use waste
-USAGE := "usage: hc <command> file [options] [-- program args...]\n       hc file [options] [-- program args...]\n\ncommands:\n  run        compile natively into the cache and run the program (hc file does too)\n  build      build an executable: -o out (native), or -o out.c for C\n  check      parse and typecheck only (--all: also every typed function nothing calls)\n  fetch      clone the git packages the program declares (--update re-fetches tags and branches)\n  version    print the version\n  help       print this\n\noptions:\n  -o path    output for build (default: the file's name without its extension)\n  --debug    overflow, range and tag checks naming the source line\n  -DNAME=V   a runtime define\n  --offline  fetch no packages: one not in the cache is an error\n  --include file.h   C the program's extern functions come from, built with cc into a shared library\n  --c        build C instead of a native executable\n  --v3       target x86-64-v3 (Haswell and later): AVX2 vector code only, three-operand scalar floats\n  --v4       target x86-64-v4 (AVX-512 F/BW/CD/DQ/VL): --v3 plus AVX-512 integer-lane vector code\n  --vhost    pick --v4, --v3 or neither from the CPU flags of this machine (/proc/cpuinfo), like -march=native\n\nenvironment: HC_LIB (library directory; default: lib beside hc, then hc/lib)"
+use offline
+USAGE := "usage: hc <command> file [options] [-- program args...]\n       hc file [options] [-- program args...]\n\ncommands:\n  run        compile natively into the cache and run the program (hc file does too)\n  build      build an executable: -o out (native), or -o out.c for C\n  check      parse and typecheck only (--all: also every typed function nothing calls)\n  fetch      clone the git packages the program declares (--update re-fetches tags and branches)\n  version    print the version\n  help       print this\n\noptions:\n  -o path    output for build (default: the file's name without its extension)\n  --web      build WebAssembly and helium.js\n  --html     build one offline HTML file with its runtime and WebAssembly\n  --asset name=path   embed a file for read_file(name) with --html (repeatable)\n  --debug    overflow, range and tag checks naming the source line\n  -DNAME=V   a runtime define\n  --offline  fetch no packages: one not in the cache is an error\n  --include file.h   C the program's extern functions come from, built with cc into a shared library\n  --c        build C instead of a native executable\n  --v3       target x86-64-v3 (Haswell and later): AVX2 vector code only, three-operand scalar floats\n  --v4       target x86-64-v4 (AVX-512 F/BW/CD/DQ/VL): --v3 plus AVX-512 integer-lane vector code\n  --vhost    pick --v4, --v3 or neither from the CPU flags of this machine (/proc/cpuinfo), like -march=native\n\nenvironment: HC_LIB (library directory; default: lib beside hc, then hc/lib)"
 VERSION := "hc 0.7 (Helium)"
 setlib():
 	lib byte[>..] ~= []; if env("HC_LIB", lib): LIBDIR.append(lib); return
@@ -34,14 +35,16 @@ compile(a const byte[:], o const byte[:], native bool, chk bool) bool:
 	if chk: return true
 	if !build_packages(): print(PERRS); return false
 	c byte[>..] ~= []
-	if WEB: if !wasm_program(c) { print(LERR); return false } if !write_file(o, c) { print("cannot write ", o); return false } return web_host(o)
+	if WEB: if !wasm_program(c) { print(LERR); return false } return web_host(o, c[..])
 	if native: if !lower_program(c) { print(LERR); return false } if !write_file(o, c) || !make_exec(o) { print("cannot write ", o); return false } return true
 	if !gen_program(c): print(GERR); return false
 	if !write_file(o, c): print("cannot write ", o); return false
 	true
-web_host(o const byte[:]) bool:
-	h byte[>..] ~= []; format(h, LIBDIR, "/../web/web.js"); js byte[>..] ~= []; if !read_file(h[..], js): return true
-	for f ["gpu", "gl"] { h.clear(); format(h, LIBDIR, "/../web/", f, ".js"); read_file(h[..], js) }
+web_host(o const byte[:], wasm const byte[:]) bool:
+	if !offline::ENABLED && !write_file(o, wasm): print("cannot write ", o); return false
+	h byte[>..] ~= []; format(h, LIBDIR, "/../web/web.js"); js byte[>..] ~= []; if !read_file(h[..], js): if offline::ENABLED { print("cannot read ", h[..]); return false } return true
+	for f ["gpu", "gl"] { h.clear(); format(h, LIBDIR, "/../web/", f, ".js"); if !read_file(h[..], js) && offline::ENABLED { print("cannot read ", h[..]); return false } }
+	if offline::ENABLED: return offline::page(o, stem(o)[..], wasm, js[..])
 	d ~= o.len; while d > 0 && o[d - 1] != '/' { d-- } p byte[>..] ~= []; p.append(o[..d]); p.append("helium.js"); old byte[>..] ~= []; if read_file(p[..], old) && old[..] == js[..]: return true
 	if !write_file(p[..], js[..]): print("cannot write ", p[..]); return false
 	true
@@ -82,6 +85,8 @@ main():
 		if m[..] == "--all" && cmd == 3: CHKALL = true; continue
 		if m[..] == "--update" && cmd == 5: PKF = 2; continue
 		if m[..] == "--offline": PKF = -1; continue
+		if m[..] == "--asset" && i < arg_count(): offline::ASSETS.push(i); i += 1; continue
+		if m[..] == "--html": offline::ENABLED = true; WEB = true; native = true; continue
 		if m[..] == "--web": WEB = true; native = true; continue
 		if m[..] == "-o" && i < arg_count(): out.clear(); arg(i, out); i += 1; continue
 		if m[..] == "--include" && i < arg_count(): h byte[>..] ~= []; arg(i, h); HINC.append(h[..]); HINC.push('\n'); i += 1; continue
@@ -90,6 +95,8 @@ main():
 		if src.len == 0 && (m.len == 0 || m[0] != '-'): src.append(m[..]); continue
 		if cmd == 2: shq(pa, m[..]); continue
 		print("hc: unknown option ", m[..]); exit(2)
+	if offline::ASSETS.len > 0 && !offline::ENABLED: print("hc: --asset requires --html"); exit(2)
+	if offline::ENABLED && cmd != 1: print("hc: use build --html"); exit(2)
 	if src.len == 0: print(USAGE); exit(2)
 	setlib()
 	if !V3 { VLN = 2 } else if V4 { nv8 byte[>..] ~= []; if !env("HC_VLN4", nv8) { VLN = 8 } }
@@ -97,7 +104,8 @@ main():
 	PKF = if PKF < 0 { 0 } else { max(PKF, 1) }
 	if cmd == 5: exit(if load_program(src[..]) { 0 } else { print(DERR); 1 })
 	if cmd == 3: exit(if compile(src[..], "", true, true) { 0 } else { 1 })
-	if cmd == 1 && out.len == 0: out.append(stem(src[..]))
+	if cmd == 1 && out.len == 0: out.append(stem(src[..])); if offline::ENABLED { out.append(".html") }
+	if offline::ENABLED && (out.len <= 5 || out[^5..] != ".html" || out[..] == src[..]): print("hc: --html needs a separate .html output"); exit(2)
 	if cmd == 1 && out.len > 2 && out[^2..] == ".c": native = false
 	if cmd == 2:
 		cd byte[>..] ~= []; if !env("XDG_CACHE_HOME", cd) || cd.len == 0 { cd.clear(); env("HOME", cd); cd.append("/.cache") } cd.append("/hc"); mk byte[>..] ~= []; mk.append("mkdir -p"); shq(mk, cd[..]); run_command(mk[..])
@@ -114,4 +122,3 @@ dump_tokens(path const byte[:]) bool:
 		if k == T_IDENT { format(o, "identifier ", tok_text(i)) } else if k == T_INT { format(o, "integer literal ", t.v, " (", tok_text(i), ")") } else if k == T_FLT { format(o, "float literal ", tok_f64(flt_bits(tok_text(i)))) } else if k == T_STR { o.append("string literal \""); for c tok_str(i) { if c == '\n' { o.append("\\n") } else if c == '\t' { o.append("\\t") } else if c == '\r' { o.append("\\r") } else if c == 0 { o.append("\\0") } else if c == '\\' || c == '"' || c == '\'' { o.push('\\'); o.push(c) } else if c < 32 || c >= 127 { format(o, "\\x", "0123456789abcdef"[(c >> 4) as int], "0123456789abcdef"[(c & 15) as int]) } else { o.push(c) } } o.push('"') } else { o.append(tname(if k == K_INT { K_I64 } else if k == K_UINT { K_U64 } else if k == K_BYTE { K_U8 } else if k == K_REAL { K_F64 } else { k })) }
 		o.push('\n')
 	if o.len > 0 { o.pop() } print(o[..]); true
-

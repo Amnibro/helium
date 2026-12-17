@@ -84,6 +84,7 @@ Use `build/hcn` in place of `hc` below or put it on your path.
 |---|---|
 | `hc run file [-- args]` | compile natively into `~/.cache/hc` and run (`hc file` does the same) |
 | `hc build file [-o out]` | build an executable; `-o out.c` writes C, `--web` writes `out.wasm` |
+| `hc build --html file [-o app.html]` | package [one offline HTML file](samples_web/packing/README.md) with WebAssembly, the browser runtime and optional `--asset name=path` files |
 | `hc check file` | parse and typecheck only |
 | `hc fetch [--update] file` | clone the git packages the program declares (`import name from "owner/repo@ref";`) |
 | `hc lsp` | language server: diagnostics, navigation, rename, completion and inlay hints |

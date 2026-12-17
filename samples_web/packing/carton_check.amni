@@ -1,0 +1,19 @@
+import os;
+import cartons;
+fn main() {
+	var qty u32[>..]=[];
+	for i in cartons::LIMIT { qty.push((1+i%99) as u32); }
+	if !cartons::open() { print("no GPU"); exit(2); }
+	for n in [1,63,64,77,1000,cartons::LIMIT,7] {
+		let size=1+n%107;
+		let units,boxes,gpu=cartons::count(qty[..n],size);
+		var u=0;
+		var b=0;
+		for q in qty[..n] { u+=q as int; b+=(q as int+size-1)/size; }
+		if !gpu || units!=u || boxes!=b || cartons::bank.entries.len!=1 { print("mismatch ",n," ",gpu," ",units," ",boxes," vs ",u," ",b); exit(1); }
+	}
+	cartons::close();
+	let u,b,g=cartons::count(qty[..7],3);
+	if g || u!=28 || b!=12 || cartons::bank.entries.len!=0 { exit(3); }
+	print("7 GPU batches, 1 cached pipeline, CPU fallback ok");
+}

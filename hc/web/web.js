@@ -14,7 +14,7 @@ export async function start(o = {}) {
   const S = (p, n) => td.decode(B(p, n)), cz = p => { const m = u8(); let e = p; while (m[e]) e++; return td.decode(m.subarray(p, e)); };
   const wst = (p, n) => { u8().fill(0, p, p + 144); dv().setUint32(p + 24, 0o100644, true); dv().setBigInt64(p + 48, BigInt(n), true); };
   const put = (r, v) => { const b = typeof v === 'string' ? te.encode(v) : v, p = ex.he_grow(r, b.length); u8().set(b, p); return b.length; };
-  const out = (s, err) => { let b = (err ? ebuf : obuf) + s, i; while ((i = b.indexOf('\n')) >= 0) { { const l = b.slice(0, i); err ? console.error(o.err = l) : console.log(l); } b = b.slice(i + 1); } err ? ebuf = b : obuf = b; };
+  const out = (s, err) => { let b = (err ? ebuf : obuf) + s, i; while ((i = b.indexOf('\n')) >= 0) { { const l = b.slice(0, i); err ? console.error(o.err = l) : console.log(l); o.output?.(l, err); } b = b.slice(i + 1); } err ? ebuf = b : obuf = b; };
   const fail = e => { if (closed) return; dead = true; frames = false; if (e && e.helium_exit !== undefined) { e.helium_exit && o.onerror?.(e); return; } console.error('helium trapped:', e); o.onerror?.(e); };
   const run = (f, a) => { if (dead || !ex[f]) return; busy++; let r; try { r = (px[f] || ex[f])(...a); } catch (e) { busy--; fail(e); return; } if (r instanceof Promise) return r.then(v => v, fail).finally(() => { busy--; drain(); }); busy--; return r; };
   const drain = () => { while (!busy && q.length && !dead) { const [f, a, c] = q.shift(); cur = c; run(f, a); cur = null; } };
@@ -77,7 +77,7 @@ export async function start(o = {}) {
     he_timer: (ms, tag) => { const id = nid++; timers.set(id, setTimeout(() => { timers.delete(id); fire(tag, 2, { id }); }, ms)); return id; },
     he_clear_timer: id => { clearTimeout(timers.get(id)); timers.delete(id); },
     he_win_w: () => innerWidth, he_win_h: () => innerHeight, he_dpr: () => devicePixelRatio || 1, he_device_memory: () => navigator.deviceMemory || 0,
-    he_user_agent: r => { put(r, navigator.userAgent); }, he_secure: () => isSecureContext ? 1 : 0, he_has_webgpu: () => navigator.gpu ? 1 : 0,
+    he_user_agent: r => { put(r, navigator.userAgent); }, he_secure: () => isSecureContext ? 1 : 0, he_has_webgpu: () => navigator.gpu ? 1 : 0, he_gpu_readback: () => jspi && G?.compute?.() ? 1 : 0,
     he_prefers_dark: () => matchMedia('(prefers-color-scheme: dark)').matches ? 1 : 0, he_reduced_motion: () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0,
     he_location: (p, n, r) => { put(r, (loc[S(p, n)] || (() => ''))()); },
     he_param: (p, n, r) => { const v = new URLSearchParams(location.search).get(S(p, n)); if (v == null) return 0; put(r, v); return 1; },
@@ -147,7 +147,7 @@ export async function start(o = {}) {
     sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan, atan2: Math.atan2, sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh, exp: Math.exp, log: Math.log, log2: Math.log2, log10: Math.log10, pow: Math.pow, cbrt: Math.cbrt, hypot: Math.hypot, expm1: Math.expm1, log1p: Math.log1p,
     sinf: Math.sin, cosf: Math.cos, tanf: Math.tan, asinf: Math.asin, acosf: Math.acos, atanf: Math.atan, atan2f: Math.atan2, expf: Math.exp, logf: Math.log, log2f: Math.log2, log10f: Math.log10, powf: Math.pow, cbrtf: Math.cbrt, hypotf: Math.hypot
   };
-  const res = await fetch(url), bytes = await res.arrayBuffer(), mod = await WebAssembly.compile(bytes);
+  const bytes = url instanceof Uint8Array || url instanceof ArrayBuffer ? url : await (await fetch(url)).arrayBuffer(), mod = await WebAssembly.compile(bytes);
   const meta = new Uint8Array(WebAssembly.Module.customSections(mod, 'he.mem')[0] || new ArrayBuffer(5)), pages = meta[0] | meta[1] << 8 | meta[2] << 16 | meta[3] << 24;
   mem = new WebAssembly.Memory({ initial: pages, maximum: 65536, shared: meta[4] === 1 });
   if (WebAssembly.Module.imports(mod).some(i => i.name === 'SDL_CreateGPUDevice')) { G = sdlgpu({ u8, dv, mmap, munmap: unmap, files, canvas: () => o.canvas || document.querySelector('canvas[data-helium]'), canWait: () => jspi, saved: o.onsave, input: o.input, hint: o.onhint, gethint: o.gethint }); jspi = !!WebAssembly.Suspending && o.jspi !== false; await G.init(); for (const [k, f] of Object.entries(G.env)) env[k] = jspi && G.waiting.includes(k) ? new WebAssembly.Suspending(f) : f; }

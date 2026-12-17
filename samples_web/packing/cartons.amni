@@ -1,0 +1,44 @@
+import gfx;
+import gfx.kernels;
+namespace cartons;
+let LIMIT=10000;
+let shader="layout(local_size_x=64) in;\nlayout(std430,set=0,binding=0) readonly buffer In { uint qty[]; };\nlayout(std430,set=1,binding=0) buffer Out { uint total[]; };\nlayout(set=2,binding=0) uniform U { vec4 info; };\nvoid main(){uint i=gl_GlobalInvocationID.x;uint size=uint(info.y);if(i<uint(info.x)){uint n=qty[i];atomicAdd(total[0],n);atomicAdd(total[1],1u+(n-1u)/size);atomicAdd(total[2],1u);}}";
+var bank kernels::Bank;
+var input gfx::Buffer;
+var summary gfx::Buffer;
+var ready=false;
+fn open() bool {
+	if ready { return true; }
+	if !gfx::open_headless(1,1) { return false; }
+	if !gfx::has_compute() { gfx::close(); return false; }
+	let read=gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ;
+	input=gfx::buffer(read,LIMIT*4,"");
+	summary=gfx::buffer(read | gfx::BUFFER_COMPUTE_WRITE,12,"");
+	ready=input.id!=0 && summary.id!=0;
+	if !ready { gfx::close(); }
+	ready
+}
+fn close() {
+	if ready { kernels::clear(bank); gfx::release(input); gfx::release(summary); gfx::close(); ready=false; }
+}
+fn count(qty const u32[:],size int) int,int,bool {
+	if qty.len==0 || qty.len>LIMIT || size<1 || size>99999 { return 0,0,false; }
+	if ready {
+		let pipe=kernels::get(bank,embed_shader("comp",shader));
+		var zero u32[3]=[0,0,0];
+		if pipe.id!=0 && gfx::update_buffer(input,bytes_of(qty)[..qty.len*4]) && gfx::update_buffer(summary,bytes_of(zero)) && gfx::begin_compute([summary]) {
+			gfx::bind(pipe);
+			gfx::bind_storage_buffer(gfx::COMPUTE,0,input);
+			gfx::uniforms(gfx::COMPUTE,0,float4 { qty.len as f32,size as f32,0.0,0.0 });
+			gfx::dispatch((qty.len+63)/64,1,1);
+			gfx::end_compute();
+			var out u32[>..]=[];
+			if gfx::read_buffer(summary,out,3) && out[2] as int==qty.len { return out[0] as int,out[1] as int,true; }
+		}
+		close();
+	}
+	var units=0;
+	var boxes=0;
+	for v in qty { units+=v as int; boxes+=1+(v as int-1)/size; }
+	return units,boxes,false;
+}

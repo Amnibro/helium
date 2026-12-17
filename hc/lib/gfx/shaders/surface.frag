@@ -537,14 +537,24 @@ void rect_light(vec3 d, vec3 ld, vec4 la, vec4 lr, vec3 n, vec3 v, vec3 f0, floa
 		vec3 hx = s < 0 ? ex : ex / float(sub);
 		vec3 hy = s < 0 ? ey : ey / float(sub);
 		vec3 c = s < 0 ? d : d + hx * (float(s % sub) * 2.0 + 1.0 - float(sub)) + hy * (float(s / sub) * 2.0 + 1.0 - float(sub));
+		vec3 corner0 = c + hx * -1.0 + hy * -1.0;
+		vec3 corner1 = c + hx + hy * -1.0;
+		vec3 corner2 = c + hx + hy;
+		vec3 corner3 = c + hx * -1.0 + hy;
+		float d0 = dot(n,corner0);
+		float d1 = dot(n,corner1);
+		float d2 = dot(n,corner2);
+		float d3 = dot(n,corner3);
 		int k = 0;
-		for (int e = 0; e < 4; e++) {
-			vec3 a = c + hx * (e == 1 || e == 2 ? 1.0 : -1.0) + hy * (e >= 2 ? 1.0 : -1.0);
-			vec3 b = c + hx * (e == 0 || e == 1 ? 1.0 : -1.0) + hy * (e == 1 || e == 2 ? 1.0 : -1.0);
-			float da = dot(n, a);
-			float db = dot(n, b);
-			if (da >= 0.0) { o[k] = a; k++; }
-			if ((da >= 0.0 && db < 0.0) || (da < 0.0 && db >= 0.0)) { o[k] = a + (b - a) * (da / (da - db)); k++; }
+		if (min(min(d0,d1),min(d2,d3)) >= 0.0) {
+			o[0] = corner0; o[1] = corner1; o[2] = corner2; o[3] = corner3; k = 4;
+		} else if (max(max(d0,d1),max(d2,d3)) >= 0.0) {
+#define CLIP_EDGE(A,B,DA,DB) if (DA >= 0.0) { o[k] = A; k++; } if ((DA >= 0.0 && DB < 0.0) || (DA < 0.0 && DB >= 0.0)) { o[k] = A + (B - A) * (DA / (DA - DB)); k++; }
+			CLIP_EDGE(corner0,corner1,d0,d1)
+			CLIP_EDGE(corner1,corner2,d1,d2)
+			CLIP_EDGE(corner2,corner3,d2,d3)
+			CLIP_EDGE(corner3,corner0,d3,d0)
+#undef CLIP_EDGE
 		}
 		if (k < 3) { if (s < 0) break; continue; }
 		if (s < 0) {

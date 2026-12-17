@@ -1,0 +1,19 @@
+use std
+into kernels.amni
+```amni
+import gfx;
+namespace kernels;
+struct Kernel { code byte[>..], pipe gfx::ComputePipeline }
+struct Bank { entries Kernel[>..] }
+fn get(bank Bank&, code const byte[:]) gfx::ComputePipeline {
+	for i in bank.entries.len { if bank.entries[i].code[..]==code { return bank.entries[i].pipe; } }
+	if code.len==0 || !gfx::has_compute() { return gfx::ComputePipeline { .. }; }
+	let pipe=gfx::compute_pipeline(code);
+	if pipe.id!=0 { bank.entries.push(Kernel { pipe:pipe, .. }); bank.entries[bank.entries.len-1].code.append(code); }
+	pipe
+}
+fn clear(bank Bank&) {
+	for i in bank.entries.len { gfx::release(bank.entries[i].pipe); }
+	bank.entries.clear();
+}
+```

@@ -1,0 +1,22 @@
+use base64
+use os
+namespace offline
+var ENABLED bool
+var ASSETS int[>..]
+pack(dst byte[>..]&, data const byte[:]):
+	dst.append("bytes('"); base64::encode(dst, data); dst.append("')")
+page(o const byte[:], title const byte[:], wasm const byte[:], js const byte[:]) bool:
+	html byte[>..] ~= []
+	html.append("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Helium</title><body><noscript>This app needs JavaScript and WebAssembly.</noscript><script type=module>\n")
+	html.append(js)
+	html.append("\nconst bytes=s=>Uint8Array.fromBase64?Uint8Array.fromBase64(s):Uint8Array.from(atob(s),c=>c.charCodeAt(0)),files=new Map(),log=document.createElement('pre'),output=(s,err)=>{if(!log.isConnected)document.body.append(log);log.append(document.createTextNode(s+'\\n'))};log.style.whiteSpace='pre-wrap';try{document.title=td.decode(")
+	pack(html, title); html.append(");\n")
+	for idx, j ASSETS:
+		entry byte[>..] ~= []; arg(idx, entry); p ~= 0; while p < entry.len && entry[p] != '=' { p++ }
+		if p == 0 || p + 1 >= entry.len: print("hc: --asset expects name=path"); return false
+		for k j { prior byte[>..] ~= []; arg(ASSETS[k], prior); if prior.len > p && prior[..p + 1] == entry[..p + 1] { print("hc: duplicate asset ", entry[..p]); return false } }
+		data byte[>..] ~= []; if !read_file(entry[p + 1..], data): print("hc: cannot read asset ", entry[p + 1..]); return false
+		html.append("files.set(td.decode("); pack(html, entry[..p]); html.append("),"); pack(html, data[..]); html.append(");\n")
+	html.append("const app=await start({files,output,onerror:e=>output('Helium: '+(e.message??('exit '+e.helium_exit)),true),wasm:"); pack(html, wasm); html.append("});await app.done}catch(e){output('Helium: '+e.message,true);console.error(e)}\n</script></body></html>\n")
+	if !write_file(o, html[..]): print("cannot write ", o); return false
+	true
