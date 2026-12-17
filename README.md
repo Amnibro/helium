@@ -166,7 +166,7 @@ The largest leads come from recursive inlining in `fib` and region allocation in
 
 ## Tests
 
-Run `tools/hc/ci.sh` locally. The suite covers native, C and WebAssembly output, the vectorizer, language server, package fetching and library tests. Some pass lists include programs outside the checkout. Set `HELIUM_GFX_TEST=1` for the renderer or `HELIUM_WGSL_TEST=1` for browser shader and pipeline checks.
+Run [`tools/hc/ci.sh`](tools/hc/ci.sh) locally. The suite covers native, C and WebAssembly output, the vectorizer, language server, package fetching and library tests. Set `HELIUM_GFX_TEST=1` for the renderer or `HELIUM_WGSL_TEST=1` for browser shader and pipeline checks.
 
 ## License
 
