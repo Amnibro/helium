@@ -1,0 +1,705 @@
+namespace mesh2hair;
+// Port of vibegameengine/mesh-2-hair (MIT): chroma-key skin, scalp and lip fill, HMG guides.
+import math;
+import vec;
+
+struct Opt { guides int, points int, green f32, width f32 }
+
+var head_p f32[>..];
+var head_n f32[>..];
+var head_c f32[>..];
+var head_i int[>..];
+var guide_p f32[>..];
+var guide_z int[>..];
+var guide_rgb f32[>..];
+var zone_tris int[>..];
+var pole_p f32[>..];
+var pole_kind int[>..];
+var pole_v int[>..];
+var n_guides int;
+var n_pts int;
+var head_center float3;
+var head_scale f32;
+var spill f32;
+var demo_cuff int;
+var half_w f32;
+
+fn opt() Opt { Opt { guides: 8, points: 7, green: 0.28, width: 0.00035 } }
+fn zone_name(z int) const byte[:] {
+	if z == 0 { return "head"; }
+	if z == 1 { return "mustache"; }
+	if z == 2 { return "beard"; }
+	if z == 3 { return "stubble"; }
+	if z == 4 { return "brow"; }
+	"skin"
+}
+
+fn to_lin(c real) real {
+	if c <= 0.04045 { return c / 12.92; }
+	pow((c + 0.055) / 1.055, 2.4)
+}
+fn accessory(rs real, gs real, bs real) real {
+	let max_c = max(rs, max(gs, bs));
+	let min_c = min(rs, min(gs, bs));
+	let chroma = max_c - min_c;
+	if max_c < 0.07 || chroma < 0.075 { return 0.0; }
+	let sat = chroma / max(0.07, max_c);
+	if sat < 0.28 { return 0.0; }
+	var cool = 0.0;
+	let blue_over_red = bs - rs;
+	if blue_over_red > 0.075 {
+		let g_over_b = gs / max(0.03, bs);
+		if g_over_b < 1.66 {
+			let excl = if g_over_b <= 1.34 { 1.0 } else { max(0.0, 1.0 - (g_over_b - 1.34) / 0.32) };
+			let sat_gate = min(1.0, max(0.0, (sat - 0.28) / 0.24));
+			let excess = min(1.0, (blue_over_red - 0.075) / 0.26);
+			let cyan = if min(gs, bs) > rs + 0.06 { min(1.0, (min(gs, bs) - rs - 0.06) / 0.22) } else { 0.0 };
+			cool = max(excess * 0.92, cyan) * sat_gate * excl;
+		}
+	}
+	var violet = 0.0;
+	if bs > gs + 0.11 && rs > gs + 0.04 && bs > rs * 0.68 {
+		let sat_gate = min(1.0, max(0.0, (sat - 0.32) / 0.24));
+		violet = min(1.0, ((bs - gs - 0.11) / 0.26) * sat_gate);
+	}
+	max(0.0, min(1.0, max(cool, violet)))
+}
+fn pigment(rs real, gs real, bs real) real, real, real, real {
+	let r = to_lin(max(0.0, rs));
+	let g = to_lin(max(0.0, gs));
+	let b = to_lin(max(0.0, bs));
+	let acc = accessory(rs, gs, bs);
+	let gate = if acc > 0.08 { max(0.0, 1.0 - min(1.0, (acc - 0.08) * 1.65)) } else { 1.0 };
+	let primary = max(0.0, gs - max(rs, bs));
+	var lime = 0.0;
+	if gs >= rs * 0.95 && gs > bs + 0.075 {
+		let rb = 0.72 * rs + 0.28 * bs;
+		let gt = min(1.0, max(0.0, (gs - rs * 0.95) / 0.1));
+		lime = max(0.0, gs - rb) * 0.54 * gt;
+	}
+	let green = max(primary, min(1.0, primary * 0.76 + lime)) * gate;
+	let natural = 0.52 * r + 0.48 * b;
+	let lin_ex = max(0.0, g - natural);
+	let rel = if lin_ex > 0.003 { lin_ex / max(0.035, g + 0.22 * r) } else { 0.0 };
+	let olive = if gs > bs + 0.05 { max(0.0, gs - (0.64 * rs + 0.36 * bs)) } else { 0.0 };
+	var spill_v = green * 1.35;
+	if rel * 1.18 > spill_v { spill_v = rel * 1.18; }
+	if olive * 1.25 > spill_v { spill_v = olive * 1.25; }
+	if spill_v > 1.0 { spill_v = 1.0; }
+	spill_v = spill_v * gate;
+	let clean_g = g - spill_v * lin_ex;
+	return green, spill_v, acc, clean_g;
+}
+
+fn at3(p const f32[:], i int) float3 { float3 { p[i * 3], p[i * 3 + 1], p[i * 3 + 2] } }
+fn push3(a f32[>..]&, v float3) { a.push(v.x); a.push(v.y); a.push(v.z); }
+fn unit_or(v float3, fb float3) float3 {
+	if length(v) < 1e-8 { return fb; }
+	normalize(v)
+}
+fn pot(n int) int { var c = 1; while c < n { c = c * 2; } c }
+
+var ek_lo int[>..];
+var ek_hi int[>..];
+var ek_n int[>..];
+var ek_cap int;
+
+fn edge_reset(nedge int) {
+	ek_cap = pot(max(nedge * 2, 16));
+	ek_lo.clear(); ek_lo.resize(ek_cap, -1);
+	ek_hi.clear(); ek_hi.resize(ek_cap, -1);
+	ek_n.clear(); ek_n.resize(ek_cap, 0);
+}
+fn edge_add(a int, b int) {
+	var lo = a; var hi = b;
+	if lo > hi { lo = b; hi = a; }
+	var i = (lo * 1315423911 + hi * 2654435761) & (ek_cap - 1);
+	if i < 0 { i = -i; }
+	i = i & (ek_cap - 1);
+	var steps = 0;
+	while steps < ek_cap {
+		if ek_lo[i] < 0 { ek_lo[i] = lo; ek_hi[i] = hi; ek_n[i] = 1; return; }
+		if ek_lo[i] == lo && ek_hi[i] == hi { ek_n[i] = ek_n[i] + 1; return; }
+		i = (i + 1) & (ek_cap - 1);
+		steps = steps + 1;
+	}
+}
+fn count_edges(idx const int[:], want int) int {
+	let nt = idx.len / 3;
+	edge_reset(nt * 3 + 8);
+	for t in nt {
+		let a = idx[t * 3]; let b = idx[t * 3 + 1]; let c = idx[t * 3 + 2];
+		edge_add(a, b); edge_add(b, c); edge_add(c, a);
+	}
+	var n = 0;
+	for i in ek_cap { if ek_n[i] == want { n = n + 1; } }
+	n
+}
+fn open_edges() int {
+	var bad = 0;
+	let nt = head_i.len / 3;
+	if nt == 0 { return 0; }
+	edge_reset(nt * 3 + 8);
+	for t in nt {
+		edge_add(head_i[t * 3], head_i[t * 3 + 1]);
+		edge_add(head_i[t * 3 + 1], head_i[t * 3 + 2]);
+		edge_add(head_i[t * 3 + 2], head_i[t * 3]);
+	}
+	for i in ek_cap { if ek_n[i] != 0 && ek_n[i] != 2 { bad = bad + 1; } }
+	bad
+}
+
+fn recompute_normals() {
+	let nv = head_p.len / 3;
+	head_n.clear();
+	head_n.resize(nv * 3, 0.0);
+	for t in head_i.len / 3 {
+		let a = head_i[t * 3]; let b = head_i[t * 3 + 1]; let c = head_i[t * 3 + 2];
+		let e1 = at3(head_p, b) - at3(head_p, a);
+		let e2 = at3(head_p, c) - at3(head_p, a);
+		let cr = cross(e1, e2);
+		for k in 3 {
+			let v = if k == 0 { a } else if k == 1 { b } else { c };
+			head_n[v * 3] = head_n[v * 3] + cr.x;
+			head_n[v * 3 + 1] = head_n[v * 3 + 1] + cr.y;
+			head_n[v * 3 + 2] = head_n[v * 3 + 2] + cr.z;
+		}
+	}
+	for v in nv {
+		let n = unit_or(at3(head_n, v), float3 { 0.0, 1.0, 0.0 });
+		head_n[v * 3] = n.x; head_n[v * 3 + 1] = n.y; head_n[v * 3 + 2] = n.z;
+	}
+}
+
+fn cap_kind(cx real, cy real, cz real) int {
+	let s = max(head_scale as real, 1e-4);
+	let dy = cy - (head_center.y as real);
+	let dz = cz - (head_center.z as real);
+	if dy > 0.55 * s { return 0; }
+	if dz > 0.12 * s && dy > -0.15 * s { return 1; }
+	2
+}
+fn add_cap(ring int[>..]&) {
+	let m = ring.len;
+	if m < 3 { return; }
+	var cx = 0.0; var cy = 0.0; var cz = 0.0;
+	var nx = 0.0; var ny = 0.0; var nz = 0.0;
+	var cr = 0.0; var cg = 0.0; var cb = 0.0;
+	for i in m {
+		let a = ring[i];
+		let b = ring[(i + 1) % m];
+		let ax = head_p[a * 3] as real; let ay = head_p[a * 3 + 1] as real; let az = head_p[a * 3 + 2] as real;
+		let bx = head_p[b * 3] as real; let by = head_p[b * 3 + 1] as real; let bz = head_p[b * 3 + 2] as real;
+		nx = nx + (ay - by) * (az + bz);
+		ny = ny + (az - bz) * (ax + bx);
+		nz = nz + (ax - bx) * (ay + by);
+		cx = cx + ax; cy = cy + ay; cz = cz + az;
+		cr = cr + (head_c[a * 3] as real); cg = cg + (head_c[a * 3 + 1] as real); cb = cb + (head_c[a * 3 + 2] as real);
+	}
+	let inv = 1.0 / (m as real);
+	cx = cx * inv; cy = cy * inv; cz = cz * inv;
+	cr = cr * inv; cg = cg * inv; cb = cb * inv;
+	var nn = unit_or(float3 { nx as f32, ny as f32, nz as f32 }, float3 { 0.0, 1.0, 0.0 });
+	let outward = float3 { (cx - head_center.x as real) as f32, (cy - head_center.y as real) as f32, (cz - head_center.z as real) as f32 };
+	if dot(nn, outward) < 0.0 {
+		nn = nn * -1.0;
+		for i in m / 2 {
+			let j = m - 1 - i;
+			let tmp = ring[i];
+			ring[i] = ring[j];
+			ring[j] = tmp;
+		}
+	}
+	var mean_r = 0.0;
+	for i in m {
+		let a = ring[i];
+		let dx = head_p[a * 3] as real - cx;
+		let dy = head_p[a * 3 + 1] as real - cy;
+		let dz = head_p[a * 3 + 2] as real - cz;
+		mean_r = mean_r + sqrt(dx * dx + dy * dy + dz * dz);
+	}
+	mean_r = mean_r * inv;
+	let kind = cap_kind(cx, cy, cz);
+	let factor = if kind == 0 { 0.5 } else { 0.22 };
+	let h = max(mean_r * factor, head_scale as real * 0.02);
+	let pole = float3 { (cx + nn.x as real * h) as f32, (cy + nn.y as real * h) as f32, (cz + nn.z as real * h) as f32 };
+	let pv = head_p.len / 3;
+	push3(head_p, pole);
+	push3(head_n, nn);
+	head_c.push(cr as f32); head_c.push(cg as f32); head_c.push(cb as f32);
+	push3(pole_p, pole);
+	pole_kind.push(kind);
+	pole_v.push(pv);
+	for i in m {
+		head_i.push(ring[i]);
+		head_i.push(ring[(i + 1) % m]);
+		head_i.push(pv);
+	}
+}
+fn close_holes() {
+	let nt = head_i.len / 3;
+	edge_reset(nt * 3 + 8);
+	for t in nt {
+		edge_add(head_i[t * 3], head_i[t * 3 + 1]);
+		edge_add(head_i[t * 3 + 1], head_i[t * 3 + 2]);
+		edge_add(head_i[t * 3 + 2], head_i[t * 3]);
+	}
+	var ea int[>..] = [];
+	var eb int[>..] = [];
+	for i in ek_cap {
+		if ek_n[i] == 1 { ea.push(ek_lo[i]); eb.push(ek_hi[i]); }
+	}
+	var used byte[>..] = [];
+	used.resize(ea.len, 0);
+	for start in ea.len {
+		if used[start] != 0 { continue; }
+		var ring int[>..] = [];
+		used[start] = 1;
+		ring.push(ea[start]);
+		ring.push(eb[start]);
+		var prev = ea[start];
+		var cur = eb[start];
+		var closed = false;
+		var steps = 0;
+		while steps < ea.len + 2 {
+			steps = steps + 1;
+			var nxt = -1;
+			var ei = -1;
+			for e in ea.len {
+				if used[e] != 0 { continue; }
+				if ea[e] == cur && eb[e] != prev { nxt = eb[e]; ei = e; break; }
+				if eb[e] == cur && ea[e] != prev { nxt = ea[e]; ei = e; break; }
+			}
+			if nxt < 0 { break; }
+			used[ei] = 1;
+			if nxt == ring[0] { closed = true; break; }
+			ring.push(nxt);
+			prev = cur;
+			cur = nxt;
+		}
+		if closed { add_cap(ring); }
+	}
+}
+
+var hair_c f32[>..];
+var hair_z int[>..];
+var hair_rgb f32[>..];
+
+fn nearest_hair(zone int, p float3) int {
+	var best = -1;
+	var bd = 1e30;
+	for i in hair_z.len {
+		if hair_z[i] != zone { continue; }
+		let d = at3(hair_c, i) - p;
+		let dd = dot(d, d) as real;
+		if dd < bd { bd = dd; best = i; }
+	}
+	best
+}
+fn nearest_skin(p float3) int {
+	var best = 0;
+	var bd = 1e30;
+	let nv = head_p.len / 3;
+	for i in nv {
+		let d = at3(head_p, i) - p;
+		let dd = dot(d, d) as real;
+		if dd < bd { bd = dd; best = i; }
+	}
+	best
+}
+fn root_on_skin(zone int) float3 {
+	var acc = float3 { 0.0, 0.0, 0.0 };
+	var n = 0;
+	for i in hair_z.len {
+		if hair_z[i] != zone { continue; }
+		acc = acc + at3(hair_c, i);
+		n = n + 1;
+	}
+	if n == 0 { return head_center; }
+	let q = acc * (1.0 / (n as f32));
+	let s = nearest_skin(q);
+	var nrm = at3(head_n, s);
+	if dot(nrm, q - at3(head_p, s)) < 0.0 { nrm = nrm * -1.0; }
+	at3(head_p, s) + unit_or(nrm, float3 { 0.0, 1.0, 0.0 }) * 0.0015
+}
+fn sample_roots(zone int, n int, out f32[>..]&) {
+	var fans int[>..] = [];
+	let want = if zone == 0 { 0 } else if zone == 1 { 1 } else if zone == 2 { 2 } else { -1 };
+	if want >= 0 {
+		for t in head_i.len / 3 {
+			let c = head_i[t * 3 + 2];
+			for p in pole_kind.len {
+				if pole_kind[p] == want && pole_v[p] == c { fans.push(t); break; }
+			}
+		}
+	}
+	if fans.len == 0 {
+		let r = root_on_skin(zone);
+		for i in n { push3(out, r); }
+		return;
+	}
+	for i in n {
+		let t = fans[(i * fans.len) / n];
+		let a = at3(head_p, head_i[t * 3]);
+		let b = at3(head_p, head_i[t * 3 + 1]);
+		let c = at3(head_p, head_i[t * 3 + 2]);
+		let u = 0.22 + ((i % 3) as real) * 0.08;
+		let v = 0.22;
+		let w = 1.0 - u - v;
+		push3(out, a * (u as f32) + b * (v as f32) + c * (w as f32));
+	}
+}
+fn fit_zone(zone int, guides int, k int) {
+	if zone < 0 || zone >= zone_tris.len || zone_tris[zone] <= 0 { return; }
+	var roots f32[>..] = [];
+	sample_roots(zone, guides, roots);
+	var mean = float3 { 0.0, 0.0, 0.0 };
+	for i in guides { mean = mean + at3(roots, i); }
+	mean = mean * (1.0 / (guides as f32));
+	var far_i = nearest_hair(zone, mean);
+	var far_d = 0.0;
+	for i in hair_z.len {
+		if hair_z[i] != zone { continue; }
+		let d = dot(at3(hair_c, i) - mean, at3(hair_c, i) - mean) as real;
+		if d > far_d { far_d = d; far_i = i; }
+	}
+	if far_i < 0 { return; }
+	let far = at3(hair_c, far_i);
+	let reach = sqrt(far_d);
+	let flow = unit_or(far - mean, float3 { 0.0, -1.0, 0.0 });
+	var cr = 0.0; var cg = 0.0; var cb = 0.0; var cn = 0;
+	for i in hair_z.len {
+		if hair_z[i] != zone { continue; }
+		cr = cr + (hair_rgb[i * 3] as real);
+		cg = cg + (hair_rgb[i * 3 + 1] as real);
+		cb = cb + (hair_rgb[i * 3 + 2] as real);
+		cn = cn + 1;
+	}
+	if cn == 0 { cn = 1; }
+	let base = n_guides;
+	for g in guides {
+		let root = at3(roots, g);
+		push3(guide_p, root);
+		for s in 1..k {
+			let target = root + flow * ((reach * (s as real) / ((k - 1) as real)) as f32);
+			let hi = nearest_hair(zone, target);
+			let q = if hi >= 0 { at3(hair_c, hi) } else { target };
+			push3(guide_p, q * 0.72 + target * 0.28);
+		}
+		guide_z.push(zone);
+		guide_rgb.push((cr / (cn as real)) as f32);
+		guide_rgb.push((cg / (cn as real)) as f32);
+		guide_rgb.push((cb / (cn as real)) as f32);
+		n_guides = n_guides + 1;
+	}
+	if base == n_guides { return; }
+}
+
+fn classify_zone(p float3, dist real) int {
+	let s = max(head_scale as real, 1e-4);
+	let rel = (p - head_center) * (1.0 / (s as f32));
+	let rx = rel.x as real; let ry = rel.y as real; let rz = rel.z as real;
+	let ds = dist / s;
+	if rz > 0.35 && ry > 0.15 && ry < 0.9 && abs(rx) < 0.9 && ds < 0.45 { return 4; }
+	if ds < 0.22 && abs(rx) > 0.28 && ry < 0.25 && ry > -0.9 && rz > 0.1 { return 3; }
+	if rz > 0.6 && ry > -0.45 && ry < 0.25 && abs(rx) < 0.55 { return 1; }
+	if rz > 0.1 && ry < -0.02 && ds >= 0.12 { return 2; }
+	0
+}
+
+fn extract(pos const f32[:], nrm const f32[:], col const f32[:], idx const int[:], zone const int[:], o Opt) bool {
+	head_p.clear(); head_n.clear(); head_c.clear(); head_i.clear();
+	guide_p.clear(); guide_z.clear(); guide_rgb.clear();
+	zone_tris.clear(); zone_tris.resize(5, 0);
+	pole_p.clear(); pole_kind.clear(); pole_v.clear();
+	hair_c.clear(); hair_z.clear(); hair_rgb.clear();
+	n_guides = 0; n_pts = 0; spill = 0.0; half_w = o.width;
+	let nv = pos.len / 3;
+	let nt = idx.len / 3;
+	if nv < 3 || nt < 1 { return false; }
+	if zone.len != 0 && zone.len != nt { return false; }
+	var green_sum f32[>..] = [];
+	var spill_sum f32[>..] = [];
+	var acc_sum f32[>..] = [];
+	var lin_r f32[>..] = [];
+	var lin_g f32[>..] = [];
+	var lin_b f32[>..] = [];
+	var clean_g f32[>..] = [];
+	green_sum.resize(nv, 0.0); spill_sum.resize(nv, 0.0); acc_sum.resize(nv, 0.0);
+	lin_r.resize(nv, 0.0); lin_g.resize(nv, 0.0); lin_b.resize(nv, 0.0); clean_g.resize(nv, 0.0);
+	for v in nv {
+		var rs = 0.0; var gs = 0.0; var bs = 0.0;
+		if col.len >= (v + 1) * 3 {
+			rs = col[v * 3] as real; gs = col[v * 3 + 1] as real; bs = col[v * 3 + 2] as real;
+		}
+		let gsc, sp, ac, cg = pigment(rs, gs, bs);
+		green_sum[v] = gsc as f32; spill_sum[v] = sp as f32; acc_sum[v] = ac as f32;
+		lin_r[v] = to_lin(max(0.0, rs)) as f32;
+		lin_g[v] = to_lin(max(0.0, gs)) as f32;
+		lin_b[v] = to_lin(max(0.0, bs)) as f32;
+		clean_g[v] = cg as f32;
+	}
+	var map int[>..] = [];
+	map.resize(nv, -1);
+	var skin_n = 0;
+	var spill_acc = 0.0;
+	var spill_n = 0;
+	for t in nt {
+		let a = idx[t * 3]; let b = idx[t * 3 + 1]; let c = idx[t * 3 + 2];
+		if a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv { continue; }
+		let gsc = ((green_sum[a] as real) + (green_sum[b] as real) + (green_sum[c] as real)) / 3.0;
+		let ac = ((acc_sum[a] as real) + (acc_sum[b] as real) + (acc_sum[c] as real)) / 3.0;
+		var forced = -1;
+		if zone.len == nt { forced = zone[t]; }
+		var kind = -1;
+		if forced >= 0 { kind = forced; }
+		else if forced == -2 || gsc >= (o.green as real) { kind = -1; }
+		else if ac >= 0.35 { kind = -3; }
+		else {
+			let max_c = max(lin_r[a] as real, max(lin_g[a] as real, lin_b[a] as real));
+			let min_c = min(lin_r[a] as real, min(lin_g[a] as real, lin_b[a] as real));
+			let sat = if max_c > 1e-6 { (max_c - min_c) / max_c } else { 0.0 };
+			if max_c > 0.45 && sat < 0.12 && gsc < 0.05 { kind = -3; }
+			else { kind = -2; }
+		}
+		if kind == -1 {
+			for k in 3 {
+				let v = if k == 0 { a } else if k == 1 { b } else { c };
+				if map[v] >= 0 { continue; }
+				map[v] = head_p.len / 3;
+				push3(head_p, at3(pos, v));
+				if col.len >= (v + 1) * 3 {
+					head_c.push(col[v * 3]); head_c.push(col[v * 3 + 1]); head_c.push(col[v * 3 + 2]);
+				} else {
+					head_c.push(0.2); head_c.push(0.75); head_c.push(0.15);
+				}
+				skin_n = skin_n + 1;
+			}
+			head_i.push(map[a]); head_i.push(map[b]); head_i.push(map[c]);
+		} else if kind >= 0 || kind == -2 {
+			let pa = at3(pos, a); let pb = at3(pos, b); let pc = at3(pos, c);
+			let cent = (pa + pb + pc) * (1.0 / 3.0);
+			push3(hair_c, cent);
+			let cr = ((lin_r[a] as real) + (lin_r[b] as real) + (lin_r[c] as real)) / 3.0;
+			let cg = ((clean_g[a] as real) + (clean_g[b] as real) + (clean_g[c] as real)) / 3.0;
+			let cbv = ((lin_b[a] as real) + (lin_b[b] as real) + (lin_b[c] as real)) / 3.0;
+			hair_rgb.push(cr as f32); hair_rgb.push(cg as f32); hair_rgb.push(cbv as f32);
+			if kind >= 0 { hair_z.push(kind); }
+			else { hair_z.push(-1); }
+			for k in 3 {
+				let v = if k == 0 { a } else if k == 1 { b } else { c };
+				let raw = lin_g[v] as real;
+				let cl = clean_g[v] as real;
+				if (spill_sum[v] as real) > 0.02 && raw > cl {
+					spill_acc = spill_acc + (raw - cl);
+					spill_n = spill_n + 1;
+				}
+			}
+		}
+	}
+	if spill_n > 0 { spill = (spill_acc / (spill_n as real)) as f32; }
+	if head_p.len < 9 { return false; }
+	var sx = 0.0; var sy = 0.0; var sz = 0.0;
+	let sn = head_p.len / 3;
+	for i in sn {
+		sx = sx + (head_p[i * 3] as real);
+		sy = sy + (head_p[i * 3 + 1] as real);
+		sz = sz + (head_p[i * 3 + 2] as real);
+	}
+	head_center = float3 { (sx / (sn as real)) as f32, (sy / (sn as real)) as f32, (sz / (sn as real)) as f32 };
+	var rad = 0.0;
+	for i in sn {
+		let d = at3(head_p, i) - head_center;
+		rad = max(rad, dot(d, d) as real);
+	}
+	head_scale = max(sqrt(rad), 1e-4) as f32;
+	head_n.resize(head_p.len, 0.0);
+	close_holes();
+	recompute_normals();
+	for i in hair_z.len {
+		if hair_z[i] >= 0 { continue; }
+		let p = at3(hair_c, i);
+		let s = nearest_skin(p);
+		let dist = length(p - at3(head_p, s)) as real;
+		let z = classify_zone(p, dist);
+		hair_z[i] = z;
+	}
+	for i in hair_z.len {
+		let z = hair_z[i];
+		if z >= 0 && z < 5 { zone_tris[z] = zone_tris[z] + 1; }
+	}
+	var k = o.points;
+	if k < 3 { k = 3; }
+	if k > 24 { k = 24; }
+	var g = o.guides;
+	if g < 1 { g = 1; }
+	if g > 64 { g = 64; }
+	n_pts = k;
+	for z in 5 { fit_zone(z, g, k); }
+	true
+}
+
+fn put_i32(data byte[>..]&, v int) {
+	var x i32[1] = [v as i32];
+	data.append(bytes_of(x));
+}
+fn write_hmg(ver int, data byte[>..]&) bool {
+	data.clear();
+	if n_guides < 1 || n_pts < 3 || guide_p.len < n_guides * n_pts * 3 { return false; }
+	if ver == 3 { data.append("HMG3"); } else { data.append("HMG2"); }
+	let k = n_pts;
+	put_i32(data, n_guides);
+	put_i32(data, n_guides * k);
+	put_i32(data, n_guides * (k - 1));
+	var fl f32[>..] = [];
+	var rows i32[>..] = [];
+	let hw = half_w;
+	for i in n_guides {
+		let axis = unit_or(at3(guide_p, i * k) - head_center, float3 { 0.0, 1.0, 0.0 });
+		let zw = if guide_z[i] == 0 { hw } else { hw * 0.45 };
+		for s in k {
+			let t = (s as real) / ((k - 1) as real);
+			let c = at3(guide_p, i * k + s);
+			let tg = at3(guide_p, i * k + min(s + 1, k - 1)) - at3(guide_p, i * k + max(s - 1, 0));
+			let x = cross(tg, axis);
+			let sd = (if dot(x, x) < 1e-12 { unit_or(cross(tg, float3 { 1.0, 0.0, 0.0 }), float3 { 1.0, 0.0, 0.0 }) } else { normalize(x) }) * zw;
+			let nm = unit_or(cross(tg, sd), axis);
+			push3(fl, c);
+			fl.push((0.55 + 0.45 * t) as f32);
+			push3(fl, sd);
+			fl.push(t as f32);
+			push3(fl, nm);
+			fl.push(0.0);
+			if s < k - 1 {
+				rows.push((i * k + s) as i32);
+				rows.push(i as i32);
+				rows.push(0);
+				rows.push(guide_z[i] as i32);
+			}
+		}
+	}
+	data.append(bytes_of(fl));
+	data.append(bytes_of(rows));
+	if ver == 3 { put_i32(data, 0); }
+	true
+}
+
+fn push_vert(pos f32[>..]&, nrm f32[>..]&, col f32[>..]&, x real, y real, z real, nx real, ny real, nz real, r real, g real, b real) {
+	pos.push(x as f32); pos.push(y as f32); pos.push(z as f32);
+	let nn = unit_or(float3 { nx as f32, ny as f32, nz as f32 }, float3 { 0.0, 1.0, 0.0 });
+	push3(nrm, nn);
+	col.push(r as f32); col.push(g as f32); col.push(b as f32);
+}
+fn hole_of(x real, y real, z real) int {
+	if y > 0.055 { return 1; }
+	if y > -0.02 && y < 0.012 && z > 0.055 && abs(x) < 0.028 { return 2; }
+	if y > -0.075 && y < -0.045 && z > 0.04 && abs(x) < 0.04 { return 3; }
+	0
+}
+fn grid(pos f32[>..]&, nrm f32[>..]&, col f32[>..]&, idx int[>..]&, ox real, oy real, oz real, ux real, uy real, uz real, vx real, vy real, vz real, nu int, nv int, r real, g real, b real, olive bool) {
+	let cr = cross(float3 { ux as f32, uy as f32, uz as f32 }, float3 { vx as f32, vy as f32, vz as f32 });
+	let base = pos.len / 3;
+	for j in nv + 1 {
+		for i in nu + 1 {
+			let u = (i as real) / (nu as real);
+			let v = (j as real) / (nv as real);
+			let x = ox + ux * u + vx * v;
+			let y = oy + uy * u + vy * v;
+			let z = oz + uz * u + vz * v;
+			var rr = r; var gg = g; var bb = b;
+			if olive && j == 0 && i == nu / 2 {
+				rr = 0.42; gg = 0.55; bb = 0.15;
+			}
+			push_vert(pos, nrm, col, x, y, z, cr.x as real, cr.y as real, cr.z as real, rr, gg, bb);
+		}
+	}
+	let stride = nu + 1;
+	for j in nv {
+		for i in nu {
+			let a = base + j * stride + i;
+			idx.push(a); idx.push(a + stride); idx.push(a + 1);
+			idx.push(a + 1); idx.push(a + stride); idx.push(a + stride + 1);
+		}
+	}
+}
+fn sample_bust(pos f32[>..]&, nrm f32[>..]&, col f32[>..]&, idx int[>..]&) {
+	pos.clear(); nrm.clear(); col.clear(); idx.clear();
+	let stacks = 12;
+	let slices = 20;
+	let cx = 0.0; let cy = 1.6; let cz = 0.0; let rad = 0.1;
+	let gr = 0.16; let gg = 0.78; let gb = 0.14;
+	for i in stacks + 1 {
+		if i == 0 || i == stacks {
+			let y = if i == 0 { rad } else { -rad };
+			let ny = if i == 0 { 1.0 } else { -1.0 };
+			push_vert(pos, nrm, col, cx, cy + y, cz, 0.0, ny, 0.0, gr, gg, gb);
+		} else {
+			let theta = 3.141592653589793 * (i as real) / (stacks as real);
+			let st = sin(theta); let ct = cos(theta);
+			for j in slices {
+				let phi = 6.283185307179586 * (j as real) / (slices as real);
+				let x = st * sin(phi); let z = st * cos(phi);
+				push_vert(pos, nrm, col, cx + rad * x, cy + rad * ct, cz + rad * z, x, ct, z, gr, gg, gb);
+			}
+		}
+	}
+	for i in stacks {
+		for j in slices {
+			let j2 = (j + 1) % slices;
+			var a = 0; var b = 0; var c = 0; var d = 0;
+			var quad = false;
+			if i == 0 {
+				a = 0;
+				b = 1 + j;
+				c = 1 + j2;
+			} else if i + 1 == stacks {
+				a = 1 + (i - 1) * slices + j;
+				b = 1 + (stacks - 1) * slices;
+				c = 1 + (i - 1) * slices + j2;
+			} else {
+				quad = true;
+				a = 1 + (i - 1) * slices + j;
+				b = 1 + i * slices + j;
+				c = 1 + i * slices + j2;
+				d = 1 + (i - 1) * slices + j2;
+			}
+			let ax = pos[a * 3] as real - cx; let ay = pos[a * 3 + 1] as real - cy; let az = pos[a * 3 + 2] as real - cz;
+			let bx = pos[b * 3] as real - cx; let by = pos[b * 3 + 1] as real - cy; let bz = pos[b * 3 + 2] as real - cz;
+			let ccx = pos[c * 3] as real - cx; let ccy = pos[c * 3 + 1] as real - cy; let ccz = pos[c * 3 + 2] as real - cz;
+			let mx = (ax + bx + ccx) / 3.0; let my = (ay + by + ccy) / 3.0; let mz = (az + bz + ccz) / 3.0;
+			if hole_of(mx, my, mz) == 0 {
+				idx.push(a); idx.push(b); idx.push(c);
+			}
+			if quad {
+				let dx = pos[d * 3] as real - cx; let dy = pos[d * 3 + 1] as real - cy; let dz = pos[d * 3 + 2] as real - cz;
+				let mx2 = (ax + ccx + dx) / 3.0; let my2 = (ay + ccy + dy) / 3.0; let mz2 = (az + ccz + dz) / 3.0;
+				if hole_of(mx2, my2, mz2) == 0 {
+					idx.push(a); idx.push(c); idx.push(d);
+				}
+			}
+		}
+	}
+	var cheek = -1;
+	var best = 1e9;
+	for v in pos.len / 3 {
+		let x = pos[v * 3] as real - cx;
+		let y = pos[v * 3 + 1] as real - cy;
+		let z = pos[v * 3 + 2] as real - cz;
+		if x > 0.03 && y > -0.05 && y < -0.01 && z > 0.03 {
+			let score = abs(y + 0.03) + abs(x - 0.05);
+			if score < best { best = score; cheek = v; }
+		}
+	}
+	grid(pos, nrm, col, idx, cx - 0.05, cy + 0.085, cz - 0.02, 0.10, 0.0, 0.0, 0.0, -0.22, -0.14, 4, 6, 0.36, 0.16, 0.07, true);
+	grid(pos, nrm, col, idx, cx - 0.02, cy - 0.018, cz + 0.112, 0.04, 0.0, 0.0, 0.0, 0.016, 0.006, 3, 2, 0.28, 0.13, 0.07, false);
+	grid(pos, nrm, col, idx, cx - 0.035, cy - 0.115, cz + 0.095, 0.07, 0.0, 0.0, 0.0, 0.05, 0.025, 4, 3, 0.22, 0.10, 0.05, false);
+	if cheek >= 0 {
+		let px = pos[cheek * 3] as real; let py = pos[cheek * 3 + 1] as real; let pz = pos[cheek * 3 + 2] as real;
+		let nx = nrm[cheek * 3] as real; let ny = nrm[cheek * 3 + 1] as real; let nz = nrm[cheek * 3 + 2] as real;
+		grid(pos, nrm, col, idx, px + nx * 0.003 - 0.008, py + ny * 0.003 - 0.006, pz + nz * 0.003, 0.016, 0.0, 0.002, 0.0, 0.012, 0.002, 2, 2, 0.32, 0.18, 0.11, false);
+	}
+	grid(pos, nrm, col, idx, cx - 0.05, cy + 0.042, cz + 0.082, 0.035, 0.0, 0.0, 0.0, 0.008, 0.003, 3, 1, 0.10, 0.06, 0.04, false);
+	grid(pos, nrm, col, idx, cx + 0.015, cy + 0.042, cz + 0.082, 0.035, 0.0, 0.0, 0.0, 0.008, 0.003, 3, 1, 0.10, 0.06, 0.04, false);
+	demo_cuff = idx.len / 3;
+	grid(pos, nrm, col, idx, cx + 0.12, cy - 0.18, cz, 0.03, 0.0, 0.0, 0.0, 0.03, 0.0, 1, 1, 0.12, 0.74, 0.80, false);
+}

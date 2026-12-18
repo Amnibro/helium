@@ -1,0 +1,514 @@
+namespace alembic;
+// Zero-dependency Ogawa Alembic groom writer, ported from vibegameengine/mesh-2-hair (MIT).
+// UE5 Groom Import Spec v1.5: groom_version_major 1, groom_version_minor 5.
+import binary;
+import math;
+
+let DATA uint = 0x8000000000000000;
+let POD_BOOL = 0;
+let POD_U8 = 1;
+let POD_I16 = 4;
+let POD_I32 = 6;
+let POD_F32 = 10;
+let POD_F64 = 11;
+
+fn u32_at(d const byte[:], at int) int { binary::gather(d, at, 4) as int }
+fn f32_at(d const byte[:], at int) f32 { binary::f32_from_bits(binary::gather(d, at, 4) as u32) }
+
+fn read_curves(data const byte[:], xyz f32[>..]&, cv int[>..]&, zone int[>..]&, width f32[>..]&) bool {
+	xyz.clear(); cv.clear(); zone.clear(); width.clear();
+	if data.len < 16 || data[0] != 'H' || data[1] != 'M' || data[2] != 'G' { return false; }
+	let np = u32_at(data, 8);
+	let ns = u32_at(data, 12);
+	let sb = 16 + np * 48;
+	if np < 2 || ns < 1 || data.len < sb + ns * 16 { return false; }
+	var s = 0;
+	while s < ns {
+		let grp = u32_at(data, sb + 16 * s + 4);
+		let p0 = u32_at(data, sb + 16 * s);
+		let zz = u32_at(data, sb + 16 * s + 12);
+		var e = s;
+		while e + 1 < ns && u32_at(data, sb + 16 * (e + 1) + 4) == grp { e = e + 1; }
+		let plast = u32_at(data, sb + 16 * e) + 1;
+		if p0 < 0 || plast < p0 || plast >= np { return false; }
+		cv.push(plast - p0 + 1);
+		zone.push(zz);
+		let at0 = 16 + 48 * p0;
+		let sx = f32_at(data, at0 + 16) as real;
+		let sy = f32_at(data, at0 + 20) as real;
+		let sz = f32_at(data, at0 + 24) as real;
+		var w = sqrt(sx * sx + sy * sy + sz * sz);
+		if w < 1e-6 { w = 0.0002; }
+		width.push(w as f32);
+		for p in p0..plast + 1 {
+			let at = 16 + 48 * p;
+			xyz.push(f32_at(data, at));
+			xyz.push(f32_at(data, at + 4));
+			xyz.push(f32_at(data, at + 8));
+		}
+		s = e + 1;
+	}
+	cv.len > 0 && xyz.len >= 6
+}
+
+fn put_i(out byte[>..]&, v int) {
+	if v == 0 { out.push(48); return; }
+	var n = v;
+	var dig byte[>..] = [];
+	while n > 0 {
+		dig.push((48 + (n % 10)) as! byte);
+		n = n / 10;
+	}
+	for i in dig.len { out.push(dig[dig.len - 1 - i]); }
+}
+fn put_f(out byte[>..]&, v real) {
+	var x = v;
+	if x < 0.0 { out.push('-'); x = -x; }
+	if x > 1e6 { x = 1e6; }
+	let ip = x as int;
+	put_i(out, ip);
+	out.push('.');
+	var f = x - (ip as real);
+	for d in 5 {
+		f = f * 10.0;
+		let digit = f as int;
+		out.push((48 + digit) as! byte);
+		f = f - (digit as real);
+	}
+}
+fn obj_lines(data const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var xyz f32[>..] = [];
+	var cv int[>..] = [];
+	var zone int[>..] = [];
+	var width f32[>..] = [];
+	if !read_curves(data, xyz, cv, zone, width) { return false; }
+	var base = 0;
+	for c in cv.len {
+		let k = cv[c];
+		for p in k {
+			out.append("v ");
+			put_f(out, xyz[(base + p) * 3] as real);
+			out.push(' ');
+			put_f(out, xyz[(base + p) * 3 + 1] as real);
+			out.push(' ');
+			put_f(out, xyz[(base + p) * 3 + 2] as real);
+			out.push('\n');
+		}
+		for p in k - 1 {
+			out.append("l ");
+			put_i(out, base + p + 1);
+			out.push(' ');
+			put_i(out, base + p + 2);
+			out.push('\n');
+		}
+		base = base + k;
+	}
+	true
+}
+fn json_curves(data const byte[:], out byte[>..]&) bool {
+	out.clear();
+	var xyz f32[>..] = [];
+	var cv int[>..] = [];
+	var zone int[>..] = [];
+	var width f32[>..] = [];
+	if !read_curves(data, xyz, cv, zone, width) { return false; }
+	out.append("{\"curves\":[");
+	var base = 0;
+	for c in cv.len {
+		if c > 0 { out.push(','); }
+		out.append("{\"zone\":");
+		put_i(out, zone[c]);
+		out.append(",\"points\":[");
+		for p in cv[c] {
+			if p > 0 { out.push(','); }
+			out.push('[');
+			put_f(out, xyz[(base + p) * 3] as real);
+			out.push(',');
+			put_f(out, xyz[(base + p) * 3 + 1] as real);
+			out.push(',');
+			put_f(out, xyz[(base + p) * 3 + 2] as real);
+			out.push(']');
+		}
+		out.append("]}");
+		base = base + cv[c];
+	}
+	out.append("]}");
+	true
+}
+
+fn fnv_key(parts byte[][>..]&, key byte[>..]&) {
+	var h1 uint = 0x6c62272e07bb0142;
+	var h2 uint = 0x62b821756295c58d;
+	let prime uint = 0x00000100000001b3;
+	for chunk in parts {
+		let step = if chunk.len > 65536 { 7 } else { 1 };
+		var i = 0;
+		while i < chunk.len {
+			let bv = chunk[i] as! uint;
+			h1 = (h1 ^ bv) * prime;
+			h2 = (h2 ^ (bv + ((i & 255) as! uint))) * prime;
+			i = i + step;
+		}
+		h1 = (h1 ^ (chunk.len as! uint)) * prime;
+	}
+	key.clear();
+	binary::put_u64le(key, h1);
+	binary::put_u64le(key, h2);
+}
+fn key1(raw const byte[:], key byte[>..]&) {
+	var parts byte[][>..] = [];
+	parts.push(raw);
+	fnv_key(parts, key);
+}
+fn og_data(out byte[>..]&, a const byte[:], b const byte[:], c const byte[:], n int) uint {
+	var size = a.len;
+	if n > 1 { size = size + b.len; }
+	if n > 2 { size = size + c.len; }
+	if size == 0 { return DATA; }
+	let addr = out.len as! uint;
+	binary::put_u64le(out, size as! uint);
+	if a.len > 0 { out.append(a); }
+	if n > 1 && b.len > 0 { out.append(b); }
+	if n > 2 && c.len > 0 { out.append(c); }
+	addr | DATA
+}
+fn og_group(out byte[>..]&, ents const uint[:]) uint {
+	if ents.len == 0 { return 0; }
+	let addr = out.len as! uint;
+	binary::put_u64le(out, ents.len as! uint);
+	for i in ents.len { binary::put_u64le(out, ents[i]); }
+	addr
+}
+fn prop_header(name const byte[:], flags int, meta const byte[:], hdr byte[>..]&) {
+	var f = flags;
+	if meta.len > 0 { f = f | (255 << 20); }
+	binary::put_u32le(hdr, f as! u32);
+	if flags != 0 { hdr.push(1); }
+	hdr.push(name.len as! byte);
+	hdr.append(name);
+	if meta.len > 0 {
+		hdr.push(meta.len as! byte);
+		hdr.append(meta);
+	}
+}
+fn leaf_flags(pod int, extent int, is_array bool) int {
+	(extent << 12) | (pod << 4) | 0x0c00 | (if is_array { 2 } else { 1 })
+}
+fn og_leaf(out byte[>..]&, name const byte[:], pod int, extent int, raw const byte[:], is_array bool, meta const byte[:], hdr byte[>..]&, pointer uint&, key byte[>..]&) {
+	var k byte[>..] = [];
+	key1(raw, k);
+	let sample = og_data(out, k, raw, [], 2);
+	var ents uint[>..] = [];
+	ents.push(sample);
+	if is_array { ents.push(DATA); }
+	pointer = og_group(out, ents);
+	key.clear();
+	key.append(copy(k));
+	hdr.clear();
+	prop_header(name, leaf_flags(pod, extent, is_array), meta, hdr);
+}
+fn og_compound(out byte[>..]&, name const byte[:], meta const byte[:], ch_hdr byte[][>..]&, ch_ptr const uint[:], ch_key byte[][>..]&, hdr byte[>..]&, pointer uint&, key byte[>..]&) {
+	var headers byte[>..] = [];
+	for h in ch_hdr { headers.append(copy(h)); }
+	var ents uint[>..] = [];
+	for i in ch_ptr.len { ents.push(ch_ptr[i]); }
+	if ents.len > 0 {
+		let hp = og_data(out, headers, [], [], 1);
+		ents.push(hp);
+	}
+	var parts byte[][>..] = [];
+	parts.push(copy(headers));
+	for keyv in ch_key { parts.push(copy(keyv)); }
+	var k byte[>..] = [];
+	fnv_key(parts, k);
+	pointer = og_group(out, ents);
+	key.clear();
+	key.append(copy(k));
+	hdr.clear();
+	prop_header(name, 0, meta, hdr);
+}
+fn obj_header(name const byte[:], meta const byte[:], hdr byte[>..]&) {
+	hdr.clear();
+	binary::put_u32le(hdr, name.len as! u32);
+	hdr.append(name);
+	if meta.len > 0 {
+		hdr.push(255);
+		binary::put_u32le(hdr, meta.len as! u32);
+		hdr.append(meta);
+	} else {
+		hdr.push(0);
+	}
+}
+fn og_object(out byte[>..]&, name const byte[:], meta const byte[:], prop_ptr uint, prop_key const byte[:], ch_hdr byte[][>..]&, ch_ptr const uint[:], ch_key byte[][>..]&, hdr byte[>..]&, pointer uint&, key byte[>..]&) {
+	var child_headers byte[>..] = [];
+	for h in ch_hdr { child_headers.append(copy(h)); }
+	var ck_parts byte[][>..] = [];
+	ck_parts.push(copy(child_headers));
+	for keyv in ch_key { ck_parts.push(copy(keyv)); }
+	var child_key byte[>..] = [];
+	fnv_key(ck_parts, child_key);
+	let headers = og_data(out, child_headers, prop_key, child_key, 3);
+	var ents uint[>..] = [];
+	ents.push(prop_ptr);
+	for i in ch_ptr.len { ents.push(ch_ptr[i]); }
+	ents.push(headers);
+	pointer = og_group(out, ents);
+	var kparts byte[][>..] = [];
+	kparts.push(copy(prop_key));
+	kparts.push(copy(child_key));
+	key.clear();
+	fnv_key(kparts, key);
+	obj_header(name, meta, hdr);
+}
+fn gmeta(scope const byte[:], pod int, extent int, out byte[>..]&) {
+	out.clear();
+	out.append("arrayExtent=1;geoScope=");
+	out.append(scope);
+	out.push(';');
+	if extent > 1 { out.append("interpretation=vector;"); }
+	out.append("isGeomParam=true;podExtent=");
+	out.push((48 + extent) as! byte);
+	out.append(";podName=");
+	if pod == POD_I32 { out.append("int32_t"); } else { out.append("float32_t"); }
+}
+fn f32_bytes(src f32[>..]&, out byte[>..]&) { out.clear(); out.append(bytes_of(src)); }
+fn i32_bytes(src i32[>..]&, out byte[>..]&) { out.clear(); out.append(bytes_of(src)); }
+
+fn map_point(x f32, y f32, z f32, space int) f32, f32, f32 {
+	let xr = x as real; let yr = y as real; let zr = z as real;
+	if space == 0 { return (xr * 100.0) as f32, (zr * 100.0) as f32, (yr * 100.0) as f32; }
+	if space == 1 { return (-zr) as f32, yr as f32, xr as f32; }
+	return x, y, z;
+}
+fn write_curve(out byte[>..]&, name const byte[:], xyz f32[>..]&, cv i32[>..]&, groups i32[>..]&, ids i32[>..]&, guides i32[>..]&, uv f32[>..]&, width f32[>..]&, rgb f32[>..]&, hdr byte[>..]&, pointer uint&, key byte[>..]&) {
+	var empty byte[>..] = [];
+	var bnds byte[>..] = [];
+	var minx = 1e30; var miny = 1e30; var minz = 1e30;
+	var maxx = -1e30; var maxy = -1e30; var maxz = -1e30;
+	for i in xyz.len / 3 {
+		let x = xyz[i * 3] as real; let y = xyz[i * 3 + 1] as real; let z = xyz[i * 3 + 2] as real;
+		if x < minx { minx = x; } if y < miny { miny = y; } if z < minz { minz = z; }
+		if x > maxx { maxx = x; } if y > maxy { maxy = y; } if z > maxz { maxz = z; }
+	}
+	binary::put_f64le(bnds, minx); binary::put_f64le(bnds, miny); binary::put_f64le(bnds, minz);
+	binary::put_f64le(bnds, maxx); binary::put_f64le(bnds, maxy); binary::put_f64le(bnds, maxz);
+	var pbytes byte[>..] = []; f32_bytes(xyz, pbytes);
+	var cvb byte[>..] = []; i32_bytes(cv, cvb);
+	var basis byte[>..] = [];
+	basis.push(1); basis.push(0); basis.push(0); basis.push(0);
+	var gb byte[>..] = []; i32_bytes(guides, gb);
+	var grb byte[>..] = []; i32_bytes(groups, grb);
+	var ib byte[>..] = []; i32_bytes(ids, ib);
+	var uvb byte[>..] = []; f32_bytes(uv, uvb);
+	var wb byte[>..] = []; f32_bytes(width, wb);
+	var rgb_b byte[>..] = []; f32_bytes(rgb, rgb_b);
+	var box_meta byte[>..] = []; box_meta.append("interpretation=box");
+	var p_meta byte[>..] = []; p_meta.append("geoScope=vtx;interpretation=point");
+	var uni_i byte[>..] = []; gmeta("uni", POD_I32, 1, uni_i);
+	var uni_uv byte[>..] = []; gmeta("uni", POD_F32, 2, uni_uv);
+	var vtx_w byte[>..] = []; gmeta("vtx", POD_F32, 1, vtx_w);
+	var vtx_c byte[>..] = []; gmeta("vtx", POD_F32, 3, vtx_c);
+	var h_bnd byte[>..] = []; var k_bnd byte[>..] = []; var p_bnd uint = 0;
+	og_leaf(out, ".selfBnds", POD_F64, 6, bnds, false, box_meta, h_bnd, p_bnd, k_bnd);
+	var h_p byte[>..] = []; var k_p byte[>..] = []; var ptr_p uint = 0;
+	og_leaf(out, "P", POD_F32, 3, pbytes, true, p_meta, h_p, ptr_p, k_p);
+	var h_n byte[>..] = []; var k_n byte[>..] = []; var ptr_n uint = 0;
+	og_leaf(out, "nVertices", POD_I32, 1, cvb, true, empty, h_n, ptr_n, k_n);
+	var h_b byte[>..] = []; var k_b byte[>..] = []; var ptr_b uint = 0;
+	og_leaf(out, "curveBasisAndType", POD_U8, 4, basis, false, empty, h_b, ptr_b, k_b);
+	var h_gw byte[>..] = []; var k_gw byte[>..] = []; var ptr_gw uint = 0;
+	og_leaf(out, "groom_width", POD_F32, 1, wb, true, vtx_w, h_gw, ptr_gw, k_gw);
+	var h_gg byte[>..] = []; var k_gg byte[>..] = []; var ptr_gg uint = 0;
+	og_leaf(out, "groom_guide", POD_I32, 1, gb, true, uni_i, h_gg, ptr_gg, k_gg);
+	var h_grp byte[>..] = []; var k_grp byte[>..] = []; var ptr_grp uint = 0;
+	og_leaf(out, "groom_group_id", POD_I32, 1, grb, true, uni_i, h_grp, ptr_grp, k_grp);
+	var h_id byte[>..] = []; var k_id byte[>..] = []; var ptr_id uint = 0;
+	og_leaf(out, "groom_id", POD_I32, 1, ib, true, uni_i, h_id, ptr_id, k_id);
+	var h_uv byte[>..] = []; var k_uv byte[>..] = []; var ptr_uv uint = 0;
+	og_leaf(out, "groom_root_uv", POD_F32, 2, uvb, true, uni_uv, h_uv, ptr_uv, k_uv);
+	var h_col byte[>..] = []; var k_col byte[>..] = []; var ptr_col uint = 0;
+	og_leaf(out, "groom_color", POD_F32, 3, rgb_b, true, vtx_c, h_col, ptr_col, k_col);
+	var h_w byte[>..] = [];
+	prop_header("width", leaf_flags(POD_F32, 1, true), vtx_w, h_w);
+	var ah byte[][>..] = [];
+	var ap uint[>..] = [];
+	var ak byte[][>..] = [];
+	ah.push(copy(h_gg)); ap.push(ptr_gg); ak.push(copy(k_gg));
+	ah.push(copy(h_grp)); ap.push(ptr_grp); ak.push(copy(k_grp));
+	ah.push(copy(h_id)); ap.push(ptr_id); ak.push(copy(k_id));
+	ah.push(copy(h_uv)); ap.push(ptr_uv); ak.push(copy(k_uv));
+	ah.push(copy(h_gw)); ap.push(ptr_gw); ak.push(copy(k_gw));
+	ah.push(copy(h_col)); ap.push(ptr_col); ak.push(copy(k_col));
+	var h_arb byte[>..] = []; var k_arb byte[>..] = []; var ptr_arb uint = 0;
+	og_compound(out, ".arbGeomParams", empty, ah, ap, ak, h_arb, ptr_arb, k_arb);
+	var gh byte[][>..] = [];
+	var gp uint[>..] = [];
+	var gk byte[][>..] = [];
+	gh.push(copy(h_bnd)); gp.push(p_bnd); gk.push(copy(k_bnd));
+	gh.push(copy(h_p)); gp.push(ptr_p); gk.push(copy(k_p));
+	gh.push(copy(h_n)); gp.push(ptr_n); gk.push(copy(k_n));
+	gh.push(copy(h_b)); gp.push(ptr_b); gk.push(copy(k_b));
+	gh.push(copy(h_w)); gp.push(ptr_gw); gk.push(copy(k_gw));
+	gh.push(copy(h_arb)); gp.push(ptr_arb); gk.push(copy(k_arb));
+	var schema byte[>..] = [];
+	schema.append("schema=AbcGeom_Curve_v2;schemaBaseType=AbcGeom_GeomBase_v1");
+	var h_geom byte[>..] = []; var k_geom byte[>..] = []; var ptr_geom uint = 0;
+	og_compound(out, ".geom", schema, gh, gp, gk, h_geom, ptr_geom, k_geom);
+	var ph byte[][>..] = [];
+	var pp uint[>..] = [];
+	var pk byte[][>..] = [];
+	ph.push(copy(h_geom)); pp.push(ptr_geom); pk.push(copy(k_geom));
+	var empty_ch byte[][>..] = [];
+	var empty_ptr uint[>..] = [];
+	var empty_key byte[][>..] = [];
+	var prop_h byte[>..] = []; var prop_k byte[>..] = []; var prop_p uint = 0;
+	og_compound(out, "", empty, ph, pp, pk, prop_h, prop_p, prop_k);
+	var ometa byte[>..] = [];
+	ometa.append("schema=AbcGeom_Curve_v2;schemaBaseType=AbcGeom_GeomBase_v1;schemaObjTitle=AbcGeom_Curve_v2:.geom");
+	og_object(out, name, ometa, prop_p, prop_k, empty_ch, empty_ptr, empty_key, hdr, pointer, key);
+}
+
+fn abc(data const byte[:], space int, guides_only bool, out byte[>..]&) bool {
+	out.clear();
+	var src f32[>..] = [];
+	var cv_i int[>..] = [];
+	var zone_i int[>..] = [];
+	var width_i f32[>..] = [];
+	if !read_curves(data, src, cv_i, zone_i, width_i) { return false; }
+	let curves = cv_i.len;
+	var total = 0;
+	for c in curves { total = total + cv_i[c]; }
+	var y0 = 1e30; var y1 = -1e30;
+	for i in total {
+		let y = src[i * 3 + 1] as real;
+		if y < y0 { y0 = y; }
+		if y > y1 { y1 = y; }
+	}
+	let yspan = max(y1 - y0, 1e-4);
+	var xyz f32[>..] = [];
+	var cv i32[>..] = [];
+	var groups i32[>..] = [];
+	var ids i32[>..] = [];
+	var uv f32[>..] = [];
+	var width f32[>..] = [];
+	var rgb f32[>..] = [];
+	var base = 0;
+	for c in curves {
+		let k = cv_i[c];
+		cv.push(k as i32);
+		groups.push(zone_i[c] as i32);
+		ids.push(c as i32);
+		let rx = src[base * 3] as real;
+		let ry = src[base * 3 + 1] as real;
+		let rz = src[base * 3 + 2] as real;
+		let u = atan2(rx, rz) / 6.283185307179586 + 0.5;
+		let v = (ry - y0) / yspan;
+		uv.push(u as f32); uv.push(v as f32);
+		let root_w = width_i[c] as real * 2.0;
+		for p in k {
+			let x = src[(base + p) * 3];
+			let y = src[(base + p) * 3 + 1];
+			let z = src[(base + p) * 3 + 2];
+			let mx, my, mz = map_point(x, y, z, space);
+			xyz.push(mx); xyz.push(my); xyz.push(mz);
+			let t = (p as real) / (max(k - 1, 1) as real);
+			let taper = 1.0 - 0.65 * pow(t, 0.68);
+			var ww = root_w * taper;
+			if space == 0 { ww = ww * 100.0; }
+			width.push(ww as f32);
+			rgb.push(0.25); rgb.push(0.12); rgb.push(0.05);
+		}
+		base = base + k;
+	}
+	var guide_flags i32[>..] = [];
+	for c in curves { guide_flags.push(1); }
+	out.append("Ogawa");
+	out.push(0); out.push(0); out.push(1);
+	for i in 8 { out.push(0); }
+	var h_g byte[>..] = []; var k_g byte[>..] = []; var p_g uint = 0;
+	write_curve(out, "Guides", xyz, cv, groups, ids, guide_flags, uv, width, rgb, h_g, p_g, k_g);
+	var h_r byte[>..] = []; var k_r byte[>..] = []; var p_r uint = 0;
+	var have_render = false;
+	if !guides_only {
+		var render_flags i32[>..] = [];
+		for c in curves { render_flags.push(0); }
+		write_curve(out, "RenderStrands", xyz, cv, groups, ids, render_flags, uv, width, rgb, h_r, p_r, k_r);
+		have_render = true;
+	}
+	var one byte[>..] = []; one.push(1);
+	var ops byte[>..] = []; ops.push(0x30);
+	var vals byte[>..] = [];
+	for i in 16 {
+		let n = if i == 0 || i == 5 || i == 10 || i == 15 { 1.0 } else { 0.0 };
+		binary::put_f64le(vals, n);
+	}
+	var maj byte[>..] = []; binary::put_u16le(maj, 1);
+	var minv byte[>..] = []; binary::put_u16le(minv, 5);
+	var empty byte[>..] = [];
+	var h_in byte[>..] = []; var k_in byte[>..] = []; var p_in uint = 0;
+	og_leaf(out, ".inherits", POD_BOOL, 1, one, false, empty, h_in, p_in, k_in);
+	var h_op byte[>..] = []; var k_op byte[>..] = []; var p_op uint = 0;
+	og_leaf(out, ".ops", POD_U8, 1, ops, false, empty, h_op, p_op, k_op);
+	var h_va byte[>..] = []; var k_va byte[>..] = []; var p_va uint = 0;
+	og_leaf(out, ".vals", POD_F64, 16, vals, false, empty, h_va, p_va, k_va);
+	var h_maj byte[>..] = []; var k_maj byte[>..] = []; var p_maj uint = 0;
+	og_leaf(out, "groom_version_major", POD_I16, 1, maj, false, empty, h_maj, p_maj, k_maj);
+	var h_min byte[>..] = []; var k_min byte[>..] = []; var p_min uint = 0;
+	og_leaf(out, "groom_version_minor", POD_I16, 1, minv, false, empty, h_min, p_min, k_min);
+	var uh byte[][>..] = []; var up uint[>..] = []; var uk byte[][>..] = [];
+	uh.push(copy(h_maj)); up.push(p_maj); uk.push(copy(k_maj));
+	uh.push(copy(h_min)); up.push(p_min); uk.push(copy(k_min));
+	var h_user byte[>..] = []; var k_user byte[>..] = []; var p_user uint = 0;
+	og_compound(out, ".userProperties", empty, uh, up, uk, h_user, p_user, k_user);
+	var xh byte[][>..] = []; var xp uint[>..] = []; var xk byte[][>..] = [];
+	xh.push(copy(h_in)); xp.push(p_in); xk.push(copy(k_in));
+	xh.push(copy(h_op)); xp.push(p_op); xk.push(copy(k_op));
+	xh.push(copy(h_va)); xp.push(p_va); xk.push(copy(k_va));
+	xh.push(copy(h_user)); xp.push(p_user); xk.push(copy(k_user));
+	var xschema byte[>..] = [];
+	xschema.append("schema=AbcGeom_Xform_v3");
+	var h_xf byte[>..] = []; var k_xf byte[>..] = []; var p_xf uint = 0;
+	og_compound(out, ".xform", xschema, xh, xp, xk, h_xf, p_xf, k_xf);
+	var ph byte[][>..] = []; var pp uint[>..] = []; var pk byte[][>..] = [];
+	ph.push(copy(h_xf)); pp.push(p_xf); pk.push(copy(k_xf));
+	var h_prop byte[>..] = []; var k_prop byte[>..] = []; var p_prop uint = 0;
+	og_compound(out, "", empty, ph, pp, pk, h_prop, p_prop, k_prop);
+	var ch byte[][>..] = []; var cp uint[>..] = []; var ck byte[][>..] = [];
+	ch.push(copy(h_g)); cp.push(p_g); ck.push(copy(k_g));
+	if have_render { ch.push(copy(h_r)); cp.push(p_r); ck.push(copy(k_r)); }
+	var gmeta_s byte[>..] = [];
+	gmeta_s.append("schema=AbcGeom_Xform_v3;schemaObjTitle=AbcGeom_Xform_v3:.xform");
+	var h_gr byte[>..] = []; var k_gr byte[>..] = []; var p_gr uint = 0;
+	og_object(out, "Groom", gmeta_s, p_prop, k_prop, ch, cp, ck, h_gr, p_gr, k_gr);
+	var th byte[][>..] = []; var tp uint[>..] = []; var tk byte[][>..] = [];
+	var h_empty byte[>..] = []; var k_empty byte[>..] = []; var p_empty uint = 0;
+	og_compound(out, "", empty, th, tp, tk, h_empty, p_empty, k_empty);
+	var top_ch byte[][>..] = []; var top_cp uint[>..] = []; var top_ck byte[][>..] = [];
+	top_ch.push(copy(h_gr)); top_cp.push(p_gr); top_ck.push(copy(k_gr));
+	var h_top byte[>..] = []; var k_top byte[>..] = []; var p_top uint = 0;
+	og_object(out, "", empty, p_empty, k_empty, top_ch, top_cp, top_ck, h_top, p_top, k_top);
+	var zero byte[>..] = []; binary::put_u32le(zero, 0);
+	var ver byte[>..] = []; binary::put_u32le(ver, 10809);
+	var info byte[>..] = [];
+	if space == 1 { info.append("_ai_Application=Mesh2Hair Studio;_ai_Description=Helium mesh2hair Blender Groom (m)"); }
+	else if space == 2 { info.append("_ai_Application=Mesh2Hair Studio;_ai_Description=Helium mesh2hair Y-up meters"); }
+	else { info.append("_ai_Application=Mesh2Hair Studio;_ai_Description=Helium mesh2hair UE5 Groom (cm, +X forward, +Z up)"); }
+	var ts byte[>..] = [];
+	binary::put_u32le(ts, 1);
+	binary::put_f64le(ts, 1.0);
+	binary::put_u32le(ts, 1);
+	binary::put_f64le(ts, 0.0);
+	let d0 = og_data(out, zero, [], [], 1);
+	let d1 = og_data(out, ver, [], [], 1);
+	let d2 = og_data(out, info, [], [], 1);
+	let d3 = og_data(out, ts, [], [], 1);
+	var arch uint[>..] = [];
+	arch.push(d0); arch.push(d1); arch.push(p_top); arch.push(d2); arch.push(d3); arch.push(DATA);
+	let archive = og_group(out, arch);
+	out[5] = 255;
+	out[6] = 0;
+	out[7] = 1;
+	for i in 8 { out[8 + i] = ((archive >> (8 * i)) as! byte); }
+	true
+}

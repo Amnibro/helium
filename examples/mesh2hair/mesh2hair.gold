@@ -1,0 +1,56 @@
+into mesh2hair.amni
+```amni
+import os;
+import gfx.mesh2hair;
+import gfx.alembic;
+import gfx.groom;
+
+fn main() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var col f32[>..] = [];
+	var idx int[>..] = [];
+	mesh2hair::sample_bust(pos, nrm, col, idx);
+	var zone int[>..] = [];
+	var spec = mesh2hair::opt();
+	spec.guides = 4;
+	spec.points = 6;
+	if !mesh2hair::extract(pos, nrm, col, idx, zone, spec) || mesh2hair::open_edges() != 0 {
+		print("mesh2hair demo: the bust did not close");
+		exit(1);
+	}
+	var bytes byte[>..] = [];
+	if !mesh2hair::write_hmg(2, bytes) || !groom::load_hmg(bytes) { print("mesh2hair demo: no groom"); exit(1); }
+	let rx = groom::pos[0];
+	let ry = groom::pos[1];
+	let rz = groom::pos[2];
+	groom::snapshot();
+	let hit = groom::pick(float3 { 0.0, 1.7, 0.4 }, float3 { 0.0, -0.2, -1.0 }, 0.08);
+	if hit >= 0 { groom::dab(groom::COMB, groom::hit, 0.04, float3 { -0.01, 0.0, -0.02 }, 0.6, false, true); }
+	groom::dab(groom::SMOOTH, float3 { 0.0, 1.65, 0.0 }, 0.12, float3 { 0.0, 0.0, 0.0 }, 0.4, false, true);
+	groom::dab(groom::PINCH, float3 { 0.0, 1.6, 0.08 }, 0.06, float3 { 0.0, 0.0, 1.0 }, 0.3, false, false);
+	groom::dab(groom::PUFF, float3 { 0.0, 1.7, -0.05 }, 0.08, float3 { 0.0, 0.0, 0.0 }, 0.4, false, false);
+	groom::dab(groom::GROW, float3 { 0.0, 1.5, -0.08 }, 0.1, float3 { 0.0, 0.0, 0.0 }, 0.5, false, false);
+	groom::cut_stroke(float3 { -0.08, 1.55, -0.12 }, float3 { 0.08, 1.5, -0.14 }, 0.01);
+	groom::dab(groom::DELETE, float3 { 0.2, 1.4, 0.0 }, 0.02, float3 { 0.0, 0.0, 0.0 }, 1.0, false, false);
+	var abc byte[>..] = [];
+	var obj byte[>..] = [];
+	var js byte[>..] = [];
+	if !groom::save_hmg(3, bytes) || !alembic::abc(bytes, 0, false, abc) || !alembic::obj_lines(bytes, obj) || !alembic::json_curves(bytes, js) {
+		print("mesh2hair demo: export failed");
+		exit(1);
+	}
+	if !groom::undo() || groom::pos[0] != rx || groom::pos[1] != ry || groom::pos[2] != rz {
+		print("mesh2hair demo: undo did not restore the root");
+		exit(1);
+	}
+	print("mesh2hair demo: guides ", mesh2hair::n_guides, " zones ", mesh2hair::zone_tris[0], " ", mesh2hair::zone_tris[1], " ", mesh2hair::zone_tris[2], " ", mesh2hair::zone_tris[3], " ", mesh2hair::zone_tris[4], " abc ", abc.len, " obj ", obj.len, " json ", js.len);
+	let argv = args();
+	if argv.len > 1 {
+		var path byte[>..] = [];
+		path.append(argv[1]);
+		path.append("/groom.hmg");
+		if !write_file(path, bytes) { print("mesh2hair demo: cannot write"); exit(1); }
+	}
+}
+```

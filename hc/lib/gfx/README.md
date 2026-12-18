@@ -1680,6 +1680,46 @@ default). `scalp(data, P, r)` tints the skin under the hair: it writes `locks::s
 caller to mix the hair color into the head's vertex colors, so gaps between locks
 show hair-colored scalp instead of bare skin.
 
+### Mesh to hair
+
+`gfx.mesh2hair` turns a baked character bust into a groom `hair::load` can draw, and
+a closed head underneath it. Skin and clothing are the chroma-key green Mesh2Hair
+uses (Tripo, Meshy, Rodin, TRELLIS, ZBrush); hair keeps its own color. Green spill
+on the hair boundary is pulled back onto the melanin curve. A triangle can instead
+name its zone: -2 skin, -1 decide from color, 0 head, 1 mustache, 2 beard,
+3 stubble, 4 eyebrows. `mesh2hair_scene::from_asset` reads those zones from
+material names (`hair`, `mustache`, `beard`, `stubble`, `brow`) on a loaded glTF
+asset.
+
+The green skin is kept and every open boundary is capped. The highest cap is the
+scalp dome; a forward cap near the mouth is the upper lip; a lower one is the jaw.
+Guides are then walked through each zone's shell, from that surface out along the
+shell, and written as `HMG2` or `HMG3` (no bones). `hair::load` takes either, so
+the groom uses the strand rasterizer, melanin shading, hair shadow maps, the body
+SDF and the path tracer's fiber export.
+
+```
+mesh2hair::sample_bust(pos, nrm, col, idx);
+mesh2hair::extract(pos, nrm, col, idx, [], mesh2hair::opt());
+mesh2hair::write_hmg(2, bytes);
+let g = hair::load(bytes, 64);
+```
+
+`gfx.alembic` writes any such groom, or one from `hairdo` or `locks`'s bytes, as a
+binary Ogawa `.abc` for UE5 Groom Import Spec v1.5 and Blender: `/Groom/Guides`
+and `/Groom/RenderStrands`, `groom_version_major` 1, `groom_version_minor` 5.
+Space 0 is UE5 centimeters `(x, z, y) * 100`, space 1 is the Blender Z-up Alembic
+stream, space 2 leaves Y-up meters. `obj_lines` and `json_curves` are the polyline
+and curve helpers.
+
+`gfx.groom` sculpts those bytes on the CPU. `load_hmg` / `save_hmg`, `snapshot` /
+`undo`, and `dab(tool, center, radius, move, strength, invert, preserve)`. The
+tools are `COMB`, `CUT`, `DELETE`, `SMOOTH`, `PINCH`, `GROW` (shrink unless
+`invert`) and `PUFF`. Weight is the quartic falloff `(1 - r^2)^2`. Point 0 stays
+put; point 1 moves at 0.38. `cut_stroke(a, b, radius)` is the scissors, and
+`pick(origin, dir, radius)` is the ray that feeds the brush sphere. `examples/mesh2hair`
+runs a bust through extraction, one stroke of each brush, and the three exports.
+
 ### Volumetric clouds (E6)
 
 ```

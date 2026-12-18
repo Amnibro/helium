@@ -1,0 +1,242 @@
+into mesh2hair_test.amni
+```amni
+import os;
+import math;
+import binary;
+import gfx.mesh2hair;
+import gfx.alembic;
+import gfx.groom;
+
+var FAILS int;
+
+fn check(ok bool, label const byte[:], detail const byte[:]) {
+	if ok { print("ok ", label, " ", detail); }
+	else { print("FAIL ", label, " ", detail); FAILS = FAILS + 1; }
+}
+fn u32_at(d const byte[:], at int) int { binary::gather(d, at, 4) as int }
+fn f32_at(d const byte[:], at int) f32 { binary::f32_from_bits(binary::gather(d, at, 4) as u32) }
+fn has(s const byte[:], t const byte[:]) bool {
+	if t.len == 0 || s.len < t.len { return false; }
+	for i in s.len - t.len + 1 {
+		var ok = true;
+		for j in t.len { if s[i + j] != t[j] { ok = false; break; } }
+		if ok { return true; }
+	}
+	false
+}
+fn find_f32(d const byte[:], v f32) bool {
+	let bits = binary::f32_bits(v);
+	if d.len < 4 { return false; }
+	for i in d.len - 3 {
+		if (binary::gather(d, i, 4) as u32) == bits { return true; }
+	}
+	false
+}
+fn put_f32(data byte[>..]&, v f32) {
+	var x f32[1] = [v];
+	data.append(bytes_of(x));
+}
+fn put_i32(data byte[>..]&, v int) {
+	var x i32[1] = [v as i32];
+	data.append(bytes_of(x));
+}
+fn make_lines(data byte[>..]&) {
+	data.clear();
+	let n = 2;
+	let k = 8;
+	data.append("HMG2");
+	put_i32(data, n);
+	put_i32(data, n * k);
+	put_i32(data, n * (k - 1));
+	for i in n {
+		for s in k {
+			let x = if i == 0 { 0.0 } else { 0.2 };
+			let y = (s as real) * 0.1;
+			put_f32(data, x as f32); put_f32(data, y as f32); put_f32(data, 0.0);
+			put_f32(data, 1.0);
+			put_f32(data, 0.001); put_f32(data, 0.0); put_f32(data, 0.0);
+			put_f32(data, (s as real / 7.0) as f32);
+			put_f32(data, 0.0); put_f32(data, 0.0); put_f32(data, 1.0);
+			put_f32(data, 0.0);
+		}
+	}
+	for i in n {
+		for s in k - 1 {
+			put_i32(data, i * k + s);
+			put_i32(data, i);
+			put_i32(data, 0);
+			put_i32(data, 0);
+		}
+	}
+}
+fn root_of(si int) float3 {
+	let b = si * groom::k * 3;
+	float3 { groom::pos[b], groom::pos[b + 1], groom::pos[b + 2] }
+}
+fn moved(si int, p int) real {
+	let b = (si * groom::k + p) * 3;
+	let x = groom::pos[b] as real;
+	let y = groom::pos[b + 1] as real;
+	let z = groom::pos[b + 2] as real;
+	sqrt(x * x + (y - (p as real) * 0.1) * (y - (p as real) * 0.1) + z * z)
+}
+
+fn pigment_checks() {
+	let g1, s1, a1, c1 = mesh2hair::pigment(0.15, 0.80, 0.12);
+	check(g1 > 0.4 && a1 < 0.2, "chroma green skin", "green");
+	let g2, s2, a2, c2 = mesh2hair::pigment(0.40, 0.20, 0.10);
+	check(g2 < 0.05 && a2 < 0.2, "chroma brown hair", "brown");
+	let g3, s3, a3, c3 = mesh2hair::pigment(0.10, 0.75, 0.80);
+	check(a3 > 0.5 && g3 < 0.05, "chroma cyan accessory", "cyan");
+	let g4, s4, a4, c4 = mesh2hair::pigment(0.42, 0.55, 0.15);
+	let raw = mesh2hair::to_lin(0.55);
+	check(s4 > 0.15 && c4 < raw - 0.01, "green spill removal", "olive");
+}
+
+fn extraction() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var col f32[>..] = [];
+	var idx int[>..] = [];
+	mesh2hair::sample_bust(pos, nrm, col, idx);
+	var zone int[>..] = [];
+	var o = mesh2hair::opt();
+	o.guides = 4;
+	o.points = 6;
+	check(mesh2hair::extract(pos, nrm, col, idx, zone, o), "extract", "bust");
+	let h = mesh2hair::zone_tris[0];
+	let m = mesh2hair::zone_tris[1];
+	let b = mesh2hair::zone_tris[2];
+	let st = mesh2hair::zone_tris[3];
+	let br = mesh2hair::zone_tris[4];
+	print("zones head ", h, " mustache ", m, " beard ", b, " stubble ", st, " brow ", br, " open ", mesh2hair::open_edges(), " spill ", mesh2hair::spill);
+	check(h > 0 && m > 0 && b > 0 && st > 0 && br > 0, "five hair zones", "counts");
+	check(mesh2hair::open_edges() == 0, "watertight scalp", "open edges");
+	var scalp = false; var lip = false; var jaw = false;
+	for i in mesh2hair::pole_kind.len {
+		if mesh2hair::pole_kind[i] == 0 && (mesh2hair::pole_p[i * 3 + 1] as real) > 1.66 { scalp = true; }
+		if mesh2hair::pole_kind[i] == 1 { lip = true; }
+		if mesh2hair::pole_kind[i] == 2 { jaw = true; }
+	}
+	check(scalp && lip && jaw, "scalp lip jaw caps", "poles");
+	check((mesh2hair::spill as real) > 0.0, "spill dropped", "mean");
+	var seen int[5] = [0, 0, 0, 0, 0];
+	for i in mesh2hair::n_guides { let z = mesh2hair::guide_z[i]; if z >= 0 && z < 5 { seen[z] = seen[z] + 1; } }
+	check(seen[0] > 0 && seen[1] > 0 && seen[2] > 0 && seen[3] > 0 && seen[4] > 0, "guides per zone", "strands");
+	var head_out = 0;
+	var must_fwd = 0;
+	let kk = mesh2hair::n_pts;
+	for i in mesh2hair::n_guides {
+		let z = mesh2hair::guide_z[i];
+		let r = i * kk;
+		let tip = r + kk - 1;
+		let rx = mesh2hair::guide_p[r * 3] as real;
+		let ry = mesh2hair::guide_p[r * 3 + 1] as real;
+		let rz = mesh2hair::guide_p[r * 3 + 2] as real;
+		let tx = mesh2hair::guide_p[tip * 3] as real;
+		let ty = mesh2hair::guide_p[tip * 3 + 1] as real;
+		let tz = mesh2hair::guide_p[tip * 3 + 2] as real;
+		let cr = rx - 0.0; let cry = ry - 1.6; let cz = rz - 0.0;
+		let ct = tx; let cty = ty - 1.6; let ctz = tz;
+		let rd = sqrt(cr * cr + cry * cry + cz * cz);
+		let td = sqrt(ct * ct + cty * cty + ctz * ctz);
+		if z == 0 && td > rd + 0.005 { head_out = head_out + 1; }
+		if z == 1 && tz > rz + 0.002 { must_fwd = must_fwd + 1; }
+	}
+	check(head_out > 0, "head strands leave the scalp", "flow");
+	check(must_fwd > 0, "mustache grows forward", "flow");
+	var hmg byte[>..] = [];
+	var hmg3 byte[>..] = [];
+	check(mesh2hair::write_hmg(2, hmg) && hmg.len > 16 && hmg[0] == 'H' && hmg[3] == '2', "HMG2", "magic");
+	check(mesh2hair::write_hmg(3, hmg3) && hmg3[3] == '3' && hmg3.len == hmg.len + 4, "HMG3", "bones");
+	let np = u32_at(hmg, 8);
+	let ns = u32_at(hmg, 12);
+	let sb = 16 + np * 48;
+	let end = sb + ns * 16;
+	check(np == mesh2hair::n_guides * mesh2hair::n_pts && np >= 2 && ns >= 1 && hmg.len >= end, "HMG2 layout", "np ns");
+	check(hmg3.len >= end + 4 && u32_at(hmg3, end) == 0, "HMG3 layout", "nb 0");
+	var abc byte[>..] = [];
+	check(alembic::abc(hmg, 0, false, abc) && abc.len > 64, "alembic bytes", "ue5");
+	check(abc[0] == 'O' && abc[1] == 'g' && abc[2] == 'a' && abc[3] == 'w' && abc[4] == 'a' && abc[5] == 255 && abc[7] == 1, "Ogawa header", "magic");
+	check(has(abc, "Groom") && has(abc, "Guides") && has(abc, "RenderStrands"), "groom objects", "names");
+	check(has(abc, "groom_version_major") && has(abc, "groom_version_minor") && has(abc, "nVertices") && has(abc, "AbcGeom_Curve_v2"), "groom spec", "props");
+	var found_ver = false;
+	for i in abc.len - 3 {
+		if u32_at(abc, i) == 10809 { found_ver = true; break; }
+	}
+	check(found_ver, "alembic archive version", "10809");
+	let arch = binary::gather(abc, 8, 8);
+	check((arch as int) > 16 && (arch as int) < abc.len, "archive group pointer", "in file");
+	var known byte[>..] = [];
+	make_lines(known);
+	var known_abc byte[>..] = [];
+	check(alembic::abc(known, 0, false, known_abc), "known abc", "line");
+	check(find_f32(known_abc, 0.0) && find_f32(known_abc, 20.0) && find_f32(known_abc, 70.0), "UE5 centimeters", "0,20,70");
+	var obj byte[>..] = [];
+	var js byte[>..] = [];
+	check(alembic::obj_lines(hmg, obj) && has(obj, "v ") && has(obj, "l "), "obj polylines", "v l");
+	check(alembic::json_curves(hmg, js) && has(js, "curves") && has(js, "zone"), "json curves", "curves");
+	var z2 int[>..] = [];
+	z2.resize(idx.len / 3, -1);
+	z2[mesh2hair::demo_cuff] = 2;
+	if mesh2hair::demo_cuff + 1 < z2.len { z2[mesh2hair::demo_cuff + 1] = 2; }
+	let beard_auto = b;
+	check(mesh2hair::extract(pos, nrm, col, idx, z2, o), "explicit zone", "cuff");
+	check(mesh2hair::zone_tris[2] >= beard_auto + 1, "material zone override", "beard");
+}
+
+fn brushes() {
+	var data byte[>..] = [];
+	make_lines(data);
+	check(groom::load_hmg(data), "sculpt load", "lines");
+	let root = root_of(0);
+	groom::snapshot();
+	let ncomb = groom::dab(groom::COMB, float3 { 0.0, 0.4, 0.0 }, 0.35, float3 { 0.2, 0.0, 0.0 }, 1.0, false, false);
+	let mid = moved(0, 4);
+	let edge = moved(0, 2);
+	check(ncomb > 0 && mid > edge * 1.5 && mid > 0.05, "comb falloff", "move");
+	check(root_of(0).x == root.x && root_of(0).y == root.y && root_of(0).z == root.z, "comb root pin", "root");
+	check(groom::undo() && moved(0, 4) < 1e-6, "undo snapshot", "restored");
+	check(groom::load_hmg(data), "reload", "cut");
+	let ncut = groom::cut_stroke(float3 { -0.05, 0.45, -0.05 }, float3 { 0.05, 0.45, 0.05 }, 0.02);
+	let ytip = groom::pos[((groom::k - 1) * 3) + 1] as real;
+	check(ncut > 0 && ytip < 0.55 && root_of(0).y == 0.0, "cut stroke", "shorter");
+	check(groom::load_hmg(data), "reload", "delete");
+	let ndel = groom::dab(groom::DELETE, float3 { 0.0, 0.4, 0.0 }, 0.15, float3 { 0.0, 0.0, 0.0 }, 1.0, false, false);
+	check(ndel > 0 && groom::alive[0] == 0 && groom::alive[1] != 0, "delete", "one strand");
+	check(groom::load_hmg(data), "reload", "smooth");
+	groom::pos[4 * 3] = 0.4;
+	let ns = groom::dab(groom::SMOOTH, float3 { 0.4, 0.4, 0.0 }, 0.3, float3 { 0.0, 0.0, 0.0 }, 1.0, false, false);
+	check(ns > 0 && (groom::pos[4 * 3] as real) < 0.4 && root_of(0).x == 0.0, "smooth", "spike");
+	check(groom::load_hmg(data), "reload", "pinch");
+	let npn = groom::dab(groom::PINCH, float3 { 0.1, 0.4, 0.0 }, 0.5, float3 { 0.0, 0.0, 1.0 }, 1.0, false, false);
+	let x0 = groom::pos[4 * 3] as real;
+	let x1 = groom::pos[(groom::k + 4) * 3] as real;
+	check(npn > 0 && x0 > 0.0 && x1 < 0.2 && root_of(0).x == 0.0 && root_of(1).x == 0.2, "pinch", "toward center");
+	check(groom::load_hmg(data), "reload", "grow");
+	let ng = groom::dab(groom::GROW, float3 { 0.0, 0.4, 0.0 }, 0.8, float3 { 0.0, 0.0, 0.0 }, 1.0, true, false);
+	let y1 = groom::pos[(groom::k - 1) * 3 + 1] as real;
+	check(ng > 0 && y1 > 0.7 && root_of(0).y == 0.0, "grow", "longer");
+	check(groom::load_hmg(data), "reload", "shrink");
+	let nsh = groom::dab(groom::GROW, float3 { 0.0, 0.4, 0.0 }, 0.8, float3 { 0.0, 0.0, 0.0 }, 1.0, false, false);
+	let y2 = groom::pos[(groom::k - 1) * 3 + 1] as real;
+	check(nsh > 0 && y2 < 0.7 && root_of(0).y == 0.0, "shrink", "shorter");
+	check(groom::load_hmg(data), "reload", "puff");
+	let npu = groom::dab(groom::PUFF, float3 { 0.0, 0.4, 0.0 }, 0.5, float3 { 0.0, 0.0, 0.0 }, 1.0, false, false);
+	let z = groom::pos[4 * 3 + 2] as real;
+	check(npu > 0 && abs(z) + abs(groom::pos[4 * 3] as real) > 0.001 && root_of(0).y == 0.0, "puff", "outward");
+	check(groom::load_hmg(data), "reload", "pick");
+	let hit = groom::pick(float3 { 0.0, 0.4, 1.0 }, float3 { 0.0, 0.0, -1.0 }, 0.05);
+	check(hit == 0, "ray pick", "strand");
+	var back byte[>..] = [];
+	check(groom::save_hmg(2, back) && back.len >= 16 && back[0] == 'H' && back[3] == '2' && u32_at(back, 8) >= 2, "sculpt save", "HMG2");
+}
+
+fn main() {
+	pigment_checks();
+	extraction();
+	brushes();
+	if FAILS == 0 { print("mesh2hair: ok"); }
+	else { print("mesh2hair: FAILED ", FAILS); exit(1); }
+}
+```

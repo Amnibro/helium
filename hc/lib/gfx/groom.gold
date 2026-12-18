@@ -1,0 +1,488 @@
+namespace groom
+into groom.amni
+```amni
+// Seven-brush groom sculpt for HMG2/HMG3 strands. Ported from vibegameengine/mesh-2-hair (MIT).
+import binary;
+import math;
+import vec;
+
+let COMB = 0;
+let CUT = 1;
+let DELETE = 2;
+let SMOOTH = 3;
+let PINCH = 4;
+let GROW = 5;
+let PUFF = 6;
+
+var n int;
+var k int;
+var pos f32[>..];
+var alive byte[>..];
+var zone int[>..];
+var half_w f32;
+var snap_pos f32[>..];
+var snap_alive byte[>..];
+var snapped bool;
+var hit float3;
+var hit_strand int;
+
+fn u32_at(d const byte[:], at int) int { binary::gather(d, at, 4) as int }
+fn f32_at(d const byte[:], at int) f32 { binary::f32_from_bits(binary::gather(d, at, 4) as u32) }
+fn at(i int) float3 { float3 { pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2] } }
+fn put(i int, v float3) { pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z; }
+fn unit_or(v float3) float3 { if length(v) < 1e-8 { return float3 { 0.0, 1.0, 0.0 }; } normalize(v) }
+
+fn load_hmg(data const byte[:]) bool {
+	pos.clear(); alive.clear(); zone.clear(); snap_pos.clear(); snap_alive.clear(); snapped = false;
+	n = 0; k = 0; half_w = 0.0004; hit_strand = -1;
+	if data.len < 16 || data[0] != 'H' || data[1] != 'M' || data[2] != 'G' { return false; }
+	let np = u32_at(data, 8);
+	let ns = u32_at(data, 12);
+	let sb = 16 + np * 48;
+	if np < 2 || ns < 1 || data.len < sb + ns * 16 { return false; }
+	var s = 0;
+	var kk = -1;
+	while s < ns {
+		let grp = u32_at(data, sb + 16 * s + 4);
+		let p0 = u32_at(data, sb + 16 * s);
+		let zz = u32_at(data, sb + 16 * s + 12);
+		var e = s;
+		while e + 1 < ns && u32_at(data, sb + 16 * (e + 1) + 4) == grp { e = e + 1; }
+		let plast = u32_at(data, sb + 16 * e) + 1;
+		if p0 < 0 || plast <= p0 || plast >= np { return false; }
+		let nk = plast - p0 + 1;
+		if kk < 0 { kk = nk; }
+		if nk != kk { return false; }
+		for p in p0..plast + 1 {
+			let atp = 16 + 48 * p;
+			pos.push(f32_at(data, atp));
+			pos.push(f32_at(data, atp + 4));
+			pos.push(f32_at(data, atp + 8));
+		}
+		if n == 0 {
+			let sx = f32_at(data, 16 + 48 * p0 + 16) as real;
+			let sy = f32_at(data, 16 + 48 * p0 + 20) as real;
+			let sz = f32_at(data, 16 + 48 * p0 + 24) as real;
+			half_w = sqrt(sx * sx + sy * sy + sz * sz) as f32;
+			if half_w < 1e-6 { half_w = 0.0002; }
+		}
+		alive.push(1);
+		zone.push(zz);
+		n = n + 1;
+		s = e + 1;
+	}
+	k = kk;
+	n > 0 && k >= 3
+}
+fn put_i32(data byte[>..]&, v int) {
+	var x i32[1] = [v as i32];
+	data.append(bytes_of(x));
+}
+fn save_hmg(ver int, data byte[>..]&) bool {
+	data.clear();
+	var keep int[>..] = [];
+	for i in n { if alive[i] != 0 { keep.push(i); } }
+	if keep.len < 1 || k < 3 { return false; }
+	if ver == 3 { data.append("HMG3"); } else { data.append("HMG2"); }
+	let ng = keep.len;
+	put_i32(data, ng);
+	put_i32(data, ng * k);
+	put_i32(data, ng * (k - 1));
+	var fl f32[>..] = [];
+	var rows i32[>..] = [];
+	for gi in ng {
+		let src = keep[gi];
+		let root = at(src * k);
+		var cen = float3 { 0.0, 0.0, 0.0 };
+		for p in k { cen = cen + at(src * k + p); }
+		cen = cen * (1.0 / (k as f32));
+		let axis = unit_or(root - cen);
+		for s in k {
+			let t = (s as real) / ((k - 1) as real);
+			let c = at(src * k + s);
+			let tg = at(src * k + min(s + 1, k - 1)) - at(src * k + max(s - 1, 0));
+			let x = cross(tg, axis);
+			let sd = (if dot(x, x) < 1e-12 { unit_or(cross(tg, float3 { 1.0, 0.0, 0.0 })) } else { normalize(x) }) * half_w;
+			let nm = unit_or(cross(tg, sd));
+			fl.push(c.x); fl.push(c.y); fl.push(c.z);
+			fl.push((0.55 + 0.45 * t) as f32);
+			fl.push(sd.x); fl.push(sd.y); fl.push(sd.z);
+			fl.push(t as f32);
+			fl.push(nm.x); fl.push(nm.y); fl.push(nm.z);
+			fl.push(0.0);
+			if s < k - 1 {
+				rows.push((gi * k + s) as i32);
+				rows.push(gi as i32);
+				rows.push(0);
+				rows.push(zone[src] as i32);
+			}
+		}
+	}
+	data.append(bytes_of(fl));
+	data.append(bytes_of(rows));
+	if ver == 3 { put_i32(data, 0); }
+	true
+}
+fn snapshot() {
+	snap_pos.clear();
+	for i in pos.len { snap_pos.push(pos[i]); }
+	snap_alive.clear();
+	for i in alive.len { snap_alive.push(alive[i]); }
+	snapped = true;
+}
+fn undo() bool {
+	if !snapped || snap_pos.len != pos.len || snap_alive.len != alive.len { return false; }
+	for i in pos.len { pos[i] = snap_pos[i]; }
+	for i in alive.len { alive[i] = snap_alive[i]; }
+	true
+}
+
+fn falloff(dist real, radius real) real {
+	if radius <= 1e-8 || dist >= radius { return 0.0; }
+	let r = dist / radius;
+	let s = 1.0 - r * r;
+	s * s
+}
+fn ramp(p int) real {
+	if p <= 0 { return 0.0; }
+	if p == 1 { return 0.38; }
+	1.0
+}
+fn length_of(base int) real {
+	var L = 0.0;
+	for p in k - 1 {
+		L = L + (length(at(base + p + 1) - at(base + p)) as real);
+	}
+	L
+}
+fn resample(src f32[>..]&, m int, base int) {
+	if m < 2 { return; }
+	var acc f32[>..] = [];
+	acc.push(0.0);
+	var total = 0.0;
+	for i in m - 1 {
+		let dx = src[(i + 1) * 3] as real - src[i * 3] as real;
+		let dy = src[(i + 1) * 3 + 1] as real - src[i * 3 + 1] as real;
+		let dz = src[(i + 1) * 3 + 2] as real - src[i * 3 + 2] as real;
+		total = total + sqrt(dx * dx + dy * dy + dz * dz);
+		acc.push(total as f32);
+	}
+	put(base, float3 { src[0], src[1], src[2] });
+	for s in 1..k {
+		let target = total * (s as real) / ((k - 1) as real);
+		var seg = m - 2;
+		for i in m - 1 {
+			if (acc[i + 1] as real) >= target - 1e-12 { seg = i; break; }
+		}
+		let a0 = acc[seg] as real;
+		let a1 = acc[seg + 1] as real;
+		let u = if a1 - a0 > 1e-12 { (target - a0) / (a1 - a0) } else { 0.0 };
+		let uu = min(1.0, max(0.0, u));
+		let x = src[seg * 3] as real + (src[(seg + 1) * 3] as real - src[seg * 3] as real) * uu;
+		let y = src[seg * 3 + 1] as real + (src[(seg + 1) * 3 + 1] as real - src[seg * 3 + 1] as real) * uu;
+		let z = src[seg * 3 + 2] as real + (src[(seg + 1) * 3 + 2] as real - src[seg * 3 + 2] as real) * uu;
+		put(base + s, float3 { x as f32, y as f32, z as f32 });
+	}
+	put(base, float3 { src[0], src[1], src[2] });
+}
+fn enforce(base int, lens f32[>..]&) {
+	for iter in 3 {
+		for p in 1..k {
+			let d = at(base + p) - at(base + p - 1);
+			let L = length(d) as real;
+			let want = lens[p - 1] as real;
+			if L > 1e-8 {
+				put(base + p, at(base + p - 1) + d * ((want / L) as f32));
+			}
+		}
+	}
+}
+fn seg_s(p0 float3, p1 float3, q0 float3, q1 float3) real, real {
+	let d1 = p1 - p0;
+	let d2 = q1 - q0;
+	let r = p0 - q0;
+	let a = dot(d1, d1) as real;
+	let e = dot(d2, d2) as real;
+	let f = dot(d2, r) as real;
+	var s = 0.0;
+	var t = 0.0;
+	if a <= 1e-12 && e <= 1e-12 {
+		return length(p0 - q0) as real, 0.0;
+	}
+	if a <= 1e-12 {
+		s = 0.0;
+		t = if e > 1e-12 { min(1.0, max(0.0, f / e)) } else { 0.0 };
+	} else {
+		let c = dot(d1, r) as real;
+		if e <= 1e-12 {
+			t = 0.0;
+			s = min(1.0, max(0.0, -c / a));
+		} else {
+			let b = dot(d1, d2) as real;
+			let den = a * e - b * b;
+			if den > 1e-12 { s = min(1.0, max(0.0, (b * f - c * e) / den)); } else { s = 0.0; }
+			t = (b * s + f) / e;
+			if t < 0.0 {
+				t = 0.0;
+				s = min(1.0, max(0.0, -c / a));
+			} else if t > 1.0 {
+				t = 1.0;
+				s = min(1.0, max(0.0, (b - c) / a));
+			}
+		}
+	}
+	let cp = p0 + d1 * (s as f32);
+	let cq = q0 + d2 * (t as f32);
+	return length(cp - cq) as real, s;
+}
+fn trim_to(base int, src_n int, src f32[>..]&) {
+	if src_n < 2 { alive[base / k] = 0; return; }
+	resample(src, src_n, base);
+}
+fn cut_strand_at(si int, seg int, u real) {
+	let base = si * k;
+	var src f32[>..] = [];
+	let uu = min(1.0, max(0.0, u));
+	let upto = seg;
+	for p in upto + 1 {
+		let q = at(base + p);
+		src.push(q.x); src.push(q.y); src.push(q.z);
+	}
+	if uu > 1e-4 {
+		let a = at(base + seg);
+		let b = at(base + seg + 1);
+		let q = a + (b - a) * (uu as f32);
+		src.push(q.x); src.push(q.y); src.push(q.z);
+	}
+	let m = src.len / 3;
+	if m < 2 {
+		alive[si] = 0;
+		return;
+	}
+	let tip = float3 { src[(m - 1) * 3], src[(m - 1) * 3 + 1], src[(m - 1) * 3 + 2] };
+	let root = at(base);
+	if (length(tip - root) as real) < 1e-3 {
+		alive[si] = 0;
+		return;
+	}
+	trim_to(base, m, src);
+}
+
+fn roots_center() float3 {
+	var acc = float3 { 0.0, 0.0, 0.0 };
+	var c = 0;
+	for i in n {
+		if alive[i] == 0 { continue; }
+		acc = acc + at(i * k);
+		c = c + 1;
+	}
+	if c == 0 { return float3 { 0.0, 0.0, 0.0 }; }
+	acc * (1.0 / (c as f32))
+}
+fn dab(tool int, center float3, radius f32, move float3, strength f32, invert bool, preserve bool) int {
+	if n < 1 || k < 3 || radius <= 0.0 { return 0; }
+	let st = min(1.0, max(0.05, strength as real));
+	let rad = radius as real;
+	let cran = roots_center();
+	var changed = 0;
+	for si in n {
+		if alive[si] == 0 { continue; }
+		let base = si * k;
+		var max_w = 0.0;
+		var wts f32[>..] = [];
+		wts.resize(k, 0.0);
+		var hit_any = false;
+		for p in 1..k {
+			let d = length(at(base + p) - center) as real;
+			let w = falloff(d, rad) * ramp(p);
+			if w > 1e-4 {
+				wts[p] = w as f32;
+				if w > max_w { max_w = w; }
+				hit_any = true;
+			}
+		}
+		if !hit_any { continue; }
+		let root0 = at(base);
+		if tool == DELETE {
+			if max_w > 0.08 { alive[si] = 0; changed = changed + 1; }
+			continue;
+		}
+		if tool == CUT {
+			var seg = -1;
+			var best_d = rad;
+			for p in k - 1 {
+				let d = length(at(base + p) - center) as real;
+				let d2 = length(at(base + p + 1) - center) as real;
+				if d2 < best_d || d < best_d {
+					best_d = min(d, d2);
+					seg = p;
+					break;
+				}
+			}
+			if seg >= 0 {
+				let a = at(base + seg);
+				let b = at(base + seg + 1);
+				let ab = b - a;
+				let denom = dot(ab, ab) as real;
+				var u = 0.5;
+				if denom > 1e-12 {
+					u = (dot(center - a, ab) as real) / denom;
+				}
+				cut_strand_at(si, seg, min(1.0, max(0.0, u)));
+				put(base, root0);
+				changed = changed + 1;
+			}
+			continue;
+		}
+		if tool == GROW {
+			let dir = if invert { 1.0 } else { -1.0 };
+			let scale = 1.0 + dir * st * max_w * 0.095;
+			let orig = length_of(base);
+			let target = orig * scale;
+			if dir < 0.0 {
+				if target < 1e-3 { alive[si] = 0; changed = changed + 1; continue; }
+				var acc = 0.0;
+				var cut_seg = k - 2;
+				var cut_u = 1.0;
+				for p in k - 1 {
+					let seg_l = length(at(base + p + 1) - at(base + p)) as real;
+					if acc + seg_l >= target {
+						cut_seg = p;
+						cut_u = if seg_l > 1e-8 { (target - acc) / seg_l } else { 0.0 };
+						break;
+					}
+					acc = acc + seg_l;
+				}
+				cut_strand_at(si, cut_seg, cut_u);
+			} else {
+				let add = target - orig;
+				if add > 1e-5 {
+					var src f32[>..] = [];
+					for p in k {
+						let q = at(base + p);
+						src.push(q.x); src.push(q.y); src.push(q.z);
+					}
+					let tip = at(base + k - 1);
+					let prev = at(base + k - 2);
+					var tg = tip - prev;
+					tg.y = tg.y - (0.08 * add) as f32;
+					let dir_v = unit_or(tg);
+					let ext = tip + dir_v * (add as f32);
+					src.push(ext.x); src.push(ext.y); src.push(ext.z);
+					resample(src, k + 1, base);
+				}
+			}
+			put(base, root0);
+			changed = changed + 1;
+			continue;
+		}
+		var lens f32[>..] = [];
+		if preserve {
+			for p in k - 1 { lens.push(length(at(base + p + 1) - at(base + p))); }
+		}
+		if tool == COMB {
+			let gain = (0.35 + st * 0.95) as f32;
+			for p in 1..k {
+				let w = wts[p] as real;
+				if w <= 0.0 { continue; }
+				put(base + p, at(base + p) + move * (w as f32) * gain);
+			}
+		} else if tool == SMOOTH {
+			var buf f32[>..] = [];
+			for p in k {
+				let q = at(base + p);
+				buf.push(q.x); buf.push(q.y); buf.push(q.z);
+			}
+			for p in 1..k - 1 {
+				let w = (wts[p] as real) * st * 0.55;
+				if w <= 0.0 { continue; }
+				let ax = (buf[(p - 1) * 3] as real + buf[(p + 1) * 3] as real) * 0.5;
+				let ay = (buf[(p - 1) * 3 + 1] as real + buf[(p + 1) * 3 + 1] as real) * 0.5;
+				let az = (buf[(p - 1) * 3 + 2] as real + buf[(p + 1) * 3 + 2] as real) * 0.5;
+				let q = at(base + p);
+				put(base + p, q + (float3 { ax as f32, ay as f32, az as f32 } - q) * (w as f32));
+			}
+			if k >= 3 && (wts[k - 1] as real) > 0.0 {
+				let w = (wts[k - 1] as real) * st * 0.38;
+				let ex = 2.0 * (buf[(k - 2) * 3] as real) - (buf[(k - 3) * 3] as real);
+				let ey = 2.0 * (buf[(k - 2) * 3 + 1] as real) - (buf[(k - 3) * 3 + 1] as real);
+				let ez = 2.0 * (buf[(k - 2) * 3 + 2] as real) - (buf[(k - 3) * 3 + 2] as real);
+				let q = at(base + k - 1);
+				put(base + k - 1, q + (float3 { ex as f32, ey as f32, ez as f32 } - q) * (w as f32));
+			}
+		} else if tool == PINCH {
+			let sign = if invert { -1.0 } else { 1.0 };
+			let ml = length(move) as real;
+			let mv = if ml > 1e-6 { normalize(move) } else { float3 { 0.0, 0.0, 0.0 } };
+			for p in 1..k {
+				let w = (wts[p] as real) * st * 0.14 * sign;
+				if abs(w) <= 1e-8 { continue; }
+				var pull = center - at(base + p);
+				if ml > 1e-6 { pull = pull - mv * dot(pull, mv); }
+				put(base + p, at(base + p) + pull * (w as f32));
+			}
+		} else if tool == PUFF {
+			let sign = if invert { -1.0 } else { 1.0 };
+			let amp = max(0.012, rad * 0.24) * st * sign;
+			for p in 1..k {
+				let w = wts[p] as real;
+				if w <= 0.0 { continue; }
+				let dir = unit_or(at(base + p) - cran);
+				put(base + p, at(base + p) + dir * ((amp * w) as f32));
+			}
+		}
+		if preserve && lens.len == k - 1 { enforce(base, lens); }
+		put(base, root0);
+		changed = changed + 1;
+	}
+	changed
+}
+fn cut_stroke(a float3, b float3, radius f32) int {
+	if n < 1 || k < 3 { return 0; }
+	let rad = radius as real;
+	var changed = 0;
+	for si in n {
+		if alive[si] == 0 { continue; }
+		let base = si * k;
+		let root0 = at(base);
+		var best_seg = -1;
+		var best_u = 0.0;
+		for p in k - 1 {
+			let dist, u = seg_s(at(base + p), at(base + p + 1), a, b);
+			if dist <= rad {
+				best_seg = p;
+				best_u = u;
+				break;
+			}
+		}
+		if best_seg >= 0 {
+			cut_strand_at(si, best_seg, best_u);
+			if alive[si] != 0 { put(base, root0); }
+			changed = changed + 1;
+		}
+	}
+	changed
+}
+fn pick(origin float3, dir float3, radius f32) int {
+	hit_strand = -1;
+	let d = unit_or(dir);
+	let rad = radius as real;
+	var best_t = 1e30;
+	for si in n {
+		if alive[si] == 0 { continue; }
+		for p in 1..k {
+			let q = at(si * k + p);
+			let rel = q - origin;
+			let t = dot(rel, d) as real;
+			if t < 0.0 { continue; }
+			let perp = rel - d * (t as f32);
+			if (length(perp) as real) <= rad && t < best_t {
+				best_t = t;
+				hit_strand = si;
+				hit = q;
+			}
+		}
+	}
+	hit_strand
+}
+```

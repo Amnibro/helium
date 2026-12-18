@@ -1,0 +1,113 @@
+namespace mesh2hair_scene
+into mesh2hair_scene.amni
+```amni
+// glTF bust ingest and reconstructed-head asset. Sits on mesh2hair and the renderer.
+import gfx.gltf;
+import gfx.shapes;
+import gfx.mesh2hair;
+
+fn has_tok(s const byte[:], t const byte[:]) bool {
+	if t.len == 0 || s.len < t.len { return false; }
+	for i in s.len - t.len + 1 {
+		var ok = true;
+		for j in t.len {
+			var a = s[i + j] as int;
+			var b = t[j] as int;
+			if a >= 65 && a <= 90 { a = a + 32; }
+			if b >= 65 && b <= 90 { b = b + 32; }
+			if a != b { ok = false; break; }
+		}
+		if ok { return true; }
+	}
+	false
+}
+fn zone_of_name(name const byte[:]) int {
+	if has_tok(name, "eyebrow") || has_tok(name, "brow") { return 4; }
+	if has_tok(name, "mustache") || has_tok(name, "moustache") { return 1; }
+	if has_tok(name, "stubble") { return 3; }
+	if has_tok(name, "beard") { return 2; }
+	if has_tok(name, "hair") { return 0; }
+	if has_tok(name, "skin") || has_tok(name, "cloth") { return -2; }
+	-1
+}
+fn head_mesh(m gltf::Material) int {
+	let v0 = gltf::verts.len / gltf::VERTEX_FLOATS;
+	let i0 = gltf::indices.len;
+	var lo = float3 { 1e9, 1e9, 1e9 };
+	var hi = float3 { -1e9, -1e9, -1e9 };
+	let nv = mesh2hair::head_p.len / 3;
+	for i in nv {
+		let p = mesh2hair::at3(mesh2hair::head_p, i);
+		let n = mesh2hair::at3(mesh2hair::head_n, i);
+		shapes::vertex(p, n, 0.0, 0.0, float4 { 1.0, 0.0, 0.0, 1.0 });
+		let at = (v0 + i) * gltf::VERTEX_FLOATS + gltf::AT_COL;
+		if mesh2hair::head_c.len >= (i + 1) * 3 {
+			gltf::verts[at] = mesh2hair::head_c[i * 3];
+			gltf::verts[at + 1] = mesh2hair::head_c[i * 3 + 1];
+			gltf::verts[at + 2] = mesh2hair::head_c[i * 3 + 2];
+		}
+		lo = float3 { min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z) };
+		hi = float3 { max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z) };
+	}
+	for id in mesh2hair::head_i { gltf::indices.push(id as u32); }
+	shapes::finish(v0, i0, lo, hi, m)
+}
+fn from_asset(asset int, spec mesh2hair::Opt) bool {
+	if asset < 0 || asset >= gltf::assets.len || !gltf::assets[asset].ok { return false; }
+	let a = gltf::assets[asset];
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var col f32[>..] = [];
+	var idx int[>..] = [];
+	var zone int[>..] = [];
+	var glo int[>..] = [];
+	var loc int[>..] = [];
+	for mi in a.meshes.count {
+		let mesh = gltf::meshes[a.meshes.first + mi];
+		for pk in mesh.prims.count {
+			let pr = gltf::prims[mesh.prims.first + pk];
+			var zn = -1;
+			if pr.material >= 0 && pr.material < gltf::materials.len {
+				zn = zone_of_name(gltf::text_of(gltf::materials[pr.material].name));
+			}
+			let ic = pr.icount;
+			let use_idx = ic >= 3;
+			let corners = if use_idx { ic } else { pr.vcount - pr.vcount % 3 };
+			let nt = corners / 3;
+			for c in nt {
+				var tri int[3] = [0, 0, 0];
+				var ok = true;
+				for k in 3 {
+					var local = c * 3 + k;
+					if use_idx { local = gltf::indices[pr.ifirst + c * 3 + k] as int; }
+					if local < 0 || local >= pr.vcount { ok = false; break; }
+					let g = pr.vfirst + local;
+					var found = -1;
+					for q in glo.len { if glo[q] == g { found = loc[q]; break; } }
+					if found < 0 {
+						found = pos.len / 3;
+						let off = g * gltf::VERTEX_FLOATS;
+						pos.push(gltf::verts[off + gltf::AT_POS]);
+						pos.push(gltf::verts[off + gltf::AT_POS + 1]);
+						pos.push(gltf::verts[off + gltf::AT_POS + 2]);
+						nrm.push(gltf::verts[off + gltf::AT_NRM]);
+						nrm.push(gltf::verts[off + gltf::AT_NRM + 1]);
+						nrm.push(gltf::verts[off + gltf::AT_NRM + 2]);
+						col.push(gltf::verts[off + gltf::AT_COL]);
+						col.push(gltf::verts[off + gltf::AT_COL + 1]);
+						col.push(gltf::verts[off + gltf::AT_COL + 2]);
+						glo.push(g);
+						loc.push(found);
+					}
+					tri[k] = found;
+				}
+				if ok {
+					idx.push(tri[0]); idx.push(tri[1]); idx.push(tri[2]);
+					zone.push(zn);
+				}
+			}
+		}
+	}
+	mesh2hair::extract(pos, nrm, col, idx, zone, spec)
+}
+```

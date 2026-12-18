@@ -71,6 +71,8 @@ HC_LIB=${HC_LIB:-$R/hc/lib} "$H" run "$R/hc/test/gfx/soak_check.amni" > "$O/soak
 grep -q "^soak: ok$" "$O/soak_check.txt" || { say "gfxtest: FAILED: wet fabric bars"; exit 1; }
 HC_LIB=${HC_LIB:-$R/hc/lib} "$H" run "$R/hc/test/gfx/locks_check.amni" > "$O/locks_check.txt" 2>&1; cat "$O/locks_check.txt"; cat "$O/locks_check.txt" >> "$RES"
 grep -q "^locks: ok$" "$O/locks_check.txt" || { say "gfxtest: FAILED: card lock bars"; exit 1; }
+HC_LIB=${HC_LIB:-$R/hc/lib} "$H" run "$R/hc/test/gfx/mesh2hair_load.amni" > "$O/mesh2hair_load.txt" 2>&1; cat "$O/mesh2hair_load.txt"; cat "$O/mesh2hair_load.txt" >> "$RES"
+grep -qE "^mesh2hair load: (ok|skipped)$" "$O/mesh2hair_load.txt" || { say "gfxtest: FAILED: mesh2hair hair::load round trip"; exit 1; }
 HC_LIB=${HC_LIB:-$R/hc/lib} "$H" run "$R/hc/test/gfx/gi/cornell_pt.amni" mask > "$T/gi_mask.txt" 2> "$T/gi_mask.err" || { say "gfxtest: FAILED: cornell_pt mask"; tail -n 5 "$T/gi_mask.err"; exit 1; }
 [ "$(wc -l < "$T/gi_mask.txt")" = 16384 ] || { say "gfxtest: FAILED: cornell_pt mask is not 128 x 128"; exit 1; }
 HC_LIB=${HC_LIB:-$R/hc/lib} "$H" build "$R/hc/test/gfx/gfx_smoke.amni" -o "$T/gs" > "$T/build.txt" 2>&1 || { echo "gfxtest: build failed"; grep -av "W[0-9]" "$T/build.txt" | tail -n 5; exit 1; }

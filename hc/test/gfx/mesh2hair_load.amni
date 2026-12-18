@@ -1,0 +1,41 @@
+import os;
+import gfx;
+import gfx.linalg;
+import gfx.shapes;
+import gfx.hair;
+import gfx.mesh2hair;
+import gfx.mesh2hair_scene;
+
+fn u32_at(d const byte[:], at int) int {
+	(d[at] as int) | ((d[at + 1] as int) << 8) | ((d[at + 2] as int) << 16) | ((d[at + 3] as int) << 24)
+}
+fn main() {
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var col f32[>..] = [];
+	var idx int[>..] = [];
+	mesh2hair::sample_bust(pos, nrm, col, idx);
+	var zone int[>..] = [];
+	var o = mesh2hair::opt();
+	o.guides = 3;
+	o.points = 5;
+	if !mesh2hair::extract(pos, nrm, col, idx, zone, o) { print("mesh2hair load: FAILED extract"); exit(1); }
+	var hmg byte[>..] = [];
+	var hmg3 byte[>..] = [];
+	if !mesh2hair::write_hmg(2, hmg) || !mesh2hair::write_hmg(3, hmg3) { print("mesh2hair load: FAILED hmg"); exit(1); }
+	let mat = shapes::material(float3 { 0.8, 0.6, 0.5 }, 0.0, 0.6);
+	if mesh2hair_scene::head_mesh(mat) < 0 { print("mesh2hair load: FAILED head"); exit(1); }
+	if !hair::valid(hmg) || !hair::valid(hmg3) { print("mesh2hair load: FAILED valid"); exit(1); }
+	if !gfx::open_headless(64, 64) {
+		print("mesh2hair load: skipped");
+		return;
+	}
+	let np = u32_at(hmg, 8);
+	let g = hair::load(hmg, 8);
+	if g < 0 || hair::grooms[g].points != np { print("mesh2hair load: FAILED HMG2"); exit(1); }
+	hair::unload(g);
+	let g3 = hair::load(hmg3, 8);
+	if g3 < 0 || hair::grooms[g3].bones != 0 || hair::grooms[g3].points != np { print("mesh2hair load: FAILED HMG3"); exit(1); }
+	hair::unload(g3);
+	print("mesh2hair load: ok");
+}
