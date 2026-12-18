@@ -1720,6 +1720,39 @@ put; point 1 moves at 0.38. `cut_stroke(a, b, radius)` is the scissors, and
 `pick(origin, dir, radius)` is the ray that feeds the brush sphere. `examples/mesh2hair`
 runs a bust through extraction, one stroke of each brush, and the three exports.
 
+### GNM Head v4
+
+`gfx.gnm` evaluates Google's GNM Head v4: the template mesh plus a linear identity
+basis, a linear expression basis, pose correctives, and linear blend skinning on
+the neck, head, and two eye joints. The head variant is 17,821 vertices, 35,324
+triangles, 253 identity coefficients (170 head, 3 eyeball, 80 teeth) and 383
+expression coefficients. The OpenXR head is the same topology with 126 identity
+coefficients and the 68 `XR_ANDROID_face_tracking` blendshapes. All 46 anatomical
+vertex groups (`forehead_region`, `hockey_mask`, `upper_lip`, `chin_region`,
+`ears`, and the rest) are queried by name, with `brows`, `temples`, `cheeks`,
+`jaw`, `forehead`, and `lips` as unions of those groups. UDIM tiles 1001–1007 are
+assigned from the groups at runtime.
+
+Official `.npz` weights are not in the repository. `gnm::load_path` reads either
+a little-endian `GNM1` pack or a NumPy `.npz` (ZIP of `.npy`, stored or deflated).
+`python3 tools/gnm_pack.py fetch head build/gnm_head.gnm1` downloads
+`gnm_head.npz` from `google/gnm-v4`, checks its published SHA-256, and writes the
+pack. `fetch openxr` does the same for `gnm_openxr_head.npz`.
+
+`gnm::apply_json` reads a GMR / fitter pose (`identity.coefficients`,
+`expression.coefficients`, `rotations.rotmats` or axis-angle, `translation.camera`)
+and a flat `openxr` array. `gnm::apply_bin` reads the same fields from a `GNP1`
+blob. With both bases captured, `gnm::openxr_to_pca` is the regularized
+least-squares map from the 68 blendshapes onto the 383 PCA coefficients.
+`gnm::eye_look` fills the eight `eyes_look_*` channels from the eye joints.
+
+`gnm::as_groom` paints the evaluated head and hands it to `mesh2hair` with scalp,
+brow, lip, and jaw zones. `gnm::guides_hmg` and `gnm::transfer` keep a groom on
+the same vertex ids when the identity or expression changes. `gnm::colliders`
+fits head, neck, and jaw ellipsoids for strand collision. `examples/gnm_head`
+writes an OBJ and an `HMG2` groom. `hc/test/gfx/gnm_test.amni` is the CPU suite;
+`gnm_load.amni` asks `hair::load` to take the groom when a graphics device opens.
+
 ### Volumetric clouds (E6)
 
 ```

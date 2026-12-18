@@ -1,0 +1,69 @@
+into gnm_head.amni
+```amni
+import os;
+import binary;
+import gfx.gnm;
+
+fn arg_at(i int, out byte[>..]&) bool {
+	if arg_count() <= i { return false; }
+	arg(i, out);
+	true
+}
+fn write_obj(path const byte[:]) bool {
+	var text byte[>..] = [];
+	text.append("# GNM Head v4\n");
+	for v in gnm::nvert {
+		text.append("v ");
+		format(text, gnm::pos_at(v, 0));
+		text.push(' ');
+		format(text, gnm::pos_at(v, 1));
+		text.push(' ');
+		format(text, gnm::pos_at(v, 2));
+		text.push('\n');
+	}
+	for t in gnm::ntri {
+		text.append("f ");
+		format(text, gnm::tri_at(t, 0) + 1);
+		text.push(' ');
+		format(text, gnm::tri_at(t, 1) + 1);
+		text.push(' ');
+		format(text, gnm::tri_at(t, 2) + 1);
+		text.push('\n');
+	}
+	write_file(path, text)
+}
+
+fn main() {
+	var pack byte[>..] = [];
+	if !arg_at(1, pack) { pack.append("hc/test/gfx/fixtures/gnm_mini_head.gnm1"); }
+	var dir byte[>..] = [];
+	if !arg_at(2, dir) { dir.append("/tmp/gnm_head_out"); }
+	if !gnm::load_path(pack) {
+		print("gnm head: cannot load ", pack);
+		print("fetch the official weights with: python3 tools/gnm_pack.py fetch head build/gnm_head.gnm1");
+		exit(1);
+	}
+	if !gnm::neutral() { print("gnm head: neutral evaluation failed"); exit(1); }
+	let neutral_y = gnm::pos_at(0, 1);
+	if gnm::nexpr > 200 && gnm::name_of(1, 200) == "lower_face_region_000" {
+		if !gnm::set_expr(200, 0.8) || !gnm::eval_pose() { print("gnm head: expression failed"); exit(1); }
+	}
+	if !make_dir(dir) && !is_dir(dir) { print("gnm head: cannot create ", dir); exit(1); }
+	var obj byte[>..] = [];
+	obj.append(dir); obj.append("/head.obj");
+	var hmg byte[>..] = [];
+	if !gnm::as_groom(6, 5, hmg) { print("gnm head: groom failed"); exit(1); }
+	var groom byte[>..] = [];
+	groom.append(dir); groom.append("/groom.hmg");
+	if !write_obj(obj) || !write_file(groom, hmg) { print("gnm head: cannot write outputs"); exit(1); }
+	var ids int[>..] = [];
+	let roots = gnm::root_ids("forehead", 4, ids);
+	var cen f32[>..] = [];
+	var rad f32[>..] = [];
+	let solids = gnm::colliders(cen, rad);
+	print("gnm head: ", gnm::nvert, " vertices, ", gnm::ntri, " triangles, ", gnm::nident, " identity, ", gnm::nexpr, " expression");
+	print("crown y ", neutral_y, " -> ", gnm::pos_at(0, 1), ", scalp roots ", roots, ", colliders ", solids, ", groom bytes ", hmg.len);
+	if hmg.len < 16 || hmg[0] != 'H' || solids != 3 { print("gnm head: FAILED"); exit(1); }
+	print("gnm head: ok");
+}
+```

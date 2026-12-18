@@ -1,0 +1,166 @@
+import os;
+import math;
+import binary;
+import gfx.gnm;
+
+var FAILS = 0;
+
+fn check(ok bool, label const byte[:], detail const byte[:]) {
+	if ok { print("ok ", label, " ", detail); }
+	else { print("FAIL ", label, " ", detail); FAILS = FAILS + 1; }
+}
+fn near(a f32, b f32) bool { abs((a as real) - (b as real)) < 0.0001 }
+fn put_u32(data byte[>..]&, v int) { binary::put_u32le(data, v as! u32); }
+fn put_f32(data byte[>..]&, v f32) { binary::put_f32le(data, v); }
+fn u32_at(d const byte[:], at int) int { binary::gather(d, at, 4) as int }
+fn inside(v int, base int, cen const f32[:], rad const f32[:]) bool {
+	let qx = ((gnm::pos_at(v, 0) - cen[base]) as real) / (rad[base] as real);
+	let qy = ((gnm::pos_at(v, 1) - cen[base + 1]) as real) / (rad[base + 1] as real);
+	let qz = ((gnm::pos_at(v, 2) - cen[base + 2]) as real) / (rad[base + 2] as real);
+	qx * qx + qy * qy + qz * qz <= 1.001
+}
+
+fn main() {
+	let head = "hc/test/gfx/fixtures/gnm_mini_head.gnm1";
+	let head_npz = "hc/test/gfx/fixtures/gnm_mini_head.npz";
+	let ox = "hc/test/gfx/fixtures/gnm_mini_openxr.gnm1";
+	check(!gnm::load_path("hc/test/gfx/fixtures/missing.gnm1"), "missing pack", "rejected");
+	check(!gnm::load_bytes("nope"), "bad bytes", "rejected");
+	check(gnm::load_path(head), "load gnm1", "head");
+	check(gnm::nvert == 31 && gnm::ntri == 16 && gnm::nquad == 1, "topology", "mini");
+	check(gnm::nident == gnm::HEAD_IDENT && gnm::nexpr == gnm::HEAD_EXPR && gnm::njoint == gnm::JOINTS && gnm::ngroup == gnm::GROUPS, "parameter dims", "253 383 4 46");
+	check(gnm::HEAD_VERTS == 17821 && gnm::HEAD_TRIS == 35324 && gnm::HEAD_QUADS == 17662, "official counts", "v4 head");
+	check(gnm::OPENXR_IDENT == 126 && gnm::OPENXR_EXPR == 68, "openxr counts", "126 68");
+	check(gnm::is_v4() && gnm::is_head() && !gnm::official_head(), "synthetic head", "not the weight file");
+	check(gnm::names_canonical(), "vertex groups", "46 anatomical names");
+	check(gnm::name_of(0, 0) == "head_000" && gnm::name_of(0, 170) == "eyes_000" && gnm::name_of(0, 173) == "teeth_000", "identity names", "170 3 80");
+	check(gnm::name_of(1, 0) == "left_eye_region_000" && gnm::name_of(1, 200) == "lower_face_region_000" && gnm::name_of(1, 382) == "pupils_000", "expression names", "regions");
+	check(gnm::name_of(2, 0) == "neck" && gnm::name_of(2, 1) == "head" && gnm::name_of(2, 2) == "left_eye" && gnm::name_of(2, 3) == "right_eye", "joint names", "chain");
+	check(gnm::parent_of(0) == -1 && gnm::parent_of(1) == 0 && gnm::parent_of(2) == 1 && gnm::parent_of(3) == 1, "parents", "neck head eyes");
+	check(gnm::group_id("hockey_mask") == 4 && gnm::group_id("ears") == 22 && gnm::group_id("upper_lip") == 5 && gnm::group_id("chin_region") == 45, "group query", "named");
+	check(gnm::group_id("not_a_group") < 0, "unknown group", "absent");
+	check(gnm::vertex_masked(0, "forehead") && gnm::vertex_masked(1, "brows") && !gnm::vertex_masked(0, "brows"), "brow and forehead", "masks");
+	check(gnm::vertex_masked(15, "jaw") && gnm::vertex_masked(4, "temples") && gnm::vertex_masked(6, "cheeks") && gnm::vertex_masked(9, "lips"), "jaw temples cheeks lips", "aliases");
+	check(near(gnm::group_weight(gnm::group_id("ears"), 4), 0.4), "ear weight", "temple");
+	check(gnm::mirror_of(1) == 3 && gnm::mirror_of(3) == 1 && gnm::mirror_of(0) == 0, "mirror", "brows");
+	check(gnm::tile_of_tri(0) == gnm::UDIM_SKIN && gnm::tile_of_tri(9) == gnm::UDIM_LEYE_IN && gnm::tile_of_tri(10) == gnm::UDIM_REYE_OUT, "udim eyes", "tiles");
+	check(gnm::tile_of_tri(11) == gnm::UDIM_TONGUE && gnm::tile_of_tri(12) == gnm::UDIM_TEETH && gnm::tile_of_quad(0) == gnm::UDIM_SKIN, "udim mouth", "tiles");
+	check(near(gnm::tri_uv_udim(9, 0, 0), 1.0) && near(gnm::tri_uv_udim(11, 0, 0), 6.0) && near(gnm::quad_uv_udim(0, 0, 0), 0.1), "udim coordinates", "offset");
+
+	check(gnm::neutral(), "neutral", "template");
+	check(near(gnm::pos_at(0, 1), gnm::template_at(0, 1)) && near(gnm::pos_at(16, 0), gnm::template_at(16, 0)), "zero coeffs", "bind");
+	check(gnm::set_ident(0, 1.0) && gnm::eval_pose(), "identity", "head_000");
+	check(near(gnm::pos_at(0, 1), gnm::template_at(0, 1) + gnm::ident_at(0, 0, 1)), "identity offset", "crown");
+	check(near(gnm::pos_at(6, 0), gnm::template_at(6, 0)), "identity local", "cheek");
+	let crown_y = gnm::pos_at(0, 1);
+
+	check(gnm::neutral() && gnm::set_expr(200, 1.0) && gnm::eval_pose(), "expression", "lower face");
+	check(near(gnm::pos_at(15, 1), gnm::template_at(15, 1) + gnm::expr_at(200, 15, 1)), "chin blend", "drop");
+	check(near(gnm::pos_at(12, 1), gnm::template_at(12, 1) + gnm::expr_at(200, 12, 1)), "lip blend", "drop");
+	check(near(gnm::pos_at(0, 1), gnm::template_at(0, 1)), "expression local", "crown");
+
+	check(gnm::neutral() && gnm::set_trans(0.25, -0.1, 0.05) && gnm::eval_pose(), "translation", "root");
+	check(near(gnm::pos_at(0, 0), gnm::template_at(0, 0) + 0.25), "translate crown", "x");
+	check(near(gnm::pos_at(16, 1), gnm::template_at(16, 1) - 0.1), "translate neck", "y");
+	check(near(gnm::pos_at(17, 2), gnm::template_at(17, 2) + 0.05), "translate eye", "z");
+
+	check(gnm::neutral() && gnm::set_rot(2, 0.0, 0.4, 0.0) && gnm::eval_pose(), "eye joint", "left");
+	check(near(gnm::pos_at(0, 0), gnm::template_at(0, 0)) && near(gnm::pos_at(20, 0), gnm::template_at(20, 0)), "eye joint isolates", "head and right eye");
+	let moved = abs((gnm::pos_at(17, 0) - gnm::template_at(17, 0)) as real) + abs((gnm::pos_at(17, 2) - gnm::template_at(17, 2)) as real);
+	check(moved > 0.001, "left eye skinned", "yaw");
+
+	check(gnm::neutral() && gnm::set_rot(1, 0.0, 0.35, 0.0) && gnm::eval_pose(), "head joint", "yaw");
+	check(abs((gnm::pos_at(0, 0) - gnm::template_at(0, 0)) as real) + abs((gnm::pos_at(0, 2) - gnm::template_at(0, 2)) as real) > 0.001, "head skin", "crown");
+
+	var corr f32[>..] = [];
+	check(gnm::neutral() && gnm::corrective(corr) && near(corr[0], 0.0), "pose corrective", "zero");
+	check(gnm::set_rot(0, 0.0, 0.5, 0.0) && gnm::corrective(corr), "pose corrective", "neck yaw");
+	let want = (0.05 * (cos(0.5) - 1.0)) as f32;
+	check(near(corr[0], want) && near(corr[1], 0.0), "pose corrective", "R minus I");
+
+	check(gnm::neutral() && gnm::set_ident(0, 1.0) && gnm::eval_pose(), "repeat identity", "before npz");
+	check(near(gnm::pos_at(0, 1), crown_y), "repeat value", "crown");
+	check(gnm::load_path(head_npz), "load npz", "same head");
+	check(gnm::nident == 253 && gnm::names_canonical() && gnm::is_head(), "npz fields", "names");
+	check(gnm::set_ident(0, 1.0) && gnm::eval_pose() && near(gnm::pos_at(0, 1), crown_y), "npz matches pack", "crown");
+
+	check(gnm::load_path(head) && gnm::capture_pca(), "capture pca", "head basis");
+	check(gnm::load_path(ox), "load openxr", "pack");
+	check(gnm::nident == 126 && gnm::nexpr == 68 && gnm::nvert == 31 && gnm::is_openxr() && gnm::openxr_named(), "openxr shape", "126 68");
+	check(gnm::name_of(1, 24) == "jaw_drop" && gnm::name_of(1, 63) == "tongue_out" && gnm::name_of(1, 67) == "tongue_down", "openxr blendshapes", "names");
+	check(gnm::name_of(0, 113) == "eyes_000" && gnm::name_of(0, 116) == "teeth_000", "openxr identity", "113 3 10");
+	check(gnm::neutral() && gnm::set_expr(24, 1.0) && gnm::eval_pose(), "openxr eval", "jaw_drop");
+	check(near(gnm::pos_at(15, 1), gnm::template_at(15, 1) + gnm::expr_at(24, 15, 1)), "openxr chin", "blend");
+	check(gnm::capture_openxr(), "capture openxr", "basis");
+	var src f32[>..] = [];
+	src.resize(68, 0.0);
+	src[24] = 1.0;
+	var dst f32[>..] = [];
+	check(gnm::openxr_to_pca(src, dst, 0.0001) && dst.len == gnm::HEAD_EXPR, "openxr to pca", "least squares");
+	var rest = 0.0;
+	for i in dst.len { if i != 200 { rest = rest + abs(dst[i] as real); } }
+	check(abs((dst[200] as real) - 1.0) < 0.02 && rest < 0.05, "jaw maps", "lower_face_region_000");
+
+	check(gnm::load_path(head) && gnm::neutral(), "reload head", "for projected expression");
+	var wrote = true;
+	for i in dst.len { if !gnm::set_expr(i, dst[i]) { wrote = false; } }
+	check(wrote && gnm::eval_pose(), "drive head", "projected jaw");
+	check(gnm::pos_at(15, 1) < gnm::template_at(15, 1) - 0.5, "projected chin", "follows jaw_drop");
+
+	check(gnm::apply_json("{\"identity\":[1],\"translation\":{\"camera\":[0.2,0,0]}}"), "json pose", "gmr coefficients");
+	check(near(gnm::pos_at(0, 0), gnm::template_at(0, 0) + gnm::ident_at(0, 0, 0) + 0.2), "json translation", "camera");
+	check(near(gnm::pos_at(0, 1), gnm::template_at(0, 1) + gnm::ident_at(0, 0, 1)), "json identity", "crown");
+	let eye = "[1,0,0,0,1,0,0,0,1]";
+	var mats byte[>..] = [];
+	mats.append("{\"rotations\":{\"rotmats\":[");
+	mats.append(eye); mats.append(","); mats.append(eye); mats.append(","); mats.append(eye); mats.append(","); mats.append(eye);
+	mats.append("]},\"translation\":[0,0.3,0]}");
+	check(gnm::apply_json(mats), "json rotmats", "gmr rotations");
+	check(near(gnm::pos_at(0, 1), gnm::template_at(0, 1) + 0.3), "rotmat pose", "identity matrices");
+
+	check(gnm::neutral() && gnm::set_rot(2, 0.0, 0.25, 0.0), "set gaze", "left eye");
+	var look f32[>..] = [];
+	check(gnm::eye_look(look) && near(look[16], 0.5) && near(look[18], 0.0) && near(look[14], 0.0), "eye look", "eyes_look_left_l");
+
+	var bin byte[>..] = [];
+	bin.append("GNP1");
+	put_u32(bin, 1); put_u32(bin, 0); put_u32(bin, 4);
+	put_f32(bin, 1.0);
+	for j in 12 { put_f32(bin, 0.0); }
+	put_f32(bin, 0.0); put_f32(bin, 0.0); put_f32(bin, 0.0);
+	check(gnm::apply_bin(bin), "binary pose", "GNP1");
+	check(near(gnm::pos_at(0, 1), gnm::template_at(0, 1) + gnm::ident_at(0, 0, 1)), "binary identity", "crown");
+
+	check(gnm::neutral(), "neutral again", "colliders");
+	var cen f32[>..] = [];
+	var rad f32[>..] = [];
+	check(gnm::colliders(cen, rad) == 3 && cen.len == 9 && rad.len == 9, "colliders", "head neck jaw");
+	check(inside(0, 0, cen, rad), "sdf head", "crown");
+	check(inside(16, 3, cen, rad), "sdf neck", "neck");
+	check(inside(15, 6, cen, rad), "sdf jaw", "chin");
+
+	var ids int[>..] = [];
+	ids.push(0);
+	var rest f32[>..] = [];
+	rest.push(gnm::template_at(0, 0)); rest.push(gnm::template_at(0, 1)); rest.push(gnm::template_at(0, 2));
+	check(gnm::set_ident(0, 1.0) && gnm::eval_pose(), "deform", "before transfer");
+	var moved_root f32[>..] = [];
+	check(gnm::transfer(ids, rest, moved_root) && near(moved_root[1], gnm::pos_at(0, 1)), "groom transfer", "same vertex");
+	var hmg byte[>..] = [];
+	check(gnm::guides_hmg(ids, 5, 0.02, hmg), "guide hmg", "from crown");
+	check(hmg.len >= 16 && hmg[0] == 'H' && hmg[1] == 'M' && hmg[2] == 'G' && hmg[3] == '2', "hmg magic", "HMG2");
+	check(u32_at(hmg, 4) == 1 && u32_at(hmg, 8) == 5 && u32_at(hmg, 12) == 4, "hmg counts", "one guide");
+	let hx = binary::f32_from_bits(binary::gather(hmg, 16, 4) as u32);
+	let hy = binary::f32_from_bits(binary::gather(hmg, 20, 4) as u32);
+	check(near(hx, gnm::pos_at(0, 0)) && near(hy, gnm::pos_at(0, 1)), "guide root", "on the vertex");
+
+	var groom byte[>..] = [];
+	check(gnm::neutral() && gnm::as_groom(3, 4, groom), "mesh2hair", "zones");
+	check(groom.len >= 16 && groom[0] == 'H' && u32_at(groom, 4) >= 1 && u32_at(groom, 8) >= 2, "extracted groom", "guides");
+	check(gnm::zone_of(4) == 4 && gnm::zone_of(5) == 1 && gnm::zone_of(6) == 2 && gnm::zone_of(0) == 0 && gnm::zone_of(9) == -2, "placement zones", "brow lip jaw scalp skin");
+	var roots int[>..] = [];
+	check(gnm::root_ids("forehead", 2, roots) == 1 && roots[0] == 0, "root zone", "forehead");
+
+	if FAILS == 0 { print("gnm: ok"); }
+	else { print("gnm: FAILED ", FAILS); exit(1); }
+}

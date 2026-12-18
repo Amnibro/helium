@@ -1,0 +1,31 @@
+import os;
+import gfx;
+import gfx.hair;
+import gfx.gnm;
+
+fn u32_at(d const byte[:], at int) int {
+	(d[at] as int) | ((d[at + 1] as int) << 8) | ((d[at + 2] as int) << 16) | ((d[at + 3] as int) << 24)
+}
+fn main() {
+	if !gnm::load_path("hc/test/gfx/fixtures/gnm_mini_head.gnm1") || !gnm::neutral() {
+		print("gnm load: FAILED pack");
+		exit(1);
+	}
+	var hmg byte[>..] = [];
+	if !gnm::as_groom(4, 5, hmg) || !hair::valid(hmg) {
+		print("gnm load: FAILED groom");
+		exit(1);
+	}
+	if !gfx::open_headless(64, 64) {
+		print("gnm load: skipped");
+		return;
+	}
+	let np = u32_at(hmg, 8);
+	let g = hair::load(hmg, 8);
+	if g < 0 || hair::grooms[g].points != np {
+		print("gnm load: FAILED hair::load");
+		exit(1);
+	}
+	hair::unload(g);
+	print("gnm load: ok");
+}

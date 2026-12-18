@@ -1,0 +1,1583 @@
+namespace gnm
+into gnm.amni
+```amni
+// GNM Head v4 for Helium. The evaluator follows the published formulation
+// (template + linear identity + linear expression + pose correctives +
+// linear blend skinning on the neck/head/eye chain). Weights stay on
+// Hugging Face; this module reads a GNM1 pack or a NumPy .npz directly.
+// Apache-2.0, Copyright 2026 Google LLC. See NOTICE.
+import os;
+import binary;
+import json;
+import math;
+import gfx.zlib;
+import gfx.mesh2hair;
+
+let HEAD_VERTS = 17821;
+let HEAD_TRIS = 35324;
+let HEAD_QUADS = 17662;
+let HEAD_IDENT = 253;
+let HEAD_IDENT_HEAD = 170;
+let HEAD_IDENT_EYES = 3;
+let HEAD_IDENT_TEETH = 80;
+let HEAD_EXPR = 383;
+let HEAD_EXPR_LEYE = 100;
+let HEAD_EXPR_REYE = 100;
+let HEAD_EXPR_LOWER = 150;
+let HEAD_EXPR_TONGUE = 32;
+let HEAD_EXPR_IRIS = 1;
+let OPENXR_IDENT = 126;
+let OPENXR_IDENT_HEAD = 113;
+let OPENXR_IDENT_EYES = 3;
+let OPENXR_IDENT_TEETH = 10;
+let OPENXR_EXPR = 68;
+let JOINTS = 4;
+let GROUPS = 46;
+let PARTS = 6;
+let UDIM_SKIN = 1001;
+let UDIM_LEYE_IN = 1002;
+let UDIM_LEYE_OUT = 1003;
+let UDIM_REYE_IN = 1004;
+let UDIM_REYE_OUT = 1005;
+let UDIM_TEETH = 1006;
+let UDIM_TONGUE = 1007;
+let FLAG_QUADS = 1;
+let FLAG_TRI_UV = 2;
+let FLAG_QUAD_UV = 4;
+let FLAG_POSE = 8;
+let FLAG_MIRROR = 16;
+let GROUP_EPS = 0.0001;
+
+var ready = false;
+var nvert = 0;
+var ntri = 0;
+var nquad = 0;
+var nident = 0;
+var nexpr = 0;
+var njoint = 0;
+var ngroup = 0;
+var ncomp = 0;
+var has_pose = false;
+var template f32[>..];
+var joints f32[>..];
+var ident_b f32[>..];
+var jident_b f32[>..];
+var expr_b f32[>..];
+var skin_w f32[>..];
+var tris int[>..];
+var quads int[>..];
+var tri_uv f32[>..];
+var quad_uv f32[>..];
+var parents int[>..];
+var groups f32[>..];
+var pose_b f32[>..];
+var mirror int[>..];
+var pool byte[>..];
+var name_at int[>..];
+var name_n int[>..];
+var name_slot int[>..];
+var cur_slot = 0;
+var ver_s byte[>..];
+var var_s byte[>..];
+var pos f32[>..];
+var nrm f32[>..];
+var par_id f32[>..];
+var par_ex f32[>..];
+var par_rot f32[>..];
+var par_tr f32[>..];
+var pca_b f32[>..];
+var ox_b f32[>..];
+var pca_mask int[>..];
+var ox_mask int[>..];
+var pca_nexpr = 0;
+var ox_nexpr = 0;
+var pca_on = false;
+var ox_on = false;
+var lin_a f32[>..];
+var lin_b f32[>..];
+var zip_buf byte[>..];
+
+fn group_text() const byte[:] { "skin\nskin_exterior\nleft\nright\nhockey_mask\nupper_lip\nlower_lip\nmouth_sock\ntongue\ngums\nteeth\nupper_teeth_and_gums\nlower_teeth_and_gums\neyes\nleft_eye\nright_eye\neye_sockets\neye_interiors\neye_exteriors\nscleras\nirises\npupils\nears\nexpression_basis_left_eye\nexpression_basis_right_eye\nexpression_basis_mouth_nose_ears\nforehead_region\nleft_brow_region\nmiddle_brow_region\nright_brow_region\nleft_temple_region\nright_temple_region\nleft_orbital_region\nright_orbital_region\nleft_zygomatic_region\nright_zygomatic_region\nnose_region\nleft_parotid_region\nright_parotid_region\nleft_infraorbital_region\nright_infraorbital_region\nleft_cheek_region\nright_cheek_region\nupper_lip_region\nlower_lip_region\nchin_region\n" }
+fn openxr_text() const byte[:] { "brow_lowerer_l\nbrow_lowerer_r\ncheek_puff_l\ncheek_puff_r\ncheek_raiser_l\ncheek_raiser_r\ncheek_suck_l\ncheek_suck_r\nchin_raiser_b\nchin_raiser_t\ndimpler_l\ndimpler_r\neyes_closed_l\neyes_closed_r\neyes_look_down_l\neyes_look_down_r\neyes_look_left_l\neyes_look_left_r\neyes_look_right_l\neyes_look_right_r\neyes_look_up_l\neyes_look_up_r\ninner_brow_raiser_l\ninner_brow_raiser_r\njaw_drop\njaw_sideways_left\njaw_sideways_right\njaw_thrust\nlid_tightener_l\nlid_tightener_r\nlip_corner_depressor_l\nlip_corner_depressor_r\nlip_corner_puller_l\nlip_corner_puller_r\nlip_funneler_lb\nlip_funneler_lt\nlip_funneler_rb\nlip_funneler_rt\nlip_pressor_l\nlip_pressor_r\nlip_pucker_l\nlip_pucker_r\nlip_stretcher_l\nlip_stretcher_r\nlip_suck_lb\nlip_suck_lt\nlip_suck_rb\nlip_suck_rt\nlip_tightener_l\nlip_tightener_r\nlips_toward\nlower_lip_depressor_l\nlower_lip_depressor_r\nmouth_left\nmouth_right\nnose_wrinkler_l\nnose_wrinkler_r\nouter_brow_raiser_l\nouter_brow_raiser_r\nupper_lid_raiser_l\nupper_lid_raiser_r\nupper_lip_raiser_l\nupper_lip_raiser_r\ntongue_out\ntongue_left\ntongue_right\ntongue_up\ntongue_down\n" }
+
+fn line_eq(text const byte[:], i int, name const byte[:]) bool {
+	var n = 0;
+	var start = 0;
+	for k in text.len {
+		if text[k] == '\n' {
+			if n == i { return text[start..k] == name; }
+			n = n + 1;
+			start = k + 1;
+		}
+	}
+	if n == i { return text[start..] == name; }
+	false
+}
+fn is_text(buf const byte[:], s const byte[:]) bool { buf == s }
+
+fn clear_model() {
+	ready = false;
+	nvert = 0; ntri = 0; nquad = 0; nident = 0; nexpr = 0; njoint = 0; ngroup = 0; ncomp = 0;
+	has_pose = false;
+	template.clear(); joints.clear(); ident_b.clear(); jident_b.clear(); expr_b.clear();
+	skin_w.clear(); tris.clear(); quads.clear(); tri_uv.clear(); quad_uv.clear();
+	parents.clear(); groups.clear(); pose_b.clear(); mirror.clear();
+	pool.clear(); name_at.clear(); name_n.clear(); name_slot.clear(); ver_s.clear(); var_s.clear();
+	pos.clear(); nrm.clear();
+	par_id.clear(); par_ex.clear(); par_rot.clear(); par_tr.clear();
+}
+
+fn sane() bool {
+	nvert > 0 && nvert <= 200000 && ntri > 0 && ntri <= 2000000 && nquad >= 0 && nquad <= 2000000
+		&& nident > 0 && nident <= 4096 && nexpr > 0 && nexpr <= 4096
+		&& njoint > 0 && njoint <= 64 && ngroup >= 0 && ngroup <= 512 && ncomp >= 0 && ncomp <= 64
+}
+fn zero_params() {
+	par_id.clear(); par_id.resize(nident, 0.0);
+	par_ex.clear(); par_ex.resize(nexpr, 0.0);
+	par_rot.clear(); par_rot.resize(njoint * 3, 0.0);
+	par_tr.clear(); par_tr.resize(3, 0.0);
+}
+fn finish_model() bool {
+	if !sane() { return false; }
+	if template.len != nvert * 3 || joints.len != njoint * 3 { return false; }
+	if ident_b.len != nident * nvert * 3 || jident_b.len != nident * njoint * 3 { return false; }
+	if expr_b.len != nexpr * nvert * 3 || skin_w.len != njoint * nvert { return false; }
+	if tris.len != ntri * 3 || parents.len != njoint { return false; }
+	if ngroup > 0 && groups.len != ngroup * nvert { return false; }
+	if has_pose && pose_b.len != 9 * njoint * nvert * 3 { return false; }
+	if mirror.len != 0 && mirror.len != nvert { return false; }
+	if name_at.len != nident + nexpr + njoint + ngroup + ncomp { return false; }
+	if ver_s.len == 0 || var_s.len == 0 { return false; }
+	zero_params();
+	ready = true;
+	true
+}
+
+fn read_f32s(data const byte[:], at int&, dst f32[>..]&, n int) bool {
+	if n < 0 || at < 0 || n > data.len || at > data.len - n * 4 { return false; }
+	dst.clear();
+	dst.resize(n, 0.0);
+	for i in n {
+		let v, ok = binary::read_f32le(data, at);
+		if !ok { return false; }
+		dst[i] = v;
+		at = at + 4;
+	}
+	true
+}
+fn read_i32s(data const byte[:], at int&, dst int[>..]&, n int) bool {
+	if n < 0 || at < 0 || n > data.len || at > data.len - n * 4 { return false; }
+	dst.clear();
+	dst.resize(n, 0);
+	for i in n {
+		let v, ok = binary::read_i32le(data, at);
+		if !ok { return false; }
+		dst[i] = v as int;
+		at = at + 4;
+	}
+	true
+}
+fn read_text(data const byte[:], at int&, dst byte[>..]&, track bool) bool {
+	let n, ok = binary::read_u16le(data, at);
+	if !ok { return false; }
+	at = at + 2;
+	let ln = n as int;
+	if ln < 0 || at > data.len - ln { return false; }
+	if !track { dst.clear(); }
+	let start = if track { pool.len } else { 0 };
+	for i in ln {
+		if track { pool.push(data[at + i]); }
+		else { dst.push(data[at + i]); }
+	}
+	if track { name_at.push(start); name_n.push(ln); }
+	at = at + ln;
+	true
+}
+
+fn load_gnm1(data const byte[:]) bool {
+	clear_model();
+	if data.len < 40 || data[0] != 'G' || data[1] != 'N' || data[2] != 'M' || data[3] != '1' { return false; }
+	let fmt, okf = binary::read_u16le(data, 4);
+	let flags, okg = binary::read_u16le(data, 6);
+	if !okf || !okg || (fmt as int) != 1 { return false; }
+	var at = 8;
+	let nv, a = binary::read_u32le(data, at);
+	let nt, b = binary::read_u32le(data, at + 4);
+	let nq, c = binary::read_u32le(data, at + 8);
+	let ni, d = binary::read_u32le(data, at + 12);
+	let ne, e = binary::read_u32le(data, at + 16);
+	let nj, f = binary::read_u32le(data, at + 20);
+	let ng, g = binary::read_u32le(data, at + 24);
+	let nc, h = binary::read_u32le(data, at + 28);
+	if !a || !b || !c || !d || !e || !f || !g || !h { return false; }
+	nvert = nv as int; ntri = nt as int; nquad = nq as int; nident = ni as int;
+	nexpr = ne as int; njoint = nj as int; ngroup = ng as int; ncomp = nc as int;
+	if !sane() { clear_model(); return false; }
+	at = 40;
+	let fl = flags as int;
+	if !read_f32s(data, at, template, nvert * 3) { clear_model(); return false; }
+	if !read_f32s(data, at, joints, njoint * 3) { clear_model(); return false; }
+	if !read_f32s(data, at, ident_b, nident * nvert * 3) { clear_model(); return false; }
+	if !read_f32s(data, at, jident_b, nident * njoint * 3) { clear_model(); return false; }
+	if !read_f32s(data, at, expr_b, nexpr * nvert * 3) { clear_model(); return false; }
+	if !read_f32s(data, at, skin_w, njoint * nvert) { clear_model(); return false; }
+	if !read_i32s(data, at, tris, ntri * 3) { clear_model(); return false; }
+	if (fl & FLAG_QUADS) != 0 {
+		if !read_i32s(data, at, quads, nquad * 4) { clear_model(); return false; }
+	} else { nquad = 0; }
+	if (fl & FLAG_TRI_UV) != 0 {
+		if !read_f32s(data, at, tri_uv, ntri * 6) { clear_model(); return false; }
+	}
+	if (fl & FLAG_QUAD_UV) != 0 && nquad > 0 {
+		if !read_f32s(data, at, quad_uv, nquad * 8) { clear_model(); return false; }
+	}
+	if !read_i32s(data, at, parents, njoint) { clear_model(); return false; }
+	if !read_f32s(data, at, groups, ngroup * nvert) { clear_model(); return false; }
+	if (fl & FLAG_POSE) != 0 {
+		if !read_f32s(data, at, pose_b, 9 * njoint * nvert * 3) { clear_model(); return false; }
+		has_pose = true;
+	}
+	if (fl & FLAG_MIRROR) != 0 {
+		if !read_i32s(data, at, mirror, nvert) { clear_model(); return false; }
+	}
+	if !read_text(data, at, ver_s, false) { clear_model(); return false; }
+	if !read_text(data, at, var_s, false) { clear_model(); return false; }
+	let nnames = nident + nexpr + njoint + ngroup + ncomp;
+	for i in nnames {
+		if !read_text(data, at, pool, true) { clear_model(); return false; }
+	}
+	if !finish_model() { clear_model(); return false; }
+	true
+}
+
+fn find_eocd(data const byte[:]) int {
+	if data.len < 22 { return -1; }
+	var i = data.len - 22;
+	var stop = data.len - 22 - 65535;
+	if stop < 0 { stop = 0; }
+	while i >= stop {
+		if data[i] == 0x50 && data[i + 1] == 0x4B && data[i + 2] == 0x05 && data[i + 3] == 0x06 { return i; }
+		i = i - 1;
+	}
+	-1
+}
+fn find_at(h const byte[:], needle const byte[:], from int) int {
+	if needle.len == 0 || from < 0 { return -1; }
+	var i = from;
+	while i + needle.len <= h.len {
+		var ok = true;
+		for j in needle.len { if h[i + j] != needle[j] { ok = false; break; } }
+		if ok { return i; }
+		i = i + 1;
+	}
+	-1
+}
+fn hdr_descr(h const byte[:], out byte[>..]&) bool {
+	let at = find_at(h, "descr", 0);
+	if at < 0 { return false; }
+	let colon = find_at(h, ":", at);
+	if colon < 0 { return false; }
+	var i = colon + 1;
+	while i < h.len && (h[i] == ' ' || h[i] == '\t') { i = i + 1; }
+	if i >= h.len { return false; }
+	let q = h[i] as int;
+	if q != 39 && h[i] != '"' { return false; }
+	i = i + 1;
+	let start = i;
+	while i < h.len && (h[i] as int) != q { i = i + 1; }
+	if i >= h.len { return false; }
+	out.clear();
+	for k in i - start { out.push(h[start + k]); }
+	true
+}
+fn hdr_fortran(h const byte[:]) bool, bool {
+	let at = find_at(h, "fortran_order", 0);
+	if at < 0 { return false, false; }
+	let t = find_at(h, "True", at);
+	let f = find_at(h, "False", at);
+	if f >= 0 && (t < 0 || f < t) { return false, true; }
+	if t >= 0 { return true, true; }
+	return false, false;
+}
+fn hdr_shape(h const byte[:], shape int[>..]&) bool {
+	let at = find_at(h, "shape", 0);
+	if at < 0 { return false; }
+	let lp = find_at(h, "(", at);
+	let rp = find_at(h, ")", at);
+	if lp < 0 || rp < lp { return false; }
+	shape.clear();
+	var i = lp + 1;
+	var n = 0;
+	var any = false;
+	while i < rp {
+		let c = h[i];
+		if c >= '0' && c <= '9' {
+			n = n * 10 + (c as int) - 48;
+			any = true;
+		} else if c == ',' || c == ')' {
+			if any { shape.push(n); n = 0; any = false; }
+		}
+		i = i + 1;
+	}
+	if any { shape.push(n); }
+	true
+}
+fn shape_prod(shape const int[:]) int {
+	if shape.len == 0 { return 1; }
+	var p = 1;
+	for s in shape { if s < 0 { return -1; } p = p * s; }
+	p
+}
+fn key_eq(name const byte[:], key const byte[:]) bool {
+	if name == key { return true; }
+	if name.len == key.len + 4 && name[key.len] == '.' && name[key.len + 1] == 'n' && name[key.len + 2] == 'p' && name[key.len + 3] == 'y' {
+		return name[..key.len] == key;
+	}
+	false
+}
+fn push_utf32(payload const byte[:], off int, width int, dst byte[>..]&, track bool) bool {
+	if width < 1 || off < 0 || off > payload.len - width * 4 { return false; }
+	if !track { dst.clear(); }
+	let start = if track { pool.len } else { 0 };
+	var n = 0;
+	for c in width {
+		let u, ok = binary::read_u32le(payload, off + c * 4);
+		if !ok { return false; }
+		let cp = u as int;
+		if cp == 0 { break; }
+		if cp < 128 {
+			if track { pool.push(cp as byte); } else { dst.push(cp as byte); }
+			n = n + 1;
+		} else { return false; }
+	}
+	if track { name_at.push(start); name_n.push(n); name_slot.push(cur_slot); }
+	true
+}
+fn take_f32_payload(payload const byte[:], off int, n int, elem int, dst f32[>..]&) bool {
+	dst.clear();
+	dst.resize(n, 0.0);
+	for i in n {
+		if elem == 4 {
+			let v, ok = binary::read_f32le(payload, off + i * 4);
+			if !ok { return false; }
+			dst[i] = v;
+		} else {
+			let v, ok = binary::read_f64le(payload, off + i * 8);
+			if !ok { return false; }
+			dst[i] = v as f32;
+		}
+	}
+	true
+}
+fn take_i32_payload(payload const byte[:], off int, n int, elem int, dst int[>..]&) bool {
+	dst.clear();
+	dst.resize(n, 0);
+	for i in n {
+		if elem == 4 {
+			let v, ok = binary::read_i32le(payload, off + i * 4);
+			if !ok { return false; }
+			dst[i] = v as int;
+		} else {
+			let u, ok = binary::read_u64le(payload, off + i * 8);
+			if !ok { return false; }
+			dst[i] = u as! int;
+		}
+	}
+	true
+}
+fn set_count(cur int&, next int) bool {
+	if cur == 0 { cur = next; return true; }
+	cur == next
+}
+fn accept_numeric(key const byte[:], shape const int[:], payload const byte[:], off int, elem int, floats bool) bool {
+	let prod = shape_prod(shape);
+	if prod < 0 { return false; }
+	if key_eq(key, "template_vertex_positions") {
+		if shape.len != 2 || shape[1] != 3 { return false; }
+		if !set_count(nvert, shape[0]) { return false; }
+		return take_f32_payload(payload, off, prod, elem, template);
+	}
+	if key_eq(key, "template_joint_positions") {
+		if shape.len != 2 || shape[1] != 3 { return false; }
+		if !set_count(njoint, shape[0]) { return false; }
+		return take_f32_payload(payload, off, prod, elem, joints);
+	}
+	if key_eq(key, "vertex_identity_basis") {
+		if shape.len != 3 || shape[2] != 3 { return false; }
+		if !set_count(nident, shape[0]) || !set_count(nvert, shape[1]) { return false; }
+		return take_f32_payload(payload, off, prod, elem, ident_b);
+	}
+	if key_eq(key, "joint_identity_basis") {
+		if shape.len != 3 || shape[2] != 3 { return false; }
+		if !set_count(nident, shape[0]) || !set_count(njoint, shape[1]) { return false; }
+		return take_f32_payload(payload, off, prod, elem, jident_b);
+	}
+	if key_eq(key, "expression_basis") {
+		if shape.len != 3 || shape[2] != 3 { return false; }
+		if !set_count(nexpr, shape[0]) || !set_count(nvert, shape[1]) { return false; }
+		return take_f32_payload(payload, off, prod, elem, expr_b);
+	}
+	if key_eq(key, "skinning_weights") {
+		if shape.len != 2 { return false; }
+		if !set_count(njoint, shape[0]) || !set_count(nvert, shape[1]) { return false; }
+		return take_f32_payload(payload, off, prod, elem, skin_w);
+	}
+	if key_eq(key, "triangles") {
+		if shape.len != 2 || shape[1] != 3 { return false; }
+		if !set_count(ntri, shape[0]) { return false; }
+		return take_i32_payload(payload, off, prod, elem, tris);
+	}
+	if key_eq(key, "quads") {
+		if shape.len != 2 || shape[1] != 4 { return false; }
+		nquad = shape[0];
+		return take_i32_payload(payload, off, prod, elem, quads);
+	}
+	if key_eq(key, "triangle_uvs") {
+		if shape.len != 3 || shape[1] != 3 || shape[2] != 2 { return false; }
+		if !set_count(ntri, shape[0]) { return false; }
+		return take_f32_payload(payload, off, prod, elem, tri_uv);
+	}
+	if key_eq(key, "quad_uvs") {
+		if shape.len != 3 || shape[1] != 4 || shape[2] != 2 { return false; }
+		if nquad == 0 { nquad = shape[0]; }
+		if nquad != shape[0] { return false; }
+		return take_f32_payload(payload, off, prod, elem, quad_uv);
+	}
+	if key_eq(key, "joint_parent_indices") {
+		if shape.len != 1 { return false; }
+		if !set_count(njoint, shape[0]) { return false; }
+		return take_i32_payload(payload, off, prod, elem, parents);
+	}
+	if key_eq(key, "vertex_groups") {
+		if shape.len != 2 { return false; }
+		if !set_count(ngroup, shape[0]) || !set_count(nvert, shape[1]) { return false; }
+		return take_f32_payload(payload, off, prod, elem, groups);
+	}
+	if key_eq(key, "mirror_indices") {
+		if shape.len != 1 { return false; }
+		if !set_count(nvert, shape[0]) { return false; }
+		return take_i32_payload(payload, off, prod, elem, mirror);
+	}
+	if key_eq(key, "pose_correctives_regressor") {
+		if !floats { return false; }
+		if shape.len != 2 { return false; }
+		has_pose = true;
+		return take_f32_payload(payload, off, prod, elem, pose_b);
+	}
+	if key_eq(key, "joint_regressor") || key_eq(key, "bone_aligned_template_joint_orientations") { return true; }
+	true
+}
+fn accept_names(key const byte[:], payload const byte[:], off int, width int, count int) bool {
+	if width < 1 || count < 0 { return false; }
+	var track = true;
+	var which = 0;
+	if key_eq(key, "version") { which = 1; track = false; }
+	else if key_eq(key, "variant") { which = 2; track = false; }
+	else if key_eq(key, "identity_names") { cur_slot = 0; if !set_count(nident, count) { return false; } }
+	else if key_eq(key, "expression_names") { cur_slot = 1; if !set_count(nexpr, count) { return false; } }
+	else if key_eq(key, "joint_names") { cur_slot = 2; if !set_count(njoint, count) { return false; } }
+	else if key_eq(key, "vertex_group_names") { cur_slot = 3; if !set_count(ngroup, count) { return false; } }
+	else if key_eq(key, "mesh_component_names") { cur_slot = 4; ncomp = count; }
+	else { return true; }
+	let n = if count == 0 { 1 } else { count };
+	for i in n {
+		if which == 1 {
+			if !push_utf32(payload, off + i * width * 4, width, ver_s, false) { return false; }
+		} else if which == 2 {
+			if !push_utf32(payload, off + i * width * 4, width, var_s, false) { return false; }
+		} else if track {
+			if !push_utf32(payload, off + i * width * 4, width, pool, true) { return false; }
+		}
+	}
+	true
+}
+fn parse_npy(key const byte[:], file const byte[:]) bool {
+	if file.len < 10 || file[0] != 0x93 || file[1] != 'N' || file[2] != 'U' || file[3] != 'M' || file[4] != 'P' || file[5] != 'Y' { return false; }
+	let major = file[6] as int;
+	var hoff = 10;
+	var hlen = 0;
+	if major == 1 {
+		let n, ok = binary::read_u16le(file, 8);
+		if !ok { return false; }
+		hlen = n as int;
+	} else {
+		let n, ok = binary::read_u32le(file, 8);
+		if !ok { return false; }
+		hoff = 12;
+		hlen = n as int;
+	}
+	if hlen < 0 || hoff > file.len - hlen { return false; }
+	let header = file[hoff..hoff + hlen];
+	let data_at = hoff + hlen;
+	var descr byte[>..] = [];
+	if !hdr_descr(header, descr) { return false; }
+	let fort, okf = hdr_fortran(header);
+	if !okf || fort { return false; }
+	var shape int[>..] = [];
+	if !hdr_shape(header, shape) { return false; }
+	let prod = shape_prod(shape);
+	if prod < 0 { return false; }
+	if descr.len >= 2 && descr[0] == '<' && descr[1] == 'U' {
+		var w = 0;
+		for i in descr.len - 2 {
+			let c = descr[i + 2];
+			if c < '0' || c > '9' { return false; }
+			w = w * 10 + (c as int) - 48;
+		}
+		let count = if shape.len == 0 { 1 } else { prod };
+		return accept_names(key, file, data_at, w, count);
+	}
+	var elem = 0;
+	var floats = false;
+	if descr == "<f4" { elem = 4; floats = true; }
+	else if descr == "<f8" { elem = 8; floats = true; }
+	else if descr == "<i4" { elem = 4; }
+	else if descr == "<i8" { elem = 8; }
+	else { return true; }
+	if data_at > file.len - prod * elem { return false; }
+	accept_numeric(key, shape, file, data_at, elem, floats)
+}
+fn zip_member(data const byte[:], local int, method int, comp int, uncomp int) bool {
+	if local < 0 || local > data.len - 30 { return false; }
+	if data[local] != 0x50 || data[local + 1] != 0x4B || data[local + 2] != 0x03 || data[local + 3] != 0x04 { return false; }
+	let namelen, a = binary::read_u16le(data, local + 26);
+	let extralen, b = binary::read_u16le(data, local + 28);
+	if !a || !b { return false; }
+	let start = local + 30 + (namelen as int) + (extralen as int);
+	if comp < 0 || start > data.len - comp { return false; }
+	zip_buf.clear();
+	if method == 0 {
+		for i in comp { zip_buf.push(data[start + i]); }
+	} else if method == 8 {
+		if !zlib::inflate_raw(data[start..start + comp], zip_buf) { return false; }
+	} else { return false; }
+	if uncomp >= 0 && zip_buf.len != uncomp && uncomp != 0 { return false; }
+	true
+}
+fn order_names() bool {
+	if name_slot.len == 0 { return name_at.len == nident + nexpr + njoint + ngroup + ncomp; }
+	if name_slot.len != name_at.len || name_slot.len != name_n.len { return false; }
+	var expect int[5] = [0, 0, 0, 0, 0];
+	expect[0] = nident; expect[1] = nexpr; expect[2] = njoint; expect[3] = ngroup; expect[4] = ncomp;
+	var got int[5] = [0, 0, 0, 0, 0];
+	for s in name_slot {
+		if s < 0 || s > 4 { return false; }
+		got[s] = got[s] + 1;
+	}
+	for i in 5 { if got[i] != expect[i] { return false; } }
+	var npool byte[>..] = [];
+	var nat int[>..] = [];
+	var nn int[>..] = [];
+	for slot in 5 {
+		for i in name_slot.len {
+			if name_slot[i] != slot { continue; }
+			let start = npool.len;
+			let a = name_at[i];
+			let n = name_n[i];
+			for k in n { npool.push(pool[a + k]); }
+			nat.push(start);
+			nn.push(n);
+		}
+	}
+	pool.clear();
+	for b in npool { pool.push(b); }
+	name_at.clear();
+	for v in nat { name_at.push(v); }
+	name_n.clear();
+	for v in nn { name_n.push(v); }
+	name_slot.clear();
+	true
+}
+fn load_npz(data const byte[:]) bool {
+	clear_model();
+	let eocd = find_eocd(data);
+	if eocd < 0 { return false; }
+	let count, okc = binary::read_u16le(data, eocd + 10);
+	let cdsize, oks = binary::read_u32le(data, eocd + 12);
+	let cdoff, oko = binary::read_u32le(data, eocd + 16);
+	if !okc || !oks || !oko { return false; }
+	let n = count as int;
+	var p = cdoff as int;
+	let cd_end = p + (cdsize as int);
+	if p < 0 || cd_end > data.len { return false; }
+	for e in n {
+		if p > data.len - 46 || data[p] != 0x50 || data[p + 1] != 0x4B || data[p + 2] != 0x01 || data[p + 3] != 0x02 {
+			clear_model(); return false;
+		}
+		let method, om = binary::read_u16le(data, p + 10);
+		let comps, oc = binary::read_u32le(data, p + 20);
+		let uncomps, ou = binary::read_u32le(data, p + 24);
+		let namelen, on = binary::read_u16le(data, p + 28);
+		let extralen, ox = binary::read_u16le(data, p + 30);
+		let commentlen, oy = binary::read_u16le(data, p + 32);
+		let local, ol = binary::read_u32le(data, p + 42);
+		if !om || !oc || !ou || !on || !ox || !oy || !ol { clear_model(); return false; }
+		let nl = namelen as int;
+		if p > data.len - 46 - nl { clear_model(); return false; }
+		let key = data[p + 46..p + 46 + nl];
+		if !zip_member(data, local as int, method as int, comps as int, uncomps as int) { clear_model(); return false; }
+		if !parse_npy(key, zip_buf) { clear_model(); return false; }
+		p = p + 46 + nl + (extralen as int) + (commentlen as int);
+	}
+	if !has_pose { pose_b.clear(); }
+	if !order_names() || !finish_model() { clear_model(); return false; }
+	true
+}
+fn load_bytes(data const byte[:]) bool {
+	if data.len >= 4 && data[0] == 'G' && data[1] == 'N' && data[2] == 'M' && data[3] == '1' { return load_gnm1(data); }
+	if data.len >= 4 && data[0] == 0x50 && data[1] == 0x4B { return load_npz(data); }
+	false
+}
+fn load_path(path const byte[:]) bool {
+	var buf byte[>..] = [];
+	if !read_file(path, buf) { return false; }
+	load_bytes(buf)
+}
+
+fn name_base(slot int) int {
+	if slot == 0 { return 0; }
+	if slot == 1 { return nident; }
+	if slot == 2 { return nident + nexpr; }
+	if slot == 3 { return nident + nexpr + njoint; }
+	nident + nexpr + njoint + ngroup
+}
+fn name_len_slot(slot int) int {
+	if slot == 0 { return nident; }
+	if slot == 1 { return nexpr; }
+	if slot == 2 { return njoint; }
+	if slot == 3 { return ngroup; }
+	ncomp
+}
+fn name_of(slot int, i int) const byte[:] {
+	if !ready || i < 0 || i >= name_len_slot(slot) { return ""; }
+	let k = name_base(slot) + i;
+	if k < 0 || k >= name_at.len { return ""; }
+	pool[name_at[k]..name_at[k] + name_n[k]]
+}
+fn group_id(name const byte[:]) int {
+	if !ready { return -1; }
+	for i in ngroup { if name_of(3, i) == name { return i; } }
+	-1
+}
+fn group_weight(id int, v int) f32 {
+	if id < 0 || v < 0 || id >= ngroup || v >= nvert { return 0.0; }
+	groups[id * nvert + v]
+}
+fn in_named(v int, name const byte[:]) bool {
+	let id = group_id(name);
+	id >= 0 && v >= 0 && v < nvert && (group_weight(id, v) as real) > GROUP_EPS
+}
+fn vertex_masked(v int, spec const byte[:]) bool {
+	if spec == "brows" { return in_named(v, "left_brow_region") || in_named(v, "middle_brow_region") || in_named(v, "right_brow_region"); }
+	if spec == "temples" { return in_named(v, "left_temple_region") || in_named(v, "right_temple_region"); }
+	if spec == "cheeks" { return in_named(v, "left_cheek_region") || in_named(v, "right_cheek_region"); }
+	if spec == "jaw" { return in_named(v, "chin_region"); }
+	if spec == "forehead" { return in_named(v, "forehead_region"); }
+	if spec == "lips" { return in_named(v, "upper_lip") || in_named(v, "lower_lip"); }
+	in_named(v, spec)
+}
+fn names_canonical() bool {
+	if ngroup != GROUPS { return false; }
+	for i in GROUPS { if !line_eq(group_text(), i, name_of(3, i)) { return false; } }
+	true
+}
+fn openxr_named() bool {
+	if nexpr != OPENXR_EXPR { return false; }
+	for i in OPENXR_EXPR { if !line_eq(openxr_text(), i, name_of(1, i)) { return false; } }
+	true
+}
+fn is_head() bool { is_text(var_s, "head") }
+fn is_openxr() bool { is_text(var_s, "openxr_head") }
+fn is_v4() bool { is_text(ver_s, "4.0") }
+fn official_head() bool {
+	ready && is_v4() && is_head() && nvert == HEAD_VERTS && ntri == HEAD_TRIS && nquad == HEAD_QUADS
+		&& nident == HEAD_IDENT && nexpr == HEAD_EXPR && njoint == JOINTS && ngroup == GROUPS && names_canonical()
+}
+fn official_openxr() bool {
+	ready && is_v4() && is_openxr() && nvert == HEAD_VERTS && ntri == HEAD_TRIS && nquad == HEAD_QUADS
+		&& nident == OPENXR_IDENT && nexpr == OPENXR_EXPR && njoint == JOINTS && ngroup == GROUPS && openxr_named()
+}
+fn tri_at(t int, k int) int {
+	if t < 0 || k < 0 || k > 2 || t >= ntri { return -1; }
+	tris[t * 3 + k]
+}
+fn template_at(v int, c int) f32 {
+	if v < 0 || c < 0 || c > 2 || v >= nvert { return 0.0; }
+	template[v * 3 + c]
+}
+fn ident_at(comp int, v int, c int) f32 {
+	if comp < 0 || comp >= nident || v < 0 || v >= nvert || c < 0 || c > 2 { return 0.0; }
+	ident_b[(comp * nvert + v) * 3 + c]
+}
+fn expr_at(comp int, v int, c int) f32 {
+	if comp < 0 || comp >= nexpr || v < 0 || v >= nvert || c < 0 || c > 2 { return 0.0; }
+	expr_b[(comp * nvert + v) * 3 + c]
+}
+fn pos_at(v int, c int) f32 {
+	if v < 0 || c < 0 || c > 2 || pos.len != nvert * 3 { return 0.0; }
+	pos[v * 3 + c]
+}
+fn parent_of(j int) int { if j < 0 || j >= parents.len { -1 } else { parents[j] } }
+fn mirror_of(v int) int { if v < 0 || v >= mirror.len { -1 } else { mirror[v] } }
+
+fn set_ident(i int, v f32) bool {
+	if !ready || i < 0 || i >= nident || par_id.len != nident { return false; }
+	par_id[i] = v;
+	true
+}
+fn set_expr(i int, v f32) bool {
+	if !ready || i < 0 || i >= nexpr || par_ex.len != nexpr { return false; }
+	par_ex[i] = v;
+	true
+}
+fn set_rot(j int, x f32, y f32, z f32) bool {
+	if !ready || j < 0 || j >= njoint || par_rot.len != njoint * 3 { return false; }
+	par_rot[j * 3] = x; par_rot[j * 3 + 1] = y; par_rot[j * 3 + 2] = z;
+	true
+}
+fn set_trans(x f32, y f32, z f32) bool {
+	if !ready || par_tr.len != 3 { return false; }
+	par_tr[0] = x; par_tr[1] = y; par_tr[2] = z;
+	true
+}
+fn neutral() bool {
+	if !ready { return false; }
+	zero_params();
+	eval_pose()
+}
+
+fn aa_to_r(x f32, y f32, z f32, r f32[9]&) {
+	let eps = 0.00000001;
+	let ns = (x as real) * (x as real) + (y as real) * (y as real) + (z as real) * (z as real);
+	let angle = sqrt(max(ns, eps));
+	let ax = (x as real) / angle;
+	let ay = (y as real) / angle;
+	let az = (z as real) / angle;
+	let s = sin(angle);
+	let c = cos(angle);
+	let oc = 1.0 - c;
+	let k00 = 0.0 - az * az - ay * ay;
+	let k01 = ay * ax;
+	let k02 = az * ax;
+	let k11 = 0.0 - az * az - ax * ax;
+	let k12 = az * ay;
+	let k22 = 0.0 - ay * ay - ax * ax;
+	r[0] = (1.0 + oc * k00) as f32;
+	r[1] = (s * (0.0 - az) + oc * k01) as f32;
+	r[2] = (s * ay + oc * k02) as f32;
+	r[3] = (s * az + oc * k01) as f32;
+	r[4] = (1.0 + oc * k11) as f32;
+	r[5] = (s * (0.0 - ax) + oc * k12) as f32;
+	r[6] = (s * (0.0 - ay) + oc * k02) as f32;
+	r[7] = (s * ax + oc * k12) as f32;
+	r[8] = (1.0 + oc * k22) as f32;
+}
+fn mat_vec(r f32[9]&, x f32, y f32, z f32) f32, f32, f32 {
+	let ox = (r[0] as real) * (x as real) + (r[1] as real) * (y as real) + (r[2] as real) * (z as real);
+	let oy = (r[3] as real) * (x as real) + (r[4] as real) * (y as real) + (r[5] as real) * (z as real);
+	let oz = (r[6] as real) * (x as real) + (r[7] as real) * (y as real) + (r[8] as real) * (z as real);
+	return ox as f32, oy as f32, oz as f32;
+}
+fn mul4(a f32[16]&, b f32[16]&, o f32[16]&) {
+	for i in 4 {
+		for j in 4 {
+			var s = 0.0;
+			for k in 4 { s = s + (a[i * 4 + k] as real) * (b[k * 4 + j] as real); }
+			o[i * 4 + j] = s as f32;
+		}
+	}
+}
+fn fill_bind(out f32[>..]&) bool {
+	out.clear();
+	out.resize(nvert * 3, 0.0);
+	for v in nvert {
+		var x = template[v * 3] as real;
+		var y = template[v * 3 + 1] as real;
+		var z = template[v * 3 + 2] as real;
+		for i in nident {
+			let w = par_id[i] as real;
+			if w != 0.0 {
+				let b = (i * nvert + v) * 3;
+				x = x + w * (ident_b[b] as real);
+				y = y + w * (ident_b[b + 1] as real);
+				z = z + w * (ident_b[b + 2] as real);
+			}
+		}
+		for e in nexpr {
+			let w = par_ex[e] as real;
+			if w != 0.0 {
+				let b = (e * nvert + v) * 3;
+				x = x + w * (expr_b[b] as real);
+				y = y + w * (expr_b[b + 1] as real);
+				z = z + w * (expr_b[b + 2] as real);
+			}
+		}
+		out[v * 3] = x as f32; out[v * 3 + 1] = y as f32; out[v * 3 + 2] = z as f32;
+	}
+	true
+}
+fn joint_bind(out f32[>..]&) {
+	out.clear();
+	out.resize(njoint * 3, 0.0);
+	for j in njoint {
+		var x = joints[j * 3] as real;
+		var y = joints[j * 3 + 1] as real;
+		var z = joints[j * 3 + 2] as real;
+		for i in nident {
+			let w = par_id[i] as real;
+			if w != 0.0 {
+				let b = (i * njoint + j) * 3;
+				x = x + w * (jident_b[b] as real);
+				y = y + w * (jident_b[b + 1] as real);
+				z = z + w * (jident_b[b + 2] as real);
+			}
+		}
+		out[j * 3] = x as f32; out[j * 3 + 1] = y as f32; out[j * 3 + 2] = z as f32;
+	}
+}
+fn add_corrective(verts f32[>..]&) {
+	if !has_pose || pose_b.len != 9 * njoint * nvert * 3 { return; }
+	var feat f32[576];
+	let nfeat = 9 * njoint;
+	if nfeat > 576 { return; }
+	for j in njoint {
+		var r f32[9];
+		aa_to_r(par_rot[j * 3], par_rot[j * 3 + 1], par_rot[j * 3 + 2], r);
+		r[0] = r[0] - 1.0; r[4] = r[4] - 1.0; r[8] = r[8] - 1.0;
+		for e in 9 { feat[j * 9 + e] = r[e]; }
+	}
+	let stride = nvert * 3;
+	for v in nvert {
+		var x = verts[v * 3] as real;
+		var y = verts[v * 3 + 1] as real;
+		var z = verts[v * 3 + 2] as real;
+		for f in nfeat {
+			let w = feat[f] as real;
+			if w != 0.0 {
+				let b = f * stride + v * 3;
+				x = x + w * (pose_b[b] as real);
+				y = y + w * (pose_b[b + 1] as real);
+				z = z + w * (pose_b[b + 2] as real);
+			}
+		}
+		verts[v * 3] = x as f32; verts[v * 3 + 1] = y as f32; verts[v * 3 + 2] = z as f32;
+	}
+}
+fn corrective(out f32[>..]&) bool {
+	if !ready { return false; }
+	out.clear();
+	out.resize(nvert * 3, 0.0);
+	add_corrective(out);
+	true
+}
+fn skin_vertices(verts f32[>..]&, jpos f32[>..]&) bool {
+	if parents.len != njoint { return false; }
+	for j in njoint {
+		if j > 0 && (parents[j] < 0 || parents[j] >= j) { return false; }
+	}
+	var world f32[1024];
+	if njoint * 16 > 1024 { return false; }
+	for j in njoint {
+		var r f32[9];
+		aa_to_r(par_rot[j * 3], par_rot[j * 3 + 1], par_rot[j * 3 + 2], r);
+		var local f32[16];
+		for i in 16 { local[i] = 0.0; }
+		local[0] = r[0]; local[1] = r[1]; local[2] = r[2];
+		local[4] = r[3]; local[5] = r[4]; local[6] = r[5];
+		local[8] = r[6]; local[9] = r[7]; local[10] = r[8];
+		local[15] = 1.0;
+		var tx = jpos[j * 3] as real;
+		var ty = jpos[j * 3 + 1] as real;
+		var tz = jpos[j * 3 + 2] as real;
+		if j == 0 {
+			tx = tx + (par_tr[0] as real);
+			ty = ty + (par_tr[1] as real);
+			tz = tz + (par_tr[2] as real);
+		} else {
+			let p = parents[j];
+			tx = tx - (jpos[p * 3] as real);
+			ty = ty - (jpos[p * 3 + 1] as real);
+			tz = tz - (jpos[p * 3 + 2] as real);
+		}
+		local[3] = tx as f32; local[7] = ty as f32; local[11] = tz as f32;
+		if j == 0 {
+			for i in 16 { world[i] = local[i]; }
+		} else {
+			var parent f32[16];
+			var mixed f32[16];
+			let p = parents[j];
+			for i in 16 { parent[i] = world[p * 16 + i]; }
+			mul4(parent, local, mixed);
+			for i in 16 { world[j * 16 + i] = mixed[i]; }
+		}
+	}
+	var rb f32[576];
+	var tb f32[192];
+	if njoint * 9 > 576 { return false; }
+	for j in njoint {
+		var r f32[9];
+		r[0] = world[j * 16]; r[1] = world[j * 16 + 1]; r[2] = world[j * 16 + 2];
+		r[3] = world[j * 16 + 4]; r[4] = world[j * 16 + 5]; r[5] = world[j * 16 + 6];
+		r[6] = world[j * 16 + 8]; r[7] = world[j * 16 + 9]; r[8] = world[j * 16 + 10];
+		let jx, jy, jz = mat_vec(r, jpos[j * 3], jpos[j * 3 + 1], jpos[j * 3 + 2]);
+		for e in 9 { rb[j * 9 + e] = r[e]; }
+		tb[j * 3] = world[j * 16 + 3] - jx;
+		tb[j * 3 + 1] = world[j * 16 + 7] - jy;
+		tb[j * 3 + 2] = world[j * 16 + 11] - jz;
+	}
+	pos.clear();
+	pos.resize(nvert * 3, 0.0);
+	for v in nvert {
+		var r f32[9];
+		for e in 9 { r[e] = 0.0; }
+		var tx = 0.0; var ty = 0.0; var tz = 0.0;
+		for j in njoint {
+			let w = skin_w[j * nvert + v] as real;
+			if w == 0.0 { continue; }
+			for e in 9 { r[e] = ((r[e] as real) + w * (rb[j * 9 + e] as real)) as f32; }
+			tx = tx + w * (tb[j * 3] as real);
+			ty = ty + w * (tb[j * 3 + 1] as real);
+			tz = tz + w * (tb[j * 3 + 2] as real);
+		}
+		let x, y, z = mat_vec(r, verts[v * 3], verts[v * 3 + 1], verts[v * 3 + 2]);
+		pos[v * 3] = ((x as real) + tx) as f32;
+		pos[v * 3 + 1] = ((y as real) + ty) as f32;
+		pos[v * 3 + 2] = ((z as real) + tz) as f32;
+	}
+	true
+}
+fn eval_pose() bool {
+	if !ready || par_id.len != nident || par_ex.len != nexpr || par_rot.len != njoint * 3 || par_tr.len != 3 { return false; }
+	var bind f32[>..] = [];
+	var jpos f32[>..] = [];
+	if !fill_bind(bind) { return false; }
+	joint_bind(jpos);
+	add_corrective(bind);
+	skin_vertices(bind, jpos)
+}
+fn use_list(src const f32[:], dst f32[>..]&, n int, exact bool) bool {
+	if exact {
+		if src.len != 0 && src.len != n { return false; }
+	} else if src.len > n { return false; }
+	dst.clear();
+	dst.resize(n, 0.0);
+	let m = if src.len < n { src.len } else { n };
+	for i in m { dst[i] = src[i]; }
+	true
+}
+fn eval_coeffs(id const f32[:], ex const f32[:], rot const f32[:], tr const f32[:]) bool {
+	if !ready { return false; }
+	if !use_list(id, par_id, nident, false) { return false; }
+	if !use_list(ex, par_ex, nexpr, false) { return false; }
+	if !use_list(rot, par_rot, njoint * 3, true) { return false; }
+	if !use_list(tr, par_tr, 3, true) { return false; }
+	eval_pose()
+}
+
+fn recompute_normals() {
+	nrm.clear();
+	if pos.len != nvert * 3 { return; }
+	nrm.resize(nvert * 3, 0.0);
+	for t in ntri {
+		let a = tris[t * 3]; let b = tris[t * 3 + 1]; let c = tris[t * 3 + 2];
+		if a < 0 || b < 0 || c < 0 || a >= nvert || b >= nvert || c >= nvert { continue; }
+		let e1x = (pos[b * 3] as real) - (pos[a * 3] as real);
+		let e1y = (pos[b * 3 + 1] as real) - (pos[a * 3 + 1] as real);
+		let e1z = (pos[b * 3 + 2] as real) - (pos[a * 3 + 2] as real);
+		let e2x = (pos[c * 3] as real) - (pos[a * 3] as real);
+		let e2y = (pos[c * 3 + 1] as real) - (pos[a * 3 + 1] as real);
+		let e2z = (pos[c * 3 + 2] as real) - (pos[a * 3 + 2] as real);
+		let cx = e1y * e2z - e1z * e2y;
+		let cy = e1z * e2x - e1x * e2z;
+		let cz = e1x * e2y - e1y * e2x;
+		for k in 3 {
+			let v = if k == 0 { a } else if k == 1 { b } else { c };
+			nrm[v * 3] = ((nrm[v * 3] as real) + cx) as f32;
+			nrm[v * 3 + 1] = ((nrm[v * 3 + 1] as real) + cy) as f32;
+			nrm[v * 3 + 2] = ((nrm[v * 3 + 2] as real) + cz) as f32;
+		}
+	}
+	for v in nvert {
+		let x = nrm[v * 3] as real; let y = nrm[v * 3 + 1] as real; let z = nrm[v * 3 + 2] as real;
+		let L = sqrt(x * x + y * y + z * z);
+		if L < 0.00000001 {
+			nrm[v * 3] = 0.0; nrm[v * 3 + 1] = 1.0; nrm[v * 3 + 2] = 0.0;
+		} else {
+			nrm[v * 3] = (x / L) as f32; nrm[v * 3 + 1] = (y / L) as f32; nrm[v * 3 + 2] = (z / L) as f32;
+		}
+	}
+}
+
+fn tri_one(t int, name const byte[:]) bool {
+	if t < 0 || t >= ntri { return false; }
+	for k in 3 {
+		let v = tris[t * 3 + k];
+		if !vertex_masked(v, name) { return false; }
+	}
+	true
+}
+fn tri_and(t int, a const byte[:], b const byte[:]) bool {
+	if t < 0 || t >= ntri { return false; }
+	for k in 3 {
+		let v = tris[t * 3 + k];
+		if !in_named(v, a) || !in_named(v, b) { return false; }
+	}
+	true
+}
+fn tri_or(t int, a const byte[:], b const byte[:]) bool {
+	if t < 0 || t >= ntri { return false; }
+	for k in 3 {
+		let v = tris[t * 3 + k];
+		if !in_named(v, a) && !in_named(v, b) { return false; }
+	}
+	true
+}
+fn tile_of_tri(t int) int {
+	if tri_and(t, "left_eye", "eye_interiors") { return UDIM_LEYE_IN; }
+	if tri_and(t, "left_eye", "eye_exteriors") { return UDIM_LEYE_OUT; }
+	if tri_and(t, "right_eye", "eye_interiors") { return UDIM_REYE_IN; }
+	if tri_and(t, "right_eye", "eye_exteriors") { return UDIM_REYE_OUT; }
+	if tri_or(t, "upper_teeth_and_gums", "lower_teeth_and_gums") { return UDIM_TEETH; }
+	if tri_one(t, "tongue") { return UDIM_TONGUE; }
+	if tri_one(t, "skin") { return UDIM_SKIN; }
+	0
+}
+fn tile_delta(tile int) int, int {
+	if tile < 1001 { return 0, 0; }
+	let k = tile - 1001;
+	return k % 10, k / 10;
+}
+fn tri_uv_udim(t int, corner int, axis int) f32 {
+	if tri_uv.len != ntri * 6 || t < 0 || t >= ntri || corner < 0 || corner > 2 || axis < 0 || axis > 1 { return 0.0; }
+	let u = tri_uv[(t * 3 + corner) * 2 + axis];
+	let du, dv = tile_delta(tile_of_tri(t));
+	if axis == 0 { return u + (du as f32); }
+	u + (dv as f32)
+}
+fn quad_one(q int, name const byte[:]) bool {
+	if q < 0 || q >= nquad || quads.len != nquad * 4 { return false; }
+	for k in 4 { if !vertex_masked(quads[q * 4 + k], name) { return false; } }
+	true
+}
+fn tile_of_quad(q int) int { if quad_one(q, "skin") { UDIM_SKIN } else { 0 } }
+fn quad_uv_udim(q int, corner int, axis int) f32 {
+	if quad_uv.len != nquad * 8 || q < 0 || q >= nquad || corner < 0 || corner > 3 || axis < 0 || axis > 1 { return 0.0; }
+	let u = quad_uv[(q * 4 + corner) * 2 + axis];
+	let du, dv = tile_delta(tile_of_quad(q));
+	if axis == 0 { return u + (du as f32); }
+	u + (dv as f32)
+}
+
+fn mask_apply(m byte[>..]&, expr const byte[:]) {
+	var op = '|';
+	var from = 0;
+	var inv = false;
+	if expr.len > 0 && (expr[0] == '|' || expr[0] == '&' || expr[0] == '-') { op = expr[0] as int; from = 1; }
+	if from < expr.len && expr[from] == '~' { inv = true; from = from + 1; }
+	let id = group_id(expr[from..]);
+	for v in nvert {
+		var bit = 0;
+		if id >= 0 && (group_weight(id, v) as real) > GROUP_EPS { bit = 1; }
+		if inv { bit = 1 - bit; }
+		if op == '|' { if bit == 1 { m[v] = 1; } }
+		else if op == '&' { if bit == 0 { m[v] = 0; } }
+		else if bit == 1 { m[v] = 0; }
+	}
+}
+fn fill_default_mask(mask int[>..]&) bool {
+	if !ready || nvert == 0 { return false; }
+	var m byte[>..] = [];
+	m.resize(nvert, 0);
+	if group_id("head") >= 0 { mask_apply(m, "head"); }
+	else {
+		mask_apply(m, "skin");
+		mask_apply(m, "lower_teeth_and_gums");
+		mask_apply(m, "tongue");
+	}
+	mask_apply(m, "-upper_teeth_and_gums");
+	mask.clear();
+	for v in nvert { if m[v] != 0 { mask.push(v); } }
+	mask.len > 0
+}
+fn pack_basis(mask const int[:], dst f32[>..]&) {
+	let nv = mask.len;
+	let N = nv * 3;
+	dst.clear();
+	dst.resize(nexpr * N, 0.0);
+	for e in nexpr {
+		for k in nv {
+			let v = mask[k];
+			let src = (e * nvert + v) * 3;
+			let at = e * N + k * 3;
+			dst[at] = expr_b[src];
+			dst[at + 1] = expr_b[src + 1];
+			dst[at + 2] = expr_b[src + 2];
+		}
+	}
+}
+fn copy_mask(src const int[:], dst int[>..]&) {
+	dst.clear();
+	for v in src { dst.push(v); }
+}
+fn capture_pca() bool {
+	if !ready { return false; }
+	var mask int[>..] = [];
+	if !fill_default_mask(mask) { return false; }
+	pack_basis(mask, pca_b);
+	copy_mask(mask, pca_mask);
+	pca_nexpr = nexpr;
+	pca_on = true;
+	true
+}
+fn capture_openxr() bool {
+	if !ready { return false; }
+	var mask int[>..] = [];
+	if !fill_default_mask(mask) { return false; }
+	pack_basis(mask, ox_b);
+	copy_mask(mask, ox_mask);
+	ox_nexpr = nexpr;
+	ox_on = true;
+	true
+}
+fn solve(n int) bool {
+	if n < 1 || n > 4096 || lin_a.len != n * n || lin_b.len != n { return false; }
+	for col in n {
+		var piv = col;
+		var best = abs(lin_a[col * n + col] as real);
+		var r = col + 1;
+		while r < n {
+			let v = abs(lin_a[r * n + col] as real);
+			if v > best { best = v; piv = r; }
+			r = r + 1;
+		}
+		if best < 0.000000000001 { return false; }
+		if piv != col {
+			for c in n {
+				let t = lin_a[col * n + c];
+				lin_a[col * n + c] = lin_a[piv * n + c];
+				lin_a[piv * n + c] = t;
+			}
+			let tb = lin_b[col];
+			lin_b[col] = lin_b[piv];
+			lin_b[piv] = tb;
+		}
+		let diag = lin_a[col * n + col] as real;
+		for c in n { lin_a[col * n + c] = ((lin_a[col * n + c] as real) / diag) as f32; }
+		lin_b[col] = ((lin_b[col] as real) / diag) as f32;
+		var rr = col + 1;
+		while rr < n {
+			let f = lin_a[rr * n + col] as real;
+			var c = col;
+			while c < n {
+				lin_a[rr * n + c] = ((lin_a[rr * n + c] as real) - f * (lin_a[col * n + c] as real)) as f32;
+				c = c + 1;
+			}
+			lin_b[rr] = ((lin_b[rr] as real) - f * (lin_b[col] as real)) as f32;
+			rr = rr + 1;
+		}
+	}
+	var col2 = n - 1;
+	while col2 >= 0 {
+		var acc = lin_b[col2] as real;
+		var c = col2 + 1;
+		while c < n {
+			acc = acc - (lin_a[col2 * n + c] as real) * (lin_b[c] as real);
+			c = c + 1;
+		}
+		lin_b[col2] = acc as f32;
+		col2 = col2 - 1;
+	}
+	true
+}
+fn openxr_to_pca(src const f32[:], dst f32[>..]&, lambda real) bool {
+	if !pca_on || !ox_on { return false; }
+	if pca_mask.len == 0 || pca_mask.len != ox_mask.len { return false; }
+	for i in pca_mask.len { if pca_mask[i] != ox_mask[i] { return false; } }
+	if src.len > ox_nexpr { return false; }
+	let N = pca_mask.len * 3;
+	let Bt = pca_nexpr;
+	let Bs = ox_nexpr;
+	if Bt < 1 || Bt > 4096 || pca_b.len != Bt * N || ox_b.len != Bs * N { return false; }
+	var ss f32[>..] = [];
+	ss.resize(N, 0.0);
+	for k in Bs {
+		let sk = if k < src.len { src[k] as real } else { 0.0 };
+		if sk == 0.0 { continue; }
+		let row = k * N;
+		for n in N { ss[n] = ((ss[n] as real) + sk * (ox_b[row + n] as real)) as f32; }
+	}
+	lin_b.clear();
+	lin_b.resize(Bt, 0.0);
+	for i in Bt {
+		var acc = 0.0;
+		let row = i * N;
+		for n in N { acc = acc + (pca_b[row + n] as real) * (ss[n] as real); }
+		lin_b[i] = acc as f32;
+	}
+	lin_a.clear();
+	lin_a.resize(Bt * Bt, 0.0);
+	for i in Bt {
+		for j in i..Bt {
+			var acc = 0.0;
+			let ri = i * N;
+			let rj = j * N;
+			for n in N { acc = acc + (pca_b[ri + n] as real) * (pca_b[rj + n] as real); }
+			if i == j { acc = acc + lambda; }
+			lin_a[i * Bt + j] = acc as f32;
+			lin_a[j * Bt + i] = acc as f32;
+		}
+	}
+	if !solve(Bt) { return false; }
+	dst.clear();
+	for i in Bt { dst.push(lin_b[i]); }
+	true
+}
+
+fn clamp01(v real) f32 {
+	if v <= 0.0 { return 0.0; }
+	if v >= 1.0 { return 1.0; }
+	v as f32
+}
+fn eye_look(out f32[>..]&) bool {
+	if !ready || par_rot.len != njoint * 3 || njoint < 4 { return false; }
+	if out.len < OPENXR_EXPR { out.resize(OPENXR_EXPR, 0.0); }
+	for i in 8 { out[14 + i] = 0.0; }
+	let pitch_l = par_rot[6] as real;
+	let yaw_l = par_rot[7] as real;
+	let pitch_r = par_rot[9] as real;
+	let yaw_r = par_rot[10] as real;
+	let s = 0.5;
+	out[14] = clamp01(pitch_l / s);
+	out[20] = clamp01((0.0 - pitch_l) / s);
+	out[16] = clamp01(yaw_l / s);
+	out[18] = clamp01((0.0 - yaw_l) / s);
+	out[15] = clamp01(pitch_r / s);
+	out[21] = clamp01((0.0 - pitch_r) / s);
+	out[17] = clamp01(yaw_r / s);
+	out[19] = clamp01((0.0 - yaw_r) / s);
+	true
+}
+
+fn mat_to_aa(r const f32[:], at int, dst f32[>..]&) bool {
+	if at < 0 || at > r.len - 9 { return false; }
+	let m00 = r[at] as real; let m01 = r[at + 1] as real; let m02 = r[at + 2] as real;
+	let m10 = r[at + 3] as real; let m11 = r[at + 4] as real; let m12 = r[at + 5] as real;
+	let m20 = r[at + 6] as real; let m21 = r[at + 7] as real; let m22 = r[at + 8] as real;
+	let eps = 0.00000001;
+	let t1 = m00 + m11 + m22;
+	let s1 = sqrt(max(t1 + 1.0, eps)) * 2.0;
+	let w1 = 0.25 * s1;
+	let x1 = (m21 - m12) / s1; let y1 = (m02 - m20) / s1; let z1 = (m10 - m01) / s1;
+	let s2 = sqrt(max(1.0 + m00 - m11 - m22, eps)) * 2.0;
+	let w2 = (m21 - m12) / s2; let x2 = 0.25 * s2; let y2 = (m01 + m10) / s2; let z2 = (m02 + m20) / s2;
+	let s3 = sqrt(max(1.0 + m11 - m00 - m22, eps)) * 2.0;
+	let w3 = (m02 - m20) / s3; let x3 = (m01 + m10) / s3; let y3 = 0.25 * s3; let z3 = (m12 + m21) / s3;
+	let s4 = sqrt(max(1.0 + m22 - m00 - m11, eps)) * 2.0;
+	let w4 = (m10 - m01) / s4; let x4 = (m02 + m20) / s4; let y4 = (m12 + m21) / s4; let z4 = 0.25 * s4;
+	let c1 = t1 > 0.0;
+	let c2 = m00 > m11 && m00 > m22;
+	let c3 = m11 > m22;
+	var w = if c1 { w1 } else if c2 { w2 } else if c3 { w3 } else { w4 };
+	var x = if c1 { x1 } else if c2 { x2 } else if c3 { x3 } else { x4 };
+	var y = if c1 { y1 } else if c2 { y2 } else if c3 { y3 } else { y4 };
+	var z = if c1 { z1 } else if c2 { z2 } else if c3 { z3 } else { z4 };
+	if w < 0.0 { w = 0.0 - w; x = 0.0 - x; y = 0.0 - y; z = 0.0 - z; }
+	let d = sqrt(max(x * x + y * y + z * z, 0.0));
+	let alpha = atan2(d, w);
+	let scale = if d > 0.0 { alpha / d } else { 1.0 };
+	dst.push((2.0 * scale * x) as f32);
+	dst.push((2.0 * scale * y) as f32);
+	dst.push((2.0 * scale * z) as f32);
+	true
+}
+fn pull_nums(d json::Doc&, n int, out f32[>..]&, depth int) bool {
+	if depth > 8 || n < 0 { return false; }
+	let k = json::kind(d, n);
+	if k == json::K_NUM || k == json::K_INT {
+		let x, ok = json::as_f64(d, n);
+		if !ok { return false; }
+		out.push(x as f32);
+		return true;
+	}
+	if k != json::K_ARR { return false; }
+	let cnt = json::count(d, n);
+	for i in cnt {
+		if !pull_nums(d, json::element(d, n, i), out, depth + 1) { return false; }
+	}
+	true
+}
+fn member_nums(d json::Doc&, obj int, key const byte[:], out f32[>..]&) bool {
+	let n = json::member(d, obj, key);
+	if n < 0 { return false; }
+	if json::kind(d, n) == json::K_OBJ {
+		let c = json::member(d, n, "coefficients");
+		if c >= 0 { return pull_nums(d, c, out, 0); }
+		let a = json::member(d, n, "axis_angle");
+		if a >= 0 { return pull_nums(d, a, out, 0); }
+		let cam = json::member(d, n, "camera");
+		if cam >= 0 { return pull_nums(d, cam, out, 0); }
+		let m = json::member(d, n, "rotmats");
+		if m >= 0 { return pull_nums(d, m, out, 0); }
+		return false;
+	}
+	pull_nums(d, n, out, 0)
+}
+fn rotations_from(d json::Doc&, obj int, out f32[>..]&) bool {
+	let n = json::member(d, obj, "rotations");
+	if n < 0 { return true; }
+	var raw f32[>..] = [];
+	var mats = false;
+	if json::kind(d, n) == json::K_OBJ {
+		let a = json::member(d, n, "axis_angle");
+		if a >= 0 {
+			if !pull_nums(d, a, raw, 0) { return false; }
+		} else {
+			let m = json::member(d, n, "rotmats");
+			if m < 0 { return false; }
+			if !pull_nums(d, m, raw, 0) { return false; }
+			mats = true;
+		}
+	} else if !pull_nums(d, n, raw, 0) { return false; }
+	if !mats && raw.len == njoint * 9 { mats = true; }
+	if mats {
+		if raw.len != njoint * 9 { return false; }
+		for j in njoint { if !mat_to_aa(raw, j * 9, out) { return false; } }
+		return true;
+	}
+	if raw.len != 0 && raw.len != njoint * 3 { return false; }
+	for v in raw { out.push(v); }
+	true
+}
+fn apply_json(text const byte[:]) bool {
+	if !ready { return false; }
+	var d = json::Doc {};
+	let root, err = json::parse(text, d);
+	if root < 0 || json::kind(d, root) != json::K_OBJ { return false; }
+	var id f32[>..] = [];
+	var ex f32[>..] = [];
+	var ox f32[>..] = [];
+	var rot f32[>..] = [];
+	var tr f32[>..] = [];
+	if json::member(d, root, "identity") >= 0 && !member_nums(d, root, "identity", id) { return false; }
+	if json::member(d, root, "expression") >= 0 && !member_nums(d, root, "expression", ex) { return false; }
+	if json::member(d, root, "openxr") >= 0 && !member_nums(d, root, "openxr", ox) { return false; }
+	if json::member(d, root, "translation") >= 0 && !member_nums(d, root, "translation", tr) { return false; }
+	if !rotations_from(d, root, rot) { return false; }
+	if ex.len == 0 && ox.len > 0 {
+		if is_openxr() || nexpr == OPENXR_EXPR {
+			for v in ox { ex.push(v); }
+		} else if pca_on && ox_on {
+			if !openxr_to_pca(ox, ex, 0.0001) { return false; }
+		} else { return false; }
+	}
+	eval_coeffs(id, ex, rot, tr)
+}
+fn apply_bin(data const byte[:]) bool {
+	if !ready || data.len < 16 { return false; }
+	if data[0] != 'G' || data[1] != 'N' || data[2] != 'P' || data[3] != '1' { return false; }
+	let ni, a = binary::read_u32le(data, 4);
+	let ne, b = binary::read_u32le(data, 8);
+	let nj, c = binary::read_u32le(data, 12);
+	if !a || !b || !c { return false; }
+	let nni = ni as int; let nne = ne as int; let nnj = nj as int;
+	if nni < 0 || nne < 0 || nnj < 0 || nni > nident || nne > 8192 || nnj > njoint { return false; }
+	var at = 16;
+	var id f32[>..] = [];
+	var ex f32[>..] = [];
+	var rot f32[>..] = [];
+	var tr f32[>..] = [];
+	if !read_f32s(data, at, id, nni) { return false; }
+	if !read_f32s(data, at, ex, nne) { return false; }
+	if !read_f32s(data, at, rot, nnj * 3) { return false; }
+	if !read_f32s(data, at, tr, 3) { return false; }
+	if at + 4 <= data.len {
+		let no, ok = binary::read_u32le(data, at);
+		if ok {
+			let nno = no as int;
+			at = at + 4;
+			if nno > 0 {
+				var ox f32[>..] = [];
+				if !read_f32s(data, at, ox, nno) { return false; }
+				if ex.len == 0 {
+					if is_openxr() || nexpr == OPENXR_EXPR {
+						for v in ox { ex.push(v); }
+					} else if pca_on && ox_on {
+						if !openxr_to_pca(ox, ex, 0.0001) { return false; }
+					} else { return false; }
+				}
+			}
+		}
+	}
+	if nnj != 0 && nnj != njoint { return false; }
+	eval_coeffs(id, ex, rot, tr)
+}
+
+fn push_ell(ids const int[:], centers f32[>..]&, radii f32[>..]&) {
+	if ids.len == 0 || pos.len != nvert * 3 {
+		centers.push(0.0); centers.push(0.0); centers.push(0.0);
+		radii.push(0.01); radii.push(0.01); radii.push(0.01);
+		return;
+	}
+	var sx = 0.0; var sy = 0.0; var sz = 0.0;
+	for v in ids {
+		sx = sx + (pos[v * 3] as real);
+		sy = sy + (pos[v * 3 + 1] as real);
+		sz = sz + (pos[v * 3 + 2] as real);
+	}
+	let inv = 1.0 / (ids.len as real);
+	sx = sx * inv; sy = sy * inv; sz = sz * inv;
+	var rx = 0.005; var ry = 0.005; var rz = 0.005;
+	for v in ids {
+		let ax = abs((pos[v * 3] as real) - sx);
+		let ay = abs((pos[v * 3 + 1] as real) - sy);
+		let az = abs((pos[v * 3 + 2] as real) - sz);
+		if ax > rx { rx = ax; }
+		if ay > ry { ry = ay; }
+		if az > rz { rz = az; }
+	}
+	var grow = 1.0;
+	for v in ids {
+		let qx = ((pos[v * 3] as real) - sx) / rx;
+		let qy = ((pos[v * 3 + 1] as real) - sy) / ry;
+		let qz = ((pos[v * 3 + 2] as real) - sz) / rz;
+		let m = qx * qx + qy * qy + qz * qz;
+		if m > grow { grow = m; }
+	}
+	let s = sqrt(grow);
+	rx = rx * s; ry = ry * s; rz = rz * s;
+	centers.push(sx as f32); centers.push(sy as f32); centers.push(sz as f32);
+	radii.push(rx as f32); radii.push(ry as f32); radii.push(rz as f32);
+}
+fn colliders(centers f32[>..]&, radii f32[>..]&) int {
+	centers.clear();
+	radii.clear();
+	if !ready || pos.len != nvert * 3 { return 0; }
+	var ids int[>..] = [];
+	for v in nvert { if in_named(v, "skin") { ids.push(v); } }
+	push_ell(ids, centers, radii);
+	ids.clear();
+	for v in nvert { if njoint > 0 && (skin_w[v] as real) > 0.5 { ids.push(v); } }
+	push_ell(ids, centers, radii);
+	ids.clear();
+	for v in nvert { if vertex_masked(v, "jaw") || in_named(v, "lower_lip") { ids.push(v); } }
+	push_ell(ids, centers, radii);
+	3
+}
+fn transfer(ids const int[:], rest const f32[:], out f32[>..]&) bool {
+	if !ready || ids.len == 0 || pos.len != nvert * 3 || template.len != nvert * 3 { return false; }
+	out.clear();
+	for i in ids.len {
+		let v = ids[i];
+		if v < 0 || v >= nvert { return false; }
+		var rx = template[v * 3] as real;
+		var ry = template[v * 3 + 1] as real;
+		var rz = template[v * 3 + 2] as real;
+		if rest.len >= (i + 1) * 3 {
+			rx = rest[i * 3] as real;
+			ry = rest[i * 3 + 1] as real;
+			rz = rest[i * 3 + 2] as real;
+		}
+		out.push(((pos[v * 3] as real) + rx - (template[v * 3] as real)) as f32);
+		out.push(((pos[v * 3 + 1] as real) + ry - (template[v * 3 + 1] as real)) as f32);
+		out.push(((pos[v * 3 + 2] as real) + rz - (template[v * 3 + 2] as real)) as f32);
+	}
+	true
+}
+fn zone_of(t int) int {
+	if tri_one(t, "brows") { return 4; }
+	if tri_one(t, "upper_lip") { return 1; }
+	if tri_one(t, "lower_lip") || tri_one(t, "chin_region") { return 2; }
+	if tri_one(t, "forehead_region") { return 0; }
+	if tri_one(t, "skin") && pos.len == nvert * 3 && njoint > 1 {
+		var y = 0.0;
+		for k in 3 { y = y + (pos[tris[t * 3 + k] * 3 + 1] as real); }
+		if y / 3.0 > (joints[4] as real) { return 0; }
+	}
+	-2
+}
+fn root_ids(spec const byte[:], limit int, ids int[>..]&) int {
+	ids.clear();
+	if !ready || limit < 1 { return 0; }
+	var hits = 0;
+	for v in nvert { if vertex_masked(v, spec) { hits = hits + 1; } }
+	if hits == 0 { return 0; }
+	var step = hits / limit;
+	if step < 1 { step = 1; }
+	var seen = 0;
+	for v in nvert {
+		if !vertex_masked(v, spec) { continue; }
+		if seen % step == 0 && ids.len < limit { ids.push(v); }
+		seen = seen + 1;
+	}
+	ids.len
+}
+fn put_f32(data byte[>..]&, v f32) { binary::put_f32le(data, v); }
+fn put_i32(data byte[>..]&, v int) { binary::put_u32le(data, v as! u32); }
+fn guides_hmg(ids const int[:], points int, reach f32, data byte[>..]&) bool {
+	if !ready || ids.len < 1 || pos.len != nvert * 3 { return false; }
+	var k = points;
+	if k < 2 { k = 4; }
+	if k > 24 { k = 24; }
+	if nrm.len != nvert * 3 { recompute_normals(); }
+	data.clear();
+	data.append("HMG2");
+	put_i32(data, ids.len);
+	put_i32(data, ids.len * k);
+	put_i32(data, ids.len * (k - 1));
+	for i in ids.len {
+		let v = ids[i];
+		if v < 0 || v >= nvert { return false; }
+		let px = pos[v * 3] as real;
+		let py = pos[v * 3 + 1] as real;
+		let pz = pos[v * 3 + 2] as real;
+		let nx = nrm[v * 3] as real;
+		let ny = nrm[v * 3 + 1] as real;
+		let nz = nrm[v * 3 + 2] as real;
+		for s in k {
+			let t = (s as real) / ((k - 1) as real);
+			let sc = (reach as real) * t;
+			put_f32(data, (px + nx * sc) as f32);
+			put_f32(data, (py + ny * sc) as f32);
+			put_f32(data, (pz + nz * sc) as f32);
+			put_f32(data, 1.0);
+			put_f32(data, 0.001); put_f32(data, 0.0); put_f32(data, 0.0);
+			put_f32(data, t as f32);
+			put_f32(data, nx as f32); put_f32(data, ny as f32); put_f32(data, nz as f32);
+			put_f32(data, 0.0);
+		}
+	}
+	for i in ids.len {
+		for s in k - 1 {
+			put_i32(data, i * k + s);
+			put_i32(data, i);
+			put_i32(data, 0);
+			put_i32(data, 0);
+		}
+	}
+	true
+}
+fn as_groom(guides int, points int, hmg byte[>..]&) bool {
+	if !ready { return false; }
+	if pos.len != nvert * 3 && !neutral() { return false; }
+	recompute_normals();
+	var col f32[>..] = [];
+	col.resize(nvert * 3, 0.0);
+	for v in nvert {
+		let hair = vertex_masked(v, "forehead") || vertex_masked(v, "brows") || vertex_masked(v, "upper_lip") || vertex_masked(v, "lower_lip") || vertex_masked(v, "jaw");
+		if hair {
+			col[v * 3] = 0.35; col[v * 3 + 1] = 0.16; col[v * 3 + 2] = 0.07;
+		} else {
+			col[v * 3] = 0.15; col[v * 3 + 1] = 0.75; col[v * 3 + 2] = 0.18;
+		}
+	}
+	var zone int[>..] = [];
+	zone.resize(ntri, -2);
+	for t in ntri { zone[t] = zone_of(t); }
+	var o = mesh2hair::opt();
+	if guides < 1 { o.guides = 4; } else { o.guides = guides; }
+	if points < 3 { o.points = 4; } else { o.points = points; }
+	if !mesh2hair::extract(pos, nrm, col, tris, zone, o) { return false; }
+	mesh2hair::write_hmg(2, hmg)
+}
+```
