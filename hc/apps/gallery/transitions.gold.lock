@@ -1,0 +1,99 @@
+=== -6d1eb03577e18afe
+import os;
+import gfx.codec_png;
+import uikit;
+import text;
+=== -97ad5d829de241a
+fn save(path const byte[:]) {
+	var out byte[>..] = [];
+	codec_png::encode(uikit::PW, uikit::PH, 4, uikit::PIX, out);
+	if !write_file(path, out) { abort("gallery write"); }
+	print("wrote ", path, " ", out.len);
+}
+=== -1bc8a75381afa9c2
+fn box(id int) real, real, real, real {
+	let n .= uikit::N[id];
+	return n.x as real, n.y as real, n.w as real, n.h as real;
+}
+fn node_cx(id int) real {
+	let x, y, w, h = box(id);
+	x + w / 2.0
+}
+fn node_cy(id int) real {
+	let x, y, w, h = box(id);
+	y + h / 2.0
+}
+fn tap(id int) {
+	let cx = node_cx(id) as int;
+	let cy = node_cy(id) as int;
+	uikit::pointer(cx, cy, 1);
+	uikit::pointer(cx, cy, 0);
+}
+fn press(id int) {
+	uikit::pointer(node_cx(id) as int, node_cy(id) as int, 1);
+}
+=== -62e40fc0abf4665f
+fn main() {
+	uikit::set_scale(1);
+	uikit::theme_set(0, 0);
+	uikit::reset();
+	uikit::motion_reset();
+	let root = uikit::flex(-1, uikit::DIR_COL);
+	uikit::set_gap(root, 12.0);
+	uikit::set_pad(root, 18.0);
+	let toggle = uikit::squash_toggle(root, "Wi-Fi", 0, 0);
+	let hold = uikit::hold_button(root, "Hold to delete", 0);
+	let magnet = uikit::magnetic_button(root, "Get started", 0);
+	let tabs = uikit::pill_tabs(root, "Specs|Charts|3D", 0, 0);
+	let card = uikit::handoff_card(root, "Bolt M10 x 1.5", 0);
+	let prog = uikit::progress_button(root, "Upload", 0);
+	let menu_btn = uikit::button(root, "Menu", 0);
+	let menu = uikit::origin_menu(root, menu_btn, "Cut|Copy|Paste", 0);
+	let search = uikit::search_expand(root, "Search parts", 0);
+	let bubble = uikit::tilt_bubble(root, "Drag me", 0);
+	let heart = uikit::liquid_heart(root, 0, 0);
+	let fw = 430;
+	let fh = 820;
+	let fwpx = (fw * uikit::SCALE) as int;
+	let fhpx = (fh * uikit::SCALE) as int;
+	uikit::canvas(fwpx * 7, fhpx);
+	uikit::fill_rect(0, 0, fwpx * 7, fhpx, uikit::THEME.bg, 255);
+	var dbx = 0.0;
+	var dby = 0.0;
+	var ran = 0;
+	for f in 7 {
+		uikit::layout_root(root, f * fwpx, 0, fwpx, fhpx);
+		if f == 1 {
+			tap(toggle);
+			let bx, by, bw, bh = box(tabs);
+			let tx = (bx + bw * 5.0 / 6.0) as int;
+			let ty = (by + bh / 2.0) as int;
+			uikit::pointer(tx, ty, 1);
+			uikit::pointer(tx, ty, 0);
+			uikit::handoff_ready(card);
+			tap(prog);
+			tap(menu_btn);
+			tap(search);
+			uikit::type_text("M10 bolt");
+			tap(heart);
+			uikit::motion_move(node_cx(magnet) + 24.0, node_cy(magnet) - 8.0);
+			press(hold);
+			press(bubble);
+			dbx = node_cx(bubble);
+			dby = node_cy(bubble);
+		}
+		if f > 0 {
+			if f == 5 { uikit::pointer(dbx as int, dby as int, 0); }
+			for k in 5 {
+				uikit::progress_button_set(prog, min((f - 1) * 0.25, 1.0));
+				if f <= 4 { uikit::motion_move(dbx + 14.0 * ran, dby); }
+				uikit::tick(0.03);
+				ran += 1;
+			}
+		}
+		uikit::paint_roots();
+		uikit::fill_rect((f + 1) * fwpx - 1, 0, 1, fhpx, uikit::THEME.border, 255);
+	}
+	save("docs/ui-gallery/transitions.png");
+	print("transitions done");
+}

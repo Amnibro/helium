@@ -4,6 +4,7 @@ import text;
 import uikit.core;
 import uikit.widgets;
 import uikit.paint;
+import uikit.motion;
 
 let KEY_LEFT = 0xF001; let KEY_RIGHT = 0xF002; let KEY_UP = 0xF003; let KEY_DOWN = 0xF004;
 let KEY_ENTER = 0xF005; let KEY_BACK = 0xF006; let KEY_TAB = 0xF007; let KEY_ESC = 0xF008;
@@ -80,6 +81,7 @@ fn y_of(x f32, id int, rh f32) int {
 }
 
 fn pointer(x f32, y f32, down int) {
+	motion_pointer(x, y, down);
 	let id = hit(x, y);
 	if down == 0 {
 		for i in N.len { N[i].flags = bit_off(N[i].flags, FL_PRESS); }
@@ -94,6 +96,7 @@ fn pointer(x f32, y f32, down int) {
 
 fn key(code int, mods int) {
 	if code == KEY_TAB { if mods & 1 != 0 { focus_prev(); } else { focus_next(); } return; }
+	if motion_key(code) { return; }
 	if FOCUS < 0 { return; }
 	let id = FOCUS;
 	let k = N[id].kind;
@@ -113,6 +116,7 @@ fn key(code int, mods int) {
 }
 
 fn type_text(s const byte[:]) {
+	if motion_type(s) { return; }
 	if FOCUS < 0 { return; }
 	let k = N[FOCUS].kind;
 	if k == K_FIELD || k == K_AREA || k == K_COMBO { field_insert(FOCUS, s); }
@@ -126,12 +130,14 @@ fn ime_commit() {
 }
 
 fn spring_step(x f32, v f32&, target f32, dt f32) f32 {
-	let accel = (target - x) * 90.0 - v * 14.0;
-	v += accel * dt;
-	x + v * dt
+	var w real = v as real;
+	let r = spring_with(x as real, w, target as real, dt as real, 90.0, 14.0);
+	v = w as f32;
+	r as f32
 }
 
 fn tick(dt f32) {
+	motion_tick(dt);
 	SPIN += dt;
 	ripple_tick(dt);
 	for i in N.len {

@@ -63,6 +63,7 @@ Font pairings: 30
 - `widgets/styles.png`
 - `fonts/pairings.png`
 - `motion.apng`
+- `transitions.png`
 
 ## Still weak
 
@@ -78,5 +79,6 @@ Font pairings: 30
 - Glow and backdrop rectangles are clipped to the widget. `overlap_count` also counts `note_deco` bounds, so a slab painted across another control fails the check.
 - All 500 icons are named pictograms. Thin marks (arrows, plus, minus) are geometric on purpose. A few complex metaphors are still coarse.
 - Widget styles are 20 frames on six controls (button, field, toggle, slider, card, badge), not 20 treatments of every chart and table.
-- `motion.apng` is eight frames (spring, ripple, typewriter, toast, shimmer). It is not a full transition system.
+- `motion.apng` is eight frames (spring, ripple, typewriter, toast, shimmer).
+- `transitions.png` is seven frames of the ten motion widgets in `hc/lib/uikit/motion.amni`: squash toggle, hold to confirm, magnetic button, tab pill glide, skeleton handoff, button to progress, origin-aware menu, search expand, velocity tilt and liquid heart. `hc/apps/gallery/transitions.amni` renders it.
 - `ui.he` and `gfx/hud` still need SDL3, which this machine does not have.

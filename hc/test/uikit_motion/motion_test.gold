@@ -1,0 +1,64 @@
+into motion_test.amni
+lang amni
+use std uikit
+
+The motion constructors all take the parent first and the look last, and the tests pass look 0: `uikit::squash_toggle(parent, text, on, look)`, `uikit::hold_button(parent, text, look)`, `uikit::magnetic_button(parent, text, look)`, `uikit::pill_tabs(parent, labels, selected, look)`, `uikit::handoff_card(parent, title, look)`, `uikit::progress_button(parent, text, look)`, `uikit::origin_menu(parent, anchor, items, look)`, `uikit::search_expand(parent, hint, look)`, `uikit::tilt_bubble(parent, text, look)` and `uikit::liquid_heart(parent, on, look)`, where on is 1 or 0. `uikit::progress_button_set(id, v)` sets a progress button's value and `uikit::handoff_ready(id)` starts a card's reveal.
+
+A test program for the uikit motion kinds. It imports uikit and text. A module int counts failures. `check(name, ok, detail)` prints "PASS " and the name when ok is true; otherwise it prints "FAIL ", the name, a space and the detail, and adds one to the failure count. All ticks call `uikit::tick` with 0.02 seconds. `ticks(n)` runs n of them. `cx(id)` and `cy(id)` are the center of node id from `uikit::N`. `tap(x, y)` calls `uikit::pointer` with down 1 and then with down 0 at that point. `fresh()` calls `uikit::reset`, `uikit::motion_reset` and `uikit::theme_set` with 0 and 0, then returns a new column root made with `uikit::flex` of minus one and `uikit::DIR_COL`. `place(root)` lays the tree out with `uikit::layout_root` at 0, 0 with width 800 and height 1400. `near(a, b, tol)` is true when a and b differ by at most tol.
+
+`test_squash()`: a fresh root holding a `uikit::squash_toggle` "Wi-Fi" that starts off, placed. It taps its center, checks the node now has `uikit::FL_ON`, runs 5 ticks and checks "squash moving" that `uikit::MA` of the node is between 0.05 and 0.95 and the absolute `uikit::MAV` is above 1, then runs 150 ticks and checks "squash" that `MA` is near 1 within 0.01 and the absolute `MAV` is below 0.05.
+
+`test_hold()`: a fresh root holding a `uikit::hold_button` "Delete", placed. It presses its center with `uikit::pointer` down 1, runs 25 ticks and checks "hold fill" that `MA` is near 0.41667 within 0.01; it releases with down 0, runs 5 ticks and checks "hold drain" that `MA` is near 0.16667 within 0.01; then it presses again, runs 70 ticks, releases and checks "hold" that the node's press count `i3` is 1.
+
+`test_magnet()`: a fresh root holding a `uikit::magnetic_button` "Get started", placed. It calls `uikit::motion_move` 20 pixels right of the center and checks "magnet pull" that `uikit::MF` of the node is near 6 within 0.001; it runs 100 ticks and checks "magnet" that `MA` is near 6 within 0.05; then it moves 900 pixels right of the center and checks "magnet release" that `MF` is 0.
+
+`test_pill()`: a fresh root holding `uikit::pill_tabs` "Specs|Charts|3D" with tab 0 selected, placed. It taps five sixths of the way across the node at its vertical center and checks "pill select" that `i0` is 2; it runs 5 ticks and checks "pill stretch" that `uikit::MB` minus `MA` is above 1.2; it runs 200 ticks and checks "pill" that `MA` is near 2 and `MB` near 3, both within 0.02; then it calls `uikit::key` with `uikit::KEY_LEFT` and 0 and checks "pill key" that `i0` is 1.
+
+`test_handoff()`: a fresh root holding a `uikit::handoff_card` "Bolt M10 x 1.5", placed. It calls `uikit::handoff_ready`, runs 25 ticks and checks "handoff sweep" that `MA` is near 0.65 within 0.01, then runs 100 ticks and checks "handoff" that `MA` is near 1.5 within 0.001.
+
+`test_morph()`: a fresh root holding a `uikit::progress_button` "Upload", placed. It taps its center and checks "morph start" that the node is on; it calls `uikit::progress_button_set` with 1, runs 150 ticks and checks "morph" that the node is off and its `val` is 0.
+
+`test_origin()`: a fresh root holding a `uikit::button` "Menu" with look 0, then a `uikit::origin_menu` anchored to it with "Cut|Copy|Paste", placed. It taps the button's center, runs 50 ticks and checks "origin open" that the menu has `uikit::FL_OPEN` and `MA` is near 1 within 0.02. It taps the menu at its horizontal center and at its top plus 58 times `uikit::SCALE` and checks "origin" that the menu's `i0` is 1 and it is no longer open.
+
+`test_search()`: a fresh root holding a `uikit::search_expand` "Search parts", placed. It taps its center and checks "search open" that it is open and `uikit::FOCUS` is the node. It calls `uikit::type_text` with "bolt" and checks "search type" that `uikit::node_text` of the node is "bolt"; it calls `uikit::key` with `uikit::KEY_BACK` and 0 and checks "search back" that the text is "bol"; it calls `uikit::key` with `uikit::KEY_ESC` and 0 and checks "search" that the text is empty and the node is not open.
+
+`test_tilt()`: a fresh root holding a `uikit::tilt_bubble` "Drag me", placed. It presses its center with down 1, then for k from 1 through 5 calls `uikit::motion_move` 30 times k pixels right of the center and runs one tick, and checks "tilt swing" that `uikit::MC` of the node is above 5. It releases with down 0, runs 150 ticks and checks "tilt" that the absolute `MC` and the absolute `MA` are both below 0.5.
+
+`test_heart()`: a fresh root holding a `uikit::liquid_heart` that starts off, placed. It taps its center and checks "heart slosh" that the node is on and `MC` is near 0.18 within 0.001; it runs 200 ticks and checks "heart" that `MA` is near 1 within 0.05 and `MC` is below 0.01.
+
+`test_paint()`: a fresh root holding one of each kind in this order: a squash toggle "Wi-Fi" that is on, a hold button "Delete", a magnetic button "Go", pill tabs "A|B|C" with tab 1, a handoff card "Part", a progress button "Save", a `uikit::button` "Menu", an origin menu anchored to that button with "Cut|Copy", a search expand "Find", a tilt bubble "Hi" and a liquid heart that is on, placed. It calls `uikit::handoff_ready` on the card, taps the Menu button, runs 50 ticks and calls `uikit::paint` with 800 and 1400. For each of the eleven nodes it counts the pixels inside the node rectangle whose `uikit::pixel` differs from `uikit::THEME.bg`, and checks "paint" that every count is at least 20, naming the first node index that is not in the detail.
+
+`test_roles()` checks "roles" that `uikit::role_name` is "switch" for a squash toggle, "tablist" for pill tabs and "searchbox" for a search expand, and that `uikit::focusable` is true for the squash toggle, all in one fresh placed root.
+
+`main()` runs the twelve tests in the order above and prints "motion fails " followed by the failure count.
+
+expect:
+PASS squash moving
+PASS squash
+PASS hold fill
+PASS hold drain
+PASS hold
+PASS magnet pull
+PASS magnet
+PASS magnet release
+PASS pill select
+PASS pill stretch
+PASS pill
+PASS pill key
+PASS handoff sweep
+PASS handoff
+PASS morph start
+PASS morph
+PASS origin open
+PASS origin
+PASS search open
+PASS search type
+PASS search back
+PASS search
+PASS tilt swing
+PASS tilt
+PASS heart slosh
+PASS heart
+PASS paint
+PASS roles
+motion fails 0

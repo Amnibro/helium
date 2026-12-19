@@ -1,0 +1,126 @@
+into motion.amni
+namespace uikit
+lang amni
+use std uikit
+
+Micro-transitions for uikit: squash toggle, hold to confirm, magnetic button, tab pill glide, skeleton handoff, button to progress, origin-aware menu, search expand, velocity tilt and liquid heart. Each is an ordinary uikit leaf node with one of ten new kinds. `motion_tick` animates them, `motion_pointer`, `motion_move`, `motion_key` and `motion_type` drive them, and `motion_paint` draws them with the paint module's `put`, `fill_rect`, `round_rect`, `stroke_rect`, `draw_text` and `draw_centered`, the theme's `lerp_rgb` and colors in `THEME`, and `label_size`. Every size in points below is multiplied by `SCALE` when drawn or hit-tested. Node geometry is `N[id].x`, `N[id].y`, `N[id].w` and `N[id].h` in pixels. The module imports text, uikit.core, uikit.widgets, uikit.theme, uikit.paint and uikit.input.
+
+The ten kinds are `K_SQUASH` 70, `K_HOLD` 71, `K_MAGNET` 72, `K_PILL` 73, `K_HANDOFF` 74, `K_MORPH` 75, `K_ORIGIN` 77, `K_SEARCH` 78, `K_TILT` 79 and `K_HEART` 80.
+
+`is_motion(k)` is true exactly when k is one of the ten kinds.
+
+Motion state is nine module float arrays `MA`, `MAV`, `MB`, `MBV`, `MC`, `MD`, `ME`, `MF` and `MG` and one int array `MHELD`, all indexed by node id. `motion_grow(id)` appends zeros to every one of them until each is longer than id. `motion_reset()` empties all ten.
+
+`spring_with(x, v, target, dt, stiffness, damping)` returns the next position of a damped spring and updates the speed v in place: the acceleration is the gap from x to the target times the stiffness, minus v times the damping; v grows by the acceleration times dt; the result is x plus the new v times dt.
+
+`clamp01(t)` limits t to the range 0 through 1.
+
+`bar_part(s, k)` returns the k-th piece of s split on the vertical bar character, counting from 0, or an empty slice when there is no such piece. `bar_count(s)` is one more than the number of vertical bars in s.
+
+`motion_box(parent, kind, label, look, w, h)` builds a node with the widgets `box`, fixes its size to w by h points with `set_px`, calls `motion_grow` for it and returns its id.
+
+`squash_toggle(parent, text, on, look)` is a 170 by 40 point `K_SQUASH` motion box with that text, switched on with `set_on` when on is nonzero, whose knob position `MA` starts at 1 when on is nonzero and at 0 otherwise.
+
+`hold_button(parent, text, look)` is a 190 by 44 point `K_HOLD` motion box with that text.
+
+`magnetic_button(parent, text, look)` is a 170 by 48 point `K_MAGNET` motion box with that text.
+
+`pill_tabs(parent, labels, selected, look)` is a 370 by 44 point `K_PILL` motion box whose text is labels, tab names joined by vertical bars. Its `i0` is selected, its `i1` is `bar_count` of labels, `MA` starts at selected and `MB` at one more than selected, so the pill starts in place.
+
+`handoff_card(parent, title, look)` is a 300 by 90 point `K_HANDOFF` motion box with that title as its text, switched off.
+
+`handoff_ready(id)` switches it on and sets `MA` to 0 so the reveal sweep starts from the left edge.
+
+`progress_button(parent, text, look)` is a 190 by 44 point `K_MORPH` motion box with that text.
+
+`progress_button_set(id, v)` stores v clamped to 0 through 1 as the node's `val`.
+
+`origin_menu(parent, anchor, items, look)` is a `K_ORIGIN` motion box whose text is items, entries joined by vertical bars, 200 points wide and 12 plus 34 points per entry tall. Its `i2` is the anchor node id, `i1` is the entry count, `i0` is minus one for no choice yet, and `MD` holds the anchor's press count `N[anchor].i3` as a float so only later presses open it.
+
+`search_expand(parent, hint, look)` is a 280 by 44 point `K_SEARCH` motion box with no text, whose `i2` is a new string made with `s_new` holding the hint.
+
+`tilt_bubble(parent, text, look)` is a 220 by 58 point `K_TILT` motion box with that text.
+
+`liquid_heart(parent, on, look)` is a 72 by 72 point `K_HEART` motion box switched on when on is nonzero, whose fill level `MA` starts at 1 when on is nonzero and at 0 otherwise.
+
+`is_on(i)` is true when node i has the `FL_ON` flag and `is_open(i)` when it has `FL_OPEN`.
+
+`tick_squash(i, dt)` springs `MA` toward 1 when the node is on and toward 0 otherwise, with speed `MAV`, stiffness 300 and damping 22.
+
+`tick_hold(i, dt)`: while `MHELD` of the node is nonzero, `MA` rises by dt divided by 1.2; once it reaches 1 it stays at 1, the node's press count `i3` goes up by one, `MHELD` becomes 0 and the flash timer `MC` becomes 0.45. While it is not held, `MC` falls by dt to no lower than 0, and once `MC` is 0, `MA` falls by dt times 2.5 to no lower than 0.
+
+`tick_magnet(i, dt)` springs `MA` toward `MF` with speed `MAV` and `MB` toward `MG` with speed `MBV`, both with stiffness 220 and damping 21.
+
+`tick_pill(i, dt)`: the left edge `MA` heads for the selected index `i0` and the right edge `MB` for one more than it. The edge on the side the pill travels toward leads: when `i0` is greater than `MA`, `MB` springs with stiffness 420 and damping 39 and `MA` trails with stiffness 120 and damping 21; otherwise `MA` springs with stiffness 420 and damping 39 and `MB` trails with stiffness 120 and damping 21. The speeds are `MAV` and `MBV`.
+
+`tick_handoff(i, dt)`: when the node is on, `MA` grows by dt times 1.3 up to at most 1.5. When it is off, `MA` is 0 and the idle shimmer `MC` grows by dt times 0.9, dropping by 1.4 whenever it passes 1.4.
+
+`tick_morph(i, dt)`: running means the node is on. `MA` springs toward 1 while running and toward 0 otherwise, with speed `MAV`, stiffness 230 and damping 25. `MB` springs toward the node's `val` with speed `MBV`, stiffness 120 and damping 20. While running with `val` at least 1 and `MB` at least 0.99, `MC` grows by dt, and once `MC` passes 0.35 the node switches off and its `val`, `MB`, `MBV` and `MC` all become 0. When not running `MC` is 0.
+
+`tick_origin(i, dt)`: when the anchor node `i2` exists and its press count `i3` as a float differs from `MD`, the menu flips open or closed with `set_open` and `MD` takes the new count. `MA` springs toward 1 when open and toward 0 otherwise, with speed `MAV`, stiffness 270 and damping 27.
+
+`tick_search(i, dt)`: when the node is open, its text is empty and `FOCUS` is another node, it closes. `MA` springs toward 1 when open and toward 0 otherwise, with speed `MAV`, stiffness 210 and damping 23.
+
+`tick_tilt(i, dt)`: the drag speed is `MA` minus `ME`, divided by dt when dt is positive and 0 otherwise; then `ME` takes `MA`. The target angle is the drag speed times 0.035 limited to minus 24 through 24 while `MHELD` is nonzero, and 0 otherwise. The angle `MC`, in degrees, springs toward it with speed `MD`, stiffness 200 and damping 11. While `MHELD` is 0, `MA` and `MB` spring back toward 0 with speeds `MAV` and `MBV`, stiffness 150 and damping 17.
+
+`tick_heart(i, dt)`: the fill level `MA` springs toward 1 when the node is on and toward 0 otherwise, with speed `MAV`, stiffness 55 and damping 4.5. The slosh height `MC` is multiplied by 0.5 raised to the power of dt divided by 0.35, and the slosh phase `MD` grows by dt times 11.
+
+`motion_tick(dt)` goes over every node, and for each whose kind `is_motion`, calls `motion_grow` for it and then the tick matching its kind.
+
+`flip_on(i)` switches node i on when it is off and off when it is on; for a `K_HEART` node it then also sets the slosh height `MC` to 0.18.
+
+`morph_start(i)` switches a `K_MORPH` node on and sets its `val` to 0, only when it is not already on.
+
+`search_open(i)` opens a `K_SEARCH` node with `set_open` and gives it focus with `focus_set`.
+
+`pill_select(i, k)` sets the `K_PILL` node's `i0` to k limited to 0 through one less than its tab count `i1`.
+
+`motion_pointer(x, y, down)` takes real pixel coordinates x and y and an int down: when down is 0, `MHELD` becomes 0 for every node and nothing else happens. Otherwise, every open `K_ORIGIN` node closes when the point is outside both its own rectangle and its anchor's rectangle. Then it finds the node under the point with `hit`; when there is one, its kind `is_motion` and it lacks the `FL_OFF` flag, it calls `motion_grow` for it and acts by kind: `K_SQUASH` and `K_HEART` call `flip_on`; `K_HOLD` sets `MHELD` to 1; `K_MAGNET` adds one to its press count `i3`; `K_PILL` calls `pill_select` with the whole number of tab widths from the node's left edge to x, a tab width being the node width divided by `i1`; `K_MORPH` calls `morph_start`; `K_ORIGIN`, only when open and `MA` is above 0.5, sets `i0` to the entry under y, entries being 34 points tall starting 7 points below the node's top, limited to 0 through one less than `i1`, then closes; `K_SEARCH` calls `search_open`; `K_TILT` sets `MHELD` to 1, `MF` to x minus `MA` and `MG` to y minus `MB`.
+
+`motion_move(x, y)` takes real pixel coordinates: for every `K_MAGNET` node, when the distance from the point to the node's center is less than half its larger side plus 40 points, `MF` becomes 0.3 times the horizontal gap from the center to x and `MG` 0.3 times the vertical gap to y; otherwise both become 0. For every `K_TILT` node whose `MHELD` is nonzero, `MA` becomes x minus `MF` and `MB` becomes y minus `MG`.
+
+`motion_key(code)` returns false when `FOCUS` is below 0 or the focused node's kind is not a motion kind. On `KEY_ENTER` it calls `flip_on` for `K_SQUASH` and `K_HEART`, `morph_start` for `K_MORPH` and `search_open` for `K_SEARCH`, returning true for those four kinds. On `KEY_LEFT` or `KEY_RIGHT` a `K_PILL` node calls `pill_select` with one less or one more than its `i0` and returns true. For an open `K_SEARCH` node, `KEY_BACK` removes the last UTF-8 character of its text, skipping continuation bytes, and returns true, and `KEY_ESC` empties its text, closes it and returns true. Anything else returns false.
+
+`motion_type(s)` appends s to the text of the focused node with `set_text` and returns true when `FOCUS` is an open `K_SEARCH` node; otherwise it returns false.
+
+`motion_role(k)` is "switch" for `K_SQUASH` and `K_HEART`, "button" for `K_HOLD`, `K_MAGNET` and `K_MORPH`, "tablist" for `K_PILL`, "status" for `K_HANDOFF`, "menu" for `K_ORIGIN`, "searchbox" for `K_SEARCH` and "note" for `K_TILT`.
+
+`pt(v)` is v points as whole pixels: v times `SCALE`, truncated.
+
+`paint_squash(id)`: the track is a round rect 44 by 20 points, 8 points right of the node's left edge and vertically centered, corner radius 10 points, colored `lerp_rgb` from `THEME.surface2` to `THEME.accent` by `clamp01` of `MA`. The stretch is the absolute value of `MAV` times 0.09, at most 0.7. The knob is 15 points times one plus the stretch wide and 15 points times one minus 0.4 times the stretch tall, a round rect with radius half its height in `THEME.on_accent`, centered vertically on the track, its center moving from 10 to 34 points right of the track's left edge as `MA` goes from 0 to 1. The node text is drawn with `draw_text` in `THEME.ink` at `label_size` of the node, starting 59 points right of the node's left edge, with its top at the node's vertical middle minus half the label size, effect 0 and limit minus one, which means no limit.
+
+`paint_hold(id)`: a round rect over the whole node with radius `pt` of 12 in `THEME.surface2`, then over it a round rect from the node's left edge with `clamp01` of `MA` times the node width, same height and radius, in `THEME.danger`; while the flash `MC` is above 0 the whole node is instead one round rect in `THEME.ok`. The node text is centered with `draw_centered` at `label_size` of the node, no effect, in `THEME.on_accent` when `MA` is above 0.5 or the flash is running and in `THEME.ink` otherwise.
+
+`paint_magnet(id)`: the body is the node's rectangle moved by `MA` across and `MB` down. First a shadow, the body round rect moved 3 more points down in black at alpha 40, then the body round rect in `THEME.accent`, both with radius half the node height. The node text is centered with `draw_centered` in `THEME.on_accent` at `label_size` of the node, no effect, on the node's rectangle moved by 1.8 times `MA` and 1.8 times `MB`, so the label leans further than the body.
+
+`paint_pill(id)`: a round rect over the node with radius half its height in `THEME.surface2`. A slot is the node width divided by `i1`. The pill runs from `MA` slots to `MB` slots right of the node's left edge, inset 3 points on every side, a round rect with radius half its height in `THEME.accent`. Each tab k is centered in its slot with `draw_centered` at `label_size` of the node, no effect, showing `bar_part` of the node text for k, in `THEME.on_accent` when k is `i0` and `THEME.ink` otherwise.
+
+`clip_cols(x0, x1)` narrows the paint clip `CX` and `CW` to the columns from x0 up to x1 that lie inside the current clip, leaving an empty clip when they do not overlap.
+
+`handoff_content(id)` draws the loaded card: a 40 point circle, a round rect with radius 20 points, at 17 points right and 25 points below the node's top-left in `THEME.accent`; the node text with `draw_text` in `THEME.ink` at `label_size` of the node, at 70 points right and 18 points below the top-left; and "Ready" in `THEME.muted` at 70 points right and 50 points below, effect 0 and limit minus one, which means no limit.
+
+`handoff_skeleton(id)` draws the same layout as placeholders in `THEME.surface2`: the 40 point circle at 17 and 25 points, a 150 by 12 point bar with radius 4 points at 70 and 22 points, and a 100 by 10 point bar with radius 4 points at 70 and 52 points from the node's top-left.
+
+`shimmer_band(x, y, w, h, x0, bw, peak)` lightens the columns from x0 to x0 plus bw that fall inside the node rectangle x, y, w, h: each column gets white at an alpha that rises linearly from 0 at either end of the band to peak at its middle, painted with `put` over the node's full height.
+
+`paint_handoff(id)`: a round rect over the node with radius `pt` of 12 in `THEME.surface`. When the node is off it draws `handoff_skeleton` and a `shimmer_band` a quarter of the node width wide starting at `MC` times the node width from its left edge, minus the band width, with peak 45. When it is on, the sweep front is the node's left edge plus `MA` times its width and the band is a quarter of the width: it saves the clip, draws `handoff_content` clipped with `clip_cols` to the columns left of the front minus the band, restores the clip, draws `handoff_skeleton` clipped to the columns from the front minus the band to the node's right edge, restores the clip, then draws a `shimmer_band` ending at the front with peak 90.
+
+`paint_morph(id)`: let m be `clamp01` of `MA`. The body keeps the node width, is vertically centered and is the node height minus m times the node height less 8 points tall, a round rect with radius half the body height, colored `lerp_rgb` from `THEME.accent` to `THEME.surface2` by m. When m is above 0.05, the fill is a round rect from the body's left edge, `clamp01` of `MB` times the body width wide, with the body's height and radius, in `THEME.accent`. When m is below 0.5, the node text is centered on the node with `draw_centered` at `label_size` of the node, no effect, colored `lerp_rgb` from `THEME.on_accent` to the body color by `clamp01` of twice m.
+
+`paint_origin(id)`: nothing when `MA` is below 0.01. The origin is the center of the anchor node `i2`, or the node's own top-left when the anchor is missing. Each edge of the drawn panel moves from the origin toward the matching edge of the node by `MA`. The panel is a black round rect 4 points lower at alpha 50, then a round rect in `THEME.surface` at alpha `MA` times 400 capped at 255, both with radius `pt` of 12 times `clamp01` of `MA`. When `MA` is above 0.7, each entry k gets a row 34 points tall starting 7 points below the panel top; the chosen entry `i0` first gets a full-width round rect in `THEME.surface2` with radius `pt` of 8, inset 4 points from the panel sides; then `bar_part` of the text for k is drawn with `draw_text` at `label_size` of the node, 14 points right of the panel's left edge and 8 points below the row top, colored `lerp_rgb` from `THEME.surface` to `THEME.ink` by `clamp01` of `MA` minus 0.7 divided by 0.3, effect 0 and limit minus one, which means no limit.
+
+`paint_magnifier(cx, cy, rgb, bg)` draws a search glyph centered at cx, cy: a 14 point round rect circle in rgb with a 10 point circle in bg inside it, both centered 2 points up and left of cx, cy, then a handle of four 2 by 2 point squares in rgb stepping 1.5 points right and down each, starting 3 points right and below cx, cy.
+
+`paint_search(id)`: let e be `clamp01` of `MA` and h the node height. The body is h plus e times the node width minus h wide, flush with the node's right edge, a round rect with radius half of h in `THEME.surface2`. The glyph center moves from the right end, half of h left of the node's right edge, to half of h right of the node's left edge by e, at the node's vertical middle, drawn with `paint_magnifier` in `THEME.ink` over `THEME.surface2`. When e is above 0.7, the node text, or the hint string read with `s_text` of `i2` when the text is empty, is drawn with `draw_text` at `label_size` of the node, starting half of h right of the glyph center with its top at the node's vertical middle minus half the label size, colored `lerp_rgb` from `THEME.surface2` to `THEME.ink` for the text or to `THEME.muted` for the hint by `clamp01` of e minus 0.7 divided by 0.3, effect 0 and limit minus one, which means no limit.
+
+`rounded_cover(lx, ly, hw, hh, r)` is how much of a pixel at offset lx, ly from the center of a rectangle with half sizes hw and hh and corner radius r is inside it: with qx the absolute lx minus hw plus r and qy the absolute ly minus hh plus r, the distance is the length of qx and qy each floored at 0, plus the larger of qx and qy capped at 0, minus r; the cover is `clamp01` of 0.5 minus that distance.
+
+`fill_turned(cx, cy, hw, hh, r, deg, rgb, a)` fills a rectangle with half sizes hw and hh and corner radius r, centered at cx, cy and turned by deg degrees: for every pixel in the square around the center whose half side is the half diagonal plus 2, it turns the pixel's offset from the center back by the angle and puts rgb with `put` at alpha a times `rounded_cover` of the turned offset, skipping zero cover.
+
+`paint_tilt(id)`: the center is the node center moved by `MA` across and `MB` down. It calls `fill_turned` with half the node width and height, radius `pt` of 18 and angle `MC` twice: a shadow 4 points lower in black at alpha 50, then the bubble in `THEME.accent` at alpha 255. The node text is centered with `draw_centered` in `THEME.on_accent` at `label_size` of the node, no effect, on the node-sized rectangle around the moved center.
+
+`heart_in(hx, hy)` is true when the point hx, hy is inside the heart curve: the cube of hx squared plus hy squared minus 1, minus hx squared times hy cubed, is at most 0.
+
+`paint_heart(id)`: s is the smaller of the node width and height minus `pt` of 8, centered on the node. Every pixel of that square takes 4 samples at its quarter points. A sample maps to hx as 1.3 times its offset right of the center divided by half of s, and hy as 1.3 times its offset above the center divided by half of s, plus 0.25. A sample counts for the rim when `heart_in` holds for hx and hy each divided by 1.12, for the inside when `heart_in` holds for hx and hy, and an inside sample is liquid when hy is below minus 1.05 plus 2.3 times `MA` plus `MC` times the sine of `MD` plus 3 times hx, and empty otherwise. Each pixel puts `THEME.ink` at alpha 255 times the rim count divided by 4, then `THEME.surface2` at alpha 255 times the empty count divided by 4, then `THEME.danger` at alpha 255 times the liquid count divided by 4, skipping zero counts.
+
+`motion_paint(id)` calls `motion_grow` for the node, then the paint matching its kind, then draws a 2 pixel `stroke_rect` in `THEME.focus` 3 pixels outside the node rectangle when `FOCUS` is this node and its `MHELD` is 0.

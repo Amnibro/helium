@@ -1,0 +1,796 @@
+=== -312511df5ba9e38c
+import text;
+import uikit.core;
+import uikit.widgets;
+import uikit.theme;
+import uikit.paint;
+import uikit.input;
+import math;
+=== -46f73fe50c81a38
+let K_SQUASH = 70;
+let K_HOLD = 71;
+let K_MAGNET = 72;
+let K_PILL = 73;
+let K_HANDOFF = 74;
+let K_MORPH = 75;
+let K_ORIGIN = 77;
+let K_SEARCH = 78;
+let K_TILT = 79;
+let K_HEART = 80;
+=== 3910ace42cec6833
+fn is_motion(k int) bool {
+	k == K_SQUASH || k == K_HOLD || k == K_MAGNET || k == K_PILL || k == K_HANDOFF || k == K_MORPH || k == K_ORIGIN || k == K_SEARCH || k == K_TILT || k == K_HEART
+}
+=== -2c22b19eb6bcbf98
+var MA real[>..];
+var MAV real[>..];
+var MB real[>..];
+var MBV real[>..];
+var MC real[>..];
+var MD real[>..];
+var ME real[>..];
+var MF real[>..];
+var MG real[>..];
+var MHELD int[>..];
+fn motion_grow(id int) {
+	while MA.len <= id {
+		MA.push(0.0);
+		MAV.push(0.0);
+		MB.push(0.0);
+		MBV.push(0.0);
+		MC.push(0.0);
+		MD.push(0.0);
+		ME.push(0.0);
+		MF.push(0.0);
+		MG.push(0.0);
+		MHELD.push(0);
+	}
+}
+fn motion_reset() {
+	MA.clear();
+	MAV.clear();
+	MB.clear();
+	MBV.clear();
+	MC.clear();
+	MD.clear();
+	ME.clear();
+	MF.clear();
+	MG.clear();
+	MHELD.clear();
+}
+=== -6b561872c6a5d5d0
+fn spring_with(x real, v real&, target real, dt real, stiffness real, damping real) real {
+	let acc = (target - x) * stiffness - v * damping;
+	v += acc * dt;
+	x + v * dt
+}
+=== -e93bbf350dbbb07
+fn clamp01(t real) real { clamp(t, 0.0, 1.0) }
+=== 258066914b43c36c
+fn bar_part(s const byte[:], k int) const byte[:] {
+	var start = 0;
+	var idx = 0;
+	for j in s.len {
+		if s[j] == '|' {
+			if idx == k { return s[start..j]; }
+			idx += 1;
+			start = j + 1;
+		}
+	}
+	if idx == k { return s[start..]; }
+	return s[0..0];
+}
+fn bar_count(s const byte[:]) int {
+	var n = 1;
+	for j in s.len { if s[j] == '|' { n += 1; } }
+	n
+}
+=== 17b576ad4d8cccc8
+fn motion_box(parent int, kind int, label const byte[:], look int, w int, h int) int {
+	let id = box(parent, kind, label, look);
+	set_px(id, w, h);
+	motion_grow(id);
+	id
+}
+=== 61eeb402bf9f03c3
+fn squash_toggle(parent int, text const byte[:], on int, look int) int {
+	let id = motion_box(parent, K_SQUASH, text, look, 170, 40);
+	if on != 0 {
+		set_on(id, 1);
+		MA[id] = 1.0;
+	} else {
+		MA[id] = 0.0;
+	}
+	id
+}
+=== -73137315e6bcb49c
+fn hold_button(parent int, text const byte[:], look int) int {
+	motion_box(parent, K_HOLD, text, look, 190, 44)
+}
+=== -133a8f3faedce019
+fn magnetic_button(parent int, text const byte[:], look int) int {
+	motion_box(parent, K_MAGNET, text, look, 170, 48)
+}
+=== -3ea02ddd00d3f97b
+fn pill_tabs(parent int, labels const byte[:], selected int, look int) int {
+	let id = motion_box(parent, K_PILL, labels, look, 370, 44);
+	N[id].i0 = selected;
+	N[id].i1 = bar_count(labels);
+	MA[id] = selected;
+	MB[id] = selected + 1;
+	id
+}
+=== -0d98a597bc13afc
+fn handoff_card(parent int, title const byte[:], look int) int {
+	let id = motion_box(parent, K_HANDOFF, title, look, 300, 90);
+	set_on(id, 0);
+	id
+}
+=== -2ba25828e86c3bfc
+fn handoff_ready(id int) {
+	set_on(id, 1);
+	motion_grow(id);
+	MA[id] = 0.0;
+}
+=== -311959c548351cef
+fn progress_button(parent int, text const byte[:], look int) int {
+	motion_box(parent, K_MORPH, text, look, 190, 44)
+}
+=== -3525adb35559db24
+fn progress_button_set(id int, v real) {
+	N[id].val = clamp01(v) as f32;
+}
+=== 5424033a7a556fae
+fn origin_menu(parent int, anchor int, items const byte[:], look int) int {
+	let n = bar_count(items);
+	let id = motion_box(parent, K_ORIGIN, items, look, 200, 12 + 34 * n);
+	N[id].i2 = anchor;
+	N[id].i1 = n;
+	N[id].i0 = -1;
+	MD[id] = N[anchor].i3;
+	id
+}
+=== -1646f00fffdbfd84
+fn search_expand(parent int, hint const byte[:], look int) int {
+	let id = motion_box(parent, K_SEARCH, "", look, 280, 44);
+	N[id].i2 = s_new(hint);
+	id
+}
+=== 779dba5ec5991c44
+fn tilt_bubble(parent int, text const byte[:], look int) int {
+	motion_box(parent, K_TILT, text, look, 220, 58)
+}
+=== -79e878a1faba10f4
+fn liquid_heart(parent int, on int, look int) int {
+	let id = motion_box(parent, K_HEART, "", look, 72, 72);
+	if on != 0 {
+		set_on(id, 1);
+		MA[id] = 1.0;
+	} else {
+		MA[id] = 0.0;
+	}
+	id
+}
+=== -3e0abb542e24d891
+fn is_on(i int) bool { (N[i].flags & FL_ON) != 0 }
+fn is_open(i int) bool { (N[i].flags & FL_OPEN) != 0 }
+=== -47025627a1fcacdb
+fn tick_squash(i int, dt real) {
+	let t = if is_on(i) { 1.0 } else { 0.0 };
+	MA[i] = spring_with(MA[i], MAV[i], t, dt, 300.0, 22.0);
+}
+=== 0dc4ff29ab35e709
+fn tick_hold(i int, dt real) {
+	if MHELD[i] != 0 {
+		MA[i] += dt / 1.2;
+		if MA[i] >= 1.0 {
+			MA[i] = 1.0;
+			N[i].i3 += 1;
+			MHELD[i] = 0;
+			MC[i] = 0.45;
+		}
+	} else {
+		MC[i] = max(MC[i] - dt, 0.0);
+		if MC[i] == 0.0 { MA[i] = max(MA[i] - dt * 2.5, 0.0); }
+	}
+}
+=== -6b67f92b14d8276f
+fn tick_magnet(i int, dt real) {
+	MA[i] = spring_with(MA[i], MAV[i], MF[i], dt, 220.0, 21.0);
+	MB[i] = spring_with(MB[i], MBV[i], MG[i], dt, 220.0, 21.0);
+}
+=== -733bcc4ad1902f55
+fn tick_pill(i int, dt real) {
+	let sel = N[i].i0 as real;
+	if sel > MA[i] {
+		MB[i] = spring_with(MB[i], MBV[i], sel + 1.0, dt, 420.0, 39.0);
+		MA[i] = spring_with(MA[i], MAV[i], sel, dt, 120.0, 21.0);
+	} else {
+		MA[i] = spring_with(MA[i], MAV[i], sel, dt, 420.0, 39.0);
+		MB[i] = spring_with(MB[i], MBV[i], sel + 1.0, dt, 120.0, 21.0);
+	}
+}
+=== -173cb41aa22694ec
+fn tick_handoff(i int, dt real) {
+	if is_on(i) {
+		MA[i] = min(MA[i] + dt * 1.3, 1.5);
+	} else {
+		MA[i] = 0.0;
+		MC[i] += dt * 0.9;
+		if MC[i] > 1.4 { MC[i] -= 1.4; }
+	}
+}
+=== -44e6740f9735dabc
+fn tick_morph(i int, dt real) {
+	let running = is_on(i);
+	let t = if running { 1.0 } else { 0.0 };
+	MA[i] = spring_with(MA[i], MAV[i], t, dt, 230.0, 25.0);
+	MB[i] = spring_with(MB[i], MBV[i], N[i].val, dt, 120.0, 20.0);
+	if running {
+		if N[i].val >= 1.0 && MB[i] >= 0.99 {
+			MC[i] += dt;
+			if MC[i] > 0.35 {
+				set_on(i, 0);
+				N[i].val = 0.0;
+				MB[i] = 0.0;
+				MBV[i] = 0.0;
+				MC[i] = 0.0;
+			}
+		}
+	} else {
+		MC[i] = 0.0;
+	}
+}
+=== -41c59f3374b0990f
+fn tick_origin(i int, dt real) {
+	let a = N[i].i2;
+	if a >= 0 && a < N.len {
+		let c = N[a].i3 as real;
+		if c != MD[i] {
+			set_open(i, if is_open(i) { 0 } else { 1 });
+			MD[i] = c;
+		}
+	}
+	let t = if is_open(i) { 1.0 } else { 0.0 };
+	MA[i] = spring_with(MA[i], MAV[i], t, dt, 270.0, 27.0);
+}
+=== 2f023eaf40cf31d9
+fn mtext(id int) const byte[:] { node_text(id) }
+fn mstr(h int) const byte[:] { s_text(h) }
+fn tick_search(i int, dt real) {
+	if is_open(i) && mtext(i).len == 0 && FOCUS >= 0 && FOCUS != i { set_open(i, 0); }
+	let t = if is_open(i) { 1.0 } else { 0.0 };
+	MA[i] = spring_with(MA[i], MAV[i], t, dt, 210.0, 23.0);
+}
+=== 1929f1cc5b06b1fe
+fn tick_tilt(i int, dt real) {
+	let speed = if dt > 0.0 { (MA[i] - ME[i]) / dt } else { 0.0 };
+	ME[i] = MA[i];
+	let target = if MHELD[i] != 0 { clamp(speed * 0.035, -24.0, 24.0) } else { 0.0 };
+	MC[i] = spring_with(MC[i], MD[i], target, dt, 200.0, 11.0);
+	if MHELD[i] == 0 {
+		MA[i] = spring_with(MA[i], MAV[i], 0.0, dt, 150.0, 17.0);
+		MB[i] = spring_with(MB[i], MBV[i], 0.0, dt, 150.0, 17.0);
+	}
+}
+=== -16cc3b3cc503e59e
+fn tick_heart(i int, dt real) {
+	let t = if is_on(i) { 1.0 } else { 0.0 };
+	MA[i] = spring_with(MA[i], MAV[i], t, dt, 55.0, 4.5);
+	MC[i] *= pow(0.5, dt / 0.35);
+	MD[i] += dt * 11.0;
+}
+=== 4cee4888ff4b1b8e
+fn motion_tick(dt real) {
+	for i in N.len {
+		let k = N[i].kind;
+		if is_motion(k) {
+			motion_grow(i);
+			if k == K_SQUASH { tick_squash(i, dt); }
+			else if k == K_HOLD { tick_hold(i, dt); }
+			else if k == K_MAGNET { tick_magnet(i, dt); }
+			else if k == K_PILL { tick_pill(i, dt); }
+			else if k == K_HANDOFF { tick_handoff(i, dt); }
+			else if k == K_MORPH { tick_morph(i, dt); }
+			else if k == K_ORIGIN { tick_origin(i, dt); }
+			else if k == K_SEARCH { tick_search(i, dt); }
+			else if k == K_TILT { tick_tilt(i, dt); }
+			else if k == K_HEART { tick_heart(i, dt); }
+		}
+	}
+}
+=== 112b293d484b0c22
+fn flip_on(i int) {
+	if is_on(i) { set_on(i, 0); } else { set_on(i, 1); }
+	if N[i].kind == K_HEART {
+		motion_grow(i);
+		MC[i] = 0.18;
+	}
+}
+=== -2a33b422b0bbf5a8
+fn morph_start(i int) {
+	if N[i].kind == K_MORPH && !is_on(i) {
+		set_on(i, 1);
+		N[i].val = 0.0;
+	}
+}
+=== -77ef676da0a16960
+fn search_open(i int) {
+	set_open(i, 1);
+	focus_set(i);
+}
+=== 7f64267ec879674e
+fn pill_select(i int, k int) {
+	N[i].i0 = clamp(k, 0, N[i].i1 - 1);
+}
+=== 3c7ea8570985d7b2
+fn pt(v real) int { (v * SCALE) as int }
+fn motion_in(id int, x real, y real) bool {
+	let nx = N[id].x as real;
+	let ny = N[id].y as real;
+	let nw = N[id].w as real;
+	let nh = N[id].h as real;
+	x >= nx && x < nx + nw && y >= ny && y < ny + nh
+}
+fn motion_pointer(x real, y real, down int) {
+	if down == 0 {
+		for i in MHELD.len { MHELD[i] = 0; }
+		return;
+	}
+	for i in N.len {
+		if N[i].kind == K_ORIGIN && is_open(i) {
+			let a = N[i].i2;
+			let in_anchor = a >= 0 && a < N.len && motion_in(a, x, y);
+			if !motion_in(i, x, y) && !in_anchor { set_open(i, 0); }
+		}
+	}
+	let h = hit(x as int, y as int);
+	if h >= 0 && is_motion(N[h].kind) && (N[h].flags & FL_OFF) == 0 {
+		motion_grow(h);
+		let k = N[h].kind;
+		if k == K_SQUASH || k == K_HEART { flip_on(h); }
+		else if k == K_HOLD { MHELD[h] = 1; }
+		else if k == K_MAGNET { N[h].i3 += 1; }
+		else if k == K_PILL {
+			let nw = N[h].w as int;
+			if nw > 0 && N[h].i1 > 0 {
+				let tw = nw as real / N[h].i1 as real;
+				let nx = N[h].x as int;
+				pill_select(h, ((x - nx as real) / tw) as int);
+			}
+		}
+		else if k == K_MORPH { morph_start(h); }
+		else if k == K_ORIGIN {
+			if is_open(h) && MA[h] > 0.5 {
+				let ny = N[h].y as int;
+				let top = (ny + pt(7.0)) as real;
+				let rowh = max(pt(34.0), 1) as real;
+				let row = ((y - top) / rowh) as int;
+				N[h].i0 = clamp(row, 0, N[h].i1 - 1);
+				set_open(h, 0);
+			}
+		}
+		else if k == K_SEARCH { search_open(h); }
+		else if k == K_TILT {
+			MHELD[h] = 1;
+			MF[h] = x - MA[h];
+			MG[h] = y - MB[h];
+		}
+	}
+}
+=== -33faf653e0ad4dc0
+fn motion_move(x real, y real) {
+	for i in N.len {
+		let k = N[i].kind;
+		if k == K_MAGNET {
+			motion_grow(i);
+			let cx = N[i].x + N[i].w / 2;
+			let cy = N[i].y + N[i].h / 2;
+			let dx = (x - cx) as real;
+			let dy = (y - cy) as real;
+			let reach = max(N[i].w, N[i].h) as real / 2.0 + pt(40.0);
+			if dx * dx + dy * dy < reach * reach {
+				MF[i] = 0.3 * dx;
+				MG[i] = 0.3 * dy;
+			} else {
+				MF[i] = 0.0;
+				MG[i] = 0.0;
+			}
+		} else if k == K_TILT {
+			motion_grow(i);
+			if MHELD[i] != 0 {
+				MA[i] = x - MF[i];
+				MB[i] = y - MG[i];
+			}
+		}
+	}
+}
+=== -20962f866a5ec912
+fn motion_key(code int) bool {
+	if FOCUS < 0 { return false; }
+	let f = FOCUS;
+	let k = N[f].kind;
+	if !is_motion(k) { return false; }
+	motion_grow(f);
+	if code == KEY_ENTER {
+		if k == K_SQUASH || k == K_HEART { flip_on(f); return true; }
+		if k == K_MORPH { morph_start(f); return true; }
+		if k == K_SEARCH { search_open(f); return true; }
+		return false;
+	}
+	if k == K_PILL && (code == KEY_LEFT || code == KEY_RIGHT) {
+		let d = if code == KEY_RIGHT { 1 } else { -1 };
+		pill_select(f, N[f].i0 + d);
+		return true;
+	}
+	if k == K_SEARCH && is_open(f) {
+		if code == KEY_BACK {
+			let cur = mtext(f);
+			var n = cur.len;
+			if n > 0 { n -= 1; }
+			while n > 0 && (cur[n] & 192) == 128 { n -= 1; }
+			var t byte[>..] = [];
+			t.append(cur[..n]);
+			set_text(f, t);
+			return true;
+		}
+		if code == KEY_ESC {
+			set_text(f, "");
+			set_open(f, 0);
+			return true;
+		}
+	}
+	false
+}
+=== -3aa263b186ba26d7
+fn motion_type(s const byte[:]) bool {
+	if FOCUS >= 0 && N[FOCUS].kind == K_SEARCH && is_open(FOCUS) {
+		var t byte[>..] = [];
+		t.append(mtext(FOCUS));
+		t.append(s);
+		set_text(FOCUS, t);
+		return true;
+	}
+	false
+}
+=== -444fba5ac0dad063
+fn motion_role(k int) const byte[:] {
+	if k == K_SQUASH || k == K_HEART { return "switch"; }
+	if k == K_HOLD || k == K_MAGNET || k == K_MORPH { return "button"; }
+	if k == K_PILL { return "tablist"; }
+	if k == K_HANDOFF { return "status"; }
+	if k == K_ORIGIN { return "menu"; }
+	if k == K_SEARCH { return "searchbox"; }
+	if k == K_TILT { return "note"; }
+	""
+}
+=== 41f07d15ed45a937
+
+=== 00c7852c0d699252
+fn paint_squash(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let h = N[id].h as int;
+	let tx = x + pt(8.0);
+	let th = pt(20.0);
+	let tw = pt(44.0);
+	let ty = y + (h - th) / 2;
+	let col = lerp_rgb(THEME.surface2, THEME.accent, clamp01(MA[id]) as f32);
+	round_rect(tx, ty, tw, th, pt(10.0), col, 255);
+	let stretch = min(abs(MAV[id]) * 0.09, 0.7);
+	let kw = (15.0 * (1.0 + stretch) * SCALE) as int;
+	let kh = (15.0 * (1.0 - 0.4 * stretch) * SCALE) as int;
+	let kc = tx + pt(10.0) + ((pt(24.0) as real) * MA[id]) as int;
+	round_rect(kc - kw / 2, ty + th / 2 - kh / 2, kw, kh, kh / 2, THEME.on_accent, 255);
+	let sz = label_size(id);
+	let half = (sz / 2) as int;
+	draw_text(x + pt(59.0), y + h / 2 - half, mtext(id), sz, THEME.ink, 0, -1);
+}
+=== -8d558ae3b9f4d6a
+fn paint_hold(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	let r = pt(12.0);
+	let flash = MC[id] > 0.0;
+	if flash {
+		round_rect(x, y, w, h, r, THEME.ok, 255);
+	} else {
+		round_rect(x, y, w, h, r, THEME.surface2, 255);
+		round_rect(x, y, (clamp01(MA[id]) * w) as int, h, r, THEME.danger, 255);
+	}
+	let col = if MA[id] > 0.5 || flash { THEME.on_accent } else { THEME.ink };
+	draw_centered(x, y, w, h, mtext(id), label_size(id), col, 0);
+}
+=== -580bf7d80f06b8fa
+fn paint_magnet(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	let bx = x + (MA[id] as int);
+	let by = y + (MB[id] as int);
+	round_rect(bx, by + pt(3.0), w, h, h / 2, 0, 40);
+	round_rect(bx, by, w, h, h / 2, THEME.accent, 255);
+	let tx = x + (1.8 * MA[id]) as int;
+	let ty = y + (1.8 * MB[id]) as int;
+	draw_centered(tx, ty, w, h, mtext(id), label_size(id), THEME.on_accent, 0);
+}
+=== -7815c5785f4740ba
+fn paint_pill(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	let n = N[id].i1;
+	round_rect(x, y, w, h, h / 2, THEME.surface2, 255);
+	if n <= 0 { return; }
+	let slot = w as real / n as real;
+	let ins = pt(3.0);
+	let l = x + (MA[id] * slot) as int + ins;
+	let r = x + (MB[id] * slot) as int - ins;
+	let ph = h - 2 * ins;
+	round_rect(l, y + ins, r - l, ph, ph / 2, THEME.accent, 255);
+	let txt = mtext(id);
+	let sz = label_size(id);
+	for k in n {
+		let sx = x + (k * slot) as int;
+		let col = if k == N[id].i0 { THEME.on_accent } else { THEME.ink };
+		draw_centered(sx, y, slot as int, h, bar_part(txt, k), sz, col, 0);
+	}
+}
+=== 160c7682b2ab87d6
+fn clip_cols(x0 int, x1 int) {
+	let lo = max(x0, CX);
+	let hi = min(x1, CX + CW);
+	if hi > lo {
+		CX = lo;
+		CW = hi - lo;
+	} else {
+		CX = lo;
+		CW = 0;
+	}
+}
+=== 40886638045186e4
+fn handoff_content(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let sz = label_size(id);
+	round_rect(x + pt(17.0), y + pt(25.0), pt(40.0), pt(40.0), pt(20.0), THEME.accent, 255);
+	draw_text(x + pt(70.0), y + pt(18.0), mtext(id), sz, THEME.ink, 0, -1);
+	draw_text(x + pt(70.0), y + pt(50.0), "Ready", sz, THEME.muted, 0, -1);
+}
+=== 6a1cd128b6cc8744
+fn handoff_skeleton(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	round_rect(x + pt(17.0), y + pt(25.0), pt(40.0), pt(40.0), pt(20.0), THEME.surface2, 255);
+	round_rect(x + pt(70.0), y + pt(22.0), pt(150.0), pt(12.0), pt(4.0), THEME.surface2, 255);
+	round_rect(x + pt(70.0), y + pt(52.0), pt(100.0), pt(10.0), pt(4.0), THEME.surface2, 255);
+}
+=== 52ed9e42b8786d26
+fn shimmer_band(x int, y int, w int, h int, x0 int, bw int, peak int) {
+	if bw <= 0 { return; }
+	for c in x0..x0 + bw {
+		if c >= x && c < x + w {
+			let t = (c - x0) as real / bw as real;
+			let tri = 1.0 - abs(2.0 * t - 1.0);
+			let a = (peak * tri) as int;
+			if a > 0 {
+				for yy in y..y + h { put(c, yy, 16777215, a); }
+			}
+		}
+	}
+}
+=== -e09a22dca4458c1
+fn paint_handoff(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	round_rect(x, y, w, h, pt(12.0), THEME.surface, 255);
+	let bw = w / 4;
+	if !is_on(id) {
+		handoff_skeleton(id);
+		shimmer_band(x, y, w, h, x + (MC[id] * w) as int - bw, bw, 45);
+	} else {
+		let front = x + (MA[id] * w) as int;
+		let sx = CX;
+		let sw = CW;
+		clip_cols(x, front - bw);
+		handoff_content(id);
+		CX = sx;
+		CW = sw;
+		clip_cols(front - bw, x + w);
+		handoff_skeleton(id);
+		CX = sx;
+		CW = sw;
+		shimmer_band(x, y, w, h, front - bw, bw, 90);
+	}
+}
+=== 38c8c853e967b816
+fn paint_morph(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	let m = clamp01(MA[id]);
+	let bh = h - (m * (h - pt(8.0))) as int;
+	let by = y + (h - bh) / 2;
+	let col = lerp_rgb(THEME.accent, THEME.surface2, m as f32);
+	round_rect(x, by, w, bh, bh / 2, col, 255);
+	if m > 0.05 {
+		round_rect(x, by, (clamp01(MB[id]) * w) as int, bh, bh / 2, THEME.accent, 255);
+	}
+	if m < 0.5 {
+		let tc = lerp_rgb(THEME.on_accent, col, clamp01(2.0 * m) as f32);
+		draw_centered(x, y, w, h, mtext(id), label_size(id), tc, 0);
+	}
+}
+=== -5adad8d05741fea0
+fn paint_origin(id int) {
+	let m = MA[id];
+	if m < 0.01 { return; }
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	let a = N[id].i2;
+	var ox = x;
+	var oy = y;
+	if a >= 0 && a < N.len {
+		ox = (N[a].x as int) + (N[a].w as int) / 2;
+		oy = (N[a].y as int) + (N[a].h as int) / 2;
+	}
+	let l = ox + ((x - ox) * m) as int;
+	let t = oy + ((y - oy) * m) as int;
+	let r = ox + ((x + w - ox) * m) as int;
+	let b = oy + ((y + h - oy) * m) as int;
+	let rad = (pt(12.0) * clamp01(m)) as int;
+	round_rect(l, t + pt(4.0), r - l, b - t, rad, 0, 50);
+	round_rect(l, t, r - l, b - t, rad, THEME.surface, min((m * 400.0) as int, 255));
+	if m > 0.7 {
+		let sz = label_size(id);
+		let col = lerp_rgb(THEME.surface, THEME.ink, clamp01((m - 0.7) / 0.3) as f32);
+		let txt = mtext(id);
+		for k in N[id].i1 {
+			let rt = t + pt(7.0) + k * pt(34.0);
+			if k == N[id].i0 {
+				round_rect(l + pt(4.0), rt, r - l - 2 * pt(4.0), pt(34.0), pt(8.0), THEME.surface2, 255);
+			}
+			draw_text(l + pt(14.0), rt + pt(8.0), bar_part(txt, k), sz, col, 0, -1);
+		}
+	}
+}
+=== -3561aac8b3986e55
+fn paint_magnifier(cx int, cy int, rgb u32, bg u32) {
+	round_rect(cx - pt(2.0) - pt(7.0), cy - pt(2.0) - pt(7.0), pt(14.0), pt(14.0), pt(7.0), rgb, 255);
+	round_rect(cx - pt(2.0) - pt(5.0), cy - pt(2.0) - pt(5.0), pt(10.0), pt(10.0), pt(5.0), bg, 255);
+	for k in 4 {
+		let o = pt(3.0) + (1.5 * k * SCALE) as int;
+		fill_rect(cx + o, cy + o, pt(2.0), pt(2.0), rgb, 255);
+	}
+}
+=== 418cfdb8d754a211
+fn paint_search(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	let e = clamp01(MA[id]);
+	let bw = h + ((w - h) * e) as int;
+	round_rect(x + w - bw, y, bw, h, h / 2, THEME.surface2, 255);
+	let gr = x + w - h / 2;
+	let gl = x + h / 2;
+	let gx = gr + ((gl - gr) * e) as int;
+	paint_magnifier(gx, y + h / 2, THEME.ink, THEME.surface2);
+	if e > 0.7 {
+		let sz = label_size(id);
+		let f = clamp01((e - 0.7) / 0.3) as f32;
+		let txt = mtext(id);
+		let ty = y + h / 2 - (sz / 2) as int;
+		if txt.len > 0 {
+			draw_text(gx + h / 2, ty, txt, sz, lerp_rgb(THEME.surface2, THEME.ink, f), 0, -1);
+		} else {
+			draw_text(gx + h / 2, ty, s_text(N[id].i2), sz, lerp_rgb(THEME.surface2, THEME.muted, f), 0, -1);
+		}
+	}
+}
+=== 008ab02d4deb0409
+fn rounded_cover(lx real, ly real, hw real, hh real, r real) real {
+	let qx = abs(lx) - hw + r;
+	let qy = abs(ly) - hh + r;
+	let ax = max(qx, 0.0);
+	let ay = max(qy, 0.0);
+	let d = sqrt(ax * ax + ay * ay) + min(max(qx, qy), 0.0) - r;
+	clamp01(0.5 - d)
+}
+=== 222a02fc3e16b2d3
+fn fill_turned(cx int, cy int, hw real, hh real, r real, deg real, rgb u32, a int) {
+	let half = sqrt(hw * hw + hh * hh) + 2.0;
+	let hi = half as int + 1;
+	let ang = deg * PI / 180.0;
+	let c = cos(ang);
+	let s = sin(ang);
+	for py in cy - hi..cy + hi + 1 {
+		for px in cx - hi..cx + hi + 1 {
+			let dx = (px - cx) as real;
+			let dy = (py - cy) as real;
+			let lx = dx * c + dy * s;
+			let ly = dy * c - dx * s;
+			let cov = rounded_cover(lx, ly, hw, hh, r);
+			if cov > 0.0 { put(px, py, rgb, (a * cov) as int); }
+		}
+	}
+}
+=== -5ba23170379ec1c3
+fn paint_tilt(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	let cx = x + w / 2 + (MA[id] as int);
+	let cy = y + h / 2 + (MB[id] as int);
+	let hw = w as real / 2.0;
+	let hh = h as real / 2.0;
+	let rr = pt(18.0) as real;
+	fill_turned(cx, cy + pt(4.0), hw, hh, rr, MC[id], 0, 50);
+	fill_turned(cx, cy, hw, hh, rr, MC[id], THEME.accent, 255);
+	draw_centered(cx - w / 2, cy - h / 2, w, h, mtext(id), label_size(id), THEME.on_accent, 0);
+}
+=== 3cc370262e97dc97
+fn heart_in(hx real, hy real) bool {
+	let a = hx * hx + hy * hy - 1.0;
+	a * a * a - hx * hx * hy * hy * hy <= 0.0
+}
+=== -2806142f368626cb
+fn paint_heart(id int) {
+	let x = N[id].x as int;
+	let y = N[id].y as int;
+	let w = N[id].w as int;
+	let h = N[id].h as int;
+	let s = min(w, h) - pt(8.0);
+	if s <= 0 { return; }
+	let half = s as real / 2.0;
+	let ox0 = x + (w - s) / 2;
+	let oy0 = y + (h - s) / 2;
+	for py in s {
+		for px in s {
+			var rim = 0;
+			var empty = 0;
+			var liquid = 0;
+			for q in 4 {
+				let fx = px as real + 0.25 + 0.5 * (q % 2) as real;
+				let fy = py as real + 0.25 + 0.5 * (q / 2) as real;
+				let hx = 1.3 * (fx - half) / half;
+				let hy = 1.3 * (half - fy) / half + 0.25;
+				if heart_in(hx / 1.12, hy / 1.12) { rim += 1; }
+				if heart_in(hx, hy) {
+					if hy < -1.05 + 2.3 * MA[id] + MC[id] * sin(MD[id] + 3.0 * hx) { liquid += 1; } else { empty += 1; }
+				}
+			}
+			if rim > 0 { put(ox0 + px, oy0 + py, THEME.ink, 255 * rim / 4); }
+			if empty > 0 { put(ox0 + px, oy0 + py, THEME.surface2, 255 * empty / 4); }
+			if liquid > 0 { put(ox0 + px, oy0 + py, THEME.danger, 255 * liquid / 4); }
+		}
+	}
+}
+=== -391f4862a402cb69
+fn motion_paint(id int) {
+	motion_grow(id);
+	let k = N[id].kind;
+	if k == K_SQUASH { paint_squash(id); }
+	else if k == K_HOLD { paint_hold(id); }
+	else if k == K_MAGNET { paint_magnet(id); }
+	else if k == K_PILL { paint_pill(id); }
+	else if k == K_HANDOFF { paint_handoff(id); }
+	else if k == K_MORPH { paint_morph(id); }
+	else if k == K_ORIGIN { paint_origin(id); }
+	else if k == K_SEARCH { paint_search(id); }
+	else if k == K_TILT { paint_tilt(id); }
+	else if k == K_HEART { paint_heart(id); }
+	if FOCUS == id && MHELD[id] == 0 {
+		stroke_rect((N[id].x as int) - 3, (N[id].y as int) - 3, (N[id].w as int) + 6, (N[id].h as int) + 6, THEME.focus, 2);
+	}
+}

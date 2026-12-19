@@ -1,0 +1,226 @@
+=== 550311dd618a2d9d
+
+=== -7bce01fd12a81fd5
+import uikit.motion;
+var fails int = 0;
+fn check(name const byte[:], ok bool, detail const byte[:]) {
+	if ok {
+		print("PASS ", name);
+	} else {
+		print("FAIL ", name, " ", detail);
+		fails += 1;
+	}
+}
+fn ticks(n int) {
+	for i in n { uikit::tick(0.02); }
+}
+fn cx(id int) f32 { (uikit::N[id].x + uikit::N[id].w * 0.5) as f32 }
+fn cy(id int) f32 { (uikit::N[id].y + uikit::N[id].h * 0.5) as f32 }
+fn tap(x f32, y f32) {
+	uikit::pointer(x, y, 1);
+	uikit::pointer(x, y, 0);
+}
+fn fresh() int {
+	uikit::reset();
+	uikit::motion_reset();
+	uikit::theme_set(0, 0);
+	return uikit::flex(-1, uikit::DIR_COL);
+}
+fn place(root int) {
+	uikit::layout_root(root, 0.0, 0.0, 800.0, 1400.0);
+}
+fn near(a real, b real, tol real) bool { abs(a - b) <= tol }
+fn has_flag(id int, f int) bool { (uikit::N[id].flags & f) != 0 }
+=== -6e88e9a562ae4915
+fn test_squash() {
+	let root = fresh();
+	let id int = uikit::squash_toggle(root, "Wi-Fi", 0, 0);
+	place(root);
+	tap(cx(id), cy(id));
+	if !has_flag(id, uikit::FL_ON) { fails += 1; }
+	ticks(5);
+	check("squash moving", uikit::MA[id] > 0.05 && uikit::MA[id] < 0.95 && abs(uikit::MAV[id]) > 1.0, "ma out of range");
+	ticks(150);
+	check("squash", near(uikit::MA[id], 1.0, 0.01) && abs(uikit::MAV[id]) < 0.05, "not settled");
+}
+=== -799af8d0e64296e1
+fn test_hold() {
+	let root = fresh();
+	let id int = uikit::hold_button(root, "Delete", 0);
+	place(root);
+	uikit::pointer(cx(id), cy(id), 1);
+	ticks(25);
+	check("hold fill", near(uikit::MA[id], 0.41667, 0.01), "fill off");
+	uikit::pointer(cx(id), cy(id), 0);
+	ticks(5);
+	check("hold drain", near(uikit::MA[id], 0.16667, 0.01), "drain off");
+	uikit::pointer(cx(id), cy(id), 1);
+	ticks(70);
+	uikit::pointer(cx(id), cy(id), 0);
+	check("hold", uikit::N[id].i3 == 1, "press count off");
+}
+=== 1ebe432f0549f6cb
+fn test_magnet() {
+	let root = fresh();
+	let id int = uikit::magnetic_button(root, "Get started", 0);
+	place(root);
+	uikit::motion_move(cx(id) + 20.0, cy(id));
+	check("magnet pull", near(uikit::MF[id], 6.0, 0.001), "pull off");
+	ticks(100);
+	check("magnet", near(uikit::MA[id], 6.0, 0.05), "offset off");
+	uikit::motion_move(cx(id) + 900.0, cy(id));
+	check("magnet release", uikit::MF[id] == 0.0, "still pulled");
+}
+=== 503ee91997e21458
+fn test_pill() {
+	let root = fresh();
+	let id int = uikit::pill_tabs(root, "Specs|Charts|3D", 0, 0);
+	place(root);
+	tap((uikit::N[id].x + uikit::N[id].w * 5.0 / 6.0) as f32, cy(id));
+	check("pill select", uikit::N[id].i0 == 2, "tab not 2");
+	ticks(5);
+	check("pill stretch", uikit::MB[id] - uikit::MA[id] > 1.2, "no stretch");
+	ticks(200);
+	check("pill", near(uikit::MA[id], 2.0, 0.02) && near(uikit::MB[id], 3.0, 0.02), "not settled");
+	uikit::key(uikit::KEY_LEFT, 0);
+	check("pill key", uikit::N[id].i0 == 1, "key off");
+}
+=== 2a2351a457e034c2
+fn test_handoff() {
+	let root = fresh();
+	let id int = uikit::handoff_card(root, "Bolt M10 x 1.5", 0);
+	place(root);
+	uikit::handoff_ready(id);
+	ticks(25);
+	check("handoff sweep", near(uikit::MA[id], 0.65, 0.01), "sweep off");
+	ticks(100);
+	check("handoff", near(uikit::MA[id], 1.5, 0.001), "end off");
+}
+=== 57ad5c9d99e13c71
+fn test_morph() {
+	let root = fresh();
+	let id int = uikit::progress_button(root, "Upload", 0);
+	place(root);
+	tap(cx(id), cy(id));
+	check("morph start", has_flag(id, uikit::FL_ON), "not on");
+	uikit::progress_button_set(id, 1.0);
+	ticks(150);
+	check("morph", !has_flag(id, uikit::FL_ON) && uikit::N[id].val == 0.0, "not reset");
+}
+=== 3e2ee43f0875bf19
+fn test_origin() {
+	let root = fresh();
+	let b int = uikit::button(root, "Menu", 0);
+	let m int = uikit::origin_menu(root, b, "Cut|Copy|Paste", 0);
+	place(root);
+	tap(cx(b), cy(b));
+	ticks(50);
+	check("origin open", has_flag(m, uikit::FL_OPEN) && near(uikit::MA[m], 1.0, 0.02), "not open");
+	tap(cx(m), (uikit::N[m].y + 58.0 * uikit::SCALE) as f32);
+	check("origin", uikit::N[m].i0 == 1 && !has_flag(m, uikit::FL_OPEN), "pick off");
+}
+=== 6ec2702749f15d00
+fn test_search() {
+	let root = fresh();
+	let id int = uikit::search_expand(root, "Search parts", 0);
+	place(root);
+	tap(cx(id), cy(id));
+	check("search open", has_flag(id, uikit::FL_OPEN) && uikit::FOCUS == id, "not open");
+	uikit::type_text("bolt");
+	check("search type", uikit::node_text(id) == "bolt", "text off");
+	uikit::key(uikit::KEY_BACK, 0);
+	check("search back", uikit::node_text(id) == "bol", "back off");
+	uikit::key(uikit::KEY_ESC, 0);
+	check("search", uikit::node_text(id) == "" && !has_flag(id, uikit::FL_OPEN), "esc off");
+}
+=== -2ab096f1e1608923
+fn test_tilt() {
+	let root = fresh();
+	let id int = uikit::tilt_bubble(root, "Drag me", 0);
+	place(root);
+	uikit::pointer(cx(id), cy(id), 1);
+	for k in 1..6 {
+		uikit::motion_move(cx(id) + 30.0 * (k as f32), cy(id));
+		ticks(1);
+	}
+	check("tilt swing", uikit::MC[id] > 5.0, "no swing");
+	uikit::pointer(cx(id), cy(id), 0);
+	ticks(150);
+	check("tilt", abs(uikit::MC[id]) < 0.5 && abs(uikit::MA[id]) < 0.5, "not settled");
+}
+=== -194718eb9e05b6ca
+fn test_heart() {
+	let root = fresh();
+	let id int = uikit::liquid_heart(root, 0, 0);
+	place(root);
+	tap(cx(id), cy(id));
+	check("heart slosh", has_flag(id, uikit::FL_ON) && near(uikit::MC[id], 0.18, 0.001), "slosh off");
+	ticks(200);
+	check("heart", near(uikit::MA[id], 1.0, 0.05) && uikit::MC[id] < 0.01, "not settled");
+}
+=== -3d52aa539c87b623
+fn test_paint() {
+	let root = fresh();
+	var ids int[11] = [0; 11];
+	ids[0] = uikit::squash_toggle(root, "Wi-Fi", 1, 0);
+	ids[1] = uikit::hold_button(root, "Delete", 0);
+	ids[2] = uikit::magnetic_button(root, "Go", 0);
+	ids[3] = uikit::pill_tabs(root, "A|B|C", 1, 0);
+	ids[4] = uikit::handoff_card(root, "Part", 0);
+	ids[5] = uikit::progress_button(root, "Save", 0);
+	let b int = uikit::button(root, "Menu", 0);
+	ids[6] = b;
+	ids[7] = uikit::origin_menu(root, b, "Cut|Copy", 0);
+	ids[8] = uikit::search_expand(root, "Find", 0);
+	ids[9] = uikit::tilt_bubble(root, "Hi", 0);
+	ids[10] = uikit::liquid_heart(root, 1, 0);
+	place(root);
+	uikit::handoff_ready(ids[4]);
+	tap(cx(b), cy(b));
+	ticks(50);
+	uikit::paint(800, 1400);
+	var bad = -1;
+	for k in 11 {
+		let id int = ids[k];
+		var count = 0;
+		let x0 = uikit::N[id].x as int;
+		let y0 = uikit::N[id].y as int;
+		let x1 = (uikit::N[id].x + uikit::N[id].w) as int;
+		let y1 = (uikit::N[id].y + uikit::N[id].h) as int;
+		for y in y0..y1 {
+			for x in x0..x1 {
+				if uikit::pixel(x, y) != uikit::THEME.bg { count += 1; }
+			}
+		}
+		if count < 20 && bad < 0 { bad = k; }
+	}
+	var d byte[>..] = [];
+	format(d, "node ", bad);
+	check("paint", bad < 0, d);
+}
+=== 283ac66c44225860
+fn test_roles() {
+	let root = fresh();
+	let s int = uikit::squash_toggle(root, "Wi-Fi", 0, 0);
+	let p int = uikit::pill_tabs(root, "A|B", 0, 0);
+	let q int = uikit::search_expand(root, "Find", 0);
+	place(root);
+	let ok = uikit::role_name(s) == "switch" && uikit::role_name(p) == "tablist" && uikit::role_name(q) == "searchbox" && uikit::focusable(s);
+	check("roles", ok, "role off");
+}
+=== 426e08962f74e6a2
+fn main() {
+	test_squash();
+	test_hold();
+	test_magnet();
+	test_pill();
+	test_handoff();
+	test_morph();
+	test_origin();
+	test_search();
+	test_tilt();
+	test_heart();
+	test_paint();
+	test_roles();
+	print("motion fails ", fails);
+}
