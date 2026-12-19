@@ -33,6 +33,7 @@ and in NOTICE). It sits on top of `hc/lib/gfx.he` (SDL3 GPU).
 | `sparks` | GPU particles: compute-shader integration with drag, gravity and a bouncing ground plane; additive camera-facing quads |
 | `fx` | GPU particles with emitters, curl noise, depth collision, sorting, soft fades, streaks, and rain and snow that follow the camera and stay out from under roofs |
 | `sdf_font` | signed-distance-field text (glyphs generated at start-up), outline and weight |
+| `tissue` | volumetric heterogeneous soft body: interior splats, tissue layers, 240 Hz XPBD links, surface skinning |
 
 ## Baking height and normal maps
 
@@ -1745,6 +1746,17 @@ and a flat `openxr` array. `gnm::apply_bin` reads the same fields from a `GNP1`
 blob. With both bases captured, `gnm::openxr_to_pca` is the regularized
 least-squares map from the 68 blendshapes onto the 383 PCA coefficients.
 `gnm::eye_look` fills the eight `eyes_look_*` channels from the eye joints.
+
+### Volumetric tissue
+
+`gfx.tissue` fills a closed mesh or an ellipsoid with interior splats, labels
+each splat as skin, fat, dense core, or anchor, and joins neighbors found by a
+spatial hash. Links are XPBD distance constraints with tissue-dependent
+stiffness, stretch and compression limits. `tissue::step` advances at 240 Hz,
+`tissue::skin_mesh` drives the surface from splat displacements, and
+`tissue::stats` reports splat count, link count, peak tension and solver
+milliseconds per step. `examples/tissue` benchmarks 800 to 38,000 splats and
+writes demo frames. `hc/test/gfx/tissue_test.amni` is the CPU suite.
 
 `gnm::as_groom` paints the evaluated head and hands it to `mesh2hair` with scalp,
 brow, lip, and jaw zones. `gnm::guides_hmg` and `gnm::transfer` keep a groom on

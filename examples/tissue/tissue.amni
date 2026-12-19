@@ -1,0 +1,794 @@
+import os;
+import math;
+import gfx.tissue;
+import gfx.codec_png;
+import gfx.codec_jpeg;
+
+let W = 1280;
+let H = 720;
+let MODE_SKIN = 0;
+let MODE_SPLAT = 1;
+let MODE_LINKS = 2;
+let MODE_SECTION = 3;
+
+var pos f32[>..];
+var nrm f32[>..];
+var uv f32[>..];
+var idx int[>..];
+var tex byte[>..];
+var tw int = 0;
+var th int = 0;
+var rgba byte[>..];
+var zbuf real[>..];
+var model_ok bool = false;
+
+var eye_x real = 0.14;
+var eye_y real = 0.28;
+var eye_z real = 0.74;
+var tgt_x real = 0.0;
+var tgt_y real = 0.28;
+var tgt_z real = 0.0;
+var fwd_x real = 0.0;
+var fwd_y real = 0.0;
+var fwd_z real = -1.0;
+var rgt_x real = 1.0;
+var rgt_y real = 0.0;
+var rgt_z real = 0.0;
+var up_x real = 0.0;
+var up_y real = 1.0;
+var up_z real = 0.0;
+var focal real = 860.0;
+
+var hud_mode int = 0;
+var hud_label byte[>..];
+var frame_ms real = 0.0;
+var fps real = 0.0;
+var bench_splats int = 0;
+
+fn clampf(v real, lo real, hi real) real {
+	if v < lo { return lo; }
+	if v > hi { return hi; }
+	v
+}
+fn clampi(v int, lo int, hi int) int {
+	if v < lo { return lo; }
+	if v > hi { return hi; }
+	v
+}
+fn put_px(x int, y int, r int, g int, b int, a int) {
+	if x < 0 || y < 0 || x >= W || y >= H { return; }
+	let i = (y * W + x) * 4;
+	if a >= 255 {
+		rgba[i] = r as byte; rgba[i + 1] = g as byte; rgba[i + 2] = b as byte; rgba[i + 3] = 255;
+		return;
+	}
+	let ia = 255 - a;
+	rgba[i] = ((rgba[i] as int * ia + r * a) / 255) as byte;
+	rgba[i + 1] = ((rgba[i + 1] as int * ia + g * a) / 255) as byte;
+	rgba[i + 2] = ((rgba[i + 2] as int * ia + b * a) / 255) as byte;
+	rgba[i + 3] = 255;
+}
+fn fill_rect(x0 int, y0 int, x1 int, y1 int, r int, g int, b int, a int) {
+	for y in y0..y1 {
+		for x in x0..x1 { put_px(x, y, r, g, b, a); }
+	}
+}
+
+fn glyph_row(src byte, row int) int {
+	var g = src;
+	if g >= 'a' && g <= 'z' { g = (g - 32) as byte; }
+	if g == '0' { return [14, 17, 19, 21, 25, 17, 14][row]; }
+	if g == '1' { return [4, 12, 4, 4, 4, 4, 14][row]; }
+	if g == '2' { return [14, 17, 1, 2, 4, 8, 31][row]; }
+	if g == '3' { return [30, 1, 1, 14, 1, 1, 30][row]; }
+	if g == '4' { return [2, 6, 10, 18, 31, 2, 2][row]; }
+	if g == '5' { return [31, 16, 30, 1, 1, 17, 14][row]; }
+	if g == '6' { return [14, 16, 16, 30, 17, 17, 14][row]; }
+	if g == '7' { return [31, 1, 2, 4, 8, 8, 8][row]; }
+	if g == '8' { return [14, 17, 17, 14, 17, 17, 14][row]; }
+	if g == '9' { return [14, 17, 17, 15, 1, 1, 14][row]; }
+	if g == 'A' { return [14, 17, 17, 31, 17, 17, 17][row]; }
+	if g == 'B' { return [30, 17, 17, 30, 17, 17, 30][row]; }
+	if g == 'C' { return [14, 17, 16, 16, 16, 17, 14][row]; }
+	if g == 'D' { return [30, 17, 17, 17, 17, 17, 30][row]; }
+	if g == 'E' { return [31, 16, 16, 30, 16, 16, 31][row]; }
+	if g == 'F' { return [31, 16, 16, 30, 16, 16, 16][row]; }
+	if g == 'G' { return [14, 17, 16, 23, 17, 17, 14][row]; }
+	if g == 'H' { return [17, 17, 17, 31, 17, 17, 17][row]; }
+	if g == 'I' { return [14, 4, 4, 4, 4, 4, 14][row]; }
+	if g == 'J' { return [1, 1, 1, 1, 17, 17, 14][row]; }
+	if g == 'K' { return [17, 18, 20, 24, 20, 18, 17][row]; }
+	if g == 'L' { return [16, 16, 16, 16, 16, 16, 31][row]; }
+	if g == 'M' { return [17, 27, 21, 21, 17, 17, 17][row]; }
+	if g == 'N' { return [17, 25, 21, 19, 17, 17, 17][row]; }
+	if g == 'O' { return [14, 17, 17, 17, 17, 17, 14][row]; }
+	if g == 'P' { return [30, 17, 17, 30, 16, 16, 16][row]; }
+	if g == 'Q' { return [14, 17, 17, 17, 21, 18, 13][row]; }
+	if g == 'R' { return [30, 17, 17, 30, 20, 18, 17][row]; }
+	if g == 'S' { return [15, 16, 16, 14, 1, 1, 30][row]; }
+	if g == 'T' { return [31, 4, 4, 4, 4, 4, 4][row]; }
+	if g == 'U' { return [17, 17, 17, 17, 17, 17, 14][row]; }
+	if g == 'V' { return [17, 17, 17, 17, 17, 10, 4][row]; }
+	if g == 'W' { return [17, 17, 17, 21, 21, 21, 10][row]; }
+	if g == 'X' { return [17, 17, 10, 4, 10, 17, 17][row]; }
+	if g == 'Y' { return [17, 17, 10, 4, 4, 4, 4][row]; }
+	if g == 'Z' { return [31, 1, 2, 4, 8, 16, 31][row]; }
+	if g == '.' { return [0, 0, 0, 0, 0, 12, 12][row]; }
+	if g == '-' { return [0, 0, 0, 31, 0, 0, 0][row]; }
+	if g == '/' { return [1, 2, 2, 4, 8, 8, 16][row]; }
+	if g == ':' { return [0, 12, 12, 0, 12, 12, 0][row]; }
+	if g == '+' { return [0, 4, 4, 31, 4, 4, 0][row]; }
+	0
+}
+fn draw_text(x int, y int, s const byte[:], r int, g int, b int, scale int) {
+	var cx = x;
+	for ch in s {
+		for row in 7 {
+			let bits = glyph_row(ch, row);
+			for col in 5 {
+				if ((bits >> (4 - col)) & 1) != 0 {
+					for sy in scale {
+						for sx in scale { put_px(cx + col * scale + sx, y + row * scale + sy, r, g, b, 255); }
+					}
+				}
+			}
+		}
+		cx += 6 * scale;
+	}
+}
+fn append_int(dst byte[>..]&, v int) {
+	if v < 0 { dst.push('-' as byte); append_int(dst, -v); return; }
+	if v >= 10 { append_int(dst, v / 10); }
+	dst.push((48 + v % 10) as byte);
+}
+fn append_fixed(dst byte[>..]&, v real, digits int) {
+	var x = v;
+	if x < 0.0 { dst.push('-' as byte); x = -x; }
+	let ip = x as int;
+	append_int(dst, ip);
+	dst.push('.' as byte);
+	var frac = x - (ip as real);
+	for d in digits {
+		frac *= 10.0;
+		var n = frac as int;
+		if n > 9 { n = 9; }
+		dst.push((48 + n) as byte);
+		frac -= n as real;
+	}
+}
+
+fn look() {
+	var fx = tgt_x - eye_x;
+	var fy = tgt_y - eye_y;
+	var fz = tgt_z - eye_z;
+	let fl = sqrt(fx * fx + fy * fy + fz * fz);
+	fwd_x = fx / fl; fwd_y = fy / fl; fwd_z = fz / fl;
+	var rx = fwd_z;
+	var ry = 0.0;
+	var rz = -fwd_x;
+	let rl = sqrt(rx * rx + ry * ry + rz * rz);
+	rgt_x = rx / rl; rgt_y = ry / rl; rgt_z = rz / rl;
+	up_x = rgt_y * fwd_z - rgt_z * fwd_y;
+	up_y = rgt_z * fwd_x - rgt_x * fwd_z;
+	up_z = rgt_x * fwd_y - rgt_y * fwd_x;
+}
+fn project(x real, y real, z real) real, real, real, bool {
+	let dx = x - eye_x;
+	let dy = y - eye_y;
+	let dz = z - eye_z;
+	let cz = dx * fwd_x + dy * fwd_y + dz * fwd_z;
+	if cz < 0.05 { return 0.0, 0.0, cz, false; }
+	let cx = dx * rgt_x + dy * rgt_y + dz * rgt_z;
+	let cy = dx * up_x + dy * up_y + dz * up_z;
+	let sx = 0.5 * (W as real) + focal * cx / cz;
+	let sy = 0.5 * (H as real) - focal * cy / cz;
+	return sx, sy, cz, true;
+}
+
+fn clear_frame() {
+	rgba.resize(W * H * 4, 0);
+	zbuf.resize(W * H, 1e30);
+	for y in H {
+		for x in W {
+			let i = (y * W + x) * 4;
+			let gy = 10 + y * 8 / H;
+			rgba[i] = 8; rgba[i + 1] = (12 + gy / 4) as byte; rgba[i + 2] = (22 + gy / 2) as byte; rgba[i + 3] = 255;
+			if x % 40 == 0 || y % 40 == 0 {
+				rgba[i] = 14; rgba[i + 1] = 22; rgba[i + 2] = 36;
+			}
+			zbuf[y * W + x] = 1e30;
+		}
+	}
+}
+
+fn sample_tex(u real, v real) int, int, int {
+	if tw <= 0 || th <= 0 { return 214, 196, 176; }
+	var uu = u - floor(u);
+	var vv = v - floor(v);
+	let x = clampi((uu * (tw as real)) as int, 0, tw - 1);
+	let y = clampi(((1.0 - vv) * (th as real)) as int, 0, th - 1);
+	let i = (y * tw + x) * 4;
+	return tex[i] as int, tex[i + 1] as int, tex[i + 2] as int;
+}
+
+fn shade_pixel(x int, y int, z real, nx real, ny real, nz real, u real, v real, clip bool) {
+	if clip && tissue::sz.len > 0 {
+		// section plane through the bust, camera-facing cut
+	}
+	if x < 0 || y < 0 || x >= W || y >= H { return; }
+	let zi = y * W + x;
+	if z >= zbuf[zi] { return; }
+	zbuf[zi] = z;
+	var nl = sqrt(nx * nx + ny * ny + nz * nz);
+	if nl < 1e-12 { nl = 1.0; }
+	nx /= nl; ny /= nl; nz /= nl;
+	let lx = 0.42; let ly = 0.78; let lz = 0.46;
+	let ll = sqrt(lx * lx + ly * ly + lz * lz);
+	let ndot = max(0.0, (nx * lx + ny * ly + nz * lz) / ll);
+	let wrap = max(0.0, ((nx * lx + ny * ly + nz * lz) / ll + 0.35) / 1.35);
+	let rim = pow(max(0.0, 1.0 - abs(nx * fwd_x + ny * fwd_y + nz * fwd_z)), 2.2);
+	let tr, tg, tb = sample_tex(u, v);
+	let warm_r = tr * 92 / 100 + 28;
+	let warm_g = tg * 78 / 100 + 18;
+	let warm_b = tb * 70 / 100 + 16;
+	var r = (warm_r as real) * (0.18 + 0.72 * wrap) + 40.0 * rim;
+	var g = (warm_g as real) * (0.16 + 0.70 * wrap) + 22.0 * rim;
+	var b = (warm_b as real) * (0.16 + 0.62 * wrap) + 18.0 * rim;
+	r += 18.0 * ndot; g += 12.0 * ndot; b += 8.0 * ndot;
+	put_px(x, y, clampi(r as int, 0, 255), clampi(g as int, 0, 255), clampi(b as int, 0, 255), 255);
+}
+
+fn raster_tri(ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real, nax real, nay real, naz real, nbx real, nby real, nbz real, ncx real, ncy real, ncz real, ua real, va real, ub real, vb real, uc real, vc real, section bool) {
+	let sax, say, saz, oka = project(ax, ay, az);
+	let sbx, sby, sbz, okb = project(bx, by, bz);
+	let scx, scy, scz, okc = project(cx, cy, cz);
+	if !oka || !okb || !okc { return; }
+	if section {
+		let midz = (az + bz + cz) / 3.0;
+		if midz > 0.0 { return; }
+	}
+	let area = (sbx - sax) * (scy - say) - (sby - say) * (scx - sax);
+	if abs(area) < 0.2 { return; }
+	var minx = clampi(floor(min(sax, min(sbx, scx))) as int, 0, W - 1);
+	var maxx = clampi(ceil(max(sax, max(sbx, scx))) as int, 0, W - 1);
+	var miny = clampi(floor(min(say, min(sby, scy))) as int, 0, H - 1);
+	var maxy = clampi(ceil(max(say, max(sby, scy))) as int, 0, H - 1);
+	let inv = 1.0 / area;
+	for y in miny..maxy + 1 {
+		for x in minx..maxx + 1 {
+			let px = x as real + 0.5;
+			let py = y as real + 0.5;
+			let w0 = ((sbx - px) * (scy - py) - (sby - py) * (scx - px)) * inv;
+			let w1 = ((scx - px) * (say - py) - (scy - py) * (sax - px)) * inv;
+			let w2 = 1.0 - w0 - w1;
+			if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 { continue; }
+			let z = w0 * saz + w1 * sbz + w2 * scz;
+			let nx = w0 * nax + w1 * nbx + w2 * ncx;
+			let ny = w0 * nay + w1 * nby + w2 * ncy;
+			let nz = w0 * naz + w1 * nbz + w2 * ncz;
+			let u = w0 * ua + w1 * ub + w2 * uc;
+			let v = w0 * va + w1 * vb + w2 * vc;
+			shade_pixel(x, y, z, nx, ny, nz, u, v, section);
+		}
+	}
+}
+
+fn draw_skin(section bool) {
+	let nt = tissue::tris.len / 3;
+	for t in nt {
+		let ia = tissue::tris[t * 3];
+		let ib = tissue::tris[t * 3 + 1];
+		let ic = tissue::tris[t * 3 + 2];
+		if ia < 0 || ib < 0 || ic < 0 || ia >= tissue::sx.len || ib >= tissue::sx.len || ic >= tissue::sx.len { continue; }
+		var ua = 0.0; var va = 0.0; var ub = 0.0; var vb = 0.0; var uc = 0.0; var vc = 0.0;
+		if uv.len >= (max(ia, max(ib, ic)) + 1) * 2 {
+			ua = uv[ia * 2] as real; va = uv[ia * 2 + 1] as real;
+			ub = uv[ib * 2] as real; vb = uv[ib * 2 + 1] as real;
+			uc = uv[ic * 2] as real; vc = uv[ic * 2 + 1] as real;
+		}
+		raster_tri(
+			tissue::sx[ia], tissue::sy[ia], tissue::sz[ia],
+			tissue::sx[ib], tissue::sy[ib], tissue::sz[ib],
+			tissue::sx[ic], tissue::sy[ic], tissue::sz[ic],
+			tissue::snx[ia], tissue::sny[ia], tissue::snz[ia],
+			tissue::snx[ib], tissue::sny[ib], tissue::snz[ib],
+			tissue::snx[ic], tissue::sny[ic], tissue::snz[ic],
+			ua, va, ub, vb, uc, vc, section);
+	}
+}
+
+fn splat_color(k int) int, int, int {
+	if k == tissue::SKIN { return 255, 168, 72; }
+	if k == tissue::FAT { return 255, 214, 96; }
+	if k == tissue::DENSE { return 214, 92, 196; }
+	return 120, 210, 255;
+}
+fn draw_splats(section bool) {
+	var order int[>..] = [];
+	var depth real[>..] = [];
+	depth.resize(tissue::px.len, 0.0);
+	for i in tissue::px.len {
+		if section && tissue::pz[i] > 0.0 { continue; }
+		let dx = tissue::px[i] - eye_x;
+		let dy = tissue::py[i] - eye_y;
+		let dz = tissue::pz[i] - eye_z;
+		depth[i] = dx * fwd_x + dy * fwd_y + dz * fwd_z;
+		order.push(i);
+	}
+	stable_sort(order) { a, b => depth[a] > depth[b] };
+	let rad = max(tissue::spacing * 0.92, 0.005);
+	for oi in order.len {
+		let i = order[oi];
+		let sx, sy, sz, ok = project(tissue::px[i], tissue::py[i], tissue::pz[i]);
+		if !ok { continue; }
+		let pr = focal * rad / sz;
+		let r = max(pr, 1.4);
+		let cr, cg, cb = splat_color(tissue::kind[i]);
+		let x0 = clampi((sx - r) as int, 0, W - 1);
+		let x1 = clampi((sx + r) as int + 1, 0, W);
+		let y0 = clampi((sy - r) as int, 0, H - 1);
+		let y1 = clampi((sy + r) as int + 1, 0, H);
+		for y in y0..y1 {
+			for x in x0..x1 {
+				let dx = x as real + 0.5 - sx;
+				let dy = y as real + 0.5 - sy;
+				let d2 = (dx * dx + dy * dy) / (r * r);
+				if d2 > 1.0 { continue; }
+				let a = ((1.0 - d2) * (1.0 - d2) * 210.0) as int;
+				put_px(x, y, cr, cg, cb, a);
+			}
+		}
+	}
+}
+
+fn tension_color(t real) int, int, int {
+	let u = clampf(t / 0.07, 0.0, 1.0);
+	if u < 0.5 {
+		let k = u * 2.0;
+		return (40.0 + 180.0 * k) as int, (90.0 + 140.0 * k) as int, (255.0 - 80.0 * k) as int;
+	}
+	let k = (u - 0.5) * 2.0;
+	return 255, (230.0 - 180.0 * k) as int, (40.0 - 20.0 * k) as int
+}
+fn draw_line(x0 real, y0 real, x1 real, y1 real, r int, g int, b int, a int) {
+	let dx = x1 - x0;
+	let dy = y1 - y0;
+	let steps = max(abs(dx), abs(dy)) as int + 1;
+	for i in steps {
+		let t = (i as real) / (steps as real);
+		put_px((x0 + dx * t) as int, (y0 + dy * t) as int, r, g, b, a);
+	}
+}
+fn draw_links(section bool) {
+	let stride = if tissue::la.len > 80000 { 2 } else { 1 };
+	var k = 0;
+	while k < tissue::la.len {
+		let a = tissue::la[k];
+		let b = tissue::lb[k];
+		if !(section && tissue::pz[a] > 0.0 && tissue::pz[b] > 0.0) {
+			let sax, say, saz, oka = project(tissue::px[a], tissue::py[a], tissue::pz[a]);
+			let sbx, sby, sbz, okb = project(tissue::px[b], tissue::py[b], tissue::pz[b]);
+			if oka && okb {
+				let cr, cg, cb = tension_color(tissue::tens[k]);
+				draw_line(sax, say, sbx, sby, cr, cg, cb, 150);
+			}
+		}
+		k += stride;
+	}
+	for i in tissue::px.len {
+		if section && tissue::pz[i] > 0.0 { continue; }
+		let sx, sy, sz, ok = project(tissue::px[i], tissue::py[i], tissue::pz[i]);
+		if !ok { continue; }
+		let cr, cg, cb = splat_color(tissue::kind[i]);
+		put_px(sx as int, sy as int, cr, cg, cb, 255);
+		put_px(sx as int + 1, sy as int, cr, cg, cb, 220);
+		put_px(sx as int, sy as int + 1, cr, cg, cb, 220);
+	}
+}
+
+fn draw_hud() {
+	fill_rect(18, 16, 430, 58, 8, 12, 22, 210);
+	draw_text(30, 28, "HELIUM TISSUE LAB", 180, 230, 255, 3);
+	fill_rect(18, 70, 310, 292, 8, 12, 22, 200);
+	draw_text(30, 82, "STATS", 120, 200, 220, 2);
+	var line byte[>..] = [];
+	line.append("SPLATS "); append_int(line, tissue::splat_count());
+	draw_text(30, 108, line, 230, 236, 245, 2);
+	line.clear(); line.append("LINKS "); append_int(line, tissue::link_count());
+	draw_text(30, 128, line, 230, 236, 245, 2);
+	line.clear(); line.append("TRIS "); append_int(line, tissue::triangle_count());
+	draw_text(30, 148, line, 230, 236, 245, 2);
+	line.clear(); line.append("LOOPS "); append_int(line, tissue::loops);
+	draw_text(30, 168, line, 230, 236, 245, 2);
+	line.clear(); line.append("PEAK "); append_fixed(line, tissue::peak, 3);
+	draw_text(30, 188, line, 255, 210, 90, 2);
+	line.clear(); line.append("SOLVER "); append_fixed(line, tissue::solver_ms, 2); line.append(" MS");
+	draw_text(30, 208, line, 140, 230, 170, 2);
+	line.clear(); line.append("FRAME "); append_fixed(line, frame_ms, 1); line.append(" MS");
+	draw_text(30, 228, line, 140, 230, 170, 2);
+	line.clear(); line.append("FPS "); append_fixed(line, fps, 1);
+	draw_text(30, 248, line, 140, 230, 170, 2);
+	let step_hz = if tissue::solver_ms > 1e-6 { 1000.0 / tissue::solver_ms } else { 0.0 };
+	line.clear(); line.append("STEP HZ "); append_fixed(line, step_hz, 1);
+	draw_text(30, 268, line, 180, 200, 230, 2);
+
+	fill_rect(980, 16, 1262, 92, 8, 12, 22, 200);
+	if hud_mode == MODE_SKIN { draw_text(996, 36, "SKIN", 255, 210, 170, 3); }
+	else if hud_mode == MODE_SPLAT { draw_text(996, 36, "SPLATS", 255, 180, 90, 3); }
+	else if hud_mode == MODE_LINKS { draw_text(996, 36, "NODES LINKS", 120, 210, 255, 3); }
+	else { draw_text(996, 36, "SECTION", 220, 160, 255, 3); }
+	draw_text(996, 66, "240 HZ XPBD", 160, 190, 220, 2);
+
+	fill_rect(18, 668, 1262, 706, 8, 12, 22, 200);
+	if hud_label.len > 0 { draw_text(30, 678, hud_label, 210, 226, 240, 2); }
+	else { draw_text(30, 678, "NATIVE HELIUM VOLUMETRIC TISSUE", 210, 226, 240, 2); }
+}
+
+fn set_label(s const byte[:]) {
+	hud_label.clear();
+	hud_label.append(s);
+}
+
+fn parse_face_index(tok const byte[:]) int, int {
+	var v = 0;
+	var vt = 0;
+	var slot = 0;
+	var n = 0;
+	var any = false;
+	for c in tok {
+		if c == '/' {
+			if slot == 0 { v = n; }
+			else if slot == 1 { vt = n; }
+			slot += 1;
+			n = 0;
+			any = false;
+		} else if c >= '0' && c <= '9' {
+			n = n * 10 + (c as int - 48);
+			any = true;
+		}
+	}
+	if slot == 0 { v = n; }
+	else if slot == 1 && any { vt = n; }
+	return v - 1, vt - 1;
+}
+
+fn load_obj(path const byte[:]) bool {
+	var data byte[>..] = [];
+	if !read_file(path, data) { return false; }
+	var vx f32[>..] = [];
+	var vt f32[>..] = [];
+	var faces int[>..] = [];
+	var fuv int[>..] = [];
+	for line in split(data, '\n') {
+		if starts_with(line, "v ") {
+			var k = 0;
+			for w in words(line) {
+				if k >= 1 && k <= 3 {
+					let f, ok = parse_flt(w);
+					vx.push(f as f32);
+				}
+				k += 1;
+			}
+		} else if starts_with(line, "vt ") {
+			var k = 0;
+			for w in words(line) {
+				if k >= 1 && k <= 2 {
+					let f, ok = parse_flt(w);
+					vt.push(f as f32);
+				}
+				k += 1;
+			}
+		} else if starts_with(line, "f ") {
+			var cs int[>..] = [];
+			var us int[>..] = [];
+			var k = 0;
+			for w in words(line) {
+				if k >= 1 {
+					let vi, ti = parse_face_index(w);
+					cs.push(vi); us.push(ti);
+				}
+				k += 1;
+			}
+			for j in 2..cs.len {
+				faces.push(cs[0]); faces.push(cs[j - 1]); faces.push(cs[j]);
+				fuv.push(us[0]); fuv.push(us[j - 1]); fuv.push(us[j]);
+			}
+		}
+	}
+	if vx.len < 9 || faces.len < 3 { return false; }
+	// Z-up scan to Y-up, metres, centered.
+	let nv = vx.len / 3;
+	var minx = 1e30; var miny = 1e30; var minz = 1e30;
+	var maxx = -1e30; var maxy = -1e30; var maxz = -1e30;
+	pos.clear(); uv.clear(); idx.clear(); nrm.clear();
+	pos.resize(nv * 3, 0.0);
+	uv.resize(nv * 2, 0.0);
+	for v in nv {
+		let x = vx[v * 3] as real;
+		let y = -(vx[v * 3 + 2] as real);
+		let z = vx[v * 3 + 1] as real;
+		pos[v * 3] = x as f32;
+		pos[v * 3 + 1] = y as f32;
+		pos[v * 3 + 2] = z as f32;
+		if x < minx { minx = x; } if x > maxx { maxx = x; }
+		if y < miny { miny = y; } if y > maxy { maxy = y; }
+		if z < minz { minz = z; } if z > maxz { maxz = z; }
+	}
+	let cx = 0.5 * (minx + maxx);
+	let cz = 0.5 * (minz + maxz);
+	let h = maxy - miny;
+	let scale = 0.52 / max(h, 1e-6);
+	for v in nv {
+		pos[v * 3] = (((pos[v * 3] as real) - cx) * scale) as f32;
+		pos[v * 3 + 1] = (((pos[v * 3 + 1] as real) - miny) * scale) as f32;
+		pos[v * 3 + 2] = (((pos[v * 3 + 2] as real) - cz) * scale) as f32;
+	}
+	for t in faces.len / 3 {
+		idx.push(faces[t * 3]);
+		idx.push(faces[t * 3 + 1]);
+		idx.push(faces[t * 3 + 2]);
+		for k in 3 {
+			let vi = faces[t * 3 + k];
+			let ti = fuv[t * 3 + k];
+			if vi >= 0 && vi < nv && ti >= 0 && ti * 2 + 1 < vt.len {
+				uv[vi * 2] = vt[ti * 2];
+				uv[vi * 2 + 1] = vt[ti * 2 + 1];
+			}
+		}
+	}
+	true
+}
+
+fn load_texture(path const byte[:]) bool {
+	var data byte[>..] = [];
+	if !read_file(path, data) { return false; }
+	let w, h, ok = codec_jpeg::decode(data, tex);
+	if !ok { return false; }
+	tw = w; th = h;
+	true
+}
+
+fn make_fallback() {
+	pos.clear(); idx.clear(); uv.clear();
+	let stacks = 18;
+	let slices = 28;
+	pos.push(0.0); pos.push(0.50); pos.push(0.0);
+	uv.push(0.5); uv.push(1.0);
+	for i in 1..stacks {
+		let v = (i as real) / (stacks as real);
+		let theta = 3.141592653589793 * v;
+		let st = sin(theta);
+		let ct = cos(theta);
+		for j in slices {
+			let u = (j as real) / (slices as real);
+			let phi = 6.283185307179586 * u;
+			pos.push((0.16 * st * cos(phi)) as f32);
+			pos.push((0.26 + 0.22 * ct) as f32);
+			pos.push((0.14 * st * sin(phi)) as f32);
+			uv.push(u as f32); uv.push((1.0 - v) as f32);
+		}
+	}
+	let south = pos.len / 3;
+	pos.push(0.0); pos.push(0.04); pos.push(0.0);
+	uv.push(0.5); uv.push(0.0);
+	for j in slices {
+		idx.push(0); idx.push(1 + (j + 1) % slices); idx.push(1 + j);
+	}
+	for i in stacks - 2 {
+		for j in slices {
+			let a = 1 + i * slices + j;
+			let b = 1 + i * slices + (j + 1) % slices;
+			idx.push(a); idx.push(b); idx.push(a + slices);
+			idx.push(b); idx.push(b + slices); idx.push(a + slices);
+		}
+	}
+	let base = 1 + (stacks - 2) * slices;
+	for j in slices {
+		idx.push(south); idx.push(base + j); idx.push(base + (j + 1) % slices);
+	}
+}
+
+fn build_body(target int) bool {
+	var s = tissue::spec();
+	s.target = target;
+	s.iterations = if target > 20000 { 5 } else { 8 };
+	s.seed = 11;
+	if !tissue::build_mesh(pos[..], idx[..], s) { return false; }
+	tissue::skin_mesh();
+	print("build target ", target, " splats ", tissue::splat_count(), " links ", tissue::link_count(), " tris ", tissue::triangle_count(), " skin ", tissue::count_kind(tissue::SKIN), " fat ", tissue::count_kind(tissue::FAT), " dense ", tissue::count_kind(tissue::DENSE), " anchor ", tissue::count_kind(tissue::ANCHOR));
+	true
+}
+
+fn render_frame(mode int, section bool) {
+	look();
+	clear_frame();
+	if mode == MODE_SKIN || mode == MODE_SECTION { draw_skin(section || mode == MODE_SECTION); }
+	if mode == MODE_SPLAT || mode == MODE_LINKS {
+		draw_skin(false);
+		for i in rgba.len / 4 {
+			rgba[i * 4] = (rgba[i * 4] as int * 28 / 100) as byte;
+			rgba[i * 4 + 1] = (rgba[i * 4 + 1] as int * 28 / 100) as byte;
+			rgba[i * 4 + 2] = (rgba[i * 4 + 2] as int * 32 / 100) as byte;
+		}
+		for i in zbuf.len { zbuf[i] = 1e30; }
+	}
+	if mode == MODE_SPLAT || mode == MODE_SECTION { draw_splats(section || mode == MODE_SECTION); }
+	if mode == MODE_LINKS { draw_links(false); }
+	if mode == MODE_SECTION { draw_links(true); }
+	hud_mode = mode;
+	draw_hud();
+}
+
+fn save_frame(dir const byte[:], frame int) bool {
+	var path byte[>..] = [];
+	path.append(dir);
+	path.append("/frame_");
+	if frame < 1000 { path.push('0' as byte); }
+	if frame < 100 { path.push('0' as byte); }
+	if frame < 10 { path.push('0' as byte); }
+	append_int(path, frame);
+	path.append(".png");
+	codec_png::write(path, W, H, 4, rgba)
+}
+
+fn drive(t real) {
+	// scripted shake, grab and settle
+	if t > 1.2 && t < 1.25 { tissue::shake(1.15, 0.25, 0.70); }
+	if t > 2.6 && t < 2.65 { tissue::impulse_at(0.02, 0.40, 0.10, 0.14, 1.4, 0.25, 1.6); }
+	if t >= 3.6 && t < 5.2 {
+		let i = tissue::nearest(0.02, 0.40, 0.10);
+		if t < 3.65 { tissue::grab(i, tissue::px[i], tissue::py[i], tissue::pz[i]); }
+		let u = (t - 3.6) / 1.6;
+		tissue::drag(0.02 + 0.045 * sin(u * 3.14159), 0.40 + 0.018 * sin(u * 6.28), 0.10 + 0.055 * u);
+	}
+	if t >= 5.2 && t < 5.25 { tissue::release(); }
+	if t > 8.0 && t < 8.05 { tissue::shake(-0.9, 0.3, 1.0); }
+	if t > 13.0 && t < 13.05 { tissue::impulse_at(0.0, 0.32, 0.10, 0.16, 0.4, -0.15, 1.6); }
+	if t > 18.2 && t < 18.25 { tissue::shake(0.8, 0.1, -0.9); }
+}
+
+fn bench_one(target int) {
+	if !build_body(target) {
+		print("bench failed at ", target);
+		return;
+	}
+	for k in 8 { tissue::step(1.0 / 240.0); }
+	let t0 = clock();
+	let steps = 48;
+	for k in steps { tissue::step(1.0 / 240.0); }
+	let wall = (clock() - t0) * 1000.0 / (steps as real);
+	let solver = tissue::solver_ms;
+	let eff = if solver > 1e-6 { 1000.0 / solver } else { 0.0 };
+	print("bench splats ", tissue::splat_count(), " links ", tissue::link_count(), " tris ", tissue::triangle_count(), " solver_ms ", solver, " wall_ms ", wall, " step_hz ", eff);
+}
+
+fn run_bench() {
+	print("tissue bench native helium 240 Hz");
+	bench_one(800);
+	bench_one(5000);
+	bench_one(15000);
+	bench_one(38000);
+}
+
+fn run_demo(dir const byte[:]) bool {
+	if !make_dir(dir) && !is_dir(dir) { return false; }
+	let seconds = 30;
+	let frames = seconds * 60;
+	var target = 2400;
+	if !build_body(target) { return false; }
+	var t = 0.0;
+	for f in frames {
+		let t0 = clock();
+		let sec = (f as real) / 60.0;
+		var mode = MODE_SKIN;
+		var section = false;
+		if sec < 8.0 {
+			mode = MODE_SKIN;
+			set_label("SKIN  SHAKE  GRAB  SETTLE");
+		} else if sec < 13.0 {
+			mode = MODE_SPLAT;
+			if target != 8000 {
+				target = 8000;
+				tissue::release();
+				if !build_body(target) { return false; }
+			}
+			set_label("HETEROGENEOUS TISSUE SPLATS");
+		} else if sec < 18.0 {
+			mode = MODE_LINKS;
+			set_label("NODES AND LINKS  TENSION");
+			if sec < 13.05 { tissue::shake(0.45, 0.12, 0.55); }
+		} else if sec < 22.0 {
+			mode = MODE_SECTION;
+			section = true;
+			set_label("CROSS SECTION  LAYERED TISSUE");
+		} else {
+			mode = MODE_SPLAT;
+			var want = 800;
+			if sec >= 24.0 { want = 10000; }
+			if sec >= 27.0 { want = 38000; }
+			if want != target {
+				target = want;
+				tissue::release();
+				if !build_body(target) { return false; }
+			}
+			set_label("RESOLUTION RAMP  240 HZ SOLVER");
+			if sec > 22.4 && sec < 22.45 { tissue::shake(0.3, 0.1, 0.4); }
+			if sec > 24.4 && sec < 24.45 { tissue::shake(0.25, 0.08, 0.3); }
+			if sec > 27.4 && sec < 27.45 { tissue::shake(0.2, 0.05, 0.25); }
+		}
+		drive(sec);
+		tissue::step(1.0 / 60.0);
+		let yaw = 0.38 + 0.20 * sin(sec * 0.35);
+		eye_x = 0.74 * sin(yaw);
+		eye_z = 0.74 * cos(yaw);
+		eye_y = 0.28;
+		tgt_y = 0.26;
+		render_frame(mode, section);
+		frame_ms = (clock() - t0) * 1000.0;
+		fps = if frame_ms > 1e-6 { 1000.0 / frame_ms } else { 0.0 };
+		draw_hud();
+		if !save_frame(dir, f) { print("cannot write frame ", f); return false; }
+		if f % 60 == 0 {
+			print("frame ", f, " t ", sec, " splats ", tissue::splat_count(), " solver_ms ", tissue::solver_ms, " frame_ms ", frame_ms);
+		}
+		t += 1.0 / 60.0;
+	}
+	true
+}
+
+fn arg_at(i int, out byte[>..]&) bool {
+	if arg_count() <= i { return false; }
+	arg(i, out);
+	true
+}
+
+fn main() {
+	rgba.resize(W * H * 4, 0);
+	zbuf.resize(W * H, 1e30);
+	var obj byte[>..] = [];
+	var jpg byte[>..] = [];
+	obj.append("build/tissue_model/washington_bust.obj");
+	jpg.append("build/tissue_model/washington_bust_diffuse.jpg");
+	model_ok = load_obj(obj) && load_texture(jpg);
+	if !model_ok {
+		print("tissue: model missing, using fallback ellipsoid. fetch with: python3 tools/tissue_fetch.py build/tissue_model");
+		make_fallback();
+	} else {
+		print("tissue: loaded washington bust verts ", pos.len / 3, " tris ", idx.len / 3, " tex ", tw, "x", th);
+		print("tissue: bbox y ", pos[1], " .. sample x ", pos[0], " z ", pos[2]);
+	}
+	var mode byte[>..] = [];
+	if !arg_at(1, mode) { mode.append("bench"); }
+	if mode == "bench" {
+		run_bench();
+	} else if mode == "demo" {
+		var dir byte[>..] = [];
+		if !arg_at(2, dir) { dir.append("/tmp/tissue_frames"); }
+		run_bench();
+		if !run_demo(dir) { print("tissue demo failed"); exit(1); }
+		print("tissue demo frames in ", dir);
+	} else if mode == "frame" {
+		if !build_body(900) { exit(1); }
+		for k in 20 { tissue::step(1.0 / 60.0); }
+		var view = MODE_SKIN;
+		var section = false;
+		var mode_arg byte[>..] = [];
+		if arg_at(3, mode_arg) {
+			if mode_arg == "splats" { view = MODE_SPLAT; }
+			if mode_arg == "links" { view = MODE_LINKS; }
+			if mode_arg == "section" { view = MODE_SECTION; section = true; }
+		}
+		if view != MODE_SKIN {
+			tissue::shake(0.35, 0.1, 0.4);
+			for k in 8 { tissue::step(1.0 / 60.0); }
+		}
+		render_frame(view, section);
+		var path byte[>..] = [];
+		if !arg_at(2, path) { path.append("/tmp/tissue_frame.png"); }
+		if !codec_png::write(path, W, H, 4, rgba) { exit(1); }
+		print("wrote ", path);
+	} else {
+		print("usage: tissue [bench|demo dir|frame png]");
+		exit(1);
+	}
+}
