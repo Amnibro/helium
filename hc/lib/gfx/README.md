@@ -5592,3 +5592,27 @@ pass lights spot lights as points (no cone). Also:
   left out of every image metric, so ghosts over the sky are only reported.
 * Transparent (blended) surfaces write no motion, so the surface behind them is
   reprojected.
+
+## sdfworld: a meshless planet
+
+`gfx/sdfworld` draws a whole planet (3,952 mi / 6,360 km radius) from a signed distance field. No meshes exist: a fragment shader sphere-traces terrain, boulders, sea, clouds and atmosphere, from a few feet above the ground out to orbit with no seams.
+
+- Camera in double precision on the host. Every noise octave gets its own wrapped origin, so 20 octaves stay sharp from 2 in (5 cm) details to continents.
+- Footprint LOD: an octave fades out once it is finer than a pixel, so cost follows what the screen can show.
+- Step sizes come from octave bounds. The remaining amplitude of unevaluated octaves and the slope of the evaluated ones give a distance bound that lets rays in open air and far away take long steps.
+- A one-eighth-resolution cone pass finds where each tile of rays can first touch the surface and the full pass starts there.
+- Boulders are a cell SDF in the local tangent plane. Snow follows altitude and slope. Soft shadows, ambient occlusion, cloud shadows, analytic sun transmittance and a stars pass finish the frame.
+- `sdfworld::scale` renders at a fraction of the target size and upscales, `sdfworld::cone_on` toggles the cone pass.
+
+```
+sdfworld::at(lat, lon, km_above_ground) Cam
+sdfworld::draw(target, cam, w, h, sun, time) bool
+sdfworld::walk(cam, km, climb_km) Cam
+sdfworld::lift(cam, clear_km) Cam
+sdfworld::above(cam) real
+sdfworld::land(lat, lon, lo_km, hi_km, peak_km) real
+```
+
+`hc/test/gfx/sdf_world.gold` renders eight stops from 10 ft up to 1,550 mi and checks brightness bands (`sdf_world <out dir> <w> <h> <timing reps>`). `hc/apps/sdfworld` is the interactive flight: click to capture the mouse, W/S move, A/D turn, Space/C climb, Shift boosts, Q/E move the sun, and the render scale adapts toward 60 fps.
+
+RX 7800 XT (RADV) at 1920x1080: about 90 ms per frame standing on the ground and 56 ms at 1 mi up at full size, 27 ms and 17 ms at half size, and 10 ms from orbit. Ground-level horizons are the hard case: grazing rays take the most steps.

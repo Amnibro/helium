@@ -1,0 +1,59 @@
+import os;
+import gfx;
+import math;
+import gfx.sdfworld;
+fn arg_of(i int) byte[>..] {
+	var out byte[>..] = [];
+	for a, k in args() { if k == i { out.append(a); } }
+	out
+}
+fn num(i int, d int) int { let v, ok = parse_flt(arg_of(i)[..]); if ok { v as int } else { d } }
+fn stats(t gfx::Texture, w int, h int) float4 {
+	let px = gfx::read_pixels(t);
+	let band = h / 7;
+	var sum = 0; var sq = 0; var top = 0; var mid = 0;
+	for i in w * h {
+		let l = (px[i * 4] as int + px[i * 4 + 1] as int + px[i * 4 + 2] as int) / 3;
+		sum += l; sq += l * l;
+		top += if i < w * band { l } else { 0 };
+		mid += if i >= w * band * 3 && i < w * band * 4 { l } else { 0 };
+	}
+	let n = (w * h) as real; let mean = sum as real / n;
+	float4 { mean as f32, sqrt(max(sq as real / n - mean * mean, 0.0)) as f32, (top as real / (w * band) as real) as f32, (mid as real / (w * band) as real) as f32 }
+}
+fn stop(i int, lon real) sdfworld::Cam {
+	let hts = [0.003, 0.03, 0.25, 1.5, 9.0, 70.0, 400.0, 2500.0];
+	let pit = [-0.05, -0.08, -0.15, -0.2, -0.27, -0.37, -0.5, -0.95];
+	var c = sdfworld::at(0.3, lon, hts[i]);
+	c.pitch = pit[i];
+	c
+}
+fn main() {
+	let w = num(2, 480); let h = num(3, 270); let reps = num(4, 2); let dir = arg_of(1); let lon = sdfworld::land(0.3, 1.17, 0.2, 0.9, 1.4);
+	if !gfx::open_headless(w, h) { print("No graphics device"); return; }
+	assert(gfx::frame());
+	let t = gfx::render_target(w, h, gfx::RGBA8);
+	let b = sdfworld::basis(stop(0, lon));
+	let sun = b.r * 0.85 + b.f * 0.25 + b.z * 0.35;
+	var bad = 0;
+	for i in 8 {
+		let c = stop(i, lon);
+		assert(sdfworld::draw(t, c, w, h, sun, 0.0));
+		let s = stats(t, w, h);
+		print("SDF world stop ", i, " height ", sdfworld::above(c), " km mean ", s.x, " spread ", s.y, " top ", s.z, " middle ", s.w);
+		if dir.len > 0 { var p byte[>..] = []; p.append(dir[..]); p.append("/sdf_world_"); p.push((48 + i) as! byte); p.append(".png"); assert(gfx::save_png(t, p[..])); }
+		bad += if s.x < 8.0 || s.x > 240.0 || s.y < 4.0 { 1 } else { 0 };
+	}
+	let s = stats(t, w, h);
+	bad += if s.z > 40.0 || s.w < s.z + 20.0 { 1 } else { 0 };
+	for i in 3 {
+		let c = stop(if i == 0 { 0 } else if i == 1 { 3 } else { 7 }, lon);
+		let t0 = clock(); var done = 0;
+		for r in reps { if done == r && (r == 0 || clock() - t0 < 0.5 * r as real) { assert(sdfworld::draw(t, c, w, h, sun, r as f32)); assert(gfx::finish()); done += 1; } }
+		let ms = (clock() - t0) * 1000.0 / done as real;
+		print("SDF world ", w, "x", h, " view ", i, " ", ms, " ms per frame, ", 1000.0 / ms, " fps");
+	}
+	gfx::release(t);
+	gfx::close();
+	assert(bad == 0);
+}
