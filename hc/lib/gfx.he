@@ -230,6 +230,7 @@ var PK bool[>..] = []
 var PADX f32[>..] = []
 var PADB bool[>..] = []
 var PADP bool[>..] = []
+var PAD_LIVE bool = false
 PAD_A := 0; PAD_B := 1; PAD_X := 2; PAD_Y := 3; PAD_BACK := 4; PAD_START := 6; PAD_LB := 9; PAD_RB := 10; PAD_UP := 11; PAD_DOWN := 12; PAD_LEFT := 13; PAD_RIGHT := 14
 AXIS_LX := 0; AXIS_LY := 1; AXIS_RX := 2; AXIS_RY := 3; AXIS_LT := 4; AXIS_RT := 5
 var RK bool[>..] = []
@@ -571,6 +572,7 @@ frame_raw() bool:
 		if t == 259 || t == 260: BGF = true; continue
 		if t == 261 || t == 262: FGF = true; continue
 		if t == 1619: s_opengp(u32at(EVB[..], 16) as u32); continue
+		PAD_LIVE = t == 1617 || (PAD_LIVE && t != 768 && t != 1025 && t != 1792)
 		if t == 1616: if FOC { a := u8at(EVB[..], 20); v ~= u16at(EVB[..], 24); if v >= 32768 { v -= 65536 } if a < 6 { PADX[a] = clamp(v as f32 / 32767.0, -1.0, 1.0) } } continue
 		if t == 1617 || t == 1618: if FOC { b := u8at(EVB[..], 20); if b < 16 { if t == 1617 && !PADB[b] { PADP[b] = true } PADB[b] = t == 1617 } } continue
 		if t == 768 || t == 769: if FOC { key_event(u32at(EVB[..], 24), u32at(EVB[..], 28), EVB[36] != 0, EVB[37] != 0) } continue
@@ -670,6 +672,7 @@ inject_key(name const byte[:], down bool) bool:
 set_fullscreen(on bool) bool: WIN != 0 && s_fullscr(WIN, on)
 is_fullscreen() bool: WIN != 0 && s_wflags(WIN) & 1 != 0
 pad_axis(a int) f32: if a >= 0 && a < PADX.len { PADX[a] } else { 0.0 }
+pad_active() bool: PAD_LIVE
 pad_down(b int) bool: b >= 0 && b < PADB.len && PADB[b]
 pad_pressed(b int) bool: b >= 0 && b < PADP.len && PADP[b]
 inject_pad_axis(a int, v f32) bool:
