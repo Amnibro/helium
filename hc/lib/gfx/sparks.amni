@@ -24,6 +24,8 @@ var glow f32 = 1.0;
 var drag f32 = 0.6;
 var ground f32 = 0.0;
 var bounce f32 = 0.4;
+var lit f32 = 1.0;
+var toon bool = false;
 
 fn ready() bool { capacity > 0 }
 
@@ -35,7 +37,7 @@ fn init(count int) bool {
 	buf = gfx::buffer(gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_WRITE, n * 64, zero[..]);
 	sim = gfx::compute_pipeline(embed_shader("shaders/spark_sim.comp"));
 	pipe = gfx::pipeline(embed_shader("shaders/spark.vert"), embed_shader("shaders/spark.frag"),
-		gfx::PipelineDesc { depth_test: true, depth_write: false, blend: gfx::BLEND_ADD, depth_compare: gfx::COMPARE_LESS_EQUAL });
+		gfx::PipelineDesc { depth_test: true, depth_write: false, blend: gfx::BLEND_PREMULTIPLIED, depth_compare: gfx::COMPARE_LESS_EQUAL });
 	if !gfx::has_compute() { for k in n { cpu.push(Spark { float4 { 0.0, 0.0, 0.0, 0.0 }, float4 { 0.0, 0.0, 0.0, 0.0 }, float4 { 0.0, 0.0, 0.0, 0.0 }, float4 { 0.0, 0.0, 0.0, 0.0 } }); } }
 	capacity = n;
 	true
@@ -62,9 +64,32 @@ fn emit(pos float3, vel float3, life f32, rgba float4, size0 f32, size1 f32) {
 	next = (next + 1) % capacity;
 }
 
+const GLOW int = 0; const PUFF int = 1; const STAR int = 2; const WAVE int = 3; const STREAK int = 4; const DOT int = 5; const RING int = 7; const SLASH int = 8; const FLASH int = 9;
+fn shape(kind int, pos float3, vel float3, life f32, rgba float4, size f32, lift f32, seed f32) {
+	if capacity == 0 { return; }
+	pending.push(Spark { float4 { pos.x, pos.y, pos.z, life }, float4 { vel.x, vel.y, vel.z, life }, rgba, float4 { size, size, kind as f32 + clamp(seed, 0.0, 0.98), -lift } });
+	pending_slot.push(next);
+	next = (next + 1) % capacity;
+}
+fn roll(s uint&) f32 { s = s * 1103515245 + 12345; ((s >> 8) & 0xFFFF) as f32 / 65535.0 }
+fn spray(kind int, pos float3, dir float3, n int, speed f32, spread f32, life f32, rgba float4, size f32, lift f32, seed int) {
+	var s = seed as uint * 2654435761 + 977;
+	for k in n {
+		let j = float3 { roll(s) * 2.0 - 1.0, roll(s) * 2.0 - 1.0, roll(s) * 2.0 - 1.0 } * spread; let sp = speed * (0.57 + 0.86 * roll(s));
+		shape(kind, pos + j * (size * 0.7), (dir + j) * sp, life * (0.71 + 0.29 * roll(s)), rgba, size * (0.71 + 0.57 * roll(s)), lift, roll(s));
+	}
+}
+fn slash(pos float3, yaw f32, tilt f32, way f32, reach f32, life f32, rgba float4) { shape(SLASH, pos, float3 { yaw, tilt, way }, life, rgba, reach, 0.0, 0.0); }
 // A spray of n particles around dir with the given spread (0 = a line, 1 = a hemisphere).
 fn burst(pos float3, dir float3, n int, speed f32, spread f32, life f32, rgba float4, size f32, seed int) {
 	var s = seed as uint * 2654435761 + 12345;
+	if toon && n > 9 {
+		let few = max(amount, 0.57); let a = float4 { rgba.x, rgba.y, rgba.z, 1.0 };
+		spray(STAR, pos, dir, (n as f32 * 0.13 * few + 1.5) as int, speed * 0.9, spread, life, a, size * 1.9, 0.27, seed);
+		spray(DOT, pos, dir, (n as f32 * 0.23 * few + 1.5) as int, speed, spread, life * 0.9, a, size * 0.83, 0.0, seed + 3);
+		if n > 26 { spray(PUFF, pos, dir, (n as f32 * 0.07 + 2.0) as int, speed * 0.57, spread, life * 0.8, float4 { 0.5 + 0.5 * rgba.x, 0.5 + 0.5 * rgba.y, 0.5 + 0.5 * rgba.z, 0.93 }, size * 3.1, 1.07, seed + 7); shape(RING, pos, float3 { 0.0, 0.0, 0.0 }, 0.37, a, size * 11.0, 0.0, 0.0); }
+		return;
+	}
 	fn rnd(s uint&) f32 { s = s * 1103515245 + 12345; ((s >> 8) & 0xFFFF) as f32 / 65535.0 }
 	for k in (n as f32 * min(amount, 1.0) + 0.5) as int {
 		let jx = (rnd(s) * 2.0 - 1.0) * spread;
@@ -89,9 +114,12 @@ fn step(dt f32) {
 		for k in capacity {
 			var s = cpu[k];
 			if s.pos_life.w <= 0.0 { continue; }
-			var vx = (s.vel_span.x + gravity.x * dt) * e;
-			var vy = (s.vel_span.y + gravity.y * dt) * e;
-			var vz = (s.vel_span.z + gravity.z * dt) * e;
+			let kind = (s.size.z + 0.0001) as int;
+			if kind == 3 || kind >= 7 { s.pos_life.w -= dt; cpu[k] = s; n += 1; continue; }
+			let pull = (1.0 + s.size.w) * dt; let e2 = if kind == 1 || kind == 4 { e * exp(-3.7 * dt) } else { e };
+			var vx = (s.vel_span.x + gravity.x * pull) * e2;
+			var vy = (s.vel_span.y + gravity.y * pull) * e2;
+			var vz = (s.vel_span.z + gravity.z * pull) * e2;
 			var py = s.pos_life.y + vy * dt;
 			let hit = py < ground;
 			py = if hit { ground } else { py };
@@ -133,6 +161,6 @@ fn draw(view_proj gfx::mat4, right float3, up float3) {
 	if capacity == 0 { return; }
 	gfx::bind(pipe);
 	gfx::bind_storage_buffer(gfx::VERTEX, 0, buf);
-	gfx::uniforms(gfx::VERTEX, 0, ViewU { view_proj, float4 { right.x, right.y, right.z, 0.0 }, float4 { up.x, up.y, up.z, 0.0 } });
+	gfx::uniforms(gfx::VERTEX, 0, ViewU { view_proj, float4 { right.x, right.y, right.z, lit }, float4 { up.x, up.y, up.z, 0.0 } });
 	gfx::draw(capacity * 6);
 }

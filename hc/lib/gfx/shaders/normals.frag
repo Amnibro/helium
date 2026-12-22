@@ -27,7 +27,7 @@ void main() {
 #ifdef SURF_IMPOSTOR
 	imp_main();
 #else
-	if (imp_dither(gl_FragCoord.xy) < max(in_fade, near_cut((view * vec4(in_world, 1.0)).xyz, normalize(in_nrm).y, in_world.y, distance((view * vec4(in_world, 1.0)).xyz, vec3(0.0, 0.0, -near_fade.w)), near_fade))) discard;
+	if (imp_dither(gl_FragCoord.xy) < max(in_fade, near_cut((view * vec4(in_world, 1.0)).xyz, vec3(0.0, 0.0, -1.0), normalize(in_nrm).y, in_world.y, distance((view * vec4(in_world, 1.0)).xyz, vec3(0.0, 0.0, -near_fade.w)), near_fade))) discard;
 	if (alpha.x > 0.5 && alpha.x < 1.5) {
 		vec2 u0 = uv_sets.x > 0.5 ? in_uv.zw : in_uv.xy;
 		vec2 uv = vec2(dot(xm.xy, u0), dot(xm.zw, u0)) + xo.xy;
