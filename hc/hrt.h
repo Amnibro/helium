@@ -10,6 +10,12 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
+#if defined(__ANDROID__) && defined(HR_LOGCAT)
+#include <android/log.h>
+#define HR_ERR(...) do { fprintf(stderr, __VA_ARGS__); __android_log_print(ANDROID_LOG_ERROR, "helium", __VA_ARGS__); } while (0)
+#else
+#define HR_ERR(...) fprintf(stderr, __VA_ARGS__)
+#endif
 #include <stdlib.h>
 #include <math.h>
 #include <time.h>
@@ -30,9 +36,6 @@ __attribute__((weak)) uint64_t __errno_location(void) { return (uint64_t)(uintpt
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <dlfcn.h>
-#endif
-#if defined(__ANDROID__) && defined(HR_LOGCAT)
-#include <android/log.h>
 #endif
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -121,11 +124,7 @@ static __thread int64_t hr_pls, hr_pd;
 static __thread int hr_lr;
 static void hr_flush(void);
 static __thread jmp_buf *hr_cjb; static __thread char *hr_cmsg; static __thread int64_t hr_tid = -1; static int hr_mt;
-static __attribute__((noreturn, cold)) void hr_die(const char *m, const char *loc) { if (hr_pd > 0 && hr_pls <= hr_ob.n) hr_ob.n = hr_pls; hr_pd = 0; if (hr_cjb) { size_t k = strlen(m) + strlen(loc) + 4; hr_cmsg = malloc(k); snprintf(hr_cmsg, k, "%s (%s)", m, loc); longjmp(*hr_cjb, 1); } hr_flush();
-#if defined(__ANDROID__) && defined(HR_LOGCAT)
-	__android_log_print(ANDROID_LOG_ERROR, "helium", "helium runtime error: %s (%s)", m, loc);
-#endif
-	fprintf(stderr, "helium runtime error: %s (%s)\n", m, loc); exit(1); }
+static __attribute__((noreturn, cold)) void hr_die(const char *m, const char *loc) { if (hr_pd > 0 && hr_pls <= hr_ob.n) hr_ob.n = hr_pls; hr_pd = 0; if (hr_cjb) { size_t k = strlen(m) + strlen(loc) + 4; hr_cmsg = malloc(k); snprintf(hr_cmsg, k, "%s (%s)", m, loc); longjmp(*hr_cjb, 1); } hr_flush(); HR_ERR("helium runtime error: %s (%s)\n", m, loc); exit(1); }
 static inline int64_t hr_rget(void *q, int sz) { return sz == 1 ? *(int8_t*)q : sz == 2 ? *(int16_t*)q : sz == 4 ? *(int32_t*)q : *(int64_t*)q; }
 #if HR_ALIAS
 typedef struct { uint8_t *head; int64_t n; uint8_t **mb; int64_t *mc; } hr_ch;
@@ -159,11 +158,11 @@ static int64_t hr_rcap(const uint8_t *b) { return ((const int64_t *)b)[-1]; }
 #define HR_MADV MADV_REMOVE
 #include <sys/syscall.h>
 #include <sys/resource.h>
-static int hr_mfd(void) { static int up; if (!__atomic_exchange_n(&up, 1, __ATOMIC_RELAXED)) { struct rlimit r; if (!getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur < r.rlim_max) { r.rlim_cur = r.rlim_max; setrlimit(RLIMIT_NOFILE, &r); } } int fd = (int)syscall(SYS_memfd_create, "hr", 1u); if (fd < 0) { fprintf(stderr, "helium runtime error: could not make array storage (%s)\n", strerror(errno)); exit(1); } return fd; }
+static int hr_mfd(void) { static int up; if (!__atomic_exchange_n(&up, 1, __ATOMIC_RELAXED)) { struct rlimit r; if (!getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur < r.rlim_max) { r.rlim_cur = r.rlim_max; setrlimit(RLIMIT_NOFILE, &r); } } int fd = (int)syscall(SYS_memfd_create, "hr", 1u); if (fd < 0) { HR_ERR("helium runtime error: could not make array storage (%s)\n", strerror(errno)); exit(1); } return fd; }
 #endif
-static uint8_t *hr_mapf(int64_t s, int64_t fd) { s = (s + 16383) & ~(int64_t)16383; void *p = mmap(NULL, (size_t)(16384 + s + HR_GRD), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) { fprintf(stderr, "helium runtime error: out of address space\n"); exit(1); } uint8_t *b = (uint8_t *)p + 16384; mprotect(b + s, HR_GRD, PROT_NONE);
+static uint8_t *hr_mapf(int64_t s, int64_t fd) { s = (s + 16383) & ~(int64_t)16383; void *p = mmap(NULL, (size_t)(16384 + s + HR_GRD), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) { HR_ERR("helium runtime error: out of address space\n"); exit(1); } uint8_t *b = (uint8_t *)p + 16384; mprotect(b + s, HR_GRD, PROT_NONE);
 #if HR_MFD
-	fd = fd < 0 ? hr_mfd() : fd; if (ftruncate((int)fd, (off_t)s) || mmap(b, (size_t)s, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)fd, 0) == MAP_FAILED) { fprintf(stderr, "helium runtime error: out of memory for an array (%s)\n", strerror(errno)); exit(1); } ((int64_t *)b)[-3] = fd;
+	fd = fd < 0 ? hr_mfd() : fd; if (ftruncate((int)fd, (off_t)s) || mmap(b, (size_t)s, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)fd, 0) == MAP_FAILED) { HR_ERR("helium runtime error: out of memory for an array (%s)\n", strerror(errno)); exit(1); } ((int64_t *)b)[-3] = fd;
 #endif
 	((int64_t *)b)[-1] = s; return b; }
 #define hr_map(s) hr_mapf((s), -1)
@@ -188,21 +187,23 @@ static uint8_t *hr_take(void) { return hr_nfree ? hr_free[--hr_nfree] : hr_map(H
 #define HR_CHAINED(b) 0
 #define HR_MFD 0
 #define HR_MADV MADV_DONTNEED
-static int64_t hr_rmin = HR_RSZ; static uint8_t **hr_sb; static int64_t *hr_ss, hr_sn, hr_sc; static pthread_mutex_t hr_smu = PTHREAD_MUTEX_INITIALIZER;
+static int64_t hr_rmin = HR_RSZ, hr_bkd; static uint8_t **hr_sb;
+#if defined(__ANDROID__) && !defined(GS_STACK_RESERVE)
+#define HR_TIER(k) ((k) < (int64_t)140 << 30 ? HR_RSZ : (k) < (int64_t)240 << 30 ? (int64_t)1 << 26 : (int64_t)1 << 25)
+#else
+#define HR_TIER(k) __atomic_load_n(&hr_rmin, __ATOMIC_RELAXED)
+#endif
+static int64_t *hr_ss, hr_sn, hr_sc; static pthread_mutex_t hr_smu = PTHREAD_MUTEX_INITIALIZER;
 static int64_t hr_rcap(const uint8_t *b) { int64_t c = HR_RSZ; pthread_mutex_lock(&hr_smu); for (int64_t i = 0; i < hr_sn; i++) if (hr_sb[i] == b) { c = hr_ss[i]; break; } pthread_mutex_unlock(&hr_smu); return c; }
-static void hr_unmap(uint8_t *b) { int64_t c = HR_RSZ; pthread_mutex_lock(&hr_smu); for (int64_t i = 0; i < hr_sn; i++) if (hr_sb[i] == b) { c = hr_ss[i]; hr_sb[i] = hr_sb[--hr_sn]; hr_ss[i] = hr_ss[hr_sn]; break; } pthread_mutex_unlock(&hr_smu); munmap(b, (size_t)c + 65536); }
+static void hr_unmap(uint8_t *b) { int64_t c = HR_RSZ; pthread_mutex_lock(&hr_smu); for (int64_t i = 0; i < hr_sn; i++) if (hr_sb[i] == b) { c = hr_ss[i]; hr_sb[i] = hr_sb[--hr_sn]; hr_ss[i] = hr_ss[hr_sn]; break; } pthread_mutex_unlock(&hr_smu); munmap(b, (size_t)c + 65536); __atomic_sub_fetch(&hr_bkd, c, __ATOMIC_RELAXED); }
 static __attribute__((noinline, cold, pure)) int hr_ovbad(const uint8_t *b, int64_t x) { return x > hr_rcap(b); }
 #define HR_OVER(b, x, loc) do { if (HR_UNLIKELY((x) > __atomic_load_n(&hr_rmin, __ATOMIC_RELAXED)) && hr_ovbad((b), (x))) hr_die("array grew past its reservation; build with -DGS_STACK_RESERVE=<bytes> to raise it", (loc)); } while (0)
 static uint8_t *hr_take(void) {
 	if (hr_nfree) return hr_free[--hr_nfree];
-	int64_t s = __atomic_load_n(&hr_rmin, __ATOMIC_RELAXED); void *p;
+	int64_t s = HR_TIER(__atomic_load_n(&hr_bkd, __ATOMIC_RELAXED)); void *p;
 	while ((p = mmap(NULL, (size_t)s + 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)) == MAP_FAILED && s > ((int64_t)1 << 24)) s >>= 1;
-	if (p == MAP_FAILED) {
-#if defined(__ANDROID__) && defined(HR_LOGCAT)
-		__android_log_print(ANDROID_LOG_ERROR, "helium", "helium runtime error: out of address space");
-#endif
-		fprintf(stderr, "helium runtime error: out of address space\n"); exit(1); }
-	mprotect((uint8_t *)p + s, 65536, PROT_NONE);
+	if (p == MAP_FAILED) { HR_ERR("helium runtime error: out of address space\n"); exit(1); }
+	mprotect((uint8_t *)p + s, 65536, PROT_NONE); __atomic_add_fetch(&hr_bkd, s, __ATOMIC_RELAXED);
 	if (s < HR_RSZ) { pthread_mutex_lock(&hr_smu); if (hr_sn == hr_sc) { hr_sc = hr_sc ? hr_sc * 2 : 64; hr_sb = realloc(hr_sb, (size_t)hr_sc * sizeof *hr_sb); hr_ss = realloc(hr_ss, (size_t)hr_sc * sizeof *hr_ss); } hr_sb[hr_sn] = p; hr_ss[hr_sn++] = s; if (s < hr_rmin) __atomic_store_n(&hr_rmin, s, __ATOMIC_RELAXED); pthread_mutex_unlock(&hr_smu); }
 	return p;
 }
@@ -406,9 +407,6 @@ static inline int hr_strcmp(hsl a, hsl b) { int64_t n = a.n < b.n ? a.n : b.n; i
 static inline hsl hr_str(const char *s, int64_t n) { return (hsl){ (uint8_t *)s, n }; }
 static inline void hr_ob_put(const void *p, int64_t n) { hr_append(&hr_ob, p, n, 1); if (hr_ob.n > 65536) hr_flush(); }
 static pthread_mutex_t hr_omu = PTHREAD_MUTEX_INITIALIZER;
-#if defined(__ANDROID__) && defined(HR_LOGCAT)
-#include <android/log.h>
-#endif
 static void hr_flush(void) { if (!hr_ob.n) return; if (hr_mt) pthread_mutex_lock(&hr_omu);
 #if defined(__ANDROID__) && defined(HR_LOGCAT)
 	{ char *z = malloc((size_t)hr_ob.n + 1); memcpy(z, hr_ob.b, (size_t)hr_ob.n); z[hr_ob.n] = 0; __android_log_write(ANDROID_LOG_INFO, "helium", z); free(z); }
