@@ -191,6 +191,7 @@ extern "libSDL3.so.0" {
 	s_rmsurf(s uint) = "SDL_DestroySurface";
 }
 var DEV uint = 0
+var UPTB uint[21] = [0; 21]
 var WIN uint = 0
 var VIDI = false
 var SHF u32 = 0
@@ -399,7 +400,7 @@ tclear(t Tab&, what const byte[:]): t.what.clear(); t.what.append(what); t.gens.
 tslot(t Texture) int: tget(TTEX, t.id)
 bslot(b Buffer) int: tget(TBUF, b.id)
 reset():
-	DEV = 0; WIN = 0; VIDI = false; SHF = 0; FLAGS = 0; SCR = Texture{0}; SCRD = Texture{0}; SW = 0; SH = 0; CMD = 0; PASS = 0; CPASS = 0; TG = Tg{0, [0; 4], 0, false, 0}; PIPE = -1; COMP = -1
+	UPTB = [0; 21]; DEV = 0; WIN = 0; VIDI = false; SHF = 0; FLAGS = 0; SCR = Texture{0}; SCRD = Texture{0}; SW = 0; SH = 0; CMD = 0; PASS = 0; CPASS = 0; TG = Tg{0, [0; 4], 0, false, 0}; PIPE = -1; COMP = -1
 	for k 3 { SB[k] = 0; TB[k] = 0; BB[k] = 0; UP[k] = 0 } VBB = 0; IXB = false; CRT = 0; CRB = 0; QUIT = false; BTN = 0; PBTN = 0; RBTN = 0
 	KEYS.clear(); PK.clear(); RK.clear(); KEYS.resize(512, false); PK.resize(512, false); RK.resize(512, false); PADX.clear(); PADX.resize(6, 0.0); PADB.clear(); PADB.resize(16, false); PADP.clear(); PADP.resize(16, false); CLK.clear(); CLK.resize(32, 0)
 	MX = 0.0; MY = 0.0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; MIN = false; FOC = false; MREL = false; CURV = false; WW = 0; WH = 0; WPW = 0; WPH = 0
@@ -517,7 +518,7 @@ open_headless(width int, height int, flags int = 0) bool: start(false, "", width
 close_raw():
 	if DEV != 0:
 		if PASS != 0 { s_epass(PASS) } if CPASS != 0 { s_ecomp(CPASS) } PASS = 0; CPASS = 0; submit(); s_idle(DEV); fence_wait(HF0); fence_wait(HF1); HF0 = 0; HF1 = 0; release_pipelines(); release_resources()
-		if WIN != 0 { s_unclaim(DEV, WIN) } s_rmdev(DEV)
+		if WIN != 0 { s_unclaim(DEV, WIN) } for t UPTB { if t != 0 { s_rmtb(DEV, t) } } s_rmdev(DEV)
 	if WIN != 0: s_relm(WIN, false); s_showc(); s_rmwin(WIN)
 	if VIDI: s_quit(32)
 	reset()
@@ -745,12 +746,15 @@ upload_buffer(buf uint, off int, data const byte[:], zeros int, fresh bool, cyc 
 upload_chunk(buf uint, off int, data const byte[:], total int, fresh bool, cyc bool, what const byte[:]) bool:
 	c := copy_cmd(fresh, what)
 	if c == 0: return false
-	tb := transfer(total, true)
+	hold := !fresh && total <= 1 << 20; q ~= 12
+	while hold && 1 << q < total: q += 1
+	if hold && UPTB[q] == 0: UPTB[q] = transfer(1 << q, true)
+	tb := if hold { UPTB[q] } else { transfer(total, true) }
 	if tb == 0: if fresh { s_cancel(c) } return false
-	p := s_map(DEV, tb, false); ffi::write(p, data)
+	p := s_map(DEV, tb, hold); ffi::write(p, data)
 	zeros := total - data.len
 	if zeros > 0: z byte[>..] ~= []; z.resize(min(zeros, 1 << 20), 0); o ~= 0; while o < zeros { k := min(zeros - o, z.len); ffi::write(p + (data.len + o) as uint, z[..k]); o += k }
-	s_unmap(DEV, tb); cp := s_bcopy(c); src ~= CLoc{tb, 0}; dst ~= CBReg{buf, off as u32, total as u32}; s_upb(cp, pp(src), pp(dst), cyc); s_ecopy(cp); s_rmtb(DEV, tb); copy_done(c, fresh)
+	s_unmap(DEV, tb); cp := s_bcopy(c); src ~= CLoc{tb, 0}; dst ~= CBReg{buf, off as u32, total as u32}; s_upb(cp, pp(src), pp(dst), cyc); s_ecopy(cp); if !hold { s_rmtb(DEV, tb) } copy_done(c, fresh)
 buffer(usage int, size int, data const byte[:]) Buffer:
 	h ~= Buffer{0}
 	if !need("buffer"): return h

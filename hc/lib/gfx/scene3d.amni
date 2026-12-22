@@ -2362,10 +2362,10 @@ fn gather() {
 				let rp = if joint_base >= 0 || lod_px <= 0.0 || dn <= 0.0 { 1.0e15 } else { dl_k * rr / dn };
 				let im = item_mat(ii, pi);
 				if im == -2 { continue; }
-				let mo = if im >= 0 { gltf::materials[im] } else { gltf::default_material() };
-				let far_skin = joint_base >= 0 && skin_lod > 0.0 && mo.alpha_mode == gltf::ALPHA_OPAQUE && (items[ii].shadow_only || dist > skin_lod) && prim_lod(pi) >= 0 && lod_first[pi] + lod_count[pi] <= uploaded_indices;
+				let mam = if im >= 0 { gltf::materials[im].alpha_mode } else { gltf::ALPHA_OPAQUE }; let mtr = im >= 0 && gltf::materials[im].trans > 0.0;
+				let far_skin = joint_base >= 0 && skin_lod > 0.0 && mam == gltf::ALPHA_OPAQUE && (items[ii].shadow_only || dist > skin_lod) && prim_lod(pi) >= 0 && lod_first[pi] + lod_count[pi] <= uploaded_indices;
 				if far_skin && lod_count[pi] == 0 { continue; }
-				batch.push(Batch { pi, ii, ni, joint_base, model, d, mo.alpha_mode, prev_model, prev_base, !items[ii].shadow_only && (joint_base >= 0 || in_view(gfx::mul(view_proj, model), pr.lo, pr.hi)), mo.trans > 0.0, wb, pwb, -1, if far_skin { 1 } else { 0 }, if joint_base < 0 { meshlet_slot(pi, model, mo.double_sided, mo.no_shadow) } else { -1 }, dlod_level(pi, rp, lod_px), dlod_level(pi, rp, lod_px * lod_shadow), -1, true });
+				batch.push(Batch { pi, ii, ni, joint_base, model, d, mam, prev_model, prev_base, !items[ii].shadow_only && (joint_base >= 0 || in_view(gfx::mul(view_proj, model), pr.lo, pr.hi)), mtr, wb, pwb, -1, if far_skin { 1 } else { 0 }, if joint_base < 0 { meshlet_slot(pi, model, im >= 0 && gltf::materials[im].double_sided, im >= 0 && gltf::materials[im].no_shadow) } else { -1 }, dlod_level(pi, rp, lod_px), dlod_level(pi, rp, lod_px * lod_shadow), -1, true });
 			}
 		}
 	}
@@ -2640,7 +2640,7 @@ fn dlod_level(pi int, rpx f32, per f32) int {
 	lodgen::pick(counts[..n + 1], n, a, per)
 }
 fn draw_prim(b const Batch&) {
-	if b.inst >= 0 && b.lod == 2 { imp_draw(b); st_draws += 1; return; }
+	if b.inst >= 0 && b.lod == 2 { lit_mat = -2; imp_draw(b); st_draws += 1; return; }
 	if b.ml >= 0 {
 		let ak = (b.ml * 2 + (if inst_all { 1 } else { 0 })) * 8;
 		if ml_plain && (ak + 3 >= ml_args.len || ml_args[ak] == 0) { return; }
@@ -4180,6 +4180,7 @@ fn surface_of(m gltf::Material) SurfaceU {
 }
 
 fn bind_frame_lit() {
+	lit_mat = -2;
 	gfx::uniforms(gfx::FRAGMENT, 0, frame_u);
 	gfx::uniforms(gfx::FRAGMENT, 2, ext_zero);
 	ext_pushed = true;
@@ -4199,9 +4200,16 @@ fn bind_frame_lit() {
 	gfx::bind_texture(gfx::FRAGMENT, 15, envmap::texture(), envmap::smp);
 	gi_bind();
 }
+var lit_mat int = -2;
+var lit_far bool = false;
 fn draw_lit(b const Batch&) {
-	let m = bmat(b);
 	gfx::uniforms(gfx::VERTEX, 0, draw_uniforms(b, view_proj));
+	let mi = item_mat(b.item, b.prim);
+	if mi < 0 || mi != lit_mat || lit_far != (b.lod == 2) { lit_mat = if lit_surface(b) { -2 } else { mi }; lit_far = b.lod == 2; }
+	draw_prim(b);
+}
+fn lit_surface(b const Batch&) bool {
+	let m = bmat(b);
 	var su = surface_of(m);
 	if b.lod == 2 { su.base = f4(1.0, 1.0, 1.0, 1.0); su.alpha = f4(0.0, 0.0, 0.0, MSAA as f32); su.tri = f4(0.0, 0.0, 0.0, 0.0); }
 	if m.ext { su.misc.w = linalg::f(sqrt((b.model.c0.x * b.model.c0.x + b.model.c0.y * b.model.c0.y + b.model.c0.z * b.model.c0.z) as real)); }
@@ -4217,7 +4225,7 @@ fn draw_lit(b const Batch&) {
 		gfx::bind_texture(gfx::FRAGMENT, 9, if sk { sss_out } else if trans_tex.id != 0 { trans_tex } else { white }, if sk { smp_point } else { smp_trans });
 		bound_sk = sk;
 	}
-	draw_prim(b);
+	m.ext
 }
 
 fn sss_skin(m gltf::Material) bool { m.shading == 1 && !m.ext && m.alpha_mode == gltf::ALPHA_OPAQUE }
@@ -4325,6 +4333,19 @@ fn prime_color(d gfx::PassDesc, ez bool) {
 		}
 	}
 }
+var lit_ord int[>..] = [];
+var lit_pid u32[>..] = [];
+var lit_at int[>..] = [];
+fn lit_sort() {
+	lit_ord.clear(); lit_pid.clear(); lit_at.clear();
+	lit_at.resize(gltf::materials.len + 2, 0);
+	var n = 0;
+	for bi in batch.len { let b .= batch[bi]; if b.mode != gltf::ALPHA_BLEND && !b.trans && b.vis { lit_at[item_mat(b.item, b.prim) + 2] += 1; n += 1; } }
+	for k in 1..lit_at.len { lit_at[k] += lit_at[k - 1]; }
+	lit_ord.resize(n, 0); lit_pid.resize(n, 0);
+	var last = -1;
+	for bi in batch.len { let b .= batch[bi]; if b.mode != gltf::ALPHA_BLEND && !b.trans && b.vis { let k = item_mat(b.item, b.prim) + 1; let at = lit_at[k]; lit_ord[at] = bi; lit_pid[at] = if k == last { lit_pid[at - 1] } else { lit_pipe(bmat(b)).id }; last = k; lit_at[k] += 1; } }
+}
 fn color_pass() {
 	inst_all = false;
 	let clear = x4(if see_through { float3 { 0.0, 0.0, 0.0 } } else if sky.backdrop_on { sky.backdrop } else { sky.horizon }, 1.0);
@@ -4342,6 +4363,7 @@ fn color_pass() {
 	gfx::uniforms(gfx::FRAGMENT, 0, sky_u());
 	gfx::draw(3);
 	sss_mode = if sss_ran && !capturing { 2 } else { 0 };
+	lit_sort();
 	var frame_bound = false;
 	let p0 = if ez { pipe_lit_z } else { pipe_lit };
 	let p1 = if ez { pipe_lit_two_z } else { pipe_lit_two };
@@ -4350,10 +4372,9 @@ fn color_pass() {
 		let pp = if pass == 0 { p0 } else if pass == 1 { p1 } else if pass == 2 { pipe_cut } else { pipe_cut_two };
 		let match_pp = if pass == 0 { pipe_lit } else if pass == 1 { pipe_lit_two } else if pass == 2 { pipe_cut } else { pipe_cut_two };
 		var cur u32 = 0;
-		for bi in batch.len {
-			let b .= batch[bi];
-			if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis { continue; }
-			if lit_pipe(bmat(b)).id != match_pp.id { continue; }
+		for oi in lit_ord.len {
+			if lit_pid[oi] != match_pp.id { continue; }
+			let b .= batch[lit_ord[oi]];
 			let fp = if (b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0) || near_batch(b) { pipe_fade[pass] } else { pp };
 			if fp.id != cur {
 				gfx::bind(fp);
@@ -4365,7 +4386,9 @@ fn color_pass() {
 		}
 	}
 	sss_mode = 0;
+	lit_mat = -2;
 	pane_draw();
+	lit_mat = -2;
 	var any_trans = false;
 	for bi in batch.len { if batch[bi].trans && batch[bi].vis { any_trans = true; break; } }
 	if any_trans && !capturing {
