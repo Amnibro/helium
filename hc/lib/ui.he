@@ -4135,6 +4135,7 @@ gfx_key(i int) int:
 	names const byte[:][16] := ["Left Shift", "Right Shift", "Left Ctrl", "Right Ctrl", "Delete", "Return", "Keypad Enter", "Tab", "Backspace", "Home", "End", "PageDown", "PageUp", "Up", "Down", "Escape"]
 	if renderer.keys[i] == 0: renderer.keys[i] = gfx::scancode(names[i])
 	renderer.keys[i]
+cmd_key(c Context, key int, on bool): if on || input_is_key_down(c, key) { input_key(c, key, on) }
 input_gfx_key(c Context, e gfx::Event):
 	cmd := e.mods & (gfx::MOD_CTRL | gfx::MOD_GUI) != 0
 	shift := e.mods & gfx::MOD_SHIFT != 0
@@ -4160,15 +4161,15 @@ input_gfx_key(c Context, e gfx::Event):
 		input_key(c, if cmd { KEY_TEXT_WORD_LEFT } else { KEY_LEFT }, e.down);
 	else if sc == gfx::scancode("Right"):
 		input_key(c, if cmd { KEY_TEXT_WORD_RIGHT } else { KEY_RIGHT }, e.down);
-	else if e.keycode == 'a': input_key(c, KEY_TEXT_SELECT_ALL, e.down && cmd);
+	else if e.keycode == 'a': cmd_key(c, KEY_TEXT_SELECT_ALL, e.down && cmd);
 	else if e.keycode == 'z':
-		input_key(c, if shift { KEY_TEXT_REDO } else { KEY_TEXT_UNDO }, e.down && cmd);
-	else if e.keycode == 'y': input_key(c, KEY_TEXT_REDO, e.down && cmd);
-	else if e.keycode == 'c': input_key(c, KEY_COPY, e.down && cmd);
-	else if e.keycode == 'x': input_key(c, KEY_CUT, e.down && cmd);
+		cmd_key(c, if shift { KEY_TEXT_REDO } else { KEY_TEXT_UNDO }, e.down && cmd);
+	else if e.keycode == 'y': cmd_key(c, KEY_TEXT_REDO, e.down && cmd);
+	else if e.keycode == 'c': cmd_key(c, KEY_COPY, e.down && cmd);
+	else if e.keycode == 'x': cmd_key(c, KEY_CUT, e.down && cmd);
 	else if e.keycode == 'v':
 		if e.down && cmd: set_clipboard(c, gfx::clipboard())
-		input_key(c, KEY_PASTE, e.down && cmd);
+		cmd_key(c, KEY_PASTE, e.down && cmd);
 	else:
 		;
 touch_cancel(c Context):
