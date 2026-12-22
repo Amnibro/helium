@@ -1990,6 +1990,7 @@ fn remap_new(asset int) int { let r = item_remap.len; let ms = gltf::assets[asse
 fn item_mat(ii int, prim int) int { let m = gltf::prims[prim].material; if ii < 0 || m < 0 || items[ii].remap < 0 { return m; } let ms = gltf::assets[items[ii].asset].materials; if m >= ms.first && m < ms.first + ms.count { item_remap[items[ii].remap + m - ms.first] } else { m } }
 fn item_material(item int, k int) gltf::Material { let ms = gltf::assets[items[item].asset].materials; let m = if items[item].remap < 0 { ms.first + k } else { item_remap[items[item].remap + k] }; gltf::materials[m] }
 fn recolor(item int, k int, m gltf::Material) { let ms = gltf::assets[items[item].asset].materials; if k < 0 || k >= ms.count { return; } if items[item].remap < 0 { items[item].remap = remap_new(items[item].asset); } let at = items[item].remap + k; if item_remap[at] == ms.first + k { gltf::materials.push(m); item_remap[at] = gltf::materials.len - 1; } else { gltf::materials[item_remap[at]] = m; } }
+fn shadeless(b const Batch&) bool { let m = item_mat(b.item, b.prim); m >= 0 && gltf::materials[m].no_shadow }
 fn bmat(b const Batch&) gltf::Material { let m = item_mat(b.item, b.prim); if m >= 0 { gltf::materials[m] } else { gltf::default_material() } }
 fn material_of(prim int) gltf::Material {
 	let m = gltf::prims[prim].material;
@@ -2568,7 +2569,8 @@ fn draw_uniforms_ex(b const Batch&, vp gfx::mat4, need_norm bool, need_motion bo
 	}
 	let sw = b.inst < 0 && b.item >= 0 && items[b.item].sway > 0.0;
 	let pl = if sw { items[b.item].place } else { gfx::mat4_identity };
-	let wm = bmat(b);
+	let wk = item_mat(b.item, b.prim);
+	let wet = wk >= 0 && gltf::materials[wk].shading == 4 && gltf::materials[wk].shade_a.w > 0.5 && gltf::materials[wk].shade_a.w < 1.5;
 	DrawU {
 		model: b.model, model_normal: if need_norm { linalg::normal_matrix(b.model) } else { gfx::mat4_identity }, view_proj: vp, prev_model: b.prev_model,
 		deform: f4(b.joint_base as f32, pr.mfirst as f32, pr.targets as f32, pr.vfirst as f32),
@@ -2577,7 +2579,7 @@ fn draw_uniforms_ex(b const Batch&, vp gfx::mat4, need_norm bool, need_motion bo
 		inst: if b.inst >= 0 { let o, _ = inst_slice(b); f4(instances[b.inst].first as f32, o as f32, instances[b.inst].sway, instances[b.inst].top) } else { f4(0.0, -1.0, if sw { items[b.item].sway } else { 0.0 }, 0.0) },
 		sway_o: if sw { f4(pl.c3.x, pl.c3.y, pl.c3.z, items[b.item].top * linalg::f(sqrt((pl.c1.x * pl.c1.x + pl.c1.y * pl.c1.y + pl.c1.z * pl.c1.z) as real))) } else { f4(0.0, 0.0, 0.0, 1.0) },
 		wind: wind_u, wind_t: f4(wind.time, wind_prev, min(pushers.len, 4) as f32, min(if prev_pushers.len > 0 { prev_pushers.len } else { pushers.len }, 4) as f32), push: push_u, prev_push: ppush_u,
-		water: if wm.shading == 4 && wm.shade_a.w > 0.5 && wm.shade_a.w < 1.5 { f4(wm.shade_b.x, wm.shade_b.y, wm.shade_b.z, 1.0) } else { f4(0.0, 0.0, 0.0, 0.0) }, water_t: f4(world_time, water_prev, 0.0, 0.0)
+		water: if wet { f4(gltf::materials[wk].shade_b.x, gltf::materials[wk].shade_b.y, gltf::materials[wk].shade_b.z, 1.0) } else { f4(0.0, 0.0, 0.0, 0.0) }, water_t: f4(world_time, water_prev, 0.0, 0.0)
 	}
 }
 fn draw_uniforms(b const Batch&, vp gfx::mat4) DrawU { draw_uniforms_ex(b, vp, true, false) }
@@ -2885,7 +2887,7 @@ fn setup_cascades() {
 	var shi = linalg::v3(-1.0e30, -1.0e30, -1.0e30);
 	if sun.fit {
 		for b in batch {
-			if b.mode == gltf::ALPHA_BLEND || bmat(b).no_shadow || (b.item >= 0 && !items[b.item].shadow) || (b.inst >= 0 && !instances[b.inst].shadow) { continue; }
+			if b.mode == gltf::ALPHA_BLEND || shadeless(b) || (b.item >= 0 && !items[b.item].shadow) || (b.inst >= 0 && !instances[b.inst].shadow) { continue; }
 			if b.inst >= 0 {
 				for k in 8 {
 					let q = corner(instances[b.inst].lo, instances[b.inst].hi, k);
@@ -3621,8 +3623,7 @@ fn shadow_pass() {
 		for bi in batch.len {
 			let b .= batch[bi];
 			if b.mode == gltf::ALPHA_BLEND { continue; }
-			let m = bmat(b);
-			if m.no_shadow || (b.item >= 0 && !items[b.item].shadow) || (b.inst >= 0 && !instances[b.inst].shadow) || (c >= shadow_cache_from && b.joint_base >= 0) { continue; }
+			if shadeless(b) || (b.item >= 0 && !items[b.item].shadow) || (b.inst >= 0 && !instances[b.inst].shadow) || (c >= shadow_cache_from && b.joint_base >= 0) { continue; }
 			if b.inst >= 0 {
 				if instances[b.inst].nc[c * 3 + b.lod] <= 0 { continue; }
 			} else if b.joint_base < 0 {
@@ -3630,6 +3631,7 @@ fn shadow_pass() {
 				if pr.targets == 0 && (b.item < 0 || items[b.item].sway == 0.0) && !in_view(gfx::mul(vp, b.model), pr.lo, pr.hi) { continue; }
 			}
 			if b.inst >= 0 && b.lod == 2 { last_vp = vp; imp_back = if sh_mask { pipe_shadow } else { pipe_shadow_op }; draw_prim(b); continue; }
+			let m = bmat(b);
 			gfx::uniforms(gfx::VERTEX, 0, draw_uniforms_ex(b, vp, false, false));
 			if m.alpha_mode == gltf::ALPHA_MASK {
 				if !sh_mask { gfx::bind(pipe_shadow); sh_mask = true; }
@@ -3776,7 +3778,7 @@ fn local_shadow_prepare() {
 		for x in v { h = vsm_mix(h, (x * 65536.0) as int); }
 		for bi in batch.len {
 			let b .= batch[bi];
-			if b.mode == gltf::ALPHA_BLEND || bmat(b).no_shadow || (b.item >= 0 && !items[b.item].shadow) || (b.inst >= 0 && !instances[b.inst].shadow) { continue; }
+			if b.mode == gltf::ALPHA_BLEND || shadeless(b) || (b.item >= 0 && !items[b.item].shadow) || (b.inst >= 0 && !instances[b.inst].shadow) { continue; }
 			if local_hits(b, c) { h = vsm_mix(h, vsm_batch_hash(b)); }
 		}
 		let id = local_id[c];
@@ -3853,14 +3855,14 @@ fn local_shadow_pass() {
 		for bi in batch.len {
 			let b .= batch[bi];
 			if b.mode == gltf::ALPHA_BLEND { continue; }
-			let m = bmat(b);
-			if m.no_shadow || (b.item >= 0 && !items[b.item].shadow) { continue; }
+			if shadeless(b) || (b.item >= 0 && !items[b.item].shadow) { continue; }
 			if b.inst >= 0 {
 				if !instances[b.inst].shadow { continue; }
 				if inst_local_base >= 0 { if local_nc[inst_local_base + b.inst * 3 + b.lod] <= 0 { continue; } }
 				else if !local_hits(b, c) { continue; }
 			} else if !local_hits(b, c) { continue; }
 			if b.inst >= 0 && b.lod == 2 { last_vp = vp; imp_back = if ls_mask { pipe_shadow } else { pipe_shadow_op }; draw_prim(b); continue; }
+			let m = bmat(b);
 			gfx::uniforms(gfx::VERTEX, 0, draw_uniforms_ex(b, vp, false, false));
 			if m.alpha_mode == gltf::ALPHA_MASK {
 				if !ls_mask { gfx::bind(pipe_shadow); ls_mask = true; }
@@ -4229,7 +4231,7 @@ fn lit_surface(b const Batch&) bool {
 }
 
 fn sss_skin(m gltf::Material) bool { m.shading == 1 && !m.ext && m.alpha_mode == gltf::ALPHA_OPAQUE }
-fn sss_draws(b const Batch&) bool { b.vis && !b.trans && b.mode != gltf::ALPHA_BLEND && sss_skin(bmat(b)) }
+fn sss_draws(b const Batch&) bool { let m = item_mat(b.item, b.prim); b.vis && !b.trans && b.mode != gltf::ALPHA_BLEND && m >= 0 && gltf::materials[m].shading == 1 && !gltf::materials[m].ext && gltf::materials[m].alpha_mode == gltf::ALPHA_OPAQUE }
 fn sss_dist(m gltf::Material) float4 { let a = max(m.shade_a.x, 0.00001); let b = max(m.shade_a.y, 0.00001); let c = max(m.shade_a.z, 0.00001); f4(a, b, c, max(a, max(b, c))) }
 fn sss_find(d float4) int { var k = 0; while k < sss_np && (sss_u.prof[k].x != d.x || sss_u.prof[k].y != d.y || sss_u.prof[k].z != d.z) { k += 1; } k }
 fn sss_target() gfx::Texture { sss_out }
