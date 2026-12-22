@@ -103,6 +103,11 @@ extern "libSDL3.so.0" {
 	s_flushev(t u32) = "SDL_FlushEvent";
 	s_poll(e uint) bool = "SDL_PollEvent";
 	s_opengp(id u32) uint = "SDL_OpenGamepad";
+	s_rumble(g uint, lo u16, hi u16, ms u32) bool = "SDL_RumbleGamepad";
+	s_haps(n uint) uint = "SDL_GetHaptics";
+	s_hopen(id u32) uint = "SDL_OpenHaptic";
+	s_hready(h uint) bool = "SDL_InitHapticRumble";
+	s_hplay(h uint, power f32, ms u32) bool = "SDL_PlayHapticRumble";
 	s_fullscr(w uint, on bool) bool = "SDL_SetWindowFullscreen";
 	s_push(e uint) bool = "SDL_PushEvent";
 	s_regev(n i32) u32 = "SDL_RegisterEvents";
@@ -571,7 +576,7 @@ frame_raw() bool:
 		if t == 256 || t == 528: QUIT = true; continue
 		if t == 259 || t == 260: BGF = true; continue
 		if t == 261 || t == 262: FGF = true; continue
-		if t == 1619: s_opengp(u32at(EVB[..], 16) as u32); continue
+		if t == 1619: GPH = s_opengp(u32at(EVB[..], 16) as u32); continue
 		PAD_LIVE = t == 1617 || (PAD_LIVE && t != 768 && t != 1025 && t != 1792)
 		if t == 1616: if FOC { a := u8at(EVB[..], 20); v ~= u16at(EVB[..], 24); if v >= 32768 { v -= 65536 } if a < 6 { PADX[a] = clamp(v as f32 / 32767.0, -1.0, 1.0) } } continue
 		if t == 1617 || t == 1618: if FOC { b := u8at(EVB[..], 20); if b < 16 { if t == 1617 && !PADB[b] { PADP[b] = true } PADB[b] = t == 1617 } } continue
@@ -693,6 +698,16 @@ events_into(out Event[:]) int:
 fingers() Finger[>..]: o Finger[>..] ~= []; o.append(FINGERS[..]); o
 events() Event[>..]: o Event[>..] ~= []; o.append(EVS[..]); o
 display_scale() f32: if WIN == 0 { 1.0 } else { k := s_dscale(WIN); if k > 0.0 { k } else { 1.0 } }
+can_buzz() bool: p := ffi::cstr(s_platform()); PAD_LIVE || p == "Android" || p == "WebTouch"
+var GPH uint = 0
+var HAPH uint = 0
+var HAPT bool = false
+buzz(power real, ms int):
+	p := ffi::cstr(s_platform()); f := clamp(power, 0.0, 1.0)
+	if PAD_LIVE || p.len >= 3 && p[..3] == "Web": s_rumble(GPH, (f * 48000.0) as u16, (f * 57000.0) as u16, ms as u32); return
+	if p != "Android": return
+	if !HAPT: HAPT = true; if s_init(0x1000) { I4[0] = 0; l := s_haps(p4(0)); if l != 0 && I4[0] > 0 { ffi::read(l, bytes_of(I4[..1])); HAPH = s_hopen(I4[0] as u32) } if HAPH != 0 && !s_hready(HAPH) { HAPH = 0 } }
+	if HAPH != 0: s_hplay(HAPH, f as f32, ms as u32)
 touch_first() bool: p := ffi::cstr(s_platform()); p == "Android" || p == "iOS" || p == "WebTouch" || TOUCHF
 platform() byte[>..]: ffi::cstr(s_platform())
 backgrounded() bool: BGF

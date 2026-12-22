@@ -222,7 +222,7 @@ const cw = w => { if (!CM) return w; w = sp(w); const cv = new Set(); w = w.repl
     SDL_FlushEvent: t => { for (let i = evq.length - 1; i >= 0; i--) if (new DataView(evq[i].buffer).getUint32(0, true) === t) evq.splice(i, 1); },
     SDL_PollEvent: p => { if (focusW) fit(focusW); if (padT !== (padT = Math.floor(performance.now() / 4))) pads(); const b = evq.shift(); if (!b) return 0; u8().set(b, N(p)); return 1; },
     SDL_PushEvent: p => { evq.push(u8().slice(N(p), N(p) + 128)); return 1; }, SDL_RegisterEvents: n => { const k = uev; uev += n; return k; },
-    SDL_OpenGamepad: () => 1n, SDL_GetTicksNS: () => BigInt(Math.round(performance.now() * 1e6)),
+    SDL_OpenGamepad: () => 1n, SDL_GetHaptics: () => 0n, SDL_OpenHaptic: () => 0n, SDL_InitHapticRumble: () => 0, SDL_PlayHapticRumble: () => 0, SDL_RumbleGamepad: (g, lo, hi, ms) => { const p = [...(navigator.getGamepads?.() || [])].find(x => x?.vibrationActuator); p ? p.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: lo / 65535, weakMagnitude: hi / 65535 }).catch(() => {}) : navigator.vibrate?.(ms); return 1; }, SDL_GetTicksNS: () => BigInt(Math.round(performance.now() * 1e6)),
     SDL_StartTextInput: () => { textOn = true; return 1; }, SDL_StopTextInput: () => { textOn = false; return 1; },
     SDL_StepUTF8: (pp, np) => { const p = r64(pp, 0), m = u8(), b = m[p]; if (!b) return 0; const n = b < 0x80 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4, cp = dec(m.subarray(p, p + n)).codePointAt(0) || 0xfffd; w64(pp, 0, p + n); return cp; },
     SDL_GetScancodeFromName: p => { const s = cs(p).toLowerCase(), i = SC.findIndex(x => x && x.toLowerCase() === s); return i < 0 ? 0 : i; },

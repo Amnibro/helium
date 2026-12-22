@@ -183,7 +183,7 @@ fn tt_text(vs TextVtx[>..]&, x f32, y f32, px f32, t const byte[:], c byte[4], w
 	var pen f32 = 0.0;
 	for pass in 2 {
 		let is_bg = pass == 0;
-		if is_bg && c[3] == 0 { continue; }
+		if is_bg && (c[3] == 0 || (!outline && c[0] as int * 3 + c[1] as int * 6 + c[2] as int < 1170)) { continue; }
 		let o = if outline { 0.0 } else if is_bg { max(1.0, px * 0.07) } else { 0.0 };
 		let col byte[4] = if is_bg { [0, 0, 0, c[3]] } else { c };
 		let um f32 = if outline && is_bg { 2.0 } else { 0.0 };
@@ -257,11 +257,15 @@ var SDF_STROKES SdfStroke[>..] = [];
 var SDF_FIRST int[95];
 var SDF_COUNT int[95];
 var SDF_ADV f32[95];
+var SDF_ADV_B f32[95];
+var SDF_KERN_B f32[>..] = [];
+var SDF_FACE_B bool = false;
 // Pen-relative x shift (font units) that centres each glyph's ink inside its advance.
 var SDF_OFF f32[95];
 var SDF_TTF_PIX byte[>..] = [];
 var SDF_KERN f32[>..] = [];
-fn sdf_kern(t const byte[:], i int) f32 { if SDF_KERN.len == 0 || i + 1 >= t.len { return 0.0; } let a = t[i] as int - 32; let b = t[i + 1] as int - 32; if a < 0 || a >= 95 || b < 0 || b >= 95 { 0.0 } else { SDF_KERN[a * 95 + b] } }
+fn sdf_kern(t const byte[:], i int, weight int = 0) f32 { if SDF_KERN.len == 0 || i + 1 >= t.len { return 0.0; } let a = t[i] as int - 32; let b = t[i + 1] as int - 32; if a < 0 || a >= 95 || b < 0 || b >= 95 { 0.0 } else if weight != 0 && SDF_FACE_B { SDF_KERN_B[a * 95 + b] } else { SDF_KERN[a * 95 + b] } }
+fn sdf_adv(k int, weight int) f32 { if weight != 0 && SDF_FACE_B { SDF_ADV_B[k] } else { SDF_ADV[k] } }
 
 fn sdf_seg(x0 f32, y0 f32, x1 f32, y1 f32) {
 	SDF_STROKES.push(SdfStroke { kind: 0, x0: x0, y0: y0, x1: x1, y1: y1, r: 0.0, a0: 0.0, a1: 0.0 });
@@ -1188,7 +1192,7 @@ fn sdf_init() {
 fn sdf_texture() gfx::Texture { SDF_TEX }
 fn sdf_sampler() gfx::Sampler { SDF_SMP }
 
-fn sdf_text_w(t const byte[:], px f32) f32 {
+fn sdf_text_w(t const byte[:], px f32, weight int = 0) f32 {
 	if tt_on() { return tt_width(t, px); }
 	sdf_build_glyphs();
 	let s = px / SDF_CAP_H;
@@ -1196,7 +1200,7 @@ fn sdf_text_w(t const byte[:], px f32) f32 {
 	for i in t.len {
 		var k = t[i] as int - 32;
 		if k < 0 || k >= 95 { k = 0; }
-		w += (SDF_ADV[k] + sdf_kern(t, i)) * s;
+		w += (sdf_adv(k, weight) + sdf_kern(t, i, weight)) * s;
 	}
 	w
 }
@@ -1213,7 +1217,7 @@ fn sdf_text(vs TextVtx[>..]&, x f32, y f32, px f32, t const byte[:], c byte[4], 
 
 	for pass in passes {
 		let is_bg = pass == 0;
-		if is_bg && c[3] == 0 { continue; }
+		if is_bg && (c[3] == 0 || (!outline && c[0] as int * 3 + c[1] as int * 6 + c[2] as int < 1170)) { continue; }
 
 		let o = if outline {
 			0.0
@@ -1233,7 +1237,7 @@ fn sdf_text(vs TextVtx[>..]&, x f32, y f32, px f32, t const byte[:], c byte[4], 
 			var k = t[i] as int - 32;
 			if k < 0 || k >= 95 { k = 0; }
 
-			let adv = SDF_ADV[k] * s;
+			let adv = sdf_adv(k, weight) * s;
 			if k == 0 {
 				cur_x += adv;
 				continue;
@@ -1261,7 +1265,7 @@ fn sdf_text(vs TextVtx[>..]&, x f32, y f32, px f32, t const byte[:], c byte[4], 
 				TextVtx { pos: float2 { qx, qy + qh }, uv: float2 { u0, v1 }, col: col }
 			]);
 
-			cur_x += adv + sdf_kern(t, i) * s;
+			cur_x += adv + sdf_kern(t, i, weight) * s;
 		}
 	}
 }

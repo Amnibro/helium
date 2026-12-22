@@ -151,6 +151,8 @@ mix(out f32[:]):
 			v.pos += step
 			if v.pos >= s.frames as real: if v.lp { v.pos = fmod(v.pos, s.frames as real) } else { if OFFLINE { v.id = 0 } else { v.end = PUT + f + 1 } break }
 	if WET > 0.0 { reverb(out, n) }
+	if MONO:
+		for f n: m := (out[f * 2] + out[f * 2 + 1]) * 0.5; out[f * 2] = m; out[f * 2 + 1] = m
 	if LIMIT:
 		rel := 1.0 - exp(-1.0 / (0.05 * RATE as real))
 		for f n:
@@ -212,6 +214,7 @@ slot_for(aud real) int:
 	lo ~= -1; la ~= 0.0; for v, i VC: if v.id != 0 && v.end < 0 { a := audible(v); if lo < 0 || a < la { lo = i; la = a } }
 	if lo >= 0 && aud > la { VC[lo].id = 0; VC[lo].end = -1; return lo }
 	-1
+var MONO bool = false
 play_raw(sound Sound, volume f32, pan f32, pitch f32, looping bool) Voice:
 	k := find_sound(sound); if k < 0 || !okpar(volume, pan, pitch): return Voice{0}
 	j := slot_for(volume as real)

@@ -3,7 +3,7 @@ import vec;
 import math;
 import gfx;
 import gfx.sdf_font;
-struct Node { parent int, dir int, jus int, ali int, gap f32, pd f32, mar f32, wm int, wv f32, hm int, hv f32, grow f32, shrink f32, basis f32, minw f32, maxw f32, minh f32, maxh f32, abs bool, l f32, t f32, r f32, x f32, y f32, w f32, h f32, dw bool, dh bool, color float4, border float4, bw f32, radius f32, focusable bool, text int, opacity f32, ox f32, oy f32, scale f32, visible bool, text_len int = 0, first_kid int = -1, last_kid int = -1, next_sib int = -1, img int = -1 }
+struct Node { parent int, dir int, jus int, ali int, gap f32, pd f32, mar f32, wm int, wv f32, hm int, hv f32, grow f32, shrink f32, basis f32, minw f32, maxw f32, minh f32, maxh f32, abs bool, l f32, t f32, r f32, x f32, y f32, w f32, h f32, dw bool, dh bool, color float4, border float4, bw f32, radius f32, focusable bool, text int, opacity f32, ox f32, oy f32, scale f32, visible bool, text_len int = 0, first_kid int = -1, last_kid int = -1, next_sib int = -1, img int = -1, lip f32 = 0.0, drop f32 = 0.0, grain f32 = 0.0, gloss f32 = 0.0, outline bool = false }
 let ROW = 0; let COL = 1;
 let START = 0; let END = 1; let CENTER = 2; let BETWEEN = 3; let AROUND = 4; let EVENLY = 5; let STRETCH = 3;
 let AUTO = 0; let PX = 1; let PCT = 2;
@@ -29,6 +29,26 @@ fn spec(n int, ax int, cb f32, cdef bool) f32 {
 var TEXT_DROP f32 = 0.2;
 fn text_size(n int) float2 { rich(TEXT_POOL[N[n].text..N[n].text + N[n].text_len], 16.0, 0xffffff as u32); var w f32 = 0.0; var hh f32 = 0.0; for i in TXT.len { w += char_w(i); hh = max(hh, CSZ[i]); } float2 { w, hh * 1.55 } }
 fn wrapped_h(width f32) f32 { wrap(width); var tot f32 = 0.0; var last f32 = 0.0; var q = 0; while q < LINES.len { last = 0.0; for i in LINES[q]..LINES[q + 1] { last = max(last, CSZ[i]); } tot += last * 1.25; q += 2; } tot + last * 0.3 }
+fn text_h(n int, wide f32) f32 { let t = text_size(n); let p = 2.0 * N[n].pd; let m = min(if N[n].maxw >= 0.0 { min(wide, N[n].maxw) } else { wide }, if N[n].wm == PX { N[n].wv } else { wide }); (if t.x + p > m { wrapped_h(m - p) } else { t.y }) + p }
+fn tall(n int, w f32) f32 {
+	if N[n].hm == PX { return N[n].hv; }
+	if N[n].text >= 0 && N[n].first_kid < 0 { return text_h(n, w); }
+	let inner = max(w - 2.0 * N[n].pd, 0.0); let row = N[n].dir == ROW; var s f32 = 0.0; var k = 0; var base f32 = 0.0; var gr f32 = 0.0; var sh f32 = 0.0;
+	var c = N[n].first_kid;
+	while c >= 0 { if !N[c].abs { k += 1; if row { let b = if N[c].basis >= 0.0 { N[c].basis + 2.0 * N[c].mar } else { contrib(c, 0, true) }; base += b; gr += N[c].grow; sh += N[c].shrink * b; } } c = N[c].next_sib; }
+	let gaps = if k > 1 { N[n].gap * (k - 1) as f32 } else { 0.0 }; let free = inner - gaps - base;
+	c = N[n].first_kid;
+	while c >= 0 {
+		if !N[c].abs {
+			let b = if !row { inner } else if N[c].basis >= 0.0 { N[c].basis + 2.0 * N[c].mar } else { contrib(c, 0, true) };
+			let kw = (if !row { if N[c].wm == PX { N[c].wv } else { b } } else if free >= 0.0 { b + (if gr > 0.0 { free * N[c].grow / gr } else { 0.0 }) } else { b + (if sh > 0.0 { free * N[c].shrink * b / sh } else { 0.0 }) }) - 2.0 * N[c].mar;
+			let v = clampv(c, 1, tall(c, kw)) + 2.0 * N[c].mar;
+			if row { s = max(s, v); } else { s += v; }
+		}
+		c = N[c].next_sib;
+	}
+	s + (if row { 0.0 } else { gaps }) + 2.0 * N[n].pd
+}
 fn intrinsic(n int, ax int) f32 {
 	let d = N[n].dir; let p = N[n].pd;
 	if N[n].text >= 0 && N[n].first_kid < 0 { let t = text_size(n); if ax == 1 && N[n].maxw >= 0.0 && t.x + 2.0 * p > N[n].maxw { return wrapped_h(N[n].maxw - 2.0 * p) + 2.0 * p; } return (if ax == 0 { t.x } else { t.y }) + 2.0 * p; }
@@ -65,7 +85,7 @@ fn lay(n int) {
 	var sumh f32 = 0.0;
 	for c in items {
 		let sp = spec(c, mainax, avail, mdef);
-		var b = if N[c].basis >= 0.0 { N[c].basis } else if sp >= 0.0 { sp } else { intrinsic(c, mainax) };
+		var b = if N[c].basis >= 0.0 { N[c].basis } else if sp >= 0.0 { sp } else if d != ROW { tall(c, cavail - 2.0 * N[c].mar) } else { intrinsic(c, mainax) };
 		b = max(b, 2.0 * N[c].pd);
 		base.push(b); let hv = clampv(c, mainax, b); hyp.push(hv); tgt.push(hv); frozen.push(0);
 		sumh += hv + 2.0 * N[c].mar;
@@ -74,7 +94,7 @@ fn lay(n int) {
 	let growing = sumh + gaps < avail;
 	for i in k {
 		let c = items[i];
-		let f = if growing { N[c].grow } else { N[c].shrink };
+		let f = if growing { N[c].grow } else if d != ROW && N[c].text >= 0 { 0.0 } else { N[c].shrink };
 		if f == 0.0 || growing && base[i] > hyp[i] || !growing && base[i] < hyp[i] { frozen[i] = 1; }
 	}
 	var init_free f32 = avail - gaps;
@@ -105,7 +125,7 @@ fn lay(n int) {
 		var def = false;
 		if sp >= 0.0 { v = clampv(c, crossax, sp); def = true; }
 		else if N[n].ali == STRETCH && (if crossax == 0 { N[c].wm } else { N[c].hm }) == AUTO { v = clampv(c, crossax, cavail - 2.0 * N[c].mar); def = true; }
-		else { v = clampv(c, crossax, intrinsic(c, crossax)); }
+		else if d == ROW { v = clampv(c, 1, tall(c, tgt[i])); } else { v = clampv(c, crossax, intrinsic(c, crossax)); }
 		cs.push(v);
 		if d == ROW { N[c].w = tgt[i]; N[c].h = v; N[c].dw = mdef || spec(c, 0, avail, mdef) >= 0.0; N[c].dh = def; }
 		else { N[c].h = tgt[i]; N[c].w = v; N[c].dh = mdef || spec(c, 1, avail, mdef) >= 0.0 || N[c].basis >= 0.0; N[c].dw = def; }
@@ -198,11 +218,11 @@ fn tick(dt real) {
 struct Run { start int, len int, bold bool, color u32, size f32 }
 var TXT byte[>..] = [];
 var RUNS Run[>..] = [];
-var CSZ f32[>..] = [];
+var CSZ f32[>..] = []; var CBD int[>..] = [];
 fn hexv(c byte) u32 { (if c >= 97 { c - 87 } else if c >= 65 { c - 55 } else { c - 48 }) as u32 }
 fn starts(s const byte[:], at int, p const byte[:]) bool { if at + p.len > s.len { return false; } for i in p.len { if s[at + i] != p[i] { return false; } } true }
 fn rich(src const byte[:], size f32, color u32) {
-	TXT.clear(); RUNS.clear(); CSZ.clear();
+	TXT.clear(); RUNS.clear(); CSZ.clear(); CBD.clear();
 	var bs bool[>..] = [false]; var cs u32[>..] = [color]; var ss f32[>..] = [size]; var kind int[>..] = [];
 	var at = 0;
 	while at < src.len {
@@ -221,12 +241,12 @@ fn rich(src const byte[:], size f32, color u32) {
 		}
 		let b = bs[bs.len - 1]; let c = cs[cs.len - 1]; let z = ss[ss.len - 1];
 		if RUNS.len == 0 || RUNS[RUNS.len - 1].bold != b || RUNS[RUNS.len - 1].color != c || RUNS[RUNS.len - 1].size != z || RUNS[RUNS.len - 1].start + RUNS[RUNS.len - 1].len != TXT.len { RUNS.push(Run { start: TXT.len, len: 0, bold: b, color: c, size: z }); }
-		RUNS[RUNS.len - 1].len += 1; TXT.push(src[at]); CSZ.push(z);
+		RUNS[RUNS.len - 1].len += 1; TXT.push(src[at]); CSZ.push(z); CBD.push(if b { 1 } else { 0 });
 		at += 1;
 	}
 }
 var LINES int[>..] = [];
-fn char_w(i int) f32 { sdf_text_w(TXT[i..i + 1], CSZ[i]) }
+fn char_w(i int) f32 { sdf_text_w(TXT[i..i + 1], CSZ[i], CBD[i]) }
 fn span_w(a int, b int) f32 { var w f32 = 0.0; for i in a..b { w += char_w(i); } w }
 fn wrap(width f32) {
 	LINES.clear();
@@ -265,7 +285,7 @@ fn tr(key const byte[:], names byte[>..][>..]&, vals byte[>..][>..]&) byte[>..] 
 	}
 	out
 }
-struct PanVtx { pos float2, loc float2, half float2, rb float2, fill byte[4], edge byte[4] }
+struct PanVtx { pos float2, loc float2, half float2, rb float2, fill byte[4], edge byte[4], fx float4 }
 struct HudProj { proj gfx::mat4 }
 var PAN_READY = false; var PAN_PIPE gfx::Pipeline; var PAN_VB gfx::Buffer; var PAN_CAP = 0;
 fn set_text(n int, s const byte[:]) { let o = TEXT_POOL.len; TEXT_POOL.append(s); N[n].text = o; N[n].text_len = s.len; }
@@ -310,11 +330,12 @@ fn draw(target gfx::Texture, w int, h int, clear bool, bg float4) {
 		let hx = N[n].w * 0.5 * s; let hy = N[n].h * 0.5 * s;
 		if N[n].color.w > 0.0 || N[n].bw > 0.0 {
 			let f = rgba(N[n].color, a); let e = rgba(N[n].border, a); let rb = float2 { N[n].radius * s, N[n].bw * s }; let hh = float2 { hx, hy };
-			let x0 = cx - hx - 1.0; let x1 = cx + hx + 1.0; let y0 = cy - hy - 1.0; let y1 = cy + hy + 1.0;
-			let p0 = PanVtx { pos: float2 { x0, y0 }, loc: float2 { x0 - cx, y0 - cy }, half: hh, rb: rb, fill: f, edge: e };
-			let p1 = PanVtx { pos: float2 { x1, y0 }, loc: float2 { x1 - cx, y0 - cy }, half: hh, rb: rb, fill: f, edge: e };
-			let p2 = PanVtx { pos: float2 { x1, y1 }, loc: float2 { x1 - cx, y1 - cy }, half: hh, rb: rb, fill: f, edge: e };
-			let p3 = PanVtx { pos: float2 { x0, y1 }, loc: float2 { x0 - cx, y1 - cy }, half: hh, rb: rb, fill: f, edge: e };
+			let fx = float4 { N[n].lip * s, N[n].drop * s, N[n].grain, N[n].gloss }; let far = 1.0 + fx.y * 1.57;
+			let x0 = cx - hx - far; let x1 = cx + hx + far; let y0 = cy - hy - far; let y1 = cy + hy + far;
+			let p0 = PanVtx { pos: float2 { x0, y0 }, loc: float2 { x0 - cx, y0 - cy }, half: hh, rb: rb, fill: f, edge: e, fx: fx };
+			let p1 = PanVtx { pos: float2 { x1, y0 }, loc: float2 { x1 - cx, y0 - cy }, half: hh, rb: rb, fill: f, edge: e, fx: fx };
+			let p2 = PanVtx { pos: float2 { x1, y1 }, loc: float2 { x1 - cx, y1 - cy }, half: hh, rb: rb, fill: f, edge: e, fx: fx };
+			let p3 = PanVtx { pos: float2 { x0, y1 }, loc: float2 { x0 - cx, y1 - cy }, half: hh, rb: rb, fill: f, edge: e, fx: fx };
 			vs.append([p0, p1, p2, p0, p2, p3]);
 		}
 		if N[n].img >= 0 && N[n].img < IMGS.len {
@@ -333,13 +354,13 @@ fn draw(target gfx::Texture, w int, h int, clear bool, bg float4) {
 			while l < LINES.len {
 				let a0 = LINES[l]; let e0 = LINES[l + 1];
 				var lh f32 = 0.0; for i in a0..e0 { lh = max(lh, CSZ[i]); }
-				let ty = ly + lh * TEXT_DROP; ly += lh * 1.25;
+				let ty = ly + lh * TEXT_DROP - N[n].lip * s * 0.5; ly += lh * 1.25;
 				var lx = if mid { cx - span_w(a0, e0) * 0.5 } else { cx - hx + N[n].pd * s };
 				for r in RUNS {
 					let ra = max(r.start, a0); let re = min(r.start + r.len, e0);
 					if ra >= re { continue; }
 					let c = float4 { ((r.color >> 16) & 255) as f32 / 255.0, ((r.color >> 8) & 255) as f32 / 255.0, (r.color & 255) as f32 / 255.0, 1.0 };
-					sdf_text(tv, lx, ty, r.size, TXT[ra..re], rgba(c, a), if r.bold { 1 } else { 0 }, false);
+					sdf_text(tv, lx, ty, r.size, TXT[ra..re], rgba(c, a), if r.bold { 1 } else { 0 }, N[n].outline);
 					lx += span_w(ra, re);
 				}
 				l += 2;
@@ -349,8 +370,8 @@ fn draw(target gfx::Texture, w int, h int, clear bool, bg float4) {
 	let t0 = gfx::Texture { 0 };
 	if clear { guard gfx::begin_pass(gfx::PassDesc { color: [target, t0, t0, t0], clear_color: true, color_value: bg, .. }) else { return; } gfx::end_pass(); }
 	if vs.len > 0 {
-		if vs.len > PAN_CAP { if PAN_CAP > 0 { gfx::release(PAN_VB); } PAN_CAP = max(vs.len, 4096); PAN_VB = gfx::buffer(gfx::BUFFER_VERTEX as int, PAN_CAP * 40, []); }
-		gfx::update_buffer(PAN_VB, 0, bytes_of(vs)[..vs.len * 40]);
+		if vs.len > PAN_CAP { if PAN_CAP > 0 { gfx::release(PAN_VB); } PAN_CAP = max(vs.len, 4096); PAN_VB = gfx::buffer(gfx::BUFFER_VERTEX as int, PAN_CAP * 56, []); }
+		gfx::update_buffer(PAN_VB, 0, bytes_of(vs)[..vs.len * 56]);
 		guard gfx::begin_pass(gfx::PassDesc { color: [target, t0, t0, t0], clear_color: false, .. }) else { return; }
 		gfx::bind(PAN_PIPE);
 		gfx::uniforms(gfx::VERTEX as int, 0, HudProj { proj: gfx::ortho(0.0, w as f32, h as f32, 0.0, -1.0, 1.0) });
