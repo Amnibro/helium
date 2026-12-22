@@ -148,3 +148,39 @@ fn cube(half float3, m gltf::Material) int {
 	}
 	finish(vfirst, ifirst, linalg::v3(-half.x, -half.y, -half.z), half, m)
 }
+fn slab_add(c float3, half float3, bevel f32, base u32) {
+	let h = [half.x, half.y, half.z];
+	let o = [c.x, c.y, c.z];
+	let b = max(min(bevel, min(half.x, min(half.y, half.z)) * 0.93), 0.0001);
+	let g = [0.0 as f32, 0.586, 1.0];
+	var at = base;
+	for face in 6 {
+		let a = face / 2;
+		let u = (a + 1) % 3;
+		let v = (a + 2) % 3;
+		let sgn f32 = if face % 2 == 0 { 1.0 } else { -1.0 };
+		for j in 6 {
+			for i in 6 {
+				var p f32[3] = [0.0; 3];
+				p[a] = sgn * h[a];
+				p[u] = if i < 3 { -h[u] + b * g[i] } else { h[u] - b * g[5 - i] };
+				p[v] = if j < 3 { -h[v] + b * g[j] } else { h[v] - b * g[5 - j] };
+				let q = linalg::v3(clamp(p[0], b - h[0], h[0] - b), clamp(p[1], b - h[1], h[1] - b), clamp(p[2], b - h[2], h[2] - b));
+				let n = linalg::unit3(linalg::v3(p[0], p[1], p[2]) - q);
+				let s = q + n * b;
+				vertex(linalg::v3(s.x + o[0], s.y + o[1], s.z + o[2]), n, p[u] / h[u] * 0.5 + 0.5, p[v] / h[v] * 0.5 + 0.5, float4 { if u == 0 { 1.0 } else { 0.0 }, if u == 1 { 1.0 } else { 0.0 }, if u == 2 { 1.0 } else { 0.0 }, 1.0 });
+				if i > 0 && j > 0 {
+					let k = at + (j * 6 + i) as u32;
+					if sgn > 0.0 { gltf::indices.append([k - 7, k - 6, k, k - 7, k, k - 1]); } else { gltf::indices.append([k - 7, k, k - 6, k - 7, k - 1, k]); }
+				}
+			}
+		}
+		at += 36;
+	}
+}
+fn slab(half float3, bevel f32, m gltf::Material) int {
+	let vfirst = gltf::verts.len / gltf::VERTEX_FLOATS;
+	let ifirst = gltf::indices.len;
+	slab_add(linalg::v3(0.0, 0.0, 0.0), half, bevel, 0);
+	finish(vfirst, ifirst, linalg::v3(-half.x, -half.y, -half.z), half, m)
+}

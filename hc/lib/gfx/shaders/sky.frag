@@ -25,6 +25,7 @@ void main() {
 	if (to_sun.w > 0.5) { out_rgba = vec4(horizon.rgb, 1.0); return; }   // sky drawing off: flat clear colour
 	vec4 k = cloud.x > 0.5 ? cloud_up(in_uv) : vec4(0.0, 0.0, 0.0, 1.0);
 	vec3 rd = vec3(env_rot.x * dir.x + env_rot.y * dir.z, dir.y, env_rot.x * dir.z - env_rot.y * dir.x);
+	if (cloud.z > 0.5) { out_rgba = vec4(textureLod(tex_clear, rd, 0.0).rgb * cloud.w * k.a + k.rgb, 1.0); return; }
 	vec3 base = (cloud.y > 0.5 ? textureLod(tex_clear, rd, 0.0).rgb : textureLod(tex_env, vec4(rd, 0.0), env_rot.z).rgb) * env.y;
 	if (env.x > 1.5) { out_rgba = vec4((base + sun_rgb.rgb * 64.0 * smoothstep(0.99985, 0.99993, dot(dir, normalize(to_sun.xyz)))) * k.a + k.rgb, 1.0); return; }
 	if (env.x > 0.5) { out_rgba = vec4(base * k.a + k.rgb, 1.0); return; }

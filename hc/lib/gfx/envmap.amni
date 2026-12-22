@@ -240,6 +240,18 @@ fn set_equirect(rgba const f32[:], w int, h int) {
 	physical = false;
 	clear_on = false;
 }
+var pano bool = false;
+var pano_gain f32 = 1.0;
+fn set_pano(rgba const byte[:], w int, h int, n int) {
+	setup();
+	let t = gfx::texture(gfx::TextureDesc { kind: gfx::TEXTURE_2D, format: gfx::RGBA8_SRGB, usage: gfx::SAMPLED, width: w as i32, height: h as i32 });
+	gfx::update_texture(t, rgba);
+	if clear.id != 0 { gfx::release(clear); }
+	clear = gfx::texture(gfx::TextureDesc { kind: gfx::TEXTURE_CUBE, format: gfx::RGBA8_SRGB, usage: gfx::SAMPLED | gfx::COLOR_TARGET, width: n as i32, height: n as i32 });
+	faces(clear, 0, pipe_equi, t, smp_wrap, 0.0, 0.0, 0.0, 0);
+	gfx::release(t);
+	pano = true;
+}
 fn load(path const byte[:]) bool {
 	guard cube_array_ok() else { return false; }
 	var bytes byte[>..] = [];
