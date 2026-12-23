@@ -3074,7 +3074,9 @@ chkin(path const byte[:], err byte[>..]&) bool:
 	true
 pu16(b byte[>..]&, v int): b.push((v & 255) as byte); b.push((v >> 8 & 255) as byte)
 pu32(b byte[>..]&, v int): pu16(b, v & 65535); pu16(b, v >> 16 & 65535)
+var WEBONLY bool
 blob(st int, spv const u32[:], b byte[>..]&):
+	if WEBONLY: MSLO.clear(); HLSLO.clear()
 	b.append("GSHD"); pu16(b, 2); b.push(st as byte); b.push(RINP.len as byte)
 	for i 3: pu32(b, if st == ST_COMP { LSIZE[i] } else { 0 })
 	iro ~= 0; for r RIMG { if r.ro { iro += 1 } } bro ~= 0; for r RBUF { if r.ro { bro += 1 } }
@@ -3098,7 +3100,7 @@ compile_blob(stage int, path const byte[:], src const byte[:], out byte[>..]&, e
 	spv u32[>..] ~= []
 	if !cfile(stage, path, src, spv, err): return false
 	if !NEEDRQ && !chkbind(path, stage, err) || stage == ST_VERT && !chkin(path, err): return false
-	blob(stage, spv[..], out); true
+	blob(stage, spv[..if WEBONLY { 0 } else { spv.len }], out); true
 wgsl_file(stage int, path const byte[:], src const byte[:], out byte[>..]&, err byte[>..]&, gl bool) bool:
 	spv u32[>..] ~= []
 	if !cfile(stage, path, src, spv, err): return false
