@@ -7,7 +7,7 @@ use json
 use crypto.hash
 use crypto.c25519
 extern "libc.so.6?" {
-	c_open(p uint, fl i32, mode i32) i32 = "open";
+	c_open(p uint, fl i32, mode int, r3 int, r4 int, r5 int, r6 int, r7 int, v int) i32 = "open";
 	c_flock(fd i32, op i32) i32 = "flock";
 	c_close(fd i32) i32 = "close";
 }
@@ -71,7 +71,7 @@ tray_close():
 	TRAY_ITEMS.clear(); TRAY_CLICKS.clear(); TRAY_OPEN = false
 single_instance_lock(lock_path const byte[:]) bool:
 	if LOCK_FD >= 0: return true
-	lp := dk_cz(lock_path); fd := c_open(ffi::ptr(lp[..]), 65 as i32, 384 as i32) as int
+	lp := dk_cz(lock_path); fd := c_open(ffi::ptr(lp[..]), (if os_kind() == 1 { 513 } else { 65 }) as i32, 384, 0, 0, 0, 0, 0, 384) as int
 	if fd < 0: return false
 	if c_flock(fd as i32, (2 | 4) as i32) != 0: _ := c_close(fd as i32); return false
 	LOCK_FD = fd; LOCK_PATH = str(lock_path); true

@@ -17,7 +17,7 @@ extern "libc.so.6?" {
 	c_fa_close(fa uint, f int) i32 = "posix_spawn_file_actions_addclose";
 	c_fa_chdir(fa uint, p uint) i32 = "posix_spawn_file_actions_addchdir_np";
 	c_pipe2(fds uint, fl i32) i32 = "pipe2";
-	c_fcntl(fd i32, cmd i32, arg i32) i32 = "fcntl";
+	c_fcntl(fd i32, cmd i32, a int, r3 int, r4 int, r5 int, r6 int, r7 int, v int) i32 = "fcntl";
 	c_read(fd i32, buf uint, n uint) int = "read";
 	c_write(fd i32, buf uint, n uint) int = "write";
 	c_poll(fds uint, nfds uint, ms i32) i32 = "poll";
@@ -172,7 +172,7 @@ spawn_stdio(argv const byte[:][:], cwd const byte[:], env_add const byte[:][:]) 
 	if c_pipe2(ffi::ptr(p1[..]), 524288 as i32) != 0: c_close(i4(p0[..], 0) as i32); c_close(i4(p0[..], 4) as i32); return -1, -1, -1, -1
 	if c_pipe2(ffi::ptr(p2[..]), 524288 as i32) != 0: c_close(i4(p0[..], 0) as i32); c_close(i4(p0[..], 4) as i32); c_close(i4(p1[..], 0) as i32); c_close(i4(p1[..], 4) as i32); return -1, -1, -1, -1
 	r0 := i4(p0[..], 0); w0 := i4(p0[..], 4); r1 := i4(p1[..], 0); w1 := i4(p1[..], 4); r2 := i4(p2[..], 0); w2 := i4(p2[..], 4)
-	c_fcntl(w0 as i32, 4 as i32, 2048 as i32); c_fcntl(r1 as i32, 4 as i32, 2048 as i32); c_fcntl(r2 as i32, 4 as i32, 2048 as i32)
+	nb := if os_kind() == 1 { 4 } else { 2048 }; for f [w0, r1, r2] { c_fcntl(f as i32, 4 as i32, nb, 0, 0, 0, 0, 0, nb) }
 	hold byte[>..] ~= []; offs uint[>..] ~= []
 	for a argv: offs.push(cz(hold, a))
 	cw := if cwd.len > 0 { cz(hold, cwd) } else { 0 as uint }
@@ -195,21 +195,18 @@ spawn_pipes(argv const byte[:][:], cwd const byte[:], env_add const byte[:][:]) 
 	if w0 >= 0: c_close(w0 as i32)
 	return p, r1, r2
 === 6193deaff80f44a3
+stalled() int: er := i4(ffi::bytes(c_errno(), 4), 0); if er == 4 || er == (if os_kind() == 1 { 35 } else { 11 }) { -1 } else { -2 }
 read_fd(fd int, out byte[>..]&) int:
 	if fd < 0: return 0
 	buf byte[>..] ~= []; buf.resize(8192, 0)
 	n := c_read(fd as i32, ffi::ptr(buf[..]), 8192 as uint)
 	if n > 0: out.append(buf[..n]); return n
-	if n == 0: return 0
-	er := i4(ffi::bytes(c_errno(), 4), 0)
-	if er == 11 || er == 4 { -1 } else { -2 }
+	if n == 0 { 0 } else { stalled() }
 write_fd(fd int, data const byte[:]) int:
 	if fd < 0 || data.len == 0: return 0
 	ignore_sigpipe()
 	n := c_write(fd as i32, ffi::ptr(data), data.len as uint)
-	if n >= 0: return n
-	er := i4(ffi::bytes(c_errno(), 4), 0)
-	if er == 11 || er == 4 { -1 } else { -2 }
+	if n >= 0 { n } else { stalled() }
 close_fd(fd int): if fd >= 0 { c_close(fd as i32) }
 wait(p int, hang bool = true) int, bool:
 	if p <= 0: return 0, false

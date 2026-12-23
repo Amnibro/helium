@@ -10,7 +10,7 @@ extern "libc.so.6?" {
 	t_close(fd i32) i32 = "close";
 	t_setsockopt(fd i32, lv i32, o i32, v uint, l u32) i32 = "setsockopt";
 	t_getsockopt(fd i32, lv i32, o i32, v uint, l uint) i32 = "getsockopt";
-	t_fcntl(fd i32, c i32, a i32) i32 = "fcntl";
+	t_fcntl(fd i32, c i32, a int, r3 int, r4 int, r5 int, r6 int, r7 int, v int) i32 = "fcntl";
 	t_poll(p uint, n uint, ms i32) i32 = "poll";
 	t_getaddrinfo(h uint, s uint, hints uint, res uint) i32 = "getaddrinfo";
 	t_freeaddrinfo(a uint) = "freeaddrinfo";
@@ -59,7 +59,7 @@ tcp_open_at(a const byte[:]) int:
 		return fd
 	fd := t_socket(fam, 1, pr) as int
 	if fd < 0: return -1
-	dw := os == 1; fl := t_fcntl(fd as i32, 3, 0); nb := if dw { 4 } else { 0x800 }; t_fcntl(fd as i32, 4, (fl | nb) as i32)
+	dw := os == 1; fl := t_fcntl(fd as i32, 3, 0, 0, 0, 0, 0, 0, 0) as int | (if dw { 4 } else { 0x800 }); t_fcntl(fd as i32, 4, fl, 0, 0, 0, 0, 0, fl)
 	if dw: t_setsockopt(fd as i32, 0xFFFF, 0x1022, ffi::ptr(one[..]), 4 as u32)
 	tcp_nodelay(fd); t_connect(fd as i32, ffi::ptr(sa), sa.len as u32); fd
 tcp_nodelay(fd int): one := int_bytes(1); if tcp_os() == 2 { w_setsockopt(fd, 6, 1, ffi::ptr(one[..]), 4 as u32) } else { t_setsockopt(fd as i32, 6, 1, ffi::ptr(one[..]), 4 as u32) }

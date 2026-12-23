@@ -18,7 +18,7 @@ extern "libc.so.6?" {
 	k_getsockopt(fd i32, lv i32, o i32, v uint, l uint) i32 = "getsockopt";
 	k_getsockname(fd i32, a uint, l uint) i32 = "getsockname";
 	k_getpeername(fd i32, a uint, l uint) i32 = "getpeername";
-	k_fcntl(fd i32, c i32, a i32) i32 = "fcntl";
+	k_fcntl(fd i32, c i32, a int, r3 int, r4 int, r5 int, r6 int, r7 int, v int) i32 = "fcntl";
 	k_poll(p uint, n uint, ms i32) i32 = "poll";
 	k_errno() uint = "__errno_location";
 	k_accept(fd i32, a uint, l uint) i32 = "accept";
@@ -136,11 +136,12 @@ sk_lo(lv int, o int) int, int:
 opt(fd int, lv int, o int, v int) int:
 	KP.clear(); KP.resize(4, 0); KP[0] = (v & 255) as! byte; l, k := sk_lo(lv, o)
 	if sk_os() == 2 { s_setsockopt(fd, l as i32, k as i32, ffi::ptr(KP[..]), 4) as int } else { k_setsockopt(fd as i32, l as i32, k as i32, ffi::ptr(KP[..]), 4 as! u32) as int }
+sk_set(fd int, c int, a int) int: k_fcntl(fd as i32, c as i32, a, 0, 0, 0, 0, 0, a) as int
 sk_prep(fd int) int:
 	os := sk_os()
 	if fd < 0: return err()
 	if os == 2: KP.clear(); KP.resize(4, 0); KP[0] = 1; s_ioctl(fd, 0x8004667E as u32, ffi::ptr(KP[..]))
-	if os == 1: f := k_fcntl(fd as i32, 3, 0) as int; k_fcntl(fd as i32, 4, (f | 4) as i32); k_fcntl(fd as i32, 2, 1); opt(fd, 0xFFFF, 0x1022, 1)
+	if os == 1: f := sk_set(fd, 3, 0); sk_set(fd, 4, f | 4); sk_set(fd, 2, 1); opt(fd, 0xFFFF, 0x1022, 1)
 	fd
 open_sock(kind int) int:
 	os := sk_os()
@@ -186,9 +187,9 @@ nodelay(h int, on bool) int: r := opt(h, 6, 1, if on { 1 } else { 0 }); if r < 0
 blocking(h int, on bool) int:
 	if sk_os() == 2: KP.clear(); KP.resize(4, 0); KP[0] = if on { 0 } else { 1 }; return if s_ioctl(h, 0x8004667E as u32, ffi::ptr(KP[..])) < 0 { err() } else { 0 }
 	nb := if sk_os() == 1 { 4 } else { 2048 }
-	f := k_fcntl(h as i32, 3, 0) as int; if f < 0 { return err() }
+	f := sk_set(h, 3, 0); if f < 0 { return err() }
 	nf := if on { f & ~nb } else { f | nb }
-	if k_fcntl(h as i32, 4, nf as i32) < 0 { err() } else { 0 }
+	if sk_set(h, 4, nf) < 0 { err() } else { 0 }
 local_raw(h int) int: kl(); if (if sk_os() == 2 { s_getsockname(h, ffi::ptr(KA[..]), ffi::ptr(KL[..])) } else { k_getsockname(h as i32, ffi::ptr(KA[..]), ffi::ptr(KL[..])) }) < 0 { err() } else { kip() << 16 | kport() }
 peer_raw(h int) int: kl(); if (if sk_os() == 2 { s_getpeername(h, ffi::ptr(KA[..]), ffi::ptr(KL[..])) } else { k_getpeername(h as i32, ffi::ptr(KA[..]), ffi::ptr(KL[..])) }) < 0 { err() } else { kip() << 16 | kport() }
 parse_ip(s const byte[:]) int, bool:
