@@ -302,7 +302,7 @@ CURSOR_MASK := "..-         -XXXXXXX-    X    -           X           -XXXXXXX  
 struct Cfg { ti ttf::Info, size f32, ho int, vo int, snap bool, spx f32, rg u32[>..], fb u32, rlo int = 0, nr int = 0, klo int = 0, kern bool = true, ks f32 = 0.0 }
 struct AF { cfgs int[>..], height f32 = 0.0, ascent f32 = 0.0, descent f32 = 0.0, goff int = 0, gcnt int = 0, scale f32 = 1.0, hh f32 = 0.0, fbcp u32 = 0, fbg int = -1 }
 struct Atl { cfg Cfg[>..], af AF[>..], fid u32[>..], baked bool = false, px byte[>..], w int = 0, h int = 0, tex u32 = 0, nuv float2 = float2{0.0, 0.0}, scale f32 = 1.0, sizes f32[>..], gl FontGlyph[>..], cx int = 0, cy int = 0, ccx int = 0, ccy int = 0, gc int[>..] = [], gg int[>..] = [] }
-struct FR { atl u32, fi int }
+struct FR { atl u32, fi int, strong bool = false }
 var ERR byte[>..] = []
 var MIS = 0
 var TATL = gfx::Tab{[], [], [], []}
@@ -517,7 +517,7 @@ texture(h FontAtlas) u32: tables(); i := tg(TATL, h.id, "ui::texture"); if i < 0
 atlas_without_texture() FontAtlas:
 	for i ATL.len: if i < TATL.live.len && TATL.live[i] && ATL[i].baked && ATL[i].tex == 0 { return FontAtlas{((TATL.gens[i] << 20) | i) as u32} }
 	FontAtlas{0}
-forget_textures(): for i ATL.len { if ATL[i].baked { ATL[i].tex = 0 } }
+forget_textures(): forget_loans(); for i ATL.len { if ATL[i].baked { ATL[i].tex = 0 } }
 fonts_into(h FontAtlas, out Font[:]) int:
 	tables(); i := tg(TATL, h.id, "ui::fonts"); if i < 0: return 0
 	n := ATL[i].fid.len; for k min(n, out.len) { out[k] = Font{ATL[i].fid[k]} } n
@@ -555,8 +555,127 @@ utf_decode(t const byte[:], at int, clen int, u int&) int:
 	while i < clen && j < ln: ud = (ud << 6) | ubyte(t[at + i] as int, ty); if ty != 0 { return j } i += 1; j += 1
 	if j < ln: return 0
 	u = if !(ud >= UTFMIN[ln] && ud < UTFMAX[ln]) || ud >= 0xD800 && ud < 0xDFFF { 0xFFFD } else { ud }; ln
-nk_text_width(a Atl&, f AF&, height f32, t const byte[:]) f32:
+struct Loan { text byte[>..], px int, strong bool, x int = 0, y int = 0, w int = 0, h int = 0, ox f32 = 0.0, base f32 = 0.0, adv f32 = 0.0, tint bool = true, state int = 0 }
+struct Want { text byte[>..], px int, strong bool }
+struct Slip { at int, n int, gi int, loan int, lvl int, x f32 = 0.0, w f32 = 0.0 }
+struct Desk { on bool = false, tex u32 = 0, nx int = 0, ny int = 0, row int = 0, loans Loan[>..] = [], slots int[>..] = [], want int[>..] = [] }
+var DESK = Desk{}
+DESK_SIDE := 2048
+borrow(on bool): DESK.on = on
+set_strong(f Font, on bool): k := font_get(f, "ui::set_strong"); if k >= 0 { FNT[k].strong = on }
+within(u int, a int, b int) bool: u >= a && u <= b
+hidden_cp(u int) bool: within(u, 0x200B, 0x200F) || within(u, 0x202A, 0x202E) || within(u, 0x2060, 0x2069) || within(u, 0xFE00, 0xFE0F) || u == 0xFEFF || u == 0xAD
+joined_cp(u int) bool: !arabic_digit(u) && u != 0x60C && u != 0x61B && u != 0x61F && u != 0x6D4 && (within(u, 0x600, 0x74F) || within(u, 0x750, 0x77F) || within(u, 0x7C0, 0x7FF) || within(u, 0x8A0, 0x8FF) || within(u, 0x1800, 0x18AF) || within(u, 0xFB50, 0xFDFF) || within(u, 0xFE70, 0xFEFC))
+arabic_digit(u int) bool: within(u, 0x660, 0x669) || within(u, 0x6F0, 0x6F9)
+rtl_cp(u int) bool: !arabic_digit(u) && (within(u, 0x590, 0x8FF) || within(u, 0xFB1D, 0xFDFF) || within(u, 0xFE70, 0xFEFC) || within(u, 0x10800, 0x10FFF) || within(u, 0x1E800, 0x1EFFF))
+mark_cp(u int) bool:
+	if u < 0x300: return false
+	if within(u, 0x900, 0xD7F): b := u & 0x7F; return b <= 3 || within(b, 0x3A, 0x3C) || within(b, 0x3E, 0x4F) || within(b, 0x51, 0x57) || within(b, 0x62, 0x63) || u == 0xC04
+	if u < 0x900: return within(u, 0x300, 0x36F) || within(u, 0x483, 0x489) || within(u, 0x591, 0x5BD) || u == 0x5BF || within(u, 0x5C1, 0x5C2) || within(u, 0x5C4, 0x5C5) || u == 0x5C7 || within(u, 0x610, 0x61A) || within(u, 0x64B, 0x65F) || u == 0x670 || within(u, 0x6D6, 0x6DC) || within(u, 0x6DF, 0x6E4) || within(u, 0x6E7, 0x6E8) || within(u, 0x6EA, 0x6ED)
+	if u < 0x1000: return within(u, 0xD81, 0xD83) || within(u, 0xDCA, 0xDDF) || within(u, 0xDF2, 0xDF3) || u == 0xE31 || within(u, 0xE33, 0xE3A) || within(u, 0xE47, 0xE4E) || u == 0xEB1 || within(u, 0xEB3, 0xEBC) || within(u, 0xEC8, 0xECE) || within(u, 0xF18, 0xF19) || u == 0xF35 || u == 0xF37 || u == 0xF39 || within(u, 0xF71, 0xF84) || within(u, 0xF86, 0xF87) || within(u, 0xF8D, 0xFBC)
+	within(u, 0x102B, 0x103E) || within(u, 0x1056, 0x1059) || within(u, 0x105E, 0x1060) || within(u, 0x1062, 0x1064) || within(u, 0x1071, 0x1074) || within(u, 0x1082, 0x108D) || within(u, 0x1160, 0x11FF) || within(u, 0x17B4, 0x17D3) || u == 0x17DD || u == 0x200C || u == 0x200D || within(u, 0x20D0, 0x20FF) || within(u, 0x3099, 0x309A) || within(u, 0xFE00, 0xFE0F) || within(u, 0xFE20, 0xFE2F) || within(u, 0x1F3FB, 0x1F3FF) || within(u, 0xE0020, 0xE007F)
+ties_cp(u int) bool: u == 0x200D || u == 0x1039 || u == 0x17D2 || u == 0xDCA || within(u, 0x900, 0xD7F) && u & 0x7F == 0x4D
+mirror_cp(u int) int: if u == '(' { ')' as int } else if u == ')' { '(' as int } else if u == '[' { ']' as int } else if u == ']' { '[' as int } else if u == '{' { '}' as int } else if u == '}' { '{' as int } else if u == '<' { '>' as int } else if u == '>' { '<' as int } else if u == 0xAB { 0xBB } else if u == 0xBB { 0xAB } else { u }
+find_own(a Atl&, f AF&, u u32) int:
+	tot ~= 0
+	for c f.cfgs: let r .= a.cfg[c].rg; for k r.len / 2 { if u >= r[2 * k] && u <= r[2 * k + 1] { gi := f.goff + tot + (u - r[2 * k]) as int; if gi < a.gg.len && a.gg[gi] != 0 { return gi } } tot += (r[2 * k + 1] - r[2 * k]) as int + 1 }
+	-1
+outside_font(a Atl&, f AF&, t const byte[:]) bool:
+	if !DESK.on: return false
+	i ~= 0; u ~= 0
+	while i < t.len:
+		if t[i] < 128: i += 1; continue
+		n := utf_decode(t, i, t.len - i, u); if n == 0 || u == 0xFFFD { return false }
+		if rtl_cp(u) || mark_cp(u) || hidden_cp(u) || find_own(a, f, u as u32) < 0: return true
+		i += n
+	false
+em_of(a Atl&, f AF&) int: let q .= a.cfg[f.cfgs[0]]; max(1, (q.ks * ttf::ru16(q.ti.d[..], q.ti.head + 18) as f32 + 0.5) as int)
+loan_slot(t const byte[:], px int, strong bool) int:
+	h ~= 2166136261 ^ (px * 2 + (if strong { 1 } else { 0 })); for b t { h = ((h ^ (b as int)) * 16777619) & 0xFFFFFFFF }
+	i ~= (h ^ (h >> 15)) & (DESK.slots.len - 1)
+	while DESK.slots[i] != 0:
+		let l .= DESK.loans[DESK.slots[i] - 1]
+		if l.px == px && l.strong == strong && l.text[..] == t: return i
+		i = (i + 1) & (DESK.slots.len - 1)
+	i
+loan_of(t const byte[:], px int, strong bool, ask bool) int:
+	if (DESK.loans.len + 1) * 2 > DESK.slots.len:
+		n := max(1024, DESK.slots.len * 2); DESK.slots.clear(); DESK.slots.resize(n, 0)
+		for j DESK.loans.len: s := loan_slot(DESK.loans[j].text[..], DESK.loans[j].px, DESK.loans[j].strong); DESK.slots[s] = j + 1
+	s := loan_slot(t, px, strong); if DESK.slots[s] != 0 { return DESK.slots[s] - 1 }
+	if !ask: return -1
+	DESK.loans.push(Loan{text: str(t), px: px, strong: strong}); DESK.slots[s] = DESK.loans.len; DESK.want.push(DESK.loans.len - 1); DESK.loans.len - 1
+guess_width(t const byte[:], px int) f32:
+	i ~= 0; u ~= 0; w ~= 0.0 as f32
+	while i < t.len:
+		n := utf_decode(t, i, t.len - i, u); if n == 0 { break } i += n
+		if !mark_cp(u) && !hidden_cp(u): w += if u >= 0x1100 && u < 0x1200 || u >= 0x2E80 && u < 0xFB00 || u >= 0x1F000 { 1.0 } else { 0.55 }
+	w * px as f32
+wants(limit int) Want[>..]:
+	o Want[>..] ~= []; k ~= 0
+	while k < DESK.want.len && o.len < limit: let l .= DESK.loans[DESK.want[k]]; if l.state == 0 { l.state = 1; o.push(Want{str(l.text[..]), l.px, l.strong}) } k += 1
+	for j DESK.want.len - k: DESK.want[j] = DESK.want[j + k]
+	DESK.want.resize(DESK.want.len - k, 0); o
+forget_loans(): DESK.tex = 0; DESK.nx = 0; DESK.ny = 0; DESK.row = 0; DESK.loans.clear(); DESK.slots.clear(); DESK.want.clear()
+lend(t const byte[:], px int, strong bool, w int, h int, ox f32, base f32, adv f32, pix const byte[:]) bool:
+	if t.len == 0 || w < 0 || h < 0 || w > DESK_SIDE || h > DESK_SIDE || pix.len != w * h * 4: return false
+	if DESK.nx + w > DESK_SIDE: DESK.nx = 0; DESK.ny += DESK.row; DESK.row = 0
+	if DESK.ny + h > DESK_SIDE: old := DESK.tex; forget_loans(); DESK.tex = old
+	k := loan_of(t, px, strong, true); if DESK.loans[k].state == 0 { j ~= 0; while j < DESK.want.len { if DESK.want[j] == k { DESK.want[j] = DESK.want[DESK.want.len - 1]; DESK.want.resize(DESK.want.len - 1, 0) } else { j += 1 } } }
+	let l .= DESK.loans[k]; l.x = DESK.nx; l.y = DESK.ny; l.w = w; l.h = h; l.ox = ox; l.base = base; l.adv = adv; l.state = 2; l.tint = true
+	for i w * h: if pix[i * 4 + 3] > 0 && (pix[i * 4] < 250 || pix[i * 4 + 1] < 250 || pix[i * 4 + 2] < 250) { l.tint = false }
+	if w * h == 0: return true
+	if DESK.tex == 0: DESK.tex = gfx::texture2d(DESK_SIDE, DESK_SIDE).id
+	if DESK.tex != 0: gfx::update_texture(gfx::Texture{DESK.tex}, gfx::Region{x: l.x as i32, y: l.y as i32, w: w as i32, h: h as i32}, pix)
+	DESK.nx += w; DESK.row = max(DESK.row, h); true
+lay(a Atl&, f AF&, strong bool, t const byte[:], ask bool, o Slip[>..]&) f32:
+	o.clear(); px := em_of(a, f); kinds int[>..] ~= []; i ~= 0; u ~= 0; v ~= 0
+	while i < t.len:
+		n := utf_decode(t, i, t.len - i, u); if n == 0 || u == 0xFFFD { break }
+		e ~= i + n; own ~= find_own(a, f, u as u32); lone ~= true; kind := if rtl_cp(u) { 1 } else if within(u, '0', '9') || arabic_digit(u) { 3 } else if u < 0x41 || within(u, 0x5B, 0x60) || within(u, 0x7B, 0xBF) || within(u, 0x2000, 0x2BFF) || within(u, 0x3000, 0x303F) || hidden_cp(u) || u == 0x60C || u == 0x61B || u == 0x61F { 0 } else { 2 }
+		if hidden_cp(u): o.push(Slip{i, n, -1, -1, 0}); kinds.push(0); i = e; continue
+		word := joined_cp(u); flag := within(u, 0x1F1E6, 0x1F1FF); tie ~= false; first ~= true
+		while e < t.len:
+			m := utf_decode(t, e, t.len - e, v); if m == 0 || v == 0xFFFD { break }
+			stay := if word { joined_cp(v) || mark_cp(v) } else { mark_cp(v) || tie && (v >= 0x900 || u >= 0x1F000) || flag && first && within(v, 0x1F1E6, 0x1F1FF) }
+			if !stay: break
+			lone = lone && (v == 0xFE0E || v == 0x200C || v == 0x200D || v == 0xFE0F && u < 0x80); tie = ties_cp(v); first = false; e += m
+		if u < 0x20 && own < 0: own = f.fbg
+		keep := own >= 0 && lone && !word; o.push(Slip{i, e - i, if keep { own } else { -1 }, if keep { -1 } else { loan_of(t[i..e], px, strong, ask || !word) }, 0}); kinds.push(kind); i = e
+	right := base_right(kinds[..]); top ~= 0
+	for k o.len:
+		p ~= kinds[k]
+		if p == 0: b ~= k; while b >= 0 && kinds[b] == 0 { b -= 1 } g ~= k; while g < o.len && kinds[g] == 0 { g += 1 }; lp := if b < 0 { if right { 1 } else { 2 } } else { kinds[b] }; rp := if g >= o.len { if right { 1 } else { 2 } } else { kinds[g] }; p = if lp == 1 && rp == 1 { 1 } else if lp != 1 && rp != 1 { 2 } else if right { 1 } else { 2 }
+		if p == 3 && !right: b ~= k; while b >= 0 && (kinds[b] == 3 || kinds[b] == 0) { b -= 1 }; if b < 0 || kinds[b] != 1 { p = 2 }
+		o[k].lvl = if p == 1 { 1 } else if right || p == 3 { 2 } else { 0 }; top = max(top, o[k].lvl)
+	while top > 0:
+		b ~= 0
+		while b < o.len:
+			if o[b].lvl < top: b += 1; continue
+			g ~= b; while g < o.len && o[g].lvl >= top { g += 1 }
+			for j (g - b) / 2: z := o[b + j]; o[b + j] = o[g - 1 - j]; o[g - 1 - j] = z
+			b = g
+		top -= 1
+	x ~= 0.0 as f32; pi ~= -1
+	for k o.len:
+		let s .= o[k]
+		if s.gi >= 0 && s.lvl == 1: utf_decode(t, s.at, t.len - s.at, u); w := find_own(a, f, mirror_cp(u) as u32); if w >= 0 { s.gi = w }
+		if s.gi >= 0 && s.lvl == 0: x += kadj(a, pi, s.gi)
+		pi = if s.lvl == 0 { s.gi } else { -1 }
+		hid := s.gi < 0 && s.loan < 0 && (utf_decode(t, s.at, t.len - s.at, u) == 0 || hidden_cp(u))
+		s.x = x; s.w = if s.gi >= 0 { a.gl[s.gi].xadvance } else if s.loan >= 0 && DESK.loans[s.loan].state == 2 { DESK.loans[s.loan].adv } else if hid { 0.0 } else { guess_width(t[s.at..s.at + s.n], px) }; x += s.w
+	x
+base_right(kinds const int[:]) bool:
+	for k kinds: if k == 1 || k == 2 { return k == 1 }
+	false
+layout(h Font, t const byte[:]) Slip[>..]:
+	o Slip[>..] ~= []; k := baked_font(h, "ui::layout"); if k < 0: return o
+	let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]; lay(a, f, FNT[k].strong, t, true, o); s := f.hh / f.height
+	for j o.len: o[j].x *= s; o[j].w *= s
+	o
+nk_text_width(a Atl&, f AF&, height f32, t const byte[:], strong bool = false) f32:
 	if t.len == 0: return 0.0
+	if outside_font(a, f, t): o Slip[>..] ~= []; return lay(a, f, strong, t, false, o) * height / f.height
 	sc := height / f.height; u ~= 0; tl ~= utf_decode(t, 0, t.len, u); gl ~= tl; w ~= 0.0 as f32; pi ~= -1
 	if gl == 0: return 0.0
 	while tl <= t.len && gl != 0:
@@ -566,7 +685,7 @@ nk_text_width(a Atl&, f AF&, height f32, t const byte[:]) f32:
 text_width(h Font, text const byte[:]) f32:
 	k := baked_font(h, "ui::text_width"); if k < 0: return 0.0
 	if text.len > 0x3FFFFFFF: misuse(str("ui::text_width: a string of ", text.len, " bytes")); return 0.0
-	let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]; nk_text_width(a, f, f.hh, text)
+	let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]; nk_text_width(a, f, f.hh, text, FNT[k].strong)
 WIN_DYNAMIC u32 := 2048
 WIN_ROM u32 := 4096
 WIN_HIDDEN u32 := 8192
@@ -666,7 +785,7 @@ stricmpn(a const byte[:], b const byte[:], n0 int) int:
 	0
 fidx(fid u32) int: gfx::tfind(TFNT, fid)
 fht(fid u32) f32: k := fidx(fid); ATL[gfx::ix(FNT[k].atl)].af[FNT[k].fi].hh
-fwid(fid u32, t const byte[:]) f32: k := fidx(fid); let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]; nk_text_width(a, f, f.hh, t)
+fwid(fid u32, t const byte[:]) f32: k := fidx(fid); let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]; nk_text_width(a, f, f.hh, t, FNT[k].strong)
 text_clamp(fid u32, t const byte[:], space f32, glyphs int&, twid f32&, seps const u32[:]) int:
 	lw ~= 0.0 as f32; u ~= 0; w ~= 0.0 as f32; ln ~= 0; g ~= 0; sl ~= 0; sg ~= 0; sw ~= 0.0 as f32
 	gl ~= utf_decode(t, 0, t.len, u)
@@ -1662,6 +1781,7 @@ add_text(u UC&, fid u32, r Rect, t const byte[:], fh f32, fg0 Color):
 	if t.len == 0 || !risect(r, DL.clip): return
 	k := fidx(fid); let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]
 	dl_push_image(a.tex)
+	if outside_font(a, f, t): add_borrowed(u, a, f, FNT[k].strong, r, t, fh / f.height, fg0); return
 	tb byte[>..] ~= []; tb.append(t); tb.push(0)
 	x ~= r.x; tl ~= 0; cp ~= 0; nx ~= 0; gl ~= utf_decode(tb[..], 0, t.len, cp)
 	if gl == 0: return
@@ -1673,6 +1793,15 @@ add_text(u UC&, fid u32, r Rect, t const byte[:], fh f32, fg0 Color):
 		gx := x + g.x0 * sc; gy := r.y + g.y0 * sc
 		rect_uv(u, float2{gx, gy}, float2{gx + (g.x1 - g.x0) * sc, gy + (g.y1 - g.y0) * sc}, float2{g.u0, g.v0}, float2{g.u1, g.v1}, fg)
 		tl += gl; x += g.xadvance * sc; gl = ng; cp = nx
+add_borrowed(u UC&, a Atl&, f AF&, strong bool, r Rect, t const byte[:], sc f32, fg0 Color):
+	o Slip[>..] ~= []; lay(a, f, strong, t, true, o); fg ~= fg0; fg.a = galpha(fg.a)
+	for s o: if s.gi >= 0 { g := a.gl[s.gi]; gx := r.x + (s.x + g.x0) * sc; gy := r.y + g.y0 * sc; rect_uv(u, float2{gx, gy}, float2{gx + (g.x1 - g.x0) * sc, gy + (g.y1 - g.y0) * sc}, float2{g.u0, g.v0}, float2{g.u1, g.v1}, fg) }
+	if DESK.tex == 0: return
+	dl_push_image(DESK.tex); q := 1.0 / DESK_SIDE as f32
+	for s o:
+		if s.loan < 0 || DESK.loans[s.loan].state != 2 || DESK.loans[s.loan].w == 0: continue
+		l := DESK.loans[s.loan]; gx := r.x + (s.x + l.ox) * sc; gy := r.y + (((f.ascent + 0.5) as int) as f32 - l.base) * sc
+		rect_uv(u, float2{gx, gy}, float2{gx + l.w as f32 * sc, gy + l.h as f32 * sc}, float2{l.x as f32 * q, l.y as f32 * q}, float2{(l.x + l.w) as f32 * q, (l.y + l.h) as f32 * q}, if l.tint { fg } else { Color{255, 255, 255, fg.a} })
 add_image(u UC&, img Image, r Rect, col Color):
 	dl_push_image(img.texture)
 	if !(img.w == 0 && img.h == 0):
