@@ -19,6 +19,6 @@ void main() {
 	if (st > 2.5 && st < 3.5 && si) { vec2 s = vec2(0.047, 0.094), g = vec2(u, fp.z) / s, fw = vec2(wu, wz) / s, z = abs(fract(g) - 0.5); float wi = smoothstep(0.29 + fw.y * 0.5, 0.29 - fw.y * 0.5, z.y) * smoothstep(1.3, 0.5, fw.y); c = mix(c, mix(gl, gl * 0.8, smoothstep(0.4, 0.47, z.x) * smoothstep(1.0, 0.4, fw.x)), wi * 0.94); }
 	if (st > 3.5 && st < 4.5 && si) { float q = u / 0.13, fw = wu / 0.13; c = mix(vec3(0.62, 0.8, 0.9), c, smoothstep(0.41 - fw, 0.41 + fw, abs(fract(q) - 0.5))); }
 	vec3 alb = pow(max(c, 0.0), vec3(2.2)) * op.w, sc = in_s.rgb * smoothstep(-0.05, 0.05, in_n.w); float nl = max(dot(normalize(in_n.xyz), normalize(sun.xyz)), 0.0), ao = mix(0.62, 1.0, smoothstep(0.0, 0.17, fp.z));
-	vec3 col = st > 6.5 ? alb * (in_s.rgb * 0.7 + in_a.rgb) : alb * (sc * nl * in_s.w + in_a.rgb * (0.6 + 0.4 * in_a.w) * ao + sc * 0.13 * (1.0 - 0.7 * in_a.w));
-	out_rgba = vec4(min((col * in_t + in_i) * res.w, vec3(200.0)), in_p.w);
+	vec3 col = st > 6.5 ? alb * (in_s.rgb * 0.7 + in_a.rgb) : alb * (sc * nl * abs(in_s.w) + in_a.rgb * (0.6 + 0.4 * in_a.w) * ao + sc * 0.13 * (1.0 - 0.7 * in_a.w));
+	out_rgba = vec4(min((col * in_t + in_i) * res.w, vec3(200.0)), in_s.w < 0.0 ? -in_p.w : in_p.w);
 }

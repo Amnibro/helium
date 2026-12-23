@@ -13,13 +13,13 @@ var lite bool = false;
 var ready bool = false;
 var tint f32 = 0.72;
 var fresh bool = false;
-var size real = 0.43;
+var frame float4[2] = [float4 { 0.43, 0.4, 0.01, 0.0 }; 2];
 var bakes int = 0;
 var ov gfx::Texture;
 var om gfx::Texture;
 var line Batch[3];
 var fill Batch;
-var box Batch;
+var box Batch[2];
 var unit gfx::Buffer;
 var pipe_line gfx::Pipeline;
 var pipe_fill gfx::Pipeline;
@@ -63,7 +63,9 @@ fn put(s Batch&, x real, y real, z real, data const byte[:], each int) {
 fn redo() { for k in NL { old[k] = true; } }
 fn lines(k int, x real, y real, z real, data const f32[:]) { put(line[k], x, y, z, bytes_of(data), 32); redo(); }
 fn fills(x real, y real, z real, data const byte[:]) { put(fill, x, y, z, data, 32); redo(); }
-fn boxes(x real, y real, z real, data const f32[:]) { put(box, x, y, z, bytes_of(data), 64); }
+fn boxes(k int, x real, y real, z real, data const f32[:]) { put(box[k], x, y, z, bytes_of(data), 64); }
+fn base(k int, size real, foot real, under real, lift real) { frame[k] = f4(size, foot, under, lift); }
+fn bare() bool { box[0].n + box[1].n == 0 }
 fn aim(x real, y real, z real, p real) { at = [x, y, z]; px = p; }
 fn view(s Batch&, k int, r float3, f float3, z float3, casing bool) PlotU {
 	let t = step(ll[k]); let cx = s.x * r.x as real + s.y * r.y as real + s.z * r.z as real; let cy = s.x * f.x as real + s.y * f.y as real + s.z * f.z as real; let cz = s.x * z.x as real + s.y * z.y as real + s.z * z.z as real;
@@ -96,5 +98,5 @@ fn bake(r float3, f float3, z float3) bool {
 }
 fn level(k int, cx real, cy real) float4 { if ll[k] < 0 { return f4(0.0, 0.0, 0.0, 0.0); } let t = step(ll[k]); f4((cx - lx[k]) / t, (cy - ly[k]) / t, 1.0 / t, if ll[k] >= l0 && ll[k] < l0 + NL { 1.0 } else { 0.0 }) }
 fn param() float4 { f4((l0 % NL) as real, if on { 1.0 } else { 0.0 }, 1.0 / step(l0), tint as real) }
-fn city(cx real, cy real, cz real, near real) { if box.n > 0 { gfx::bind(pipe_box); gfx::bind_vertex_buffer(0, unit, 0); gfx::bind_vertex_buffer(1, box.buf, 0); gfx::uniforms(gfx::VERTEX, 1, BoxU { bc: f4(R * box.x - cx, R * box.y - cy, R * box.z - cz, near), bs: f4(size, 0.0, 0.0, 0.0) }); gfx::draw(30, box.n, 0, 0); } }
+fn city(cx real, cy real, cz real, near real) { for k in 2 { let b const Batch& = box[k]; if b.n == 0 { continue; } gfx::bind(pipe_box); gfx::bind_vertex_buffer(0, unit, 0); gfx::bind_vertex_buffer(1, b.buf, 0); gfx::uniforms(gfx::VERTEX, 1, BoxU { bc: f4(R * b.x - cx, R * b.y - cy, R * b.z - cz, near), bs: frame[k] }); gfx::draw(30, b.n, 0, 0); } }
 fn lens(cx real, cy real) float4 { f4(cx - gx, cy - gy, GN as real * 0.4375, 0.0) }
