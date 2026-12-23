@@ -1,0 +1,133 @@
+import gfx;
+import math;
+import gfx.codec_png;
+import gfx.codec_jpeg;
+namespace earth;
+struct Job { layer int = 0, tx int = 0, ty int = 0, live bool = false }
+struct Dem { h real, slope real, r real }
+struct Fill { lat real, lon real, km real, level real }
+var on bool = false;
+var ready bool = false;
+var base byte[>..] = "tiles/";
+var day byte[>..] = "2026-12-21";
+var el gfx::Texture;
+var sat gfx::Texture;
+var eh f32[>..] = [];
+var px byte[>..] = [];
+var fb f32[>..] = [];
+var ox int[28] = [0; 28];
+var oy int[28] = [0; 28];
+var got int[28] = [0; 28];
+var fails int[28] = [0; 28];
+var seen bool[28] = [false; 28];
+var want bool[28] = [false; 28];
+var vx0 int[28] = [0; 28];
+var vy0 int[28] = [0; 28];
+var vx1 int[28] = [0; 28];
+var vy1 int[28] = [0; 28];
+var jobs Job[7];
+var fresh real = 0.0;
+fn zof(i int) int { if i < 13 { i + 2 } else if i < 24 { i - 11 } else { 3 } }
+fn fixed(i int) bool { i == 0 || i == 13 || i > 23 }
+fn res(i int) real { 40075.0 / ((1 << zof(i)) as real * 256.0) }
+fn setup() {
+	if ready { return; }
+	el = gfx::texture_array(1024, 1024, 13, gfx::R32F, gfx::SAMPLED);
+	sat = gfx::texture_array(1024, 1024, 15, gfx::RGBA8, gfx::SAMPLED);
+	eh.resize(13 * 1048576, 0.0); fb.resize(65536, 0.0); ready = true;
+}
+fn slot(tx int, ty int) int { (ty & 3) * 4 + (tx & 3) }
+fn inside(i int, tx int, ty int) bool { tx >= ox[i] && tx < ox[i] + 4 && ty >= oy[i] && ty < oy[i] + 4 }
+fn settle(i int) { if got[i] == 65535 { vx0[i] = ox[i]; vy0[i] = oy[i]; vx1[i] = ox[i] + 4; vy1[i] = oy[i] + 4; fresh = max(fresh, res(i)); } }
+fn shift(i int, nx int, ny int) {
+	var keep = 0;
+	for a in 4 { for b in 4 { let s = 1 << slot(nx + a, ny + b); keep |= if seen[i] && inside(i, nx + a, ny + b) { got[i] & s } else { 0 }; } }
+	vx0[i] = max(vx0[i], nx); vy0[i] = max(vy0[i], ny); vx1[i] = min(vx1[i], nx + 4); vy1[i] = min(vy1[i], ny + 4);
+	if !seen[i] || vx1[i] <= vx0[i] || vy1[i] <= vy0[i] { vx0[i] = 0; vy0[i] = 0; vx1[i] = 0; vy1[i] = 0; }
+	ox[i] = nx; oy[i] = ny; got[i] = keep; seen[i] = true; fails[i] = 0; settle(i);
+}
+fn center(mx real, my real, alt real, cl real) {
+	for i in 28 {
+		let z = zof(i); let n = 1 << z; let x = mx * n as real; let y = my * n as real;
+		want[i] = fixed(i) || res(i) * cl > alt / 1400.0;
+		if !want[i] { continue; }
+		let wrap = if !fixed(i) && seen[i] && (ox[i] + 2) as real - x > n as real * 0.5 { -n } else if !fixed(i) && seen[i] && x - (ox[i] + 2) as real > n as real * 0.5 { n } else { 0 };
+		ox[i] += wrap; vx0[i] += wrap; vx1[i] += wrap;
+		let nx = if fixed(i) { if i > 23 { (i & 1) * 4 } else { 0 } } else { floor(x + 0.5) as int - 2 }; let ny = if fixed(i) { if i > 25 { 4 } else { 0 } } else { clamp(floor(y + 0.5) as int - 2, 0, n - 4) };
+		if !seen[i] || !fixed(i) && (abs(x - (ox[i] + 2) as real) > 0.77 || abs(y - (oy[i] + 2) as real) > 0.77 && ny != oy[i]) { shift(i, nx, ny); }
+	}
+}
+fn left() int { var c = 0; for i in 28 { if want[i] && fails[i] < 14 { for b in 16 { c += if got[i] & (1 << b) == 0 { 1 } else { 0 }; } } } c }
+fn busy(i int, tx int, ty int) bool { for j in jobs { if j.live && j.layer == i && j.tx == tx && j.ty == ty { return true; } } false }
+fn url(i int, tx int, ty int, out byte[>..]&) {
+	let z = zof(i); let n = 1 << z; let x = ((tx % n) + n) % n;
+	out.clear();
+	out.append(if i == 0 { str(base[..], "e2_", x, "_", ty, ".png") } else if i == 13 { str(base[..], "c2_", x, "_", ty, ".jpg") } else if i < 13 { str("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/", z, "/", x, "/", ty, ".png") } else if i > 23 { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/", day[..], "/GoogleMapsCompatible_Level9/3/", ty, "/", x, ".jpg") } else if z < 9 { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_NextGeneration/default/2004-12-01/GoogleMapsCompatible_Level8/", z, "/", ty, "/", x, ".jpg") } else { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Landsat_WELD_CorrectedReflectance_TrueColor_Global_Annual/default/2000-12-01/GoogleMapsCompatible_Level12/", z, "/", ty, "/", x, ".jpg") });
+}
+fn ask(out byte[>..]&) int {
+	let ord = [5, 6, 9, 10, 1, 2, 4, 7, 8, 11, 13, 14, 0, 3, 12, 15]; var j = -1;
+	for k in 7 { j = if jobs[k].live { j } else { k }; }
+	if j < 0 || !on { return -1; }
+	for z in 13 { for s in 7 {
+		if s == 1 && z > 10 || s > 1 && (z != 1 || s > 5) { continue; }
+		let i = if s == 0 { z } else if s == 1 { z + 13 } else { 22 + s };
+		if !want[i] || got[i] == 65535 || fails[i] > 13 { continue; }
+		for q in 16 {
+			let tx = ox[i] + ord[q] % 4; let ty = oy[i] + ord[q] / 4;
+			if got[i] & (1 << slot(tx, ty)) != 0 || busy(i, tx, ty) { continue; }
+			jobs[j] = Job { layer: i, tx: tx, ty: ty, live: true }; url(i, tx, ty, out); return j;
+		}
+	} }
+	-1
+}
+fn give(j int, data const byte[:]) {
+	let i = jobs[j].layer; let tx = jobs[j].tx; let ty = jobs[j].ty; jobs[j].live = false;
+	if !inside(i, tx, ty) { return; }
+	var w = 0; var h = 0; var ok = false; px.clear();
+	if data.len > 7 { if data[0] as int == 137 { w, h, ok = codec_png::decode(data, px); } else { w, h, ok = codec_jpeg::decode(data, px); } }
+	ok = ok && w == 256 && h == 256;
+	if !ok && (i < 13 || fails[i] < 3) { fails[i] += 1; return; }
+	if !ok { px.clear(); px.resize(262144, 0); }
+	let sx = (tx & 3) * 256; let sy = (ty & 3) * 256;
+	if i < 13 {
+		for p in 65536 { fb[p] = ((px[p * 4] as real * 256.0 + px[p * 4 + 1] as real + px[p * 4 + 2] as real / 256.0 - 32768.0) * 0.001) as f32; }
+		let lim = (res(i) * 3.0) as f32;
+		for y in 256 { let o = i * 1048576 + (sy + y) * 1024 + sx; let u = if y > 0 { y - 1 } else { 1 }; let d = if y < 255 { y + 1 } else { 254 }; for x in 256 { let v = fb[y * 256 + x]; let a = fb[u * 256 + x]; let b = fb[d * 256 + x]; let l = fb[y * 256 + (if x > 0 { x - 1 } else { 1 })]; let r = fb[y * 256 + (if x < 255 { x + 1 } else { 254 })]; eh[o + x] = if v < min(a, b) - lim || v > max(a, b) + lim { (a + b) * 0.5 } else if v < min(l, r) - lim || v > max(l, r) + lim { (l + r) * 0.5 } else { v }; } }
+		for y in 256 { let o = i * 1048576 + (sy + y) * 1024 + sx; for x in 256 { fb[y * 256 + x] = eh[o + x]; } }
+		gfx::update_texture(el, gfx::Region { layer: i as i32, x: sx as i32, y: sy as i32, w: 256, h: 256, d: 1 }, bytes_of(fb)[..262144]);
+	} else {
+		if i > 23 { for p in 65536 { let q = p * 4; px[q + 3] = if px[q] as int + px[q + 1] as int + px[q + 2] as int > 21 { 255 } else { 0 }; } }
+		gfx::update_texture(sat, gfx::Region { layer: (i - 13) as i32, x: sx as i32, y: sy as i32, w: 256, h: 256, d: 1 }, px[..262144]);
+	}
+	got[i] |= 1 << slot(tx, ty); settle(i);
+}
+fn origin(i int, mx real, my real) float4 { let n = (1 << zof(i)) as real; float4 { ((mx * n - ((ox[i] >> 2) * 4) as real) * 256.0) as f32, ((my * n - ((oy[i] >> 2) * 4) as real) * 256.0) as f32, (n * 256.0 / 6.283185307179586) as f32, res(i) as f32 } }
+fn rect(i int) float4 { let bx = (ox[i] >> 2) * 4; let by = (oy[i] >> 2) * 4; if zof(i) == 2 && vx1[i] > vx0[i] { float4 { -1e7, -1e7, 1e7, 1e7 } } else { float4 { ((vx0[i] - bx) * 256) as f32, ((vy0[i] - by) * 256) as f32, ((vx1[i] - bx) * 256) as f32, ((vy1[i] - by) * 256) as f32 } } }
+fn texel(i int, x int, y int) real { eh[i * 1048576 + (if i == 0 { clamp(y, 0, 1023) } else { y & 1023 }) * 1024 + (x & 1023)] as real }
+fn cubic(i int, a real, b real) Dem {
+	let x0 = floor(a - 0.5); let y0 = floor(b - 0.5); let f = a - 0.5 - x0; let g = b - 0.5 - y0; let u = 1.0 - f; let v = 1.0 - g;
+	let wx = [u * u * u / 6.0, (3.0 * f * f * f - 6.0 * f * f + 4.0) / 6.0, (3.0 * f + 3.0 * f * f - 3.0 * f * f * f + 1.0) / 6.0, f * f * f / 6.0];
+	let wy = [v * v * v / 6.0, (3.0 * g * g * g - 6.0 * g * g + 4.0) / 6.0, (3.0 * g + 3.0 * g * g - 3.0 * g * g * g + 1.0) / 6.0, g * g * g / 6.0];
+	let dx = [-0.5 * u * u, 1.5 * f * f - 2.0 * f, 0.5 + f - 1.5 * f * f, 0.5 * f * f]; let dy = [-0.5 * v * v, 1.5 * g * g - 2.0 * g, 0.5 + g - 1.5 * g * g, 0.5 * g * g];
+	var h = 0.0; var gx = 0.0; var gy = 0.0;
+	for m in 4 { for k in 4 { let t = texel(i, x0 as int + k - 1, y0 as int + m - 1); h += t * wx[k] * wy[m]; gx += t * dx[k] * wy[m]; gy += t * wx[k] * dy[m]; } }
+	Dem { h: h, slope: sqrt(gx * gx + gy * gy), r: 0.0 }
+}
+fn dem(mx real, my real, cl real) Dem {
+	var o = Dem { h: 0.0, slope: 0.0, r: 0.0 }; var rem = 1.0;
+	for b in 13 {
+		let i = 12 - b; let n = (1 << zof(i)) as real * 256.0; var a = mx * n; let c = my * n;
+		if rem <= 0.0 || vx1[i] <= vx0[i] { continue; }
+		a += if i > 0 && (vx0[i] * 256) as real - a > n * 0.5 { n } else if i > 0 && a - (vx1[i] * 256) as real > n * 0.5 { -n } else { 0.0 };
+		let e = min(min(a - (vx0[i] * 256) as real, (vx1[i] * 256) as real - a), min(c - (vy0[i] * 256) as real, (vy1[i] * 256) as real - c));
+		let w = if i == 0 { rem } else { rem * clamp((e - 3.0) / 40.0, 0.0, 1.0) };
+		if w <= 0.0 { continue; }
+		let d = cubic(i, a, c); let r = res(i) * cl; o.h += w * d.h; o.slope += w * d.slope / r; o.r += w * r; rem -= w;
+	}
+	o
+}
+fn basin(lat real, lon real) real {
+	let bs = [Fill { lat: 36.25, lon: -116.85, km: 100.0, level: -9.0 }, Fill { lat: 31.5, lon: 35.5, km: 120.0, level: -0.43 }, Fill { lat: 42.0, lon: 51.0, km: 700.0, level: -0.028 }, Fill { lat: 33.3, lon: -115.9, km: 90.0, level: -0.07 }, Fill { lat: 42.7, lon: 89.2, km: 120.0, level: -0.154 }, Fill { lat: 14.0, lon: 40.5, km: 120.0, level: -0.12 }, Fill { lat: 29.5, lon: 27.0, km: 150.0, level: -9.0 }];
+	for b in bs { let dy = (lat - b.lat) * 111.0; let dx = (lon - b.lon) * 111.0 * cos(lat * 0.017453292519943295); if dx * dx + dy * dy < b.km * b.km { return b.level; } }
+	0.0007
+}

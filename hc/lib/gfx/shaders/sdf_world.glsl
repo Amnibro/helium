@@ -1,7 +1,7 @@
 #include "atmos.glsl"
-layout(set = 3, binding = 0) uniform SdfWorldU { vec4 cam; vec4 fwd; vec4 rgt; vec4 upv; vec4 zen; vec4 sun; vec4 res; vec4 look; vec4 ae; vec4 an; vec4 az; vec4 lod; vec4 mk; vec4 jit; vec4 pd; vec4 pf; vec4 pr; vec4 pu; vec4 rk[3]; vec4 lev[14]; vec4 oct[24]; vec4 oci[24]; };
+layout(set = 3, binding = 0) uniform SdfWorldU { vec4 cam; vec4 fwd; vec4 rgt; vec4 upv; vec4 zen; vec4 sun; vec4 res; vec4 look; vec4 ae; vec4 an; vec4 az; vec4 lod; vec4 mk; vec4 jit; vec4 pd; vec4 pf; vec4 pr; vec4 pu; vec4 rk[3]; vec4 lev[14]; vec4 oct[24]; vec4 oci[24]; vec4 geo; vec4 tw[24]; vec4 tv[24]; };
 const int NO = 24;
-const float HMAX = 9.0;
+const float HMAX = 9.2;
 const float CLO = 2.4;
 const float CHI = 5.0;
 const float GN = 1024.0;

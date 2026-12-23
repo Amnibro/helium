@@ -5620,4 +5620,26 @@ sdfworld::reset()
 
 `hc/test/gfx/sdf_world.gold` renders eight stops from 10 ft up to 1,550 mi plus a short flight, checks brightness bands and ground clearance and prints frame times (`sdf_world <out dir> <w> <h> <frames per stop>`). `hc/apps/sdfworld` is the interactive flight: click to capture the mouse, W/S move, A/D turn, Space/C climb, Shift boosts, Q/E move the sun, and the render scale adapts toward 60 fps.
 
+### Real Earth
+
+`gfx/earth` and `gfx/globe` put measured data on the same planet. `earth` keeps 28 tile windows around the camera and feeds height and color to the terrain bake. `globe` owns the camera: nine places, flights between them, steering and frame-rate scaling.
+
+- Height: Terrain Tiles (NASA SRTM, USGS 3DEP and other public surveys) from `s3.amazonaws.com/elevation-tiles-prod`.
+- Color: NASA GIBS Blue Marble Next Generation at a distance and Landsat WELD up close.
+- Clouds: NASA GIBS VIIRS NOAA-20 true color from two days ago.
+- `sdfworld::soft` picks `sdf_world_soft.frag`, which blends height texels by hand for devices without linear filtering of 32-bit float textures.
+- `sdf_world_top.frag` adds the steepest step in each block to its height bound. Without that margin rays skip through sharp cliff rims.
+
+```
+earth::ask(out) int
+earth::give(slot, bytes)
+earth::left() int
+globe::go(globe::place(i))
+globe::step(dt, w, h)
+globe::steer(dt, h)
+globe::height() real
+```
+
+The caller does the network work: `ask` writes the next tile URL and returns its slot, then `give` takes the downloaded bytes. `hc/apps/sdfworld/earth.gold` is the web page (`hcn build --web`). `web::fetch_take` appends to its buffer, so clear the buffer before each call. `hc/test/gfx/earth_look.gold` renders places, flight snapshots or exact coordinates to PNG from a folder of cached tiles.
+
 RX 7800 XT (RADV) at 1920x1080 with full render scale, best frame of 17: 13.9 ms standing among boulders (8.5 ms at 0.77 scale), 8.4 ms at 820 ft, 8.5 ms on the coast, 9.7 ms among the clouds at 16,400 ft, 5.0 ms at 250 mi and 3.3 ms at 3,700 mi. A frame that bakes new terrain levels takes 20 to 39 ms.

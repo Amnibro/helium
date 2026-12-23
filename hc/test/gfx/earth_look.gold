@@ -1,0 +1,49 @@
+use std
+into earth_look.amni
+```amni
+import os;
+import math;
+import gfx;
+import gfx.earth;
+import gfx.globe;
+import gfx.sdfworld;
+import net.http_client;
+var cl net::HttpClient;
+var misses int = 0;
+var frames int = 0;
+fn arg_of(i int) byte[>..] { var out byte[>..] = []; for a, k in args() { if k == i { out.append(a); } } out }
+fn num(s const byte[:], n int) real { var k = 0; var a = 0; for i in s.len + 1 { if i == s.len || s[i] == ',' as byte { if k == n { let v, ok = parse_flt(s[a..i]); return if ok { v } else { 0.0 }; } k += 1; a = i + 1; } } 0.0 }
+fn pick(a const byte[:]) globe::Place { if num(a, 1) == 0.0 { globe::place(num(a, 0) as int) } else { globe::Place { lat: num(a, 0), lon: num(a, 1), yaw: num(a, 2), pitch: num(a, 3), up: num(a, 4) * 0.001, fov: if num(a, 5) > 0.0 { num(a, 5) } else { 57.0 }, sa: if num(a, 6) != 0.0 { num(a, 6) } else { 70.0 }, se: if num(a, 7) > 0.0 { num(a, 7) } else { 32.0 } } } }
+fn pump(dir const byte[:]) {
+	var u byte[>..] = []; var b byte[>..] = [];
+	for i in 7 {
+		let j = earth::ask(u); if j < 0 { return; }
+		var f byte[>..] = str(dir, "/"); for c in u { f.push(if c == '/' as byte || c == ':' as byte { '_' as byte } else { c }); }
+		b.clear();
+		if u.len > 4 && u[0] != 'h' as byte { read_file(u[..], b); } else if !read_file(f[..], b) || b.len == 0 { let r = net::http_client_get(cl, u[..], 9000); misses += 1; b.clear(); if r.status == 200 { b.append(r.body[..]); write_file(f[..], b[..]); } else { print("http ", r.status, " ", r.err[..], " ", u[..]); } }
+		earth::give(j, b[..]);
+	}
+}
+fn main() {
+	if arg_of(3)[..] == "list" { for n in 14 { let a = arg_of(4 + n); if a.len == 0 { break; } let p = pick(a[..]); let c = sdfworld::geo(p.lat, p.lon); let mx, my = sdfworld::merc(c.px, c.py, c.pz); earth::center(mx, my, p.up, cos(p.lat * 0.0174533)); for i in 28 { if earth::want[i] && i != 0 && i != 13 { for q in 16 { var u byte[>..] = []; earth::url(i, earth::ox[i] + q % 4, earth::oy[i] + q / 4, u); print(u); } } } } return; }
+	let dir = arg_of(1); let out = arg_of(2); let w = num(arg_of(3)[..], 0) as int; let h = num(arg_of(3)[..], 1) as int; var ok = true;
+	if !gfx::open_headless(w, h) { print("No graphics device"); return; }
+	let t = gfx::render_target(w, h, gfx::RGBA8); earth::on = true; earth::base = str(dir[..], "/site/tiles/"); let cache = str(dir[..], "/cache"); sdfworld::setup();
+	for n in 14 {
+		let a = arg_of(4 + n); if a.len == 0 { break; }
+		var worst = 0.0; var quiet = 0; let t0 = clock(); let rec = a[0] == '*' as byte; let flight = rec || a[0] == '>' as byte; let stop = if flight { num(a[1..], 1) } else { 0.0 };
+		if flight { globe::go(globe::place(num(a[1..], 0) as int)); } else { globe::visit(pick(a[..])); }
+		for i in 900 {
+			for k in 3 { pump(cache[..]); } let f0 = clock(); if flight { globe::drift(if rec { 1.0 / 30.0 } else { 0.05 }); }
+			ok = ok && sdfworld::draw(t, globe::cam, w, h, globe::sun, 0.0) && gfx::finish(); worst = max(worst, (clock() - f0) * 1000.0);
+			if !ok || (clock() - f0) > 0.7 { print("stopped: slow or failed frame ", worst, " ms"); return; }
+			if rec { gfx::save_png(t, str(out[..], "f", 10000 + frames, ".png")[..]); frames += 1; }
+			quiet = if earth::left() == 0 { quiet + 1 } else { 0 }; if (if flight { globe::t >= stop || !globe::fly } else { quiet > 28 }) || clock() - t0 > 70.0 { break; }
+			if !flight { globe::floor_h = sdfworld::surface(globe::cam); globe::settle(pick(a[..]).up); }
+		}
+		let f1 = clock(); for k in 7 { ok = ok && sdfworld::draw(t, globe::cam, w, h, globe::sun, 0.0) && gfx::finish(); }
+		print("shot ", n, " height ", globe::height() * 1000.0, " m ground ", sdfworld::surface(globe::cam) * 1000.0, " t ", globe::t, " left ", earth::left(), " new ", misses, " worst ", worst, " steady ", (clock() - f1) * 1000.0 / 7.0); ok = ok && gfx::save_png(t, str(out[..], n, ".png")[..]);
+	}
+	print(if ok { "earth look ok" } else { "earth look failed" }); gfx::close();
+}
+```
