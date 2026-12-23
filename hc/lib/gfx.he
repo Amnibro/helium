@@ -104,6 +104,7 @@ extern "libSDL3.so.0" {
 	s_poll(e uint) bool = "SDL_PollEvent";
 	s_opengp(id u32) uint = "SDL_OpenGamepad";
 	s_rumble(g uint, lo u16, hi u16, ms u32) bool = "SDL_RumbleGamepad";
+	s_gpfromid(id u32) uint = "SDL_GetGamepadFromID";
 	s_haps(n uint) uint = "SDL_GetHaptics";
 	s_hopen(id u32) uint = "SDL_OpenHaptic";
 	s_hready(h uint) bool = "SDL_InitHapticRumble";
@@ -235,6 +236,12 @@ var PK bool[>..] = []
 var PADX f32[>..] = []
 var PADB bool[>..] = []
 var PADP bool[>..] = []
+var P2X f32[>..] = []
+var P2B bool[>..] = []
+var P2P bool[>..] = []
+var PAD1 int = 0
+var PAD2 int = 0
+var PAD2_OWN bool = false
 var PAD_LIVE bool = false
 PAD_A := 0; PAD_B := 1; PAD_X := 2; PAD_Y := 3; PAD_BACK := 4; PAD_START := 6; PAD_LB := 9; PAD_RB := 10; PAD_UP := 11; PAD_DOWN := 12; PAD_LEFT := 13; PAD_RIGHT := 14
 AXIS_LX := 0; AXIS_LY := 1; AXIS_RX := 2; AXIS_RY := 3; AXIS_LT := 4; AXIS_RT := 5
@@ -408,7 +415,7 @@ bslot(b Buffer) int: tget(TBUF, b.id)
 reset():
 	UPTB = [0; 21]; DEV = 0; WIN = 0; VIDI = false; SHF = 0; FLAGS = 0; SCR = Texture{0}; SCRD = Texture{0}; SW = 0; SH = 0; CMD = 0; PASS = 0; CPASS = 0; TG = Tg{0, [0; 4], 0, false, 0}; PIPE = -1; COMP = -1
 	for k 3 { SB[k] = 0; TB[k] = 0; BB[k] = 0; UP[k] = 0 } VBB = 0; IXB = false; CRT = 0; CRB = 0; QUIT = false; BTN = 0; PBTN = 0; RBTN = 0
-	KEYS.clear(); PK.clear(); RK.clear(); KEYS.resize(512, false); PK.resize(512, false); RK.resize(512, false); PADX.clear(); PADX.resize(6, 0.0); PADB.clear(); PADB.resize(16, false); PADP.clear(); PADP.resize(16, false); CLK.clear(); CLK.resize(32, 0)
+	KEYS.clear(); PK.clear(); RK.clear(); KEYS.resize(512, false); PK.resize(512, false); RK.resize(512, false); PADX.clear(); PADX.resize(6, 0.0); PADB.clear(); PADB.resize(16, false); PADP.clear(); PADP.resize(16, false); P2X.clear(); P2X.resize(6, 0.0); P2B.clear(); P2B.resize(16, false); P2P.clear(); P2P.resize(16, false); PAD1 = 0; PAD2 = 0; PAD2_OWN = false; CLK.clear(); CLK.resize(32, 0)
 	MX = 0.0; MY = 0.0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; MIN = false; FOC = false; MREL = false; CURV = false; WW = 0; WH = 0; WPW = 0; WPH = 0
 	EVS.clear(); INJ.clear(); INJEV = 0; CLIP.clear(); START = 0; LAST = 0; DELTA = 0.0; FRAMES = 0
 	tclear(TBUF, "buffer"); tclear(TTEX, "texture"); tclear(TSMP, "sampler"); tclear(TPIP, "pipeline"); tclear(TCMP, "compute pipeline")
@@ -559,7 +566,7 @@ focus(f bool):
 	if FOC == f: return
 	FOC = f
 	if !f:
-		set_mouse_relative(false); set_cursor_visible(true)
+		set_mouse_relative(false); set_cursor_visible(true); pad_clear()
 		for sc 1..512: if KEYS[sc] { key_event(sc, s_key(sc as i32, 0, false) as int, false, false) }
 		for b 1..32: if BTN & (1 << b) != 0 { button_event(b, false, CLK[b]) }
 		MDX = 0.0; MDY = 0.0; WHEEL = 0.0
@@ -570,16 +577,17 @@ frame_raw() bool:
 	if !need("frame"): return false
 	if PASS != 0 || CPASS != 0: misuse(str("frame() inside a ", pname(), " pass: end the pass first")); return false
 	if WIN != 0 && FRAMES > 0 && (FLAGS & 64 == 0 || CMD != 0): present()
-	if WIN != 0 { submit() } else { submit_paced() } for k 512 { PK[k] = false; RK[k] = false } for k 16 { PADP[k] = false } PBTN = 0; RBTN = 0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; BGF = false; FGF = false; EVS.clear(); DROPS.clear(); resized ~= false; ep := ffi::ptr(EVB[..])
+	if WIN != 0 { submit() } else { submit_paced() } for k 512 { PK[k] = false; RK[k] = false } for k 16 { PADP[k] = false; P2P[k] = false } PBTN = 0; RBTN = 0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; BGF = false; FGF = false; EVS.clear(); DROPS.clear(); resized ~= false; ep := ffi::ptr(EVB[..])
 	while s_poll(ep):
 		t := u32at(EVB[..], 0)
 		if t == 256 || t == 528: QUIT = true; continue
 		if t == 259 || t == 260: BGF = true; continue
 		if t == 261 || t == 262: FGF = true; continue
 		if t == 1619: GPH = s_opengp(u32at(EVB[..], 16) as u32); continue
-		PAD_LIVE = t == 1617 || (PAD_LIVE && t != 768 && t != 1025 && t != 1792)
-		if t == 1616: if FOC { a := u8at(EVB[..], 20); v ~= u16at(EVB[..], 24); if v >= 32768 { v -= 65536 } if a < 6 { PADX[a] = clamp(v as f32 / 32767.0, -1.0, 1.0) } } continue
-		if t == 1617 || t == 1618: if FOC { b := u8at(EVB[..], 20); if b < 16 { if t == 1617 && !PADB[b] { PADP[b] = true } PADB[b] = t == 1617 } } continue
+		PAD_LIVE = (t == 1617 && !(PAD2_OWN && u32at(EVB[..], 16) == PAD2)) || (PAD_LIVE && t != 768 && t != 1025 && t != 1792)
+		if t == 1616: if FOC { a := u8at(EVB[..], 20); v ~= u16at(EVB[..], 24); if v >= 32768 { v -= 65536 } if a < 6 { x := clamp(v as f32 / 32767.0, -1.0, 1.0); r := pad_route(u32at(EVB[..], 16), false); if r & 1 != 0 { PADX[a] = x } if r & 2 != 0 { P2X[a] = x } } } continue
+		if t == 1617 || t == 1618: if FOC { b := u8at(EVB[..], 20); if b < 16 { r := pad_route(u32at(EVB[..], 16), t == 1617); if r & 1 != 0 { if t == 1617 && !PADB[b] { PADP[b] = true } PADB[b] = t == 1617 } if r & 2 != 0 { if t == 1617 && !P2B[b] { P2P[b] = true } P2B[b] = t == 1617 } } } continue
+		if t == 1620: pad_gone(u32at(EVB[..], 16)); continue
 		if t == 768 || t == 769: if FOC { key_event(u32at(EVB[..], 24), u32at(EVB[..], 28), EVB[36] != 0, EVB[37] != 0) } continue
 		if t == 770: if FOC { p := u64at(EVB[..], 24); IME_TEXT = if p != 0 { ffi::cstr(p) } else { [] }; IME_START = i32at(EVB[..], 32); IME_LEN = i32at(EVB[..], 36); k := ev(11); EVS[k].scancode = IME_START as i32; EVS[k].keycode = IME_LEN as i32 } continue
 		if t == 771: if FOC { IME_TEXT.clear(); IME_START = 0; IME_LEN = 0; text_events(u64at(EVB[..], 24)) } continue
@@ -676,16 +684,32 @@ inject_key(name const byte[:], down bool) bool:
 	evw(if down { 768 } else { 769 }); w32(EVW, 24, sc); w32(EVW, 28, s_key(sc as i32, 0, false) as int); EVW[36] = if down { 1 } else { 0 }; s_push(ffi::ptr(EVW[..]))
 set_fullscreen(on bool) bool: WIN != 0 && s_fullscr(WIN, on)
 is_fullscreen() bool: WIN != 0 && s_wflags(WIN) & 1 != 0
-pad_axis(a int) f32: if a >= 0 && a < PADX.len { PADX[a] } else { 0.0 }
+pad_axis(a int, p int = 0) f32: if a < 0 || a > 5 { 0.0 } else if p == 1 { P2X[a] } else { PADX[a] }
 pad_active() bool: PAD_LIVE
-pad_down(b int) bool: b >= 0 && b < PADB.len && PADB[b]
-pad_pressed(b int) bool: b >= 0 && b < PADP.len && PADP[b]
-inject_pad_axis(a int, v f32) bool:
+pad_down(b int, p int = 0) bool: b >= 0 && b < 16 && (if p == 1 { P2B[b] } else { PADB[b] })
+pad_pressed(b int, p int = 0) bool: b >= 0 && b < 16 && (if p == 1 { P2P[b] } else { PADP[b] })
+pad_two() bool: PAD2 != 0
+pad_claimed() bool: PAD2_OWN
+pad_route(id int, press bool) int:
+	if press && !(PAD2_OWN && id == PAD2) { if PAD1 == 0 { PAD1 = id } else if id != PAD1 && PAD2 == 0 { PAD2 = id } }
+	if id != 0 && id == PAD2 { if PAD2_OWN { 2 } else { 3 } } else { 1 }
+pad_clear():
+	for k 16 { PADB[k] = false; PADP[k] = false; P2B[k] = false; P2P[k] = false }
+	for a 6 { PADX[a] = 0.0; P2X[a] = 0.0 }
+pad_claim(on bool):
+	if on && PAD2 == 0 { PAD2 = PAD1; PAD1 = 0 }
+	if !on && PAD1 == 0 { PAD1 = PAD2; PAD2 = 0 }
+	PAD2_OWN = on && PAD2 != 0
+	pad_clear()
+pad_gone(id int):
+	if id == PAD2 { PAD2 = 0; PAD2_OWN = false; pad_clear() }
+	if id == PAD1 { PAD1 = 0; pad_clear() }
+inject_pad_axis(a int, v f32, id int = 0) bool:
 	if !need("inject_pad_axis") || a < 0 || a > 5: return false
-	q := (clamp(v, -1.0, 1.0) * 32767.0) as int; evw(1616); EVW[20] = a as byte; EVW[24] = (q & 255) as byte; EVW[25] = ((q >> 8) & 255) as byte; s_push(ffi::ptr(EVW[..]))
-inject_pad_button(b int, down bool) bool:
+	q := (clamp(v, -1.0, 1.0) * 32767.0) as int; evw(1616); w32(EVW, 16, id); EVW[20] = a as byte; EVW[24] = (q & 255) as byte; EVW[25] = ((q >> 8) & 255) as byte; s_push(ffi::ptr(EVW[..]))
+inject_pad_button(b int, down bool, id int = 0) bool:
 	if !need("inject_pad_button") || b < 0 || b > 15: return false
-	evw(if down { 1617 } else { 1618 }); EVW[20] = b as byte; EVW[21] = if down { 1 } else { 0 }; s_push(ffi::ptr(EVW[..]))
+	evw(if down { 1617 } else { 1618 }); w32(EVW, 16, id); EVW[20] = b as byte; EVW[21] = if down { 1 } else { 0 }; s_push(ffi::ptr(EVW[..]))
 inject_mouse(x f32, y f32, button int, down bool):
 	if !need("inject_mouse"): return
 	evw(1024); w32(EVW, 20, 0xFFFFFFF0); w32(EVW, 28, f32b(x) as int); w32(EVW, 32, f32b(y) as int); w32(EVW, 36, f32b(x - MX) as int); w32(EVW, 40, f32b(y - MY) as int); s_push(ffi::ptr(EVW[..]))
@@ -704,7 +728,7 @@ var HAPH uint = 0
 var HAPT bool = false
 buzz(power real, ms int):
 	p := ffi::cstr(s_platform()); f := clamp(power, 0.0, 1.0)
-	if PAD_LIVE || p.len >= 3 && p[..3] == "Web": s_rumble(GPH, (f * 48000.0) as u16, (f * 57000.0) as u16, ms as u32); return
+	if PAD_LIVE || p.len >= 3 && p[..3] == "Web": s_rumble(if PAD1 != 0 { s_gpfromid(PAD1 as u32) } else { GPH }, (f * 48000.0) as u16, (f * 57000.0) as u16, ms as u32); return
 	if p != "Android": return
 	if !HAPT: HAPT = true; if s_init(0x1000) { I4[0] = 0; l := s_haps(p4(0)); if l != 0 && I4[0] > 0 { ffi::read(l, bytes_of(I4[..1])); HAPH = s_hopen(I4[0] as u32) } if HAPH != 0 && !s_hready(HAPH) { HAPH = 0 } }
 	if HAPH != 0: s_hplay(HAPH, f as f32, ms as u32)
