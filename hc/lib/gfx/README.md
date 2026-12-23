@@ -5619,3 +5619,5 @@ sdfworld::reset()
 ```
 
 `hc/test/gfx/sdf_world.gold` renders eight stops from 10 ft up to 1,550 mi plus a short flight, checks brightness bands and ground clearance and prints frame times (`sdf_world <out dir> <w> <h> <frames per stop>`). `hc/apps/sdfworld` is the interactive flight: click to capture the mouse, W/S move, A/D turn, Space/C climb, Shift boosts, Q/E move the sun, and the render scale adapts toward 60 fps.
+
+RX 7800 XT (RADV) at 1920x1080 with full render scale, best frame of 17: 13.9 ms standing among boulders (8.5 ms at 0.77 scale), 8.4 ms at 820 ft, 8.5 ms on the coast, 9.7 ms among the clouds at 16,400 ft, 5.0 ms at 250 mi and 3.3 ms at 3,700 mi. A frame that bakes new terrain levels takes 20 to 39 ms.

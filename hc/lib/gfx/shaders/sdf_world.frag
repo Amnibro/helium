@@ -3,18 +3,17 @@
 layout(location = 0) in vec2 in_uv;
 layout(location = 0) out vec4 out_rgba;
 float nl(vec3 x, float w, float fp) { float f = clamp(1.4 / (oct[5].w * 4.0 * w * fp) - 1.0, 0.0, 1.0); return f > 0.0 ? mix(0.5, vn(x * w).x, f) : 0.5; }
-float cdens(vec3 p, float h, int hi, float fp) {
-	if (h < CLO || h > CHI) return 0.0;
-	vec3 w = p + zen.xyz * cam.x, x = ow(5) * 4.0 + w * oct[5].w * 4.0 + vec3(cam.z * 0.007, 0.0, 0.0); vec4 c1 = vn(ow(1) * 2.0 + w * oct[1].w * 2.0 + 5.7); vec3 x3 = ow(3) + w * oct[3].w + c1.yzw * 0.7;
-	float fr = (h - CLO) / (CHI - CLO), cov = look.w + (c1.x - 0.5) * 1.5 + (vn(x3).x - 0.5) * 0.9;
-	if (cov < 0.05 + 0.3 * fr) return 0.0;
-	cov += (vn(x3 * 2.3).x - 0.5) * 0.6 + (vn(x3 * 5.1 + 2.9).x - 0.5) * 0.45;
+float ccov(vec3 p) { vec3 w = p + zen.xyz * cam.x; vec4 c1 = vn(ow(1) * 2.0 + w * oct[1].w * 2.0 + 5.7); vec3 x3 = ow(3) + w * oct[3].w + c1.yzw * 0.7; return look.w + (c1.x - 0.5) * 1.5 + (vn(x3).x - 0.5) * 0.9 + (vn(x3 * 2.3).x - 0.5) * 0.6 + (vn(x3 * 5.1 + 2.9).x - 0.5) * 0.45; }
+float cdens(vec3 p, float h, float cov, int hi, float fp) {
+	float fr = (h - CLO) / (CHI - CLO);
+	if (h < CLO || h > CHI || cov < 0.05 + 0.3 * fr) return 0.0;
+	vec3 x = ow(5) * 4.0 + (p + zen.xyz * cam.x) * oct[5].w * 4.0 + vec3(cam.z * 0.007, 0.0, 0.0);
 	float base = nl(x, 1.0, fp * 3.0) * 0.6 + nl(x, 2.0, fp * 3.0) * 0.4 - (1.0 - cov) - 0.3 * fr - 0.25 * smoothstep(0.12, 0.0, fr);
 	if (base < -0.25) return 0.0;
 	float n = nl(x, 4.0, fp) * 0.35 + nl(x, 9.0, fp) * 0.28 + (hi > 0 ? nl(x, 21.0, fp) * 0.22 + nl(x, 45.0, fp) * 0.15 : 0.185);
 	return clamp((base + (n - 0.5) * 1.4) * mix(8.0, 2.4, smoothstep(0.7, 7.0, fp)), 0.0, 1.0);
 }
-float cshade(vec3 p, float mu, vec3 ld, float a, float fp) { return look.w <= 0.0 || a > 3.1 ? 1.0 : mix(1.0, exp(-cdens(p + ld * (3.1 - a) / max(mu, 0.07), 3.1, 0, fp) * 3.0), 0.85); }
+float cshade(vec3 p, float mu, vec3 ld, float a, float fp) { return look.w <= 0.0 || a > 3.1 ? 1.0 : mix(1.0, exp(-cdens(p + ld * (3.1 - a) / max(mu, 0.07), 3.1, ccov(p + ld * (3.1 - a) / max(mu, 0.07)), 0, fp) * 3.0), 0.85); }
 void scatter(vec3 o, vec3 d, float tmax, vec3 ld, int n, out vec3 ins, out vec3 tr) {
 	float cs = dot(d, ld), pr = 0.0596831037 * (1.0 + cs * cs), pm = 0.119366207 * 0.36 * (1.0 + cs * cs) / (2.64 * pow(max(1.64 - 1.6 * cs, 1e-4), 1.5));
 	vec2 at = shell(d, 100.0); float t0 = max(at.x, 0.0), t1 = min(at.y, tmax);
@@ -91,12 +90,13 @@ void main() {
 	vec2 li = shell(d, CLO), ho = shell(d, CHI);
 	float c0 = cam.x < CLO ? li.y : cam.x > CHI ? ho.x : 0.0, c1 = min(min(cam.x > CLO && li.x > 0.0 ? li.x : ho.y, hit > 0.0 ? hit : 1e9), c0 + 170.0);
 	if (look.w > 0.0 && ho.y > 0.0 && c1 > c0 && c0 >= 0.0) {
-		float dt = (c1 - c0) / 24.0, trc = 1.0, j = hs(vec3(gl_FragCoord.xy, jit.z)), cs = dot(d, ld); vec3 acc = vec3(0.0), pm = d * (0.5 * (c0 + c1)), st = trn(o + pm, ld) * 2.2, amb = skyamb(dot(upat(pm), ld)) * 0.9; float ph = 0.42 + 0.5 * pow(max(cs, 0.0), 7.0), tw = 0.0, ww = 0.0;
+		float dt = (c1 - c0) / 24.0, trc = 1.0, j = hs(vec3(gl_FragCoord.xy, jit.z)), cs = dot(d, ld); vec3 acc = vec3(0.0), pm = d * (0.5 * (c0 + c1)), st = trn(o + pm, ld) * 2.2, amb = skyamb(dot(upat(pm), ld)) * 0.9; float ph = 0.42 + 0.5 * pow(max(cs, 0.0), 7.0), tw = 0.0, ww = 0.0, s0 = 0.0, s1 = ccov(d * c0);
 		for (int i = 0; i < 24; i++) {
 			if (trc < 0.03) break;
-			float tt = c0 + (float(i) + j) * dt; vec3 p = d * tt; float h = alt(p), fc = tt * cam.y, de = cdens(p, h, dt < 1.4 ? 1 : 0, fc);
+			if ((i & 3) == 0) { s0 = s1; s1 = ccov(d * (c0 + float(i + 4) * dt)); }
+			float tt = c0 + (float(i) + j) * dt, cv = mix(s0, s1, (float(i & 3) + j) * 0.25); vec3 p = d * tt; float h = alt(p), fc = tt * cam.y, de = cdens(p, h, cv, dt < 1.4 ? 1 : 0, fc);
 			if (de <= 0.0) continue;
-			vec3 p2 = p + ld * 0.35; float lt = exp(-cdens(p2, alt(p2), 0, fc) * 1.4 - de * 0.25), ab = exp(-de * dt * 5.0);
+			vec3 p2 = p + ld * 0.35; float lt = exp(-cdens(p2, alt(p2), cv, 0, fc) * 1.4 - de * 0.25), ab = exp(-de * dt * 5.0);
 			acc += trc * (1.0 - ab) * (st * lt * ph + amb * (0.5 + 0.5 * (h - CLO) / (CHI - CLO))); tw += trc * (1.0 - ab) * tt; ww += trc * (1.0 - ab); trc *= ab;
 		}
 		if (ww > 0.0) { vec3 i2, t2; float tc = tw / ww; scatter(o, d, tc, ld, 5, i2, t2); col = col * trc + acc * t2 + i2 * ww; dd = trc < 0.5 ? tc : dd; }

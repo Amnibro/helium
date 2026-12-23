@@ -12,9 +12,9 @@ float hmap(vec2 g) {
 }
 vec3 flat3(vec3 up, vec2 v) { vec3 a = abs(up); return a.x > a.y && a.x > a.z ? vec3(-(v.x * up.y + v.y * up.z) / up.x, v) : a.y > a.z ? vec3(v.y, -(v.x * up.z + v.y * up.x) / up.y, v.x) : vec3(v, -(v.x * up.x + v.y * up.y) / up.z); }
 vec2 flat2(vec3 up, vec3 v) { vec3 a = abs(up); return a.x > a.y && a.x > a.z ? v.yz : a.y > a.z ? v.zx : v.xy; }
-float cut(vec3 v, float s, vec3 c3, int n) {
+float cut(vec3 v, float s, vec3 c3, int n, float lim) {
 	float e = length(v) - s;
-	if (e > s * 0.4) return e;
+	if (e > min(s * 0.4, lim)) return e;
 	for (int j = 0; j < n; j++) { vec3 r = hs3(c3 + float(j) * 13.0 + 53.0); e = max(e, dot(v, normalize(r - 0.5)) - s * (0.52 + 0.3 * fract(r.x * 7.0))); }
 	return e;
 }
@@ -26,10 +26,10 @@ float rocks(vec3 q, float y, float fp, float dens, vec3 up) {
 		if (y > top) { best = min(best, y - top + c * 0.09); continue; }
 		vec2 x = flat2(up, rk[l].xyz + q / c), b = floor(x - 0.5); best = min(best, c * 0.48);
 		for (int n = 0; n < 4; n++) {
-			vec2 cc = b + vec2(n & 1, n >> 1); vec3 c3 = vec3(cc, float(l) * 7.0 + 5.0), r = hs3(c3);
+			vec2 cc = b + vec2(n & 1, n >> 1); vec3 c3 = vec3(cc, float(l) * 7.0 + 5.0);
 			if (hs(c3 + 41.0) > dens * (l == 2 ? 0.3 : 0.8)) continue;
-			float sz = (0.06 + 0.22 * r.z * r.z) * c * fa; vec3 v = flat3(up, (x - cc - 0.5 - (r.xy - 0.5) * 0.4) * c) + up * (y * 1.25 - sz * 0.25);
-			best = min(best, cut(v, sz, c3, 7) * 0.8);
+			vec3 r = hs3(c3); float sz = (0.06 + 0.22 * r.z * r.z) * c * fa; vec3 v = flat3(up, (x - cc - 0.5 - (r.xy - 0.5) * 0.4) * c) + up * (y * 1.25 - sz * 0.25);
+			best = min(best, cut(v, sz, c3, 7, best * 1.25) * 0.8);
 		}
 	}
 	return best;
@@ -37,7 +37,7 @@ float rocks(vec3 q, float y, float fp, float dens, vec3 up) {
 float mark(vec3 p, vec3 u) {
 	vec3 v = (p - mk.xyz) / mk.w; float y = dot(v, u); vec3 h3 = v - u * y; float r = length(h3), w = vn(v * 5.0 + 11.0).x - 0.5, w2 = vn(v * 19.0 + 3.0).x - 0.5;
 	float rad = 0.06 + 0.22 * pow(clamp(1.0 - y / 0.62, 0.0, 1.0), 2.2) + 0.014 * sin(y * 31.0 + w * 14.0) + 0.09 * w + 0.03 * w2;
-	float col = max((r - rad) * 0.6, y - 0.7), e = cut(h3 * 0.8 + u * (y - 0.83) * 1.15 + 0.05 * w, 0.2, vec3(3.0, 8.0, 2.0), 14) - 0.03 * w2 - 0.03 * w;
+	float col = max((r - rad) * 0.6, y - 0.7), e = cut(h3 * 0.8 + u * (y - 0.83) * 1.15 + 0.05 * w, 0.2, vec3(3.0, 8.0, 2.0), 14, 1e9) - 0.03 * w2 - 0.03 * w;
 	return min(col, e) * mk.w * 0.8;
 }
 float near(vec3 p, float y, float fp, vec2 g, vec3 up, out float mt) {
