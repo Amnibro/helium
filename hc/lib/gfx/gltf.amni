@@ -81,6 +81,8 @@ var floats f32[>..];
 var ints int[>..];
 var matrices gfx::mat4[>..];
 var pixels byte[>..];
+struct TexFile { name Span, tex int }
+var tex_files TexFile[>..];
 var lazy_pixels = false;
 var bad_images = 0;
 var coded byte[>..];
@@ -136,7 +138,7 @@ fn reset() {
 	pool_flush();
 	verts.clear(); indices.clear(); morphs.clear(); floats.clear(); ints.clear(); matrices.clear();
 	pixels.clear(); coded.clear(); decoded.clear(); decoded_of = -1; names.clear(); meshes.clear(); prims.clear(); nodes.clear(); materials.clear();
-	textures.clear(); images.clear(); skins.clear(); channels.clear(); animations.clear(); assets.clear();
+	textures.clear(); tex_files.clear(); images.clear(); skins.clear(); channels.clear(); animations.clear(); assets.clear();
 	problem.clear(); skipped_prims.clear();
 }
 
@@ -1141,10 +1143,12 @@ fn add_primitive(d json::Doc&, p int, mat_base int, mat_count int) bool {
 // ---- lookups
 
 fn add_texture_file(path const byte[:]) int {
+	for f in tex_files { if text_of(f.name) == path { return f.tex; } }
 	var raw byte[>..] = [];
 	if !read_file(path, raw) { return -1; }
 	let im = decode_image(raw[..]);
 	if !im.ok { return -1; }
+	tex_files.push(TexFile { keep_name(path), textures.len });
 	add_image(im, 10497)
 }
 fn add_image(im Image, wrap int) int {
