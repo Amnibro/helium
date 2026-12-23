@@ -35,11 +35,12 @@ run_https(s net::Httpd&, method const byte[:], path const byte[:], body const by
 		sleep_ms(1)
 	pump_srv(s)
 	h
-run_alpn(alpn_srv const byte[:], alpn_cli const byte[:]) byte[>..]:
+run_alpn(alpn_srv const byte[:], alpn_cli const byte[:], insecure bool) byte[>..], bool, int:
 	cfg, cok := net::tls_srv_cfg(SRV_PEM, SRV_KEY, alpn_srv, "")
 	lfd := net::listen(net::addr("127.0.0.1", 0), 7)
 	port := net::local_port(lfd)
 	c ~= net::tls_open("localhost", port, alpn_cli)
+	c.insecure = insecure
 	sfd ~= -1
 	st ~= default<net::Tls>()
 	t0 := clock()
@@ -53,10 +54,11 @@ run_alpn(alpn_srv const byte[:], alpn_cli const byte[:]) byte[>..]:
 		if cr == net::TLS_ERR || sr == net::TLS_ERR: break
 		sleep_ms(1)
 	out := str(c.alpn, "/", st.alpn)
+	open := net::tls_state(c) == net::TLS_OPEN; verify := c.verify
 	net::tls_close(c)
 	if sfd >= 0: net::tls_close(st)
 	net::close(lfd)
-	out
+	return out, open, verify
 main():
 	ka1, kc1, pk1, ok1 := crypto::pem_key_parse(CLI_EC_KEY)
 	ka2, kc2, pk2, ok2 := crypto::pem_key_parse(CLI_SEC1_KEY)
@@ -107,5 +109,11 @@ main():
 	print("mtls_bad ", m4.st < 0)
 	net::tls_clear_client_cert()
 	net::httpd_stop(ms)
-	print("alpn1 ", run_alpn("h2,http/1.1", "h2,http/1.1"))
-	print("alpn2 ", run_alpn("http/1.1", "h2,http/1.1"));
+	a1, o1, v1 := run_alpn("h2,http/1.1", "h2,http/1.1", false)
+	print("alpn1 ", a1)
+	a2, o2, v2 := run_alpn("http/1.1", "h2,http/1.1", false)
+	print("alpn2 ", a2)
+	net::tls_clear_roots()
+	a3, o3, v3 := run_alpn("h2", "h2", false)
+	a4, o4, v4 := run_alpn("h2", "h2", true)
+	print("insecure ", o1, " ", o3, " ", o4, " ", v1 == crypto::X509_OK, " ", v4 == crypto::X509_OK);

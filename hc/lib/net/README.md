@@ -222,6 +222,9 @@ on an endpoint from `qe_bind`, then `qe_poll` until `quic_state(e.c[i][0])` is `
 
 * The pin is the SHA-256 of the server certificate (`crypto::sha256(cert)`); an empty pin
   verifies the chain against the roots added with `tls_add_roots` instead.
+* A TLS client that checks the certificate itself, for example against a private authority, sets
+  `insecure = true` on its `Tls` before the first `tls_pump`. The handshake then completes with any
+  certificate. Check `certs` with `crypto::x509_verify` before sending anything. It is off by default.
 * `qe_serve` takes the private key raw (32 bytes) or as PKCS#8 (`crypto::pkcs8_ec`), the form
   rcgen and OpenSSL write. `quic_server` and `tls_accept` take the raw key.
 * `quic_read` appends to its buffer and returns -1 while the stream does not exist yet;
