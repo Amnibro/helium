@@ -25,8 +25,8 @@ void main() {
 	p -= up * h * (sp > 0.5 && sp < 3.5 ? 0.035 : 0.01);
 	vec3 c = p + up * h * 0.5; float t = length(c), rw = h * slim(sp) * (k == 1 ? 1.35 : 1.0); vec3 v = -c / t; float vu = clamp(dot(v, up), -0.99, 0.985), el = max(asin(vu), 0.0);
 	vec3 hd = normalize(v - up * vu), x = normalize(ae.xyz - up * dot(ae.xyz, up)), z = cross(x, up), rt = cross(up, hd), ua = up * cos(el) - hd * sin(el), da = hd * cos(el) + up * sin(el); float yw = r.z * 6.2831853, a0 = atan(dot(hd, x), dot(hd, z)) + yw, he = h * 0.5 * cos(el) + rw * sin(el);
-	vec2 cr = vec2(vi & 1, vi >> 1) * 2.0 - 1.0; vec3 wp = c + rt * (cr.x * rw + (cr.y > 0.0 ? sin(cam.z * 1.4 + r.x * 40.0) * h * (k == 2 ? 0.03 : 0.004) : 0.0)) + ua * cr.y * he; float w = dot(wp, fwd.xyz); if (w < 0.0002) return;
-	gl_Position = vec4(dot(wp, rgt.xyz) / (cam.w * res.x / res.y) - 2.0 * jit.x / res.x * w, dot(wp, upv.xyz) / cam.w + 2.0 * jit.y / res.y * w, w * w / (w + 0.05), w);
+	vec2 cr = vec2(vi & 1, vi >> 1) * 2.0 - 1.0; vec3 wp = c + rt * (cr.x * rw + (cr.y > 0.0 ? sin(cam.z * 1.4 + r.x * 40.0) * h * (k == 2 ? 0.03 : 0.004) : 0.0)) + ua * cr.y * he; float w = dot(wp, fwd.xyz);
+	gl_Position = vec4(dot(wp, rgt.xyz) / (cam.w * res.x / res.y) - 2.0 * jit.x / res.x * w, dot(wp, upv.xyz) / cam.w + 2.0 * jit.y / res.y * w, w > 0.0 ? w * w / (w + 0.05) : w, w);
 	vec3 ld = normalize(sun.xyz), o = zen.xyz * (A_RG + cam.x), ins, tr; float mu = dot(up, ld), sh = 1.0;
 	for (int j = 0; j < 12; j++) { float q = 0.016 * pow(1.62, float(j)); vec3 pp = c + ld * q; sh = min(sh, 0.5 + (alt(pp) - hmap(gno(pp))) / (q * 0.03)); if (sh <= 0.0) break; }
 	scatter(o, c / t, t, ld, 5, ins, tr);

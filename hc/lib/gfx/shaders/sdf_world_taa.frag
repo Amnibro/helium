@@ -16,6 +16,6 @@ void main() {
 	vec2 hp = uv * hs1, tc = floor(hp - 0.5) + 0.5, f = hp - tc, w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), wc = w1 + w2, u0 = (tc - 1.0) / hs1, u1 = (tc + w2 / wc) / hs1, u3 = (tc + 2.0) / hs1;
 	vec3 h = textureLod(tex_hist, u1, 0.0).rgb * wc.x * wc.y + textureLod(tex_hist, vec2(u1.x, u0.y), 0.0).rgb * wc.x * w0.y + textureLod(tex_hist, vec2(u0.x, u1.y), 0.0).rgb * w0.x * wc.y + textureLod(tex_hist, vec2(u3.x, u1.y), 0.0).rgb * w3.x * wc.y + textureLod(tex_hist, vec2(u1.x, u3.y), 0.0).rgb * wc.x * w3.y;
 	h /= wc.x * wc.y + wc.x * w0.y + w0.x * wc.y + w3.x * wc.y + wc.x * w3.y;
-	h = clamp(h, m1 - sd * 1.3, m1 + sd * 1.3);
-	out_rgba = vec4(ok ? mix(h, cur, clamp(0.16 * near1, 0.03, 0.16)) : cur, 1.0);
+	float mv = smoothstep(1.0, 9.0, length((uv - in_uv) * hs1)); sd *= mix(1.3, 0.8, mv); h = clamp(h, m1 - sd, m1 + sd);
+	out_rgba = vec4(ok ? mix(h, cur, clamp(mix(0.16, 0.27, mv) * near1, 0.03, 0.27)) : cur, 1.0);
 }

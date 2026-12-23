@@ -6,7 +6,7 @@ import math;
 import gfx.earth;
 import gfx.flora;
 namespace sdfworld;
-struct WorldU { cam float4, fwd float4, rgt float4, upv float4, zen float4, sun float4, res float4, look float4, ae float4, an float4, az float4, lod float4, mk float4, jit float4, pd float4, pf float4, pr float4, pu float4, rk float4[3], lev float4[14], oct float4[24], oci float4[24], geo float4, tw float4[28], tv float4[28], mp float4, rg float4[7] }
+struct WorldU { cam float4, fwd float4, rgt float4, upv float4, zen float4, sun float4, res float4, look float4, ae float4, an float4, az float4, lod float4, mk float4, jit float4, pd float4, pf float4, pr float4, pu float4, rk float4[3], lev float4[14], oct float4[24], oci float4[24], geo float4, tw float4[28], tv float4[28], mp float4, rg float4[7], wv float4[5] }
 struct TreeU { tk float4, bl float4[128] }
 struct Cam { px real, py real, pz real, yaw real, pitch real, fov real }
 struct Basis { f float3, r float3, u float3, z float3 }
@@ -54,6 +54,7 @@ var mark_km real = 0.0;
 var sea f32 = 0.07;
 var warm f32 = 27.0;
 var clouds f32 = 0.36;
+var waves f32 = 0.05;
 var exposure f32 = 1.0;
 var taa bool = true;
 var scale f32 = 1.0;
@@ -187,14 +188,17 @@ fn dotb(c Cam, v float3) real { c.px * v.x as real + c.py * v.y as real + c.pz *
 fn halton(i int, b int) real { var f = 1.0; var r = 0.0; var k = i; while k > 0 { f /= b as real; r += f * (k % b) as real; k /= b; } r }
 fn reset() { prev_ok = false; }
 fn f4(v float3, w real) float4 { float4 { v.x, v.y, v.z, w as f32 } }
+fn phase(v real) f32 { let t = v / 6.283185307179586; ((t - floor(t)) * 6.283185307179586) as f32 }
 fn uniforms(c Cam, w int, h int, sun float3, time f32) WorldU {
 	let b = basis(c); let th = sin(c.fov * 0.5) / cos(c.fov * 0.5); let l = mag(c); let gs = RG / l; let zc = dotb(c, anc.z);
 	let sx = dotb(c, anc.r) / zc; let sy = dotb(c, anc.f) / zc; let ab = max(above(c), 0.001);
 	let lmin = clamp(floor(log2(ab * 14.0)), 0.0, 14.0); let jx = if taa { halton(tick % 16 + 1, 2) - 0.5 } else { 0.0 }; let jy = if taa { halton(tick % 16 + 1, 3) - 0.5 } else { 0.0 };
 	let pb = basis(prev); let mk = if mark_km > 0.0 { mark_km } else { 0.0 };
 	let z4 = float4 { 0.0, 0.0, 0.0, 0.0 };
-	var u = WorldU { cam: float4 { alt(c) as f32, (2.0 * th / h as real) as f32, time, th as f32 }, fwd: f4(b.f, 0.0), rgt: f4(b.r, 0.0), upv: f4(b.u, 0.0), zen: f4(b.z, 0.0), sun: f4(sun, 0.0), res: float4 { w as f32, h as f32, 0.0, exposure }, look: float4 { warm, sea, 0.0, clouds }, ae: f4(anc.r, sx), an: f4(anc.f, sy), az: f4(anc.z, zc), lod: float4 { lmin as f32, min(lmin + 13.0, 18.0) as f32, 0.0, (T0 * 440.0) as f32 }, mk: float4 { (mark_at.px - c.px) as f32, (mark_at.py - c.py) as f32, (mark_at.pz - c.pz) as f32, mk as f32 }, jit: float4 { jx as f32, jy as f32, (tick % 64) as f32, if taa { 1.0 } else { 0.0 } }, pd: float4 { (c.px - prev.px) as f32, (c.py - prev.py) as f32, (c.pz - prev.pz) as f32, if prev_ok { 1.0 } else { 0.0 } }, pf: f4(pb.f, 0.0), pr: f4(pb.r, 0.0), pu: f4(pb.u, 0.0), rk: [z4; 3], lev: [z4; 14], oct: [z4; 24], oci: [z4; 24], geo: float4 { if earth::on { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0 }, tw: [z4; 28], tv: [z4; 28], mp: float4 { ((RG * sx / 0.784 - floor(RG * sx / 0.784)) * 0.784) as f32, ((RG * sy / 0.784 - floor(RG * sy / 0.784)) * 0.784) as f32, if earth::on && flora::land { 1.0 } else { 0.0 }, if earth::on && flora::trees { 1.0 } else { 0.0 } }, rg: [z4; 7] };
+	var u = WorldU { cam: float4 { alt(c) as f32, (2.0 * th / h as real) as f32, time, th as f32 }, fwd: f4(b.f, 0.0), rgt: f4(b.r, 0.0), upv: f4(b.u, 0.0), zen: f4(b.z, 0.0), sun: f4(sun, 0.0), res: float4 { w as f32, h as f32, 0.0, exposure }, look: float4 { warm, sea, waves, clouds }, ae: f4(anc.r, sx), an: f4(anc.f, sy), az: f4(anc.z, zc), lod: float4 { lmin as f32, min(lmin + 13.0, 18.0) as f32, 0.0, (T0 * 440.0) as f32 }, mk: float4 { (mark_at.px - c.px) as f32, (mark_at.py - c.py) as f32, (mark_at.pz - c.pz) as f32, mk as f32 }, jit: float4 { jx as f32, jy as f32, (tick % 64) as f32, if taa { 1.0 } else { 0.0 } }, pd: float4 { (c.px - prev.px) as f32, (c.py - prev.py) as f32, (c.pz - prev.pz) as f32, if prev_ok { 1.0 } else { 0.0 } }, pf: f4(pb.f, 0.0), pr: f4(pb.r, 0.0), pu: f4(pb.u, 0.0), rk: [z4; 3], lev: [z4; 14], oct: [z4; 24], oci: [z4; 24], geo: float4 { if earth::on { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0 }, tw: [z4; 28], tv: [z4; 28], mp: float4 { ((RG * sx / 0.784 - floor(RG * sx / 0.784)) * 0.784) as f32, ((RG * sy / 0.784 - floor(RG * sy / 0.784)) * 0.784) as f32, if earth::on && flora::land { 1.0 } else { 0.0 }, if earth::on && flora::trees { 1.0 } else { 0.0 } }, rg: [z4; 7], wv: [z4; 5] };
 	for k in 3 { let cell = ring_cell[k]; let q = if flora::lite { 0.5 } else { 1.0 }; u.rg[k * 2] = float4 { fr(RG * sx / cell) as f32, fr(RG * sy / cell) as f32, cell as f32, (ring_far[k] * q) as f32 }; u.rg[k * 2 + 1] = float4 { wrap(floor(RG * sx / cell)) as f32, wrap(floor(RG * sy / cell)) as f32, if k == 1 { (ring_far[0] * q) as f32 } else { 0.0 }, 0.0 }; }
+	let wx = RG * sx * 1000.0; let wy = RG * sy * 1000.0; var dx = 0.76484219; var dy = 0.64421769; var wf = 0.26; var ph = [0.0 as f32; 20]; for i in 18 { ph[i] = phase((wx * dx + wy * dy) * wf + time as real * sqrt(9.81 * wf)); let nx = dx * -0.73739372 - dy * 0.67546318; dy = dx * 0.67546318 - dy * 0.73739372; dx = nx; wf *= 1.31; }
+	ph[18] = phase((wx * 0.9553 + wy * 0.2955) * 0.07 + time as real * 0.8287); ph[19] = phase((wx * 0.5817 - wy * 0.8134) * 0.105 + time as real * 1.0149 + 1.7); for i in 5 { u.wv[i] = float4 { ph[i * 4], ph[i * 4 + 1], ph[i * 4 + 2], ph[i * 4 + 3] }; }
 	if earth::on { let mx, my = merc(c.px, c.py, c.pz); for i in 28 { u.tw[i] = earth::origin(i, mx, my); u.tv[i] = earth::rect(i); } }
 	var f = F0;
 	for k in 24 { let q = turn(k, c.px * gs, c.py * gs, c.pz * gs); u.oct[k] = float4 { fr(q.dx * f) as f32, fr(q.dy * f) as f32, fr(q.dz * f) as f32, f as f32 }; u.oci[k] = float4 { wrap(floor(q.dx * f)) as f32, wrap(floor(q.dy * f)) as f32, wrap(floor(q.dz * f)) as f32, 0.0 }; f *= LAC; }

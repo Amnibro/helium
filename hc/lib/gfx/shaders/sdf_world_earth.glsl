@@ -52,15 +52,15 @@ float ehgt(vec3 q, float fp, float tx, out vec2 ax, out vec4 sc) {
 	vec3 raw; sc = photo(m, tx, cl, raw); raw = mix(raw, sc.rgb, smoothstep(0.9945, 0.9962, abs(m.z)));
 	float pol = smoothstep(0.9945, 0.9962, abs(m.z)), rgh = (0.05 + 1.3 * min(sl, 1.2)) * (0.04 + 0.96 * smoothstep(0.0, 0.02, h)), mask = smoothstep(0.25, 0.8, sl), amp = 2.0, acc = 0.0; vec3 ds = vec3(0.0);
 	h = mix(h, m.z < 0.0 ? 2.8 : -3.0, pol); sc = mix(sc, m.z < 0.0 ? vec4(0.95, 0.95, 0.96, 1.0) : vec4(0.02, 0.05, 0.1, 1.0), pol);
-	float wat = smoothstep(0.015, 0.05, raw.b - raw.r) * smoothstep(0.42, 0.25, raw.r / max(raw.g, 0.02)) * smoothstep(0.35, 0.25, raw.g), flt = smoothstep(0.012, 0.003, sl);
-	rgh *= 1.0 - wat * flt;
+	float bl = smoothstep(-0.004, 0.012, raw.b - raw.r), wat = max(max(smoothstep(0.015, 0.05, raw.b - raw.r) * smoothstep(0.42, 0.25, raw.r / max(raw.g, 0.02)) * smoothstep(0.35, 0.25, raw.g) * smoothstep(0.012, 0.003, sl), bl * smoothstep(0.004, 0.0015, abs(h)) * smoothstep(0.02, 0.008, sl) * smoothstep(0.42, 0.32, raw.r)), smoothstep(0.21, 0.15, max(raw.r, raw.g)) * smoothstep(0.014, 0.004, max(raw.g, raw.r) - raw.b) * smoothstep(0.004, 0.0012, sl));
+	rgh *= 1.0 - wat;
 	for (int k = 0; k < NO; k++) {
 		float fd = clamp(1.0 / (oct[k].w * fp) - 1.0, 0.0, 1.0), w = smoothstep(0.12, 0.4, oct[k].w * rz);
 		if (fd <= 0.0) break;
 		if (w > 0.0 && k > 3) { vec4 n = oc(k, q, 0.0); ds += n.yzw * (k < 10 ? 1.0 : 0.35); acc += fd * w * amp * gain(k, mask) * (k < 10 ? ridge(n.x) - 0.6 : mix(n.x - 0.5, 1.2 * (ridge(n.x) - 0.6), k < 14 ? mask : 0.0)) / (1.0 + 0.3 * dot(ds, ds)); }
 		amp *= fall(k);
 	}
-	rgh *= 1.7; ax = vec2(rgh / (1.0 + 0.3 * dot(ds, ds)), mask); sc.a = wat * flt;
+	rgh *= 1.7; ax = vec2(rgh / (1.0 + 0.3 * dot(ds, ds)), mask); sc.a = wat;
 	h += acc * rgh;
 	return h + mask * smoothstep(0.10, 0.22, sc.r - sc.b) * 0.0042 * (sin(h * 139.626) - 1.0) * clamp(0.0225 / fp - 1.0, 0.0, 1.0);
 }
