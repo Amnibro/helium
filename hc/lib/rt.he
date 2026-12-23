@@ -12,6 +12,9 @@ extern callp(f int, a int) int = "!callp"
 extern tlsb() int = "!tlsb"
 extern ccall0(f int) int = "!cc0"
 extern ccall2(f int, a int, b int) int = "!cc2"
+extern ccall3(f int, a int, b int, c int) int = "!cc3"
+extern ccall4(f int, a int, b int, c int, d int) int = "!cc4"
+var RT_PTC int; var RT_PTS int; var RT_PTI int; var RT_PTJ int; var RT_PTA int[8]
 var RT_DLT int; var RT_DLG int; var RT_DLR int; var RT_DLB int
 rt_esz(p int): q ~= p; while mld1(q) != 0: if RT_EN < 512 { RT_EB[RT_EN] = mld1(q) as! byte; RT_EN += 1 } q += 1
 rt_dlx(): rt_es("\n"); rt_flush(); rt_write(2, RT_EB[..RT_EN]); sys3(231, 1, 0, 0);
@@ -32,6 +35,7 @@ rt_dlhere(g int, sp int, sub bool) int:
 rt_dlbind():
 	t := RT_DLR + RT_DLT; nl := mld(t); nb := mld(t + 8); g := RT_DLB + RT_DLG; b0 := t + 16 + 16 * nl
 	for l nl: ccall2(mld(g), RT_DLR + mld(t + 16 + 16 * l), 0x101)
+	RT_PTC = ccall2(mld(g + 8), 0, ptr("pthread_create\0")); RT_PTS = ccall2(mld(g + 8), 0, ptr("pthread_attr_setstack\0")); RT_PTI = ccall2(mld(g + 8), 0, ptr("pthread_attr_init\0")); RT_PTJ = ccall2(mld(g + 8), 0, ptr("pthread_join\0")); if RT_PTC == 0 || RT_PTS == 0 || RT_PTI == 0 || RT_PTJ == 0: RT_PTC = 0;
 	for l nl:
 		sp := RT_DLR + mld(t + 16 + 16 * l); nm := RT_DLR + mld(t + 24 + 16 * l); h ~= ccall2(mld(g), sp, 0x102)
 		if h == 0 { h = rt_dlhere(g, sp, false) } if h == 0 { h = rt_dlhere(g, sp, true) }
@@ -551,13 +555,16 @@ rt_swait(a int, v int): k ~= 0; while k < 77 && mld(a) == v { sys3(24, 0, 0, 0);
 rt_lock(m int): if xchg(m, 1) == 0 { return } while xchg(m, 2) != 0: rt_fwait(m, 2)
 rt_unlock(m int): if xchg(m, 0) == 2: rt_fwake(m);
 rt_tblk() int: if RT_SH == 0 { RT_SH = rt_map(0); mst(RT_SH + 24, rt_map(0)) } rt_flush(); b := tlsb(); sz := mld(b + 8); nb := sys6(9, 0, sz, 3, 0x22, -1, 0); mcopy(nb, b, sz); mst(nb, nb); nb
-rt_spawn(fnp int, tmain int, pkt int, blk int, contained int) int:
+rt_pmain(r int) int: sys3(158, 0x1001, mld(r + 72), 0); callp(mld(r + 120), r); 0
+rt_spawn(fnp int, tmain int, pkt int, blk int, contained int, pmain int) int:
 	rt_lock(RT_SH + 8); id := mld(RT_SH + 16); mst(RT_SH + 16, id + 1); rt_unlock(RT_SH + 8)
 	r := mld(RT_SH + 24) + id * 128
 	mst(r + 40, fnp); mst(r + 48, pkt); mst(r + 56, contained); mst(r + 72, blk); mst(r + 80, mld(blk + 8)); mst(r + 32, 1)
 	ss := rt_tss(); st := sys6(9, 0, ss, 3, 0x24022, -1, 0); sys3(10, st, 4096, 0); mst(r + 64, st); mst(r + 104, ss); if RT_TIER != 0 { RT_TEND = max(RT_TEND, st + ss) }
 	sp := st + ss - 16; mst(sp, tmain); mst(sp + 8, r)
-	if sysclone(0x250F00, sp, 0, r + 32, blk) < 0: rt_abort("could not start a worker", "thread_spawn")
+	mst(r + 112, 0); mst(r + 120, tmain)
+	if RT_PTC != 0: ccall2(RT_PTI, iptr(RT_PTA[..]), 0); ccall3(RT_PTS, iptr(RT_PTA[..]), st + 4096, ss - 4096); if ccall4(RT_PTC, r + 112, iptr(RT_PTA[..]), pmain, r) & 0xFFFFFFFF != 0: rt_abort("could not start a worker", "thread_spawn")
+	else if sysclone(0x250F00, sp, 0, r + 32, blk) < 0: rt_abort("could not start a worker", "thread_spawn")
 	while mld(r + 96) == 0: rt_swait(r + 96, 0)
 	id
 rt_tmain(r int):
@@ -583,7 +590,7 @@ rt_twait(id int, mv int, loc const byte[:]) bool:
 	while mld(r) == 0: rt_swait(r, 0)
 	ok := mld(r + 8) == 0
 	if mv != 0 && mld(r + 16) != 0: k := mld(r + 24); if k > 0 { mcopy(rt_grow(mv, k, 1), mld(r + 16), k) } mst(r + 16, 0)
-	if xchg(r + 88, 1) == 0: loop { c := mld(r + 32) & 0xFFFFFFFF; if c == 0 { break } sys6(202, r + 32, 0, c, 0, 0, 0) } sys3(11, mld(r + 64), mld(r + 104), 0); sys3(11, mld(r + 72), mld(r + 80), 0)
+	if xchg(r + 88, 1) == 0: if mld(r + 112) != 0 { ccall2(RT_PTJ, mld(r + 112), 0) } else { loop { c := mld(r + 32) & 0xFFFFFFFF; if c == 0 { break } sys6(202, r + 32, 0, c, 0, 0, 0) } } sys3(11, mld(r + 64), mld(r + 104), 0); sys3(11, mld(r + 72), mld(r + 80), 0)
 	ok
 rt_qapv(bf int, p int, z int): if z < 0 { mcopy(rt_grow(bf, -z, 1), p, -z); return } d := rt_grow(bf, z + 8, 1); mst(d, z); mcopy(d + 8, p, z);
 rt_tgo(r int): mst(r + 96, 1); rt_fwake(r + 96);

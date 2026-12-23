@@ -1,0 +1,35 @@
+use std
+use ffi
+extern "libc.so.6" {
+	pthread_self() uint = "pthread_self";
+	memset(p uint, v i32, n uint) uint = "memset";
+	malloc(n uint) uint = "malloc";
+	free(p uint) = "free";
+}
+churn(seed int, rounds int) int:
+	held uint[>..] ~= []; bad ~= 0
+	for i rounds:
+		n := 24 + (i * 37 + seed * 11) % 1000
+		p := malloc(n as uint); memset(p, (seed + 1) as i32, n as uint)
+		held.push(p)
+		if held.len > 40: q := held.pop(); if ffi::bytes(q, 24)[23] != (seed + 1) as! byte { bad += 1 } free(q); r := held.pop(); free(r)
+	for p held: free(p)
+	bad
+thread_fn work(seed int):
+	bad := churn(seed, 200000)
+	qput(bad)
+	qput(pthread_self())
+main():
+	home := pthread_self()
+	ids int[>..] ~= []
+	for i 4: ids.push(thread_spawn(work, i + 1))
+	mine := churn(0, 200000)
+	for t ids: thread_wait(t)
+	seen uint[>..] ~= []; bad ~= mine
+	for _ 4: v, ok := qpoll<int>(); bad += v + (if ok { 0 } else { 1 })
+	for _ 4: v, ok := qpoll<uint>(); if ok && v != home && !contains(seen[..], v) { seen.push(v) }
+	print("damaged ", bad, ", workers with their own identity ", seen.len)
+	for i 300: thread_wait(thread_spawn(work_small, i))
+	print("restarted 300 workers")
+thread_fn work_small(seed int):
+	churn(seed % 100, 50)
