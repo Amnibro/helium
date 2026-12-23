@@ -16,16 +16,22 @@ vec3 cub(int j, vec2 a) {
 }
 vec4 bil(int j, int l, vec2 a) { vec2 b = a - 0.5, i = floor(b), f = b - i; ivec2 o = ivec2(i); return mix(mix(texelFetch(tex_k, ivec3(wrp(o, j), l), 0), texelFetch(tex_k, ivec3(wrp(o + ivec2(1, 0), j), l), 0), f.x), mix(texelFetch(tex_k, ivec3(wrp(o + ivec2(0, 1), j), l), 0), texelFetch(tex_k, ivec3(wrp(o + ivec2(1, 1), j), l), 0), f.x), f.y); }
 float edge(int i, vec2 a) { vec2 e = min(a - tv[i].xy, tv[i].zw - a); return tv[i].z <= tv[i].x ? 0.0 : clamp((min(e.x, e.y) - 3.0) / 40.0, 0.0, 1.0); }
-vec4 photo(vec3 m, float tx, float cl) {
-	vec4 o = vec4(0.0); float rem = 1.0; int j0 = clamp(int(floor(log2(max(tw[13].w * cl / (tx * 0.7), 1.0)))), 0, 14);
+vec3 tint(vec3 m) {
+	vec2 a = tw[20].xy + m.xy * tw[20].z, b = tw[19].xy + m.xy * tw[19].z; vec4 r = tv[20], q = tv[19]; vec2 e = min(min(a - r.xy, r.zw - a), 2.0 * min(b - q.xy, q.zw - b)); float v = r.z <= r.x || q.z <= q.x ? 0.0 : smoothstep(30.0, 170.0, min(e.x, e.y)); if (v <= 0.0) return vec3(1.0);
+	vec3 c = bil(7, 7, a).rgb; vec4 sl = vec4(0.0), sb = vec4(0.0);
+	for (int i = 0; i < 49; i++) { vec2 o = (vec2(i % 7, i / 7) - 3.0) * 3.5; vec4 l = bil(7, 7, a + o), t = bil(6, 6, b + o * 0.5); vec3 d = l.rgb - c; float w = exp(-dot(d, d) * 170.0 - dot(o, o) * 0.007) * smoothstep(0.05, 0.13, max(l.r, max(l.g, l.b))) + 1e-5; sl += w * vec4(l.rgb, 1.0); sb += w * vec4(t.rgb, 1.0); }
+	return mix(vec3(1.0), clamp((sb.rgb / sb.w + 0.03) / (sl.rgb / sl.w + 0.03), 0.55, 1.7), v * smoothstep(0.27, 0.45, dot(c, vec3(0.3, 0.6, 0.1))));
+}
+vec4 photo(vec3 m, float tx, float cl, out vec3 raw) {
+	vec4 o = vec4(0.0); float rem = 1.0, ls = 0.0; int j0 = clamp(int(floor(log2(max(tw[13].w * cl / (tx * 0.7), 1.0)))), 0, 14);
 	for (int j = j0 == 5 || j0 == 6 ? 7 : min(j0, 10); j >= 0; j--) {
 		vec2 a = tw[j + 13].xy + m.xy * tw[j + 13].z; vec4 r = tv[j + 13]; vec2 e = min(a - r.xy, r.zw - a); float w = r.z <= r.x ? 0.0 : rem * smoothstep(3.0, 210.0, min(e.x, e.y));
 		if (w <= 0.0) continue;
 		float s = exp2(float(j - j0)) * 0.25; vec4 c = j > j0 ? (bil(j, j, a + s) + bil(j, j, a - s) + bil(j, j, a + vec2(s, -s)) + bil(j, j, a + vec2(-s, s))) * 0.25 : bil(j, j, a); w *= j > 6 ? smoothstep(0.05, 0.13, max(c.r, max(c.g, c.b))) : 1.0;
-		o += w * vec4(c.rgb, 1.0); rem -= w;
+		o += w * vec4(c.rgb, 1.0); rem -= w; ls += j > 6 ? w : 0.0;
 		if (rem < 0.01) break;
 	}
-	o /= max(o.w, 1e-4); vec3 k = vec3(1.0); rem = 1.0;
+	ls *= smoothstep(0.02, 0.09, tx) / max(o.w, 1e-4); o /= max(o.w, 1e-4); raw = o.rgb; o.rgb = ls > 0.0 ? min(o.rgb * mix(vec3(1.0), tint(m), ls), vec3(1.0)) : o.rgb; vec3 k = vec3(1.0); rem = 1.0;
 	for (int j = j0; j > 10 && rem > 0.01; j--) {
 		vec2 a = tw[j + 13].xy + m.xy * tw[j + 13].z; vec4 r = tv[j + 13]; vec2 e = min(a - r.xy, r.zw - a); float s = exp2(float(j - 10)) * 0.5, w = r.z <= r.x ? 0.0 : smoothstep(3.0 + s * 2.0, 90.0 + s * 2.0, min(e.x, e.y));
 		if (w <= 0.0) continue;
@@ -43,10 +49,10 @@ float ehgt(vec3 q, float fp, float tx, out vec2 ax, out vec4 sc) {
 		vec3 c = cub(j, a); float r = tw[j].w * cl; h += w * c.x; sl += w * length(c.yz) / r; rz += w * r; rem -= w;
 		if (rem < 0.001) break;
 	}
-	sc = photo(m, tx, cl);
+	vec3 raw; sc = photo(m, tx, cl, raw); raw = mix(raw, sc.rgb, smoothstep(0.9945, 0.9962, abs(m.z)));
 	float pol = smoothstep(0.9945, 0.9962, abs(m.z)), rgh = (0.05 + 1.3 * min(sl, 1.2)) * (0.04 + 0.96 * smoothstep(0.0, 0.02, h)), mask = smoothstep(0.25, 0.8, sl), amp = 2.0, acc = 0.0; vec3 ds = vec3(0.0);
 	h = mix(h, m.z < 0.0 ? 2.8 : -3.0, pol); sc = mix(sc, m.z < 0.0 ? vec4(0.95, 0.95, 0.96, 1.0) : vec4(0.02, 0.05, 0.1, 1.0), pol);
-	float wat = smoothstep(0.015, 0.05, sc.b - sc.r) * smoothstep(0.42, 0.25, sc.r / max(sc.g, 0.02)) * smoothstep(0.35, 0.25, sc.g), flt = smoothstep(0.012, 0.003, sl);
+	float wat = smoothstep(0.015, 0.05, raw.b - raw.r) * smoothstep(0.42, 0.25, raw.r / max(raw.g, 0.02)) * smoothstep(0.35, 0.25, raw.g), flt = smoothstep(0.012, 0.003, sl);
 	rgh *= 1.0 - wat * flt;
 	for (int k = 0; k < NO; k++) {
 		float fd = clamp(1.0 / (oct[k].w * fp) - 1.0, 0.0, 1.0), w = smoothstep(0.12, 0.4, oct[k].w * rz);

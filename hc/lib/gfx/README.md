@@ -5626,6 +5626,7 @@ sdfworld::reset()
 
 - Height: Terrain Tiles (NASA SRTM, USGS 3DEP and other public surveys) from `s3.amazonaws.com/elevation-tiles-prod`.
 - Color: NASA GIBS Blue Marble Next Generation at a distance and Landsat WELD up close.
+- Landsat strips differ in tint. From high up `tint()` in `sdf_world_earth.glsl` matches bright land to Blue Marble, and color blends between detail levels so the change has no edge.
 - Close-up detail: USGS aerial imagery in the United States and EOxCloudless 2016 (Sentinel-2, CC BY 4.0, credit required) elsewhere. The bake keeps the Landsat color and takes only local contrast from these.
 - Ground: `gfx/flora` loads `land.pak`, seven scanned materials with color, normals and occlusion. The shader samples them at 2 m, 16 m, 112 m and (on cliffs) 784 m and multiplies the satellite color by each scan relative to its mean.
 - Trees: `trees.pak` holds six scanned plants from 24 directions, baked offline by `apps/sdfworld/trees`. Each sprite stores normals and depth. The shader uses them to turn the sprite toward the exact view and to shade the crown against itself. Two woven tiles of scanned fir sprigs and leaves (`trees ... needles` and `trees ... leaves`) add detail to foliage up close. `woods()` draws them as instanced billboards after the world pass and tests them against its distance target. `plant()` in `sdf_world_wood.glsl` picks position, species and height for both the billboards and their ground shadows.

@@ -31,7 +31,7 @@ vec3 land(vec3 q, float sl, float hh, float fp, vec4 ax, vec3 sc, out float sn) 
 vec3 rocky(vec3 q, float n, float mat, float hh) { float s = vn(vec3(hh * 330.0 + n * 0.7, 3.0, 7.0)).x * 0.6 + vn(vec3(hh * 1100.0 + n, 9.0, 2.0)).x * 0.4; s = smoothstep(0.3, 0.7, s); return mat > 2.5 ? mix(vec3(0.30, 0.17, 0.10), vec3(0.50, 0.33, 0.21), s) * (0.7 + 0.6 * n) : mix(vec3(0.17, 0.16, 0.15), vec3(0.36, 0.34, 0.31), n); }
 vec3 shade(vec3 o, vec3 d, float t, float mat, vec3 ld) {
 	vec3 p = d * t, up = upat(p); vec2 g = gno(p); float fp = max(t * cam.y, 2e-6), a = alt(p), mu = dot(up, ld), x = lx(g), L = lvl(g), e = (1.0 + clamp((x - L) * 5.0 + 1.0, 0.0, 1.0)) / lev[slot(L)].z, w = az.w + dot(p, az.xyz), hh = hmap(g), m0, sn = 0.0, ds;
-	vec3 q = prj(p, a), sunc = trn(o + p, ld) * 2.2 * cshade(p, mu, ld, a, fp), amb = skyamb(mu), alb, n, dt; vec4 ax = texture(tex_a, guv(g, slot(L))), sc = texture(tex_c, guv(g, slot(L)));
+	vec3 q = prj(p, a), sunc = trn(o + p, ld) * 2.2 * cshade(p, mu, ld, a, fp), amb = skyamb(mu), alb, n, dt; vec4 ax = texture(tex_a, guv(g, slot(L))), sc = mix(texture(tex_c, guv(g, slot(L))), texture(tex_c, guv(g, slot(min(L + 1.0, lod.y)))), smoothstep(-0.7, 0.0, x - L));
 	bool lake = geo.x > 0.5 && mat == 0.0 && sc.a > 0.5; bool wet = geo.x > 0.5 && (sc.a > 0.5 || mat == 2.0 && fp > 0.002 && look.y - hh >= 0.003 && sc.g > 0.01 && sc.g < 0.4); mat = lake ? 2.0 : geo.x > 0.5 && mat == 2.0 && (fp > 0.05 ? sc.r + 0.02 > sc.b : !wet && sc.g > 0.01 && look.y - hh < 0.003) ? 0.0 : mat;
 	if (mat == 2.0) {
 		vec2 wf = vec2(cam.z * 0.7, cam.z * 0.4); vec3 wn = vec3(0.0); float dep = max(look.y - hh, wet ? 0.03 : 0.0);
