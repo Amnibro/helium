@@ -1316,6 +1316,7 @@ recursive gspawn(n int, contained bool):
 	for j np:
 		if !pneeds(ptype_of(inst, j)): format(O, "_k", p, "->a", j, " = _a", p, "_", j, "; ")
 	format(O, "hr_gsave(&_k", p, "->g); hr_thread_spawn(hr_tw", inst, ", _b", p, ", ", if contained { 1 } else { 0 }, "); })");
+popm(n int) const byte[:]: if ND[n].op as int != 0 { "a length can only be set between 0 and the current length" } else { "pop_n past the length" }
 recursive has_call(n int) bool:
 	if n < 0: return false
 	x := ND[n]; k := x.k
@@ -1442,7 +1443,7 @@ recursive gbuiltin0(n int):
 		if b == B_PUSH: format(O, "if (_n", p, " >= _c", p, ") hr_die(\"limited array capacity exceeded\", "); wloc(n); format(O, "); _e", p, "[_n", p, "] = _x", p, "; hr_vput(_v", p, " + ", w, ", ", w, ", _n", p, " + 1); &_e", p, "[_n", p, "]; })"); return
 		if b == B_APPEND: format(O, "if (_n", p, " + _s", p, ".n > _c", p, ") hr_die(\"append past a limited array's capacity\", "); wloc(n); format(O, "); memmove(_e", p, " + _n", p, ", _s", p, ".p, (size_t)_s", p, ".n * sizeof _e", p, "[0]); hr_vput(_v", p, " + ", w, ", ", w, ", _n", p, " + _s", p, ".n); })"); return
 		if b == B_POP: format(O, "if (!_n", p, ") hr_die(\"pop of an empty array\", "); wloc(n); format(O, "); hr_vput(_v", p, " + ", w, ", ", w, ", _n", p, " - 1); "); rdec_pre(e, n); format(O, "_e", p, "[_n", p, " - 1]"); rdec_post(e); ow("; })"); return
-		if b == B_POPN: format(O, "if (_k", p, " < 0 || _k", p, " > _n", p, ") hr_die(\"pop_n past the length\", "); wloc(n); format(O, "); hr_vput(_v", p, " + ", w, ", ", w, ", _n", p, " - _k", p, "); })"); return
+		if b == B_POPN: if ND[n].op as int == T_ASSIGN { format(O, "_k", p, " = _n", p, " - _k", p, "; ") } format(O, "if (_k", p, " < 0 || _k", p, " > _n", p, ") hr_die(\"", popm(n), "\", "); wloc(n); format(O, "); hr_vput(_v", p, " + ", w, ", ", w, ", _n", p, " - _k", p, "); })"); return
 		if b == B_CLEAR: format(O, "hr_vput(_v", p, " + ", w, ", ", w, ", 0); })"); return
 		if b == B_RESIZE:
 			format(O, "if (_k", p, " < 0 || _k", p, " > _c", p, ") hr_die(\"resize past a limited array's capacity\", "); wloc(n); ow("); ")
@@ -1457,7 +1458,7 @@ recursive gbuiltin0(n int):
 		if b == B_PUSH: ct(e); ow(" _x"); oi(p); ow(" = "); gx(arg(1)); format(O, "; if (_v", p, "->n >= ", TY[rt].b, ") hr_die(\"limited array capacity exceeded\", "); wloc(n); format(O, "); _v", p, "->e[_v", p, "->n] = _x", p, "; &_v", p, "->e[_v", p, "->n++]; })"); return
 		if b == B_APPEND: format(O, "hsl _s", p, " = "); gas(arg(1)); format(O, "; if (_v", p, "->n + _s", p, ".n > ", TY[rt].b, ") hr_die(\"append past a limited array's capacity\", "); wloc(n); format(O, "); memmove(_v", p, "->e + _v", p, "->n, _s", p, ".p, (size_t)_s", p, ".n * sizeof _v", p, "->e[0]); _v", p, "->n += _s", p, ".n; })"); return
 		if b == B_POP: format(O, "if (!_v", p, "->n) hr_die(\"pop of an empty array\", "); wloc(n); ow("); "); rdec_pre(e, n); format(O, "_v", p, "->e[--_v", p, "->n]"); rdec_post(e); ow("; })"); return
-		if b == B_POPN: format(O, "int64_t _k", p, " = "); gx(arg(1)); format(O, "; if (_k", p, " < 0 || _k", p, " > _v", p, "->n) hr_die(\"pop_n past the length\", "); wloc(n); format(O, "); _v", p, "->n -= _k", p, "; })"); return
+		if b == B_POPN: format(O, "int64_t _k", p, " = "); gx(arg(1)); if ND[n].op as int == T_ASSIGN { format(O, "; _k", p, " = _v", p, "->n - _k", p) } format(O, "; if (_k", p, " < 0 || _k", p, " > _v", p, "->n) hr_die(\"", popm(n), "\", "); wloc(n); format(O, "); _v", p, "->n -= _k", p, "; })"); return
 		if b == B_CLEAR: format(O, "_v", p, "->n = 0; })"); return
 		if b == B_RESIZE: format(O, "int64_t _k", p, " = "); gx(arg(1)); format(O, "; if (_k", p, " < 0 || _k", p, " > ", TY[rt].b, ") hr_die(\"resize past a limited array's capacity\", "); wloc(n); format(O, "); for (int64_t _j = _v", p, "->n; _j < _k", p, "; _j++) memset(&_v", p, "->e[_j], 0, sizeof _v", p, "->e[0]); "); if total > 2 { format(O, "for (int64_t _j = _v", p, "->n; _j < _k", p, "; _j++) _v", p, "->e[_j] = "); gx(arg(2)); ow("; ") } format(O, "_v", p, "->n = _k", p, "; })"); return
 		if b == B_INDEXOF: ct(e); ow(" _x"); oi(p); ow(" = "); gx(arg(1)); format(O, "; int64_t _r", p, " = -1; for (int64_t _j = 0; _j < _v", p, "->n; _j++) if ("); heq_val_o(e, p); format(O, ") { _r", p, " = _j; break; } _r", p, "; })"); return
@@ -1478,7 +1479,7 @@ recursive gbuiltin0(n int):
 	if b == B_APPEND: format(O, "hsl _s", p, " = "); gas(arg(1)); format(O, "; hr_append(_v", p, ", _s", p, ".p, _s", p, ".n, sizeof("); ct(e); ow(")); "); if needs_drop(e) && !is_vimg(e) { format(O, "for (int64_t _j = _v", p, "->n - _s", p, ".n; _j < _v", p, "->n; _j++) { "); d byte[>..<] ~= []; format(d, "((", cn(e), "*)_v", p, "->b)[_j]"); gdeep(e, d[..]); ow("} ") } ow("})"); return
 	if b == B_POP && is_rel(e): format(O, "if (!_v", p, "->n) hr_die(\"pop of an empty array\", "); wloc(n); ow("); "); rdec_pre(e, n); ow("(("); ct(e); format(O, "*)_v", p, "->b)[--_v", p, "->n]"); rdec_post(e); ow("; })"); return
 	if b == B_POP: format(O, "if (!_v", p, "->n) hr_die(\"pop of an empty array\", "); wloc(n); format(O, "); (("); ct(e); format(O, "*)_v", p, "->b)[--_v", p, "->n]; })"); return
-	if b == B_POPN: format(O, "int64_t _k", p, " = "); gx(arg(1)); format(O, "; if (_k", p, " < 0 || _k", p, " > _v", p, "->n) hr_die(\"pop_n past the length\", "); wloc(n); ow("); "); lo byte[..64] ~= []; format(lo, "_v", p, "->n - _k", p); drop_range(e, p, lo[..]); format(O, "_v", p, "->n -= _k", p, "; })"); return
+	if b == B_POPN: format(O, "int64_t _k", p, " = "); gx(arg(1)); if ND[n].op as int == T_ASSIGN { format(O, "; _k", p, " = _v", p, "->n - _k", p) } format(O, "; if (_k", p, " < 0 || _k", p, " > _v", p, "->n) hr_die(\"", popm(n), "\", "); wloc(n); ow("); "); lo byte[..64] ~= []; format(lo, "_v", p, "->n - _k", p); drop_range(e, p, lo[..]); format(O, "_v", p, "->n -= _k", p, "; })"); return
 	if b == B_CLEAR: drop_range(e, p, "0"); format(O, "_v", p, "->n = 0; })"); return
 	if b == B_RESIZE:
 		format(O, "int64_t _k", p, " = "); gx(arg(1)); format(O, "; if (_k", p, " < 0) hr_die(\"resize to a negative length\", "); wloc(n); ow("); "); lo byte[..64] ~= []; format(lo, "_k", p); drop_range(e, p, lo[..])

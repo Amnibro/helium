@@ -2,7 +2,7 @@ import sys, os, subprocess, concurrent.futures as cf, pathlib, tempfile
 R = pathlib.Path(__file__).resolve().parents[2]
 HC = str(pathlib.Path(sys.argv[1]).resolve()); B = R / "tools" / "hc" / "baseline" / "err.txt"; upd = "--update" in sys.argv
 def run(f):
-    exp = next((l.split("// error:", 1)[1].strip() for l in f.read_text(errors="replace").split("\n")[:5] if l.startswith("// error:")), "")
+    side = f.with_suffix(".err"); exp = side.read_text().strip() if side.exists() else next((l.split("// error:", 1)[1].strip() for l in f.read_text(errors="replace").split("\n")[:5] if l.startswith("// error:")), "")
     with tempfile.TemporaryDirectory() as d:
         try: p = subprocess.run([HC, str(f), d + "/x.c"], capture_output=True, timeout=30, cwd=f.parent, env=dict(os.environ, HC_LIB=str(R / "hc" / "lib")))
         except subprocess.TimeoutExpired: return f.name, "crash"

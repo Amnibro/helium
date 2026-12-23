@@ -1051,7 +1051,7 @@ recursive cstmt(n int):
 	k := x.k
 	if k == N_VDECL: ck_vdecl(n); return
 	if k == N_ASSIGN: ck_assign(n); return
-	if k == N_INCDEC: t := ck(x.a, -1); if TY[deref(t)].k != TY_INT && TY[deref(t)].k != TY_VARINT { cerr(n, "++/-- needs an integer") } return
+	if k == N_INCDEC: t := ck(x.a, -1); if len_set(n) { return } if TY[deref(t)].k != TY_INT && TY[deref(t)].k != TY_VARINT { cerr(n, "++/-- needs an integer") } return
 	if k == N_FN: decl_nested(n); return
 	sv := STMTN; STMTN = n
 	t := ck(n, if k == N_IF { T_VOID } else { -1 }); STMTN = sv
@@ -1150,6 +1150,18 @@ recursive ck_vdecl(n int):
 	if byref && TY[t].k != TY_REF: t = t_ref(t, 0)
 	v := add_lv(LS[x.l] as int, t, lf, n)
 	set_r(n, R_LOCAL, v);
+ldup(n int) int: k := ND[n].k as int; m := mk(k, ND[n].t); ND[m] = ND[n]; if k == N_DOT || k == N_IDX || k == N_UN { q := ldup(ND[n].a as int); ND[m].a = q as i32 } m
+len_one(t int) int: k ~= TK[t]; k.k = T_INT as u8; k.v = 1; k.uns = false; TK.push(k); mk(N_INT, TK.len - 1)
+recursive len_set(n int) bool:
+	x := ND[n]; a := x.a as int; o := x.op as int; if a < 0 || ND[a].k as int != N_DOT || rk(a) != R_MEMBER: return false
+	v := ND[a].a as int; d := deref(at(v)); inc := x.k as int == N_INCDEC; sub := if inc { o == T_DEC } else { o == T_MINUSEQ }
+	if rv(a) == 2: cerr(n, "cap cannot be assigned (rewrite: call reserve to make room)"); return true
+	if TY[d].k == TY_ARR && TY[d].s as int == A_FIXED: cerr(n, "a fixed array's length cannot change"); return true
+	if !sub && (inc || o != T_ASSIGN): cerr(n, "a length can only be set or reduced (rewrite: push, append or resize makes a list longer)"); return true
+	if TY[d].k == TY_SLICE && has_call(v): cerr(n, "this slice comes from a call (rewrite: keep it in a variable, then set its length)"); return true
+	r := if inc { len_one(x.t as int) } else { x.b as int }
+	if TY[d].k == TY_SLICE: w := ldup(v); h := if sub { mkbin(T_MINUS, mkdot(ldup(v), ND[a].s as int, x.t as int), r, x.t as int) } else { r }; ND[a].k = N_SLICE as u8; ND[a].a = w as i32; ND[a].b = -1; ND[a].c = h as i32; ND[a].fl = 0; ND[n].k = N_ASSIGN as u8; ND[n].op = T_ASSIGN as u8; ND[n].a = v as i32; ND[n].b = a as i32; ND[n].c = -1; cstmt(n); return true
+	ND[a].s = intern("pop_n") as i32; m := wbeg(); WS.push(r as i32); setl(n, m); ND[n].k = N_CALL as u8; ND[n].op = (if sub { T_MINUSEQ } else { T_ASSIGN }) as u8; ND[n].a = a as i32; ND[n].b = -1; ND[n].c = -1; cstmt(n); true
 recursive ck_assign(n int):
 	x := ND[n]
 	o := x.op
@@ -1177,6 +1189,7 @@ recursive ck_assign(n int):
 	if o == T_PLUSEQ && x.c >= 0 && TY[d].k == TY_ARR && is_grow(d): ND[n] = ND[x.c]; cstmt(n); return
 	lw := if ND[x.a].k as int == N_DOT || ND[x.a].k as int == N_IDX { lost_w(x.a) } else { -1 }
 	if lw >= 0: m byte[>..] ~= []; format(m, "this write is lost: ", nm(LVS[lw].name as int), " is a by-value parameter, a copy of the caller's ", tn(LVS[lw].ty as int), ", and ", nm(FI_[CFN].name as int), " returns nothing (take it by reference, ", nm(LVS[lw].name as int), " ", tn(LVS[lw].ty as int), "&, or write var ", nm(LVS[lw].name as int), " for a deliberate local copy)"); cerr(n, m[..]); return
+	if len_set(n): return
 	if o == T_ASSIGN:
 		if pend_local(x.a): rt := ck(x.b, -1); dr := deref(rt); if TY[dr].k == TY_ARR || TY[dr].k == TY_SLICE { complete(x.a, TY[dr].a) } conv(x.b, deref(at(x.a))); return
 		if TY[tt].k == TY_REF && is_opt(tt):

@@ -1,0 +1,25 @@
+struct Box { items int[>..], name byte[..8], tags Tag[>..] }
+struct Tag { text byte[>..] }
+var LOG int[>..]
+var HITS int
+mk_tag(s const byte[:]) Tag: t Tag ~= Tag{text: []}; t.text.append(s); t
+trim(v byte[>..]&): v.len -= 1
+keep<T>(v T[>..]&, n int): v.len = n
+pick(i int) int: HITS += 1; i
+cut(b Box&, n int): b.items.len = n; b.name.len--
+main():
+	t byte[>..] ~= []; t.append("abcdefg"); t.len -= 1; print("less ", t.len, " ", t[..])
+	t.len = 4; print("set ", t.len, " ", t[..]); t.len--; print("dec ", t.len, " ", t[..]); trim(t); print("ref ", t.len, " ", t[..])
+	t.append("xyz"); print("append after ", t.len, " ", t[..]); t.len = t.len; print("same ", t.len); t.len = 0; print("empty ", t.len, " [", t[..], "]")
+	c byte[..8] ~= []; c.append("hello"); c.len -= 2; print("capped ", c.len, " ", c[..]); c.len = 1; c.append("ey"); print("capped set ", c.len, " ", c[..])
+	b ~= Box{items: [4, 5, 7, 9], name: [], tags: []}; b.name.append("rosso"); b.items.len -= 1; print("field ", b.items[..], " ", b.name[..]); cut(b, 1); print("field by ref ", b.items[..], " ", b.name[..])
+	for i 5: b.tags.push(mk_tag("a long enough label to own memory"))
+	b.tags.len = 2; print("owned ", b.tags.len, " ", b.tags[1].text[..]); b.tags[0].text.len = 6; print("nested ", b.tags[0].text[..]); b.tags[pick(1)].text.len = 1; print("once ", HITS, " ", b.tags[1].text[..])
+	g int[>..] ~= [1, 2, 3, 4, 5]; keep(g, 3); print("generic ", g[..])
+	for i 7: LOG.push(i)
+	LOG.len = 3; print("global ", LOG[..]); turns ~= 0; while LOG.len > 0 && turns < 20: LOG.len -= 1; turns += 1
+	print("loop ", turns, " ", LOG.len)
+	s ~= "abcdef"[..]; s.len = 4; print("slice ", s.len, " ", s); s.len -= 1; s.len--; print("slice less ", s.len, " ", s)
+	w ~= g[..]; w.len = 2; print("view ", w, " of ", g[..])
+	total ~= 0; for r 50000: q ~= [mk_tag("one label here"), mk_tag("another label here")]; m Tag[>..] ~= []; for x q { m.push(mk_tag(x.text[..])) } m.len = 1; total += m[0].text.len
+	print("freed ", total)
