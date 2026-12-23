@@ -32,12 +32,12 @@ vec3 rocky(vec3 q, float n, float mat, float hh) { float s = vn(vec3(hh * 330.0 
 vec3 shade(vec3 o, vec3 d, float t, float mat, vec3 ld) {
 	vec3 p = d * t, up = upat(p); vec2 g = gno(p); float fp = max(t * cam.y, 2e-6), a = alt(p), mu = dot(up, ld), x = lx(g), L = lvl(g), e = (1.0 + clamp((x - L) * 5.0 + 1.0, 0.0, 1.0)) / lev[slot(L)].z, w = az.w + dot(p, az.xyz), hh = hmap(g), m0, sn = 0.0, ds;
 	vec3 q = prj(p, a), sunc = trn(o + p, ld) * 2.2 * cshade(p, mu, ld, a, fp), amb = skyamb(mu), alb, n, dt; vec4 ax = texture(tex_a, guv(g, slot(L))), sc = texture(tex_c, guv(g, slot(L)));
-	bool lake = geo.x > 0.5 && mat == 0.0 && sc.a > 0.5; mat = lake ? 2.0 : geo.x > 0.5 && mat == 2.0 && fp > 0.05 && sc.r + 0.02 > sc.b ? 0.0 : mat;
+	bool lake = geo.x > 0.5 && mat == 0.0 && sc.a > 0.5; bool wet = geo.x > 0.5 && (sc.a > 0.5 || mat == 2.0 && fp > 0.002 && look.y - hh >= 0.003 && sc.g > 0.01 && sc.g < 0.4); mat = lake ? 2.0 : geo.x > 0.5 && mat == 2.0 && (fp > 0.05 ? sc.r + 0.02 > sc.b : !wet && sc.g > 0.01 && look.y - hh < 0.003) ? 0.0 : mat;
 	if (mat == 2.0) {
-		vec2 wf = vec2(cam.z * 0.7, cam.z * 0.4); vec3 wn = vec3(0.0); float dep = lake ? 0.03 : max(look.y - hh, 0.0);
+		vec2 wf = vec2(cam.z * 0.7, cam.z * 0.4); vec3 wn = vec3(0.0); float dep = max(look.y - hh, wet ? 0.03 : 0.0);
 		for (int k = 0; k < 4; k++) { int j = 23 - k * 2; float f = clamp(1.0 / (oct[j].w * fp * 2.0) - 1.0, 0.0, 1.0); wn += f * (vn(ow(j) + ((j & 1) == 1 ? rmf(q) : q) * oct[j].w + vec3(wf, wf.x) * (0.5 + 0.25 * float(k))).yzw) * 0.05; }
 		n = normalize(up + wn - up * dot(wn, up)); vec3 r = reflect(d, n); float f = 0.02 + 0.98 * pow(1.0 - max(dot(-d, n), 0.0), 5.0), ru = max(dot(r, up), 0.0);
-		vec3 deep = mix(vec3(0.16, 0.30, 0.28), vec3(0.008, 0.035, 0.075), 1.0 - exp(-dep * 45.0)), foam = vec3(0.7) * smoothstep(0.0035, 0.0, dep + (nz(21, q, fp, cam.z * 0.2) - 0.5) * 0.004);
+		vec3 deep = mix(vec3(0.16, 0.30, 0.28), vec3(0.008, 0.035, 0.075), 1.0 - exp(-dep * 45.0)), foam = vec3(0.7) * smoothstep(0.0035, 0.0, dep + (nz(21, q, fp, cam.z * 0.2) - 0.5) * 0.004); deep = mix(deep, pow(max(sc.rgb, 0.0), vec3(2.2)) * 0.8, wet ? smoothstep(0.09, 0.05, look.y - hh) : 0.0);
 		float sp = pow(max(dot(r, ld), 0.0), mix(420.0, 90.0, smoothstep(0.2, 20.0, t))) * mix(7.0, 1.6, smoothstep(0.2, 20.0, t));
 		float ice = smoothstep(-6.0, -10.0, look.x - 50.0 * up.y * up.y + (nz(9, q, fp, 0.0) - 0.5) * 14.0 + (nz(12, q, fp, 0.0) - 0.5) * 8.0);
 		float wetf = smoothstep(0.0, 0.0007, dep); vec3 c = mix(mix(vec3(0.33, 0.27, 0.18), deep + foam * wetf, wetf), vec3(0.72, 0.80, 0.86), ice); f *= (1.0 - ice * 0.8) * (0.15 + 0.85 * wetf);

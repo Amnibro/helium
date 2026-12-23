@@ -18,10 +18,10 @@ vec4 bil(int j, int l, vec2 a) { vec2 b = a - 0.5, i = floor(b), f = b - i; ivec
 float edge(int i, vec2 a) { vec2 e = min(a - tv[i].xy, tv[i].zw - a); return tv[i].z <= tv[i].x ? 0.0 : clamp((min(e.x, e.y) - 3.0) / 40.0, 0.0, 1.0); }
 vec4 photo(vec3 m, float tx, float cl) {
 	vec4 o = vec4(0.0); float rem = 1.0; int j0 = clamp(int(floor(log2(max(tw[13].w * cl / (tx * 0.7), 1.0)))), 0, 14);
-	for (int j = min(j0, 10); j >= 0; j--) {
+	for (int j = j0 == 5 || j0 == 6 ? 7 : min(j0, 10); j >= 0; j--) {
 		vec2 a = tw[j + 13].xy + m.xy * tw[j + 13].z; vec4 r = tv[j + 13]; vec2 e = min(a - r.xy, r.zw - a); float w = r.z <= r.x ? 0.0 : rem * smoothstep(3.0, 210.0, min(e.x, e.y));
 		if (w <= 0.0) continue;
-		vec4 c = bil(j, j, a); w *= j > 6 ? smoothstep(0.05, 0.13, max(c.r, max(c.g, c.b))) : 1.0;
+		float s = exp2(float(j - j0)) * 0.25; vec4 c = j > j0 ? (bil(j, j, a + s) + bil(j, j, a - s) + bil(j, j, a + vec2(s, -s)) + bil(j, j, a + vec2(-s, s))) * 0.25 : bil(j, j, a); w *= j > 6 ? smoothstep(0.05, 0.13, max(c.r, max(c.g, c.b))) : 1.0;
 		o += w * vec4(c.rgb, 1.0); rem -= w;
 		if (rem < 0.01) break;
 	}
