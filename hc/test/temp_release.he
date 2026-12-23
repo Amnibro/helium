@@ -1,0 +1,77 @@
+use os
+struct Item { name byte[>..], id int }
+struct Box { items Item[>..], raw byte[>..], n int }
+struct Msg { kind int, body byte[>..], parts Item[>..] }
+vm() int:
+	b byte[>..] ~= []; ok := read_file("/proc/self/statm", b); n ~= 0; i ~= 0
+	while i < b.len && b[i] != ' ': n = n * 10 + (b[i] - '0') as int; i++
+	n
+item(k int) Item: s byte[>..] ~= []; s.resize(40, 65); r ~= Item{ name: s, id: k }; r
+box(k int) Box:
+	b ~= Box{ items: [], raw: [], n: k }
+	for i 3: b.items.push(item(i))
+	b.raw.resize(50, 66)
+	b
+names(k int) Item[>..]: v Item[>..] ~= []; for i k { v.push(item(i)) } v
+pair(k int) Box, bool: return box(k), true
+msg(k int) Msg: r ~= Msg{ kind: k, body: item(k).name, parts: names(2) }; r
+take(b Box) int: b.raw.len + b.items.len
+peek(b const Box&) int: b.raw.len + b.items.len
+wrap(k int) Box: x := box(k); return x
+pick(k int) Box: if k % 2 == 0 { box(k) } else { wrap(k) }
+report(what const byte[:], a int, t int): print(what, " ", if (vm() - a) / 256 < 70000 { "ok" } else { "LEAK" }, " ", t)
+two(k int) byte[>..], byte[>..]: a := item(k).name; b := item(k + 1).name; return a, b
+size(s const byte[:]) int: s.len
+main():
+	N := 70
+	t ~= 0; box(1); names(2); msg(1); ok0 := qput(msg(1)); m0, g0 := qpoll<Msg>(); print(m0.kind, " ", g0, " ", ok0)
+	a ~= vm(); for i N: box(i)
+	report("discard struct", a, 0)
+	a = vm(); for i N: names(3)
+	report("discard list of structs", a, 0)
+	a = vm(); for i N: pair(i)
+	report("discard pair", a, 0)
+	a = vm(); for i N: _ := box(i)
+	report("discard named _", a, 0)
+	a = vm(); for i N: b, ok := pair(i); t += b.n
+	report("unpack pair", a, t)
+	a = vm(); t = 0; for i N: t += box(i).n
+	report("scalar field of temp", a, t)
+	a = vm(); t = 0; for i N: t += box(i).raw.len
+	report("list field length of temp", a, t)
+	a = vm(); t = 0; for i N: t += box(i).items[1].name.len
+	report("nested element of temp", a, t)
+	a = vm(); t = 0; for i N: t += names(3)[2].name.len
+	report("element of temp list", a, t)
+	a = vm(); t = 0; for i N: s := box(i).raw; t += s.len
+	report("moved field of temp", a, t)
+	a = vm(); t = 0; for i N: s := names(3)[1]; t += s.name.len + s.name[7] as int
+	report("copied element of temp", a, t)
+	a = vm(); t = 0; for i N: t += take(box(i))
+	report("temp by value", a, t)
+	a = vm(); t = 0; for i N: t += peek(box(i))
+	report("temp by reference", a, t)
+	a = vm(); t = 0; for i N: t += peek(pick(i))
+	report("temp from branches", a, t)
+	a = vm(); t = 0; for i N: for it names(3) { t += it.name.len }
+	report("loop over temp", a, t)
+	a = vm(); t = 0; for i N: ok := qput(msg(i)); m, g := qpoll<Msg>(); t += m.kind + m.body.len + m.parts.len
+	report("queue temp", a, t)
+	a = vm(); t = 0; i ~= 0; while peek(box(i)) > 0 && i < N: i++; t++
+	report("temp in while condition", a, t)
+	a = vm(); t = 0; w Box[>..] ~= []; for j N { w.clear(); w.push(box(j)); w.push(w[0]); t += w[1].raw.len; w.pop() }
+	report("push and pop", a, t)
+	a = vm(); t = 0; for j N: q ~= box(j); q = box(j + 1); t += q.n
+	report("reassign", a, t)
+	a = vm(); t = 0; for j N: t += { b := box(j); b.raw.len }
+	report("block value", a, t)
+	a = vm(); t = 0; for j N: if box(j).raw.len > 0 && box(j).items.len == 3 { t++ }
+	report("temp in if condition", a, t)
+	a = vm(); t = 0; for i N: t += size(two(i))
+	report("first of two as slice", a, t)
+	a = vm(); t = 0; for i N: f byte[>..] := two(i); t += f.len
+	report("first of two kept", a, t)
+	a = vm(); for i N: two(i)
+	report("discard two lists", a, 0)
+	print("done")
+	box(1)

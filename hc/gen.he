@@ -254,16 +254,30 @@ recursive cbody(t int):
 ct(t int): cbody(t); ow(cn(t));
 esz(t int): ow("sizeof("); ct(t); ow(")");
 wloc(n int): x := TK[ND[max(n, 0)].t]; ow("\""); for c nm(FILES[x.f].name) { if c == '"' || c == '\\' { O.push('\\') } O.push(c) } format(O, ":", x.line, "\"");
-tmp(t int, clean bool) int:
+tmp(t int, own bool) int:
 	cbody(t)
 	TMPN++
 	TDS.append(cn(t)); format(TDS, " _t", TMPN)
-	if clean: TDS.append(" __attribute__((cleanup(hr_rdrop)))")
+	k := if own { dropk(t) } else { 0 }; if k == 1 { TDS.append(" __attribute__((cleanup(hr_rdrop)))") } else if k == 2 { gen_drop(t); format(TDS, " __attribute__((cleanup(hd", t, ")))") }
 	TDS.append(" = {0}; ")
 	TMPN
 nt() int:
 	TMPN++; TMPN
 ot(k int): format(O, "_t", k);
+gtv_set(t int, own bool) int: k := tmp(t, own); d := if own { dropk(t) } else { 0 }; ow("("); if d == 1 { format(O, "hr_rdrop(&_t", k, "), ") } else if d == 2 { format(O, "hd", t, "(&_t", k, "), ") } ot(k); ow(" = "); k
+gtv_new(n int) bool: k := ND[n].k as int; (k == N_CALL || k == N_SLIT || k == N_IF || k == N_MATCH || k == N_BLOCK || k == N_EBLOCK || k == N_LOOP) && !is_place(n)
+gtv_own(n int) bool: t := at(n); t >= 0 && (cv(n) < 0 || cv(n) == t) && dropk(t) > 0 && gtv_new(n)
+gtv_rest(t int, p int, from int): for i TY[t].n { e := TYL[TY[t].l as int + i] as int; if i >= from && dropk(e) > 0 { b byte[..64] ~= []; format(b, "&_m", p, ".r", i); odrop(e, b[..]) } }
+gtv_any(t int, from int) bool: d ~= false; for i TY[t].n { if i >= from && dropk(TYL[TY[t].l as int + i] as int) > 0 { d = true } } d
+recursive gtv_put(n int): t := at(n); k := gtv_set(if TY[t].k == TY_MULTI { TYL[TY[t].l] as int } else { t }, true); gx0(n); ow(", &"); ot(k); ow(")");
+recursive gtv_use(n int): if gtv_own(n) { ow("(*"); gtv_put(n); ow(")") } else { gx(n) }
+recursive gtv_drop(n int):
+	t := at(n)
+	if owned(n) && dropk(fin(n)) == 1: ow("hr_rgive("); gx0(n); ow(");"); return
+	if gtv_own(n): gtv_put(n); ow(";"); return
+	if t >= 0 && TY[t].k == TY_MULTI && ND[n].k as int == N_CALL:
+		if gtv_any(t, 0): p := nt(); ow("{ "); ct(t); format(O, " _m", p, " = "); gx(n); ow("; "); gtv_rest(t, p, 0); ow("}"); return
+	ow("(void)("); gx(n); ow(");");
 lv_name(v int): for c nm(LVS[v].name) { O.push(if c == '$' || c == ':' { '_' } else { c }) } format(O, "_", v);
 lv_isptr(v int) bool:
 	LVS[v].fl & LV_REF != 0 && TY[LVS[v].ty].k != TY_REF && !is_vval(LVS[v].ty)
@@ -289,8 +303,8 @@ recursive pure_place(n int) bool:
 recursive is_place(n int) bool:
 	x := ND[n]; k := x.k
 	if k == N_ID: r := rk(n); return r == R_LOCAL || r == R_GLOBAL
-	if k == N_DOT: if rk(n) == R_FIELD && is_vst(deref(at(x.a))) { return !is_vval(at(n)) } return rk(n) == R_FIELD && rel_field(n) < 0 && (is_place(x.a) || TY[at(x.a)].k == TY_REF)
-	if k == N_IDX: bt := at(x.a); return TY[deref(bt)].k == TY_SLICE || is_place(x.a) || TY[bt].k == TY_REF
+	if k == N_DOT: if rk(n) == R_FIELD && is_vst(deref(at(x.a))) { return !is_vval(at(n)) } return rk(n) == R_FIELD && rel_field(n) < 0 && (is_place(x.a) || TY[at(x.a)].k == TY_REF || gtv_own(x.a))
+	if k == N_IDX: bt := at(x.a); return TY[deref(bt)].k == TY_SLICE || is_place(x.a) || TY[bt].k == TY_REF || gtv_own(x.a)
 	if k == N_UN && x.op as int == T_AND: return is_place(x.a)
 	if k == N_CALL && rk(n) == R_BUILTIN && rv(n) == B_PUSH: return true
 	false
@@ -318,7 +332,7 @@ recursive gx(n int):
 	if c < 0 || c == t: gx1(n); return
 	gcv(n, t, c);
 recursive gx1(n int):
-	if is_res(at(n)) && !is_place(n): k := tmp(at(n), true); ow("(*hr_tmp(&"); ot(k); ow(", "); gx0(n); ow("))"); return
+	if is_res(at(n)) && !is_place(n): ow("(*"); gtv_put(n); ow(")"); return
 	gx0(n);
 recursive gxo(n int):
 	c := cv(n); t := at(n)
@@ -341,12 +355,12 @@ recursive gaddr(n int):
 	c := cv(n)
 	if c >= 0 && TY[c].k == TY_REF && TY[t].k != TY_REF:
 		pt := TY[c].a
-		k := tmp(pt, is_res(pt))
-		ow("("); ot(k); ow(" = ("); if pt == t { if is_res(t) { gx0(n); } else { gx1(n); } } else { gcv(n, t, pt); } ow("), &"); ot(k); ow(")")
+		k := gtv_set(pt, is_res(pt) || pt == t && ownsd(t) && gtv_new(n))
+		ow("("); if pt == t { if is_res(t) { gx0(n); } else { gx1(n); } } else { gcv(n, t, pt); } ow("), &"); ot(k); ow(")")
 		return
 	if TY[t].k == TY_VARIANT: et := t_enum(TY[t].a as int, false); k := tmp(et, false); ow("("); ot(k); ow(" = ("); gcv(n, t, et); ow("), &"); ot(k); ow(")"); return
-	k := tmp(t, is_res(t))
-	ow("("); ot(k); ow(" = ("); gxo(n); ow("), &"); ot(k); ow(")");
+	k := gtv_set(t, is_res(t) || gtv_own(n))
+	ow("("); gxo(n); ow("), &"); ot(k); ow(")");
 recursive gsl(n int, f int):
 	if TY[f].k == TY_MULTI: R0N = n; gsl(n, TYL[TY[f].l] as int); R0N = -1; return
 	d := deref(f)
@@ -367,10 +381,10 @@ recursive gsl(n int, f int):
 		return
 	if k == TY_SLICE || k == TY_STRLIT: gx0(n); return
 	if is_vimg(d): if !vok(n, d) { return } ow("hr_vsl("); gx0(n); vargs(d); ow(")"); return
-	if is_res(d): ow("hr_sl("); if is_place(n) { gx0(n); } else { tk0 := tmp(d, true); ow("*hr_tmp(&"); ot(tk0); ow(", "); gx0(n); ow(")"); } ow(")"); return
+	if is_res(d): ow("hr_sl("); if is_place(n) { gx0(n); } else { ow("*"); gtv_put(n); } ow(")"); return
 	p := nt()
 	ow("({ "); ct(d); ow(" *_t"); oi(p); ow(" = ")
-	if is_place(n): ow("&("); gx0(n); ow(")") else: tk0 := tmp(d, false); ow("("); ot(tk0); ow(" = "); gx0(n); ow(", &"); ot(tk0); ow(")")
+	if is_place(n): ow("&("); gx0(n); ow(")") else: tk0 := gtv_set(d, gtv_own(n)); gx0(n); ow(", &"); ot(tk0); ow(")")
 	ow("; ")
 	if is_fix(d): ow("(hsl){ (uint8_t*)_t"); oi(p); format(O, "->e, ", TY[d].b, " }")
 	else: ow("(hsl){ (uint8_t*)_t"); oi(p); ow("->e, _t"); oi(p); ow("->n }")
@@ -487,14 +501,14 @@ recursive gidx1(n int):
 	p := nt()
 	if is_seq(d): gerr(n, "arrays of variable-size elements cannot be indexed, only iterated; for random access, keep your own array of references to them (§3.3)"); return
 	if is_fix(d) && TY[bt].k != TY_REF:
-		ow("("); gx(a); ow(").e[hr_ix("); gx(x.b); format(O, ", ", TY[d].b, ", "); wloc(n); ow(")]"); return
+		ow("("); gtv_use(a); ow(").e[hr_ix("); gx(x.b); format(O, ", ", TY[d].b, ", "); wloc(n); ow(")]"); return
 	ow("(*({ ")
 	if is_vimg(d): ow("hsl _t"); oi(p); ow(" = hr_vsl("); if TY[bt].k == TY_REF { gx0(a); } else { gx(a); } vargs(d); ow("); int64_t _i"); oi(p); ow(" = "); gx(x.b); ow("; ("); ct(e); ow("*)_t"); oi(p); format(O, ".p + hr_ix(_i", p, ", _t", p, ".n, "); wloc(n); ow("); }))"); return
 	if TY[d].k == TY_SLICE: ow("hsl _t"); oi(p); ow(" = "); if TY[bt].k == TY_REF { ow("*"); gx0(a); } else { gx(a); } ow("; int64_t _i"); oi(p); ow(" = "); gx(x.b); ow("; ("); ct(e); ow("*)_t"); oi(p); format(O, ".p + hr_ix(_i", p, ", _t", p, ".n, "); wloc(n); ow("); }))"); return
 	ct(d); ow(" *_t"); oi(p); ow(" = ")
 	if TY[bt].k == TY_REF: gx0(a)
 	else:
-		if is_place(a): ow("&("); gx(a); ow(")") else: k := tmp(d, is_res(d)); ow("("); ot(k); ow(" = "); gxo(a); ow(", &"); ot(k); ow(")")
+		if is_place(a): ow("&("); gx(a); ow(")") else: k := gtv_set(d, is_res(d) || gtv_own(a)); gxo(a); ow(", &"); ot(k); ow(")")
 	ow("; int64_t _i"); oi(p); ow(" = "); gx(x.b); ow("; ")
 	if is_res(d): ow("("); ct(e); ow("*)_t"); oi(p); format(O, "->b + hr_ix(_i", p, ", _t", p, "->n, "); wloc(n); ow("); }))"); return
 	if is_fix(d): format(O, "_t", p, "->e + hr_ix(_i", p, ", ", TY[d].b, ", "); wloc(n); ow("); }))"); return
@@ -1035,7 +1049,7 @@ recursive grecv_ptr(r int):
 	t := at(r)
 	if TY[t].k == TY_REF: gx0(r); return
 	if is_place(r): ow("&("); gx0(r); ow(")"); return
-	k := tmp(t, is_res(t)); ow("("); ot(k); ow(" = "); gxo(r); ow(", &"); ot(k); ow(")");
+	k := gtv_set(t, is_res(t) || gtv_own(r)); gxo(r); ow(", &"); ot(k); ow(")");
 recursive has_relq(c int) bool:
 	if ND[c].k as int != N_SLIT || cv(c) >= 0 && cv(c) != at(c) { return false } si := rv(c); if si < 0 { return false } f0 := STI[si].f0; for j STI[si].fnum { f := SFI[f0 + j]; if f.ty >= 0 && is_rel(f.ty) { g, gi := sl_given(c, j); if g >= 0 && ND[ND[g].a].k as int != N_NULL { return true } } } false
 recursive relpush(n int, recv int, c int, e int, p int, lim bool) bool:
@@ -1379,7 +1393,7 @@ recursive gbuiltin0(n int):
 	if b == B_CCB: i := trip(CCB, n); if i < 0 { gerr(n, "unresolved c_callback"); return } while CBD.len < FI_.len { CBD.push(0) } if CBD[i] == 0 { CBD[i] = 1; gexp(i, true) } format(O, "((uint64_t)(uintptr_t)hr_cb", i, ")"); return
 	if b == B_TWAIT: ow("hr_thread_wait("); gx(arg(0)); ow(", "); if total > 1 { m := arg(1); if TY[at(m)].k == TY_REF { gx0(m); } else { gaddr(m); } } else { ow("0"); } ow(", "); wloc(n); ow(")"); return
 	if b == B_HWT: ow("hr_hardware_threads()"); return
-	if b == B_QPUT: c := arg(0); t := deref(fin(c)); ow("({ "); ct(t); format(O, " _q", p, " = "); gx(c); ow("; "); if pneeds(t) { gen_pq(t); format(O, "hrv _t", p, " = {0}; pq", t, "(&_t", p, ", &_q", p, "); bool _r", p, " = hr_qput(", qid(t), ", _t", p, ".b, _t", p, ".n); hr_rfree(&_t", p, ", 1); _r", p, "; })"); } else { format(O, "hr_qput(", qid(t), ", &_q", p, ", sizeof _q", p, "); })"); } return
+	if b == B_QPUT: c := arg(0); t := deref(fin(c)); ow("({ "); ct(t); format(O, " _q", p); if gtv_own(c) && !is_res(t) { cleanup_of(t); ow(" = "); gx0(c) } else { ow(" = "); gx(c) } ow("; "); if pneeds(t) { gen_pq(t); format(O, "hrv _t", p, " = {0}; pq", t, "(&_t", p, ", &_q", p, "); bool _r", p, " = hr_qput(", qid(t), ", _t", p, ".b, _t", p, ".n); hr_rfree(&_t", p, ", 1); _r", p, "; })"); } else { format(O, "hr_qput(", qid(t), ", &_q", p, ", sizeof _q", p, "); })"); } return
 	if b == B_QLIMIT: t := rtype(kid(ND[n].c as int, 0), ns_of(n)); format(O, "hr_qlimit(", qid(t), ", "); gx(arg(0)); ow(", "); wloc(n); ow(")"); return
 	if b == B_QGET || b == B_QPOLL:
 		rt := at(n); mu := TY[rt].k == TY_MULTI; t := if mu { TYL[TY[rt].l] as int } else { rt }
@@ -1495,7 +1509,7 @@ heq_val_r(e int, p int): a byte[..128] ~= []; b byte[..64] ~= []; a.append("((")
 gvariant(n int): if TY[at(n)].k == TY_VARIANT { t := at(n); v := ENV[ENI[TY[t].a].v0 as int + TY[t].c as int]; if v.si >= 0 { ow("(("); ct(t); ow("){0})"); } else { ow("((hr_unit)0)"); } return } t := at(n); p := nt(); ow("({ "); ct(t); ow(" _t"); oi(p); format(O, "; memset(&_t", p, ", 0, sizeof _t", p, "); _t", p, ".tag = ", rv(n), "; _t", p, "; })");
 R0N ~= -1
 recursive gx0(n int):
-	if n == R0N: R0N = -1; ow("("); gx0(n); ow(").r0"); return
+	if n == R0N: R0N = -1; mt := at(n); if gtv_any(mt, 1) { p := nt(); ow("({ "); ct(mt); format(O, " _m", p, " = "); gx0(n); ow("; "); gtv_rest(mt, p, 1); format(O, "_m", p, ".r0; })") } else { ow("("); gx0(n); ow(").r0") } return
 	x := ND[n]
 	k := x.k
 	if k == N_ID && rk(n) == R_VARIANT: gvariant(n); return
@@ -1536,7 +1550,7 @@ recursive gx0(n int):
 			rpd := relpool(f.ty)
 			if rl: ow("((("); ct(at(n)); ow(if rpd >= 0 { ")hr_pld(&(" } else { ")hr_rld(&(" })
 			ow("(")
-			if TY[bt].k == TY_REF: gx0(a); ow(")->") else: gx(a); ow(").")
+			if TY[bt].k == TY_REF: gx0(a); ow(")->") else: gtv_use(a); ow(").")
 			fname_into(O, f.name)
 			if rl: if rpd >= 0 { format(O, "), (uint8_t*)g", rpd, ".b"); } else { ow(")"); } format(O, ", ", (TY[f.ty].fl as int) & RF_OPT != 0, ")))")
 			return
@@ -1565,7 +1579,7 @@ recursive gx0(n int):
 	gerr(n, "unsupported expression in codegen");
 hsl_ty(t int) bool:
 	TY[t].k == TY_SLICE || TY[t].k == TY_ARR && !is_fix(t) && !is_lim(t)
-recursive gxas(n int, t int): f := fin(n); if f == t { gx(n); return } gcv(n, at(n), t);
+recursive gxas(n int, t int): f := fin(n); if f == t { gtv_use(n); return } gcv(n, at(n), t);
 fin_lit(n int) int:
 	t := at(n); if t < 0 || TY[t].k == TY_ILIT:
 		T_I64
@@ -1966,7 +1980,7 @@ recursive gbreak(n int):
 	r := LRES[LRES.len - 1]
 	ow("{ ")
 	if x.a >= 0:
-		if r >= 0: ow("_r"); oi(r); ow(" = "); if is_ares(r) { garef(x.a); } else { if dropk(fin(x.a)) > 0 { gxo(x.a); } else { gx(x.a); } } ow("; ") else: ow("(void)("); gx(x.a); ow("); ")
+		if r >= 0: ow("_r"); oi(r); ow(" = "); if is_ares(r) { garef(x.a); } else { if dropk(fin(x.a)) > 0 { gxo(x.a); } else { gx(x.a); } } ow("; ") else: gtv_drop(x.a as int); ow(" ")
 	format(O, "goto _bk", l, "; }");
 recursive gstmt(n int):
 	if n < 0 || dead(n): return
@@ -2000,8 +2014,7 @@ recursive gstmt1(n int):
 	if k == N_BREAK: gbreak(n); return
 	if k == N_CONT: ow("continue;"); return
 	if k == N_CFOR: sa := AOWN; for inst cf_insts(n) { AOWN = inst; ow("{ "); gstmt(ND[n].c); ow(" }"); AOWN = sa } return
-	if owned(n): ow("hr_rgive("); gx0(n); ow(");"); return
-	ow("(void)("); gx(n); ow(");");
+	gtv_drop(n);
 gsig(i int):
 	rt := FI_[i].ret
 	ow("static ")

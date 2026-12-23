@@ -166,7 +166,6 @@ gctab(d int):
 	GCS.push(gslot(d)); GCN.push(by.len); GCP.push(GCB.len); for c by: GCB.push(c)
 mut_hook(t int) bool:
 	hk := hook_of(t); if hk < 0 { return false } pt := ptype_of(hk, 1); TY[pt].k == TY_REF && TY[pt].fl & RF_CONST == 0
-HASQ ~= false
 var GROM i32[>..<]
 grom(d int) int:
 	while GROM.len <= d { GROM.push(-1) } if GROM[d] != -1 { return GROM[d] as int }
@@ -317,8 +316,8 @@ recursive lstore(addr int, n int, t int):
 	if k == N_ARR: larr(addr, n, t); return
 	if k == N_UN && ND[n].op as int == T_AND: cpy(addr, laddr(ND[n].a), imm(tsz(t)), t, 0); return
 	if k == N_STR && TY[t].k == TY_ARR: if is_fix(t) { sl := tok_str_lit(n); lzero(addr, tsz(t)); p := nv(); ir(I_RADDR, 8, p, -1, -1, rodata(sl[..])); ir(I_COPY, 3, addr, p, imm(min(sl.len, tsz(t))), 0); } else { lconv_arr(addr, n, t); } return
-	if k == N_CALL && TY[at(n)].k == TY_MULTI && TY[t].k != TY_MULTI: cpy(addr, lcall_to(n, -1), imm(tsz(t)), t, 0); return
-	if k == N_CALL && TY[t].k == TY_MULTI && TY[atc(n)].k == TY_MULTI && atc(n) != t: mt := atc(n); tp := lcall_to(n, -1); for j TY[t].n { ea := addi(tp, moff(mt, j)); et := mel(t, j); st := mel(mt, j); if TY[st].k == TY_REF && TY[et].k != TY_REF { lconva(addi(addr, moff(t, j)), ldw(ea, 0, 3), deref(st), et); } else { lconva(addi(addr, moff(t, j)), ea, st, et); } } return
+	if k == N_CALL && TY[at(n)].k == TY_MULTI && TY[t].k != TY_MULTI: tp := lcall_to(n, -1); cpy(addr, tp, imm(tsz(t)), t, 0); if needs_drop(t) { lzero(tp, tsz(t)) } return
+	if k == N_CALL && TY[t].k == TY_MULTI && TY[atc(n)].k == TY_MULTI && atc(n) != t: mt := atc(n); tp := lcall_to(n, -1); for j TY[t].n { ea := addi(tp, moff(mt, j)); et := mel(t, j); st := mel(mt, j); if TY[st].k == TY_REF && TY[et].k != TY_REF { lconva(addi(addr, moff(t, j)), ldw(ea, 0, 3), deref(st), et); } else { lconva(addi(addr, moff(t, j)), ea, st, et); if st == et && needs_drop(st) { lzero(ea, tsz(st)) } } } return
 	if k == N_CALL: lcall_to(n, addr); return
 	if (k == N_DOT || k == N_ID) && rk(n) == R_VARIANT: lzero(addr, tsz(t)); if TY[t].k == TY_ENUM { stw(addr, 0, imm(rv(n)), wof(t)) } return
 	if k == N_IF || k == N_BLOCK || k == N_EBLOCK || k == N_LOOP || k == N_MATCH: lsink(n, addr, t); return
@@ -890,6 +889,7 @@ recursive needs_drop(t int) bool:
 recursive ldrop(a int, t int):
 	if t == -2: if MPIN[a] == 0 { ir(I_DSR, 3, -1, a, -1, 0) } return
 	if t == -3: rtcall("rt_sink_set", [a as i32]); return
+	if TY[t].k == TY_MULTI: for j TY[t].n { if needs_drop(mel(t, j)) { ldrop(addi(a, moff(t, j)), mel(t, j)) } } return
 	if is_res(t): e := TY[t].a as int; if !nseq(t) && needs_drop(e) && !is_vimg(e) { ldrop_each(ldw(a, 0, 3), ldw(a, 8, 3), e) } rtcall("rt_rdropz", [a as i32, imm(if nseq(t) { 1 } else { max(tsz(e), 1) }) as i32]); return
 	k := TY[t].k
 	if k == TY_STRUCT: si := TY[t].a; for j STI[si].fnum { ft := SFI[STI[si].f0 as int + j].ty; if ft >= 0 && TY[ft].k != TY_REF && needs_drop(ft) { ldrop(addi(a, foff(si, j)), ft) } } return
@@ -910,8 +910,9 @@ recursive hvimg(t int) bool:
 own_drop(a int, t int):
 	if needs_drop(t): DROPS.push(a); DROPS.push(t);
 var BRD int; var SBRD int; FZP ~= -1; var FZL int; var FZH int
+mdrop(t int) bool: if TY[t].k == TY_MULTI { for j TY[t].n { if needs_drop(mel(t, j)) { return true } } } false
 tmp_drop(a int, t int):
-	if needs_drop(t): e ~= a; if BRD > SBRD && FZP >= 0 { q ~= IR.len - 1; while q > FZP && !(IR[q].op as int == I_SLOT && IR[q].d == a) { q-- } if q > FZP { o := IR[q].c as int; FZL = min(FZL, o); FZH = max(FZH, o + tsz(t)); e = -(o + 1) } } STMP.push(e); STMP.push(t);
+	if needs_drop(t) || mdrop(t): e ~= a; if BRD > SBRD && FZP >= 0 { q ~= IR.len - 1; while q > FZP && !(IR[q].op as int == I_SLOT && IR[q].d == a) { q-- } if q > FZP { o := IR[q].c as int; FZL = min(FZL, o); FZH = max(FZH, o + tsz(t)); e = -(o + 1) } } STMP.push(e); STMP.push(t);
 tmpa(a int) int:
 	if a >= 0 { return a } q := nv(); ir(I_SLOT, 8, q, -1, -1, -(a + 1)); q
 lsrc(n int, a int, t int):
@@ -952,7 +953,7 @@ recursive lcase(n int, dst int) int:
 		else:
 			if byr && is_place(c0): m = laddr(c0) else: q := nv(); ir(I_SLOT, 8, q, -1, -1, slot(tsz(et), tal(et))); if TY[at(c0)].k == TY_REF { cpy(q, lunv(lx(c0), et), imm(tsz(et)), et, 0); } else { lstore(q, c0, et); } m = q
 	po.push(pre.len as i32)
-	sd := if is_agg(rt) { if dst >= 0 { dst } else { q := nv(); ir(I_SLOT, 8, q, -1, -1, slot(tsz(rt), tal(rt))); if TY[rt].k != TY_MULTI { tmp_drop(q, rt) } q } } else { -1 }
+	sd := if is_agg(rt) { if dst >= 0 { dst } else { q := nv(); ir(I_SLOT, 8, q, -1, -1, slot(tsz(rt), tal(rt))); tmp_drop(q, rt); q } } else { -1 }
 	vd := rt < 0 || rt == T_VOID; d := if !vd && sd < 0 { nv() } else { -1 }; d2 := if !vd && is_pair(rt) { nv() } else { -1 }
 	for vi vn { pv := deref(ptype_of(DSPL[d0 + 1 + vi] as int, j0)); if TY[pv].k == TY_ENUM && TY[et].fl & 1 != 0 && TY[pv].fl & 1 == 0 && vpay_fixed(pv) { m2 byte[>..] ~= []; format(m2, "passing a variable-mode ", tn(et), " to a fixed-mode ", tn(pv), " parameter is not supported natively yet (its payload has variable-size fields): take ", tn(pv), "..& or match the variants"); lerr(n, m2[..]); return imm(0) } }
 	tag := ldw(lmk(m, et), 0, wof(et)); lend := nlbl()
@@ -1016,7 +1017,7 @@ recursive lcall_to(n int, dst int) int:
 	recv := if ax(n) == 1 && ND[ND[n].a].k == N_DOT { ND[ND[n].a].a as int } else { -1 }
 	np := ND[FI_[i].node].n as int; na := ND[n].n as int + (if recv >= 0 { 1 } else { 0 }) - fna(n)
 	rt0 := FI_[i].ret as int
-	if is_agg(rt0): sd := if dst >= 0 { dst } else { q := nv(); ir(I_SLOT, 8, q, -1, -1, slot(tsz(rt0), tal(rt0))); if TY[rt0].k != TY_MULTI { tmp_drop(q, rt0) } q }; args.push(sd as i32)
+	if is_agg(rt0): sd := if dst >= 0 { dst } else { q := nv(); ir(I_SLOT, 8, q, -1, -1, slot(tsz(rt0), tal(rt0))); tmp_drop(q, rt0); q }; args.push(sd as i32)
 	for j np:
 		pt := ptype_of(i, j); if j >= na: sa := AOWN; AOWN = i; CFBD += 1; largs(args, ND[kid(FI_[i].node as int, j)].b as int, pt); CFBD -= 1; AOWN = sa; pbtd(i, j, args, pt) else: c := carg(n, recv, j); ba := if is_agg(rt0) && dst >= 0 && !dfresh(dst, c, tsz(rt0)) { -1 } else { pbarg(n, recv, i, j, na, c, pt) }; if ba >= 0 { args.push(ba as i32) } else { largs(args, c, pt); pbtd(i, j, args, pt) }
 	if is_ext(i): return lintrinsic(n, i, args)
@@ -1994,8 +1995,7 @@ ginit_body():
 		i ~= STMP.len; while i > th { i -= 2; ldrop(tmpa(STMP[i]), STMP[i + 1]) } STMP.resize(th)
 	ir(I_LBL, 3, -1, -1, -1, RETL); ir(I_RET, 3, -1, -1, -1, 0);
 lower_program(out byte[>..]&) bool:
-	BSS = max(BSS, 1 << 4); TLSM = TSP.len > 0; HASQ = false
-	for n ND.len: if ND[n].k as int == N_CALL && rk(n) == R_BUILTIN { b := rv(n); if b == B_QPUT || b == B_QGET || b == B_QPOLL || b == B_QLIMIT { HASQ = true } }
+	BSS = max(BSS, 1 << 4); TLSM = TSP.len > 0
 	nar byte[>..] ~= []; NOAR = env("HC_NOAR", nar)
 	md := lookup(intern("main"), -1, D_FN)
 	mi ~= -1; for f, i FI_:
@@ -2023,7 +2023,7 @@ lower_program(out byte[>..]&) bool:
 	rz := hdef("GS_STACK_RESERVE"); rtset("RT_RSZ", if rz >= 0 { rz & -4096 } else { -1 }); rtset("RT_SBUD", hdef("GS_STACK_BUDGET")); rtset("RT_DBG", if DBG { 1 } else { 0 }); rtset("RT_OSS", if hdef("GS_OS_STACK") > 0 { 1 } else { -1 })
 	if dlb >= 0: rtset("RT_DLT", dlt); rtset("RT_DLG", DYNG); rtsetp("RT_DLR", 2); rtsetp("RT_DLB", 3)
 	if V3: ad := lookup(intern("RT_AVX2"), -1, D_GLOBAL); if ad >= 0: AVXG = gslot(ad); for b [0xB8, 1, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2, 0x45, 0x31, 0xD2, 0x81, 0xE1, 0, 0, 0, 0x18, 0x81, 0xF9, 0, 0, 0, 0x18, 0x75, 0x21, 0xB8, 7, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2, 0xF6, 0xC3, 0x20, 0x74, 0x13, 0x31, 0xC9, 0x0F, 0x01, 0xD0, 0x83, 0xE0, 6, 0x83, 0xF8, 6, 0x75, 6, 0x41, 0xBA, 1, 0, 0, 0] { xb(b) } lea_g(RCX, AVXG); st(R10, RCX, 0, 8)
-	mov_rr(RDI, RSP); lea_rip(RSI, 1, rsg); call_f(rst); mov_rr(RSP, RAX); if dlb >= 0 { call_f(dlb) } call_f(gi); call_f(rm); mov_ri(RDI, 0); call_f(rinit); ud2()
+	mov_rr(RDI, RSP); lea_rip(RSI, 1, rsg); call_f(rst); mov_rr(RSP, RAX); if dlb >= 0 { call_f(dlb) } call_f(gi); mr := FI_[mi].ret as int; if mr >= 0 && is_agg(mr) { alu_ri(5, RSP, tsz(mr) + 15 & -16); mov_rr(RDI, RSP) } call_f(rm); mov_ri(RDI, 0); call_f(rinit); ud2()
 	irw byte[>..] ~= []; dump := env("HC_IR", irw); irx byte[>..] ~= []; dumpx := env("HC_IRX", irx)
 	noi byte[>..] ~= []; opt := !env("HC_NOOPT", noi); if opt: gtag(); optimize_all(); vec_all(); rot_all(); vjl_all(); NOADC = env("HC_NOADC", noi)
 	flive i8[>..<] ~= []; flive.resize(NFS.len, 0); wl i32[>..] ~= []
