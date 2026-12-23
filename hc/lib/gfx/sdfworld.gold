@@ -4,33 +4,48 @@ into sdfworld.amni
 import gfx;
 import math;
 namespace sdfworld;
-struct WorldU { cam float4, fwd float4, rgt float4, upv float4, zen float4, sun float4, res float4, look float4, oct float4[20], bnd float4[5], slp float4[5], rk float4, tun float4 }
+struct WorldU { cam float4, fwd float4, rgt float4, upv float4, zen float4, sun float4, res float4, look float4, ae float4, an float4, az float4, lod float4, mk float4, jit float4, pd float4, pf float4, pr float4, pu float4, rk float4[3], lev float4[14], oct float4[24], oci float4[24] }
 struct Cam { px real, py real, pz real, yaw real, pitch real, fov real }
 struct Basis { f float3, r float3, u float3, z float3 }
 struct Nz { v real, dx real, dy real, dz real }
-var pipe gfx::Pipeline;
-var pipe_cone gfx::Pipeline;
-var smp gfx::Sampler;
-var cone gfx::Texture;
-var cone_w int = 0;
-var cone_h int = 0;
 var ready bool = false;
-var sea f32 = -0.15;
-var snow f32 = 2.2;
-var clouds f32 = 0.42;
-var exposure f32 = 1.0;
-var quality f32 = 1.0;
-var cone_on bool = true;
-var scale f32 = 1.0;
+var pipe gfx::Pipeline;
+var pipe_bake gfx::Pipeline;
+var pipe_top gfx::Pipeline;
+var pipe_taa gfx::Pipeline;
 var pipe_blit gfx::Pipeline;
+var smp gfx::Sampler;
 var smp_lin gfx::Sampler;
+var hts gfx::Texture;
+var aux gfx::Texture;
+var tops gfx::Texture;
 var low gfx::Texture;
+var hist gfx::Texture[2];
 var low_w int = 0;
 var low_h int = 0;
-var rock_cell real = 0.007;
+var out_w int = 0;
+var out_h int = 0;
+var lv_l int[14] = [-1; 14];
+var lv_x real[14] = [0.0; 14];
+var lv_y real[14] = [0.0; 14];
+var anc Basis;
+var anchored bool = false;
+var prev Cam;
+var prev_ok bool = false;
+var tick int = 0;
+var bakes int = 0;
+var mark_at Cam;
+var mark_km real = 0.0;
+var sea f32 = 0.07;
+var warm f32 = 27.0;
+var clouds f32 = 0.36;
+var exposure f32 = 1.0;
+var taa bool = true;
+var scale f32 = 1.0;
 var RG real = 6360.0;
 var F0 real = 0.0005;
 var LAC real = 1.97;
+var T0 real = 0.000125;
 fn wrap(x real) real { x - floor(x / 289.0) * 289.0 }
 fn fr(x real) real { x - floor(x) }
 fn hsi(x real, y real, z real) real {
@@ -53,31 +68,49 @@ fn vn(x real, y real, z real) Nz {
 	let k4 = a.v - b.v - c.v + d.v; let k5 = a.v - c.v - e.v + h.v; let k7 = a.v - b.v - e.v + g.v; let k8 = -a.v + b.v + c.v - d.v + e.v - g.v - h.v + k.v;
 	Nz { v: clamp(0.5 + 0.5 * tri(a.v, c.v, b.v, d.v, e.v, h.v, g.v, k.v, ux, uy, uz), 0.0, 1.0), dx: 0.5 * (tri(a.dx, c.dx, b.dx, d.dx, e.dx, h.dx, g.dx, k.dx, ux, uy, uz) + sx * (b.v - a.v + k4 * uy + k7 * uz + k8 * uy * uz)), dy: 0.5 * (tri(a.dy, c.dy, b.dy, d.dy, e.dy, h.dy, g.dy, k.dy, ux, uy, uz) + sy * (c.v - a.v + k5 * uz + k4 * ux + k8 * uz * ux)), dz: 0.5 * (tri(a.dz, c.dz, b.dz, d.dz, e.dz, h.dz, g.dz, k.dz, ux, uy, uz) + sz * (e.v - a.v + k7 * ux + k5 * uy + k8 * ux * uy)) }
 }
+fn sstep(a real, b real, x real) real { let t = clamp((x - a) / (b - a), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+fn ridge(x real) real { let v = 4.0 * x - 2.0; 1.0 - sqrt(v * v + 0.004) }
+fn turn(k int, x real, y real, z real) Nz { if k % 2 == 1 { Nz { v: 0.0, dx: 0.8 * y + 0.6 * z, dy: -0.8 * x + 0.36 * y - 0.48 * z, dz: -0.6 * x - 0.48 * y + 0.64 * z } } else { Nz { v: 0.0, dx: x, dy: y, dz: z } } }
+fn back(k int, n Nz) Nz { if k % 2 == 1 { Nz { v: n.v, dx: -0.8 * n.dy - 0.6 * n.dz, dy: 0.8 * n.dx + 0.36 * n.dy - 0.48 * n.dz, dz: 0.6 * n.dx - 0.48 * n.dy + 0.64 * n.dz } } else { n } }
 fn ground(px real, py real, pz real) real {
 	var h = 0.0; var amp = 2.0; var mask = 1.0; var sx = 0.0; var sy = 0.0; var sz = 0.0; var f = F0;
-	for k in 20 {
-		let n = vn(px * f, py * f, pz * f);
+	for k in 24 {
+		let q = turn(k, px, py, pz); let n = back(k, vn(q.dx * f, q.dy * f, q.dz * f));
 		let rg = k > 3 && k < 10;
 		let wt = if k < 4 { 0.0 } else if k < 10 { 1.0 } else { 0.35 };
 		sx += n.dx * wt; sy += n.dy * wt; sz += n.dz * wt;
-		let r = if rg { 1.0 - abs(2.0 * n.v - 1.0) } else { n.v };
-		let m = if rg { mask * 2.7 } else if k > 9 { 0.3 + 0.7 * mask } else { 1.0 };
-		h += amp * m * (r - 0.5) / (1.0 + 0.7 * (sx * sx + sy * sy + sz * sz));
-		mask = if k == 3 { let x = clamp((h + 0.2) / 0.7, 0.0, 1.0); x * x * (3.0 - 2.0 * x) } else { mask };
-		amp *= if k < 4 { 0.75 } else if k < 10 { 0.72 } else { 0.5 };
+		let r = if rg { ridge(n.v) } else { n.v };
+		let m = if rg { 0.3 + (if k > 6 { 3.7 } else { 2.9 }) * mask } else if k > 9 { 0.5 + 1.3 * mask } else { 1.0 };
+		h += amp * (if rg { m * (r - 0.6) + 0.9 * mask } else { let bl = if k > 9 && k < 14 { mask } else { 0.0 }; m * ((r - 0.5) * (1.0 - bl) + 1.2 * (ridge(n.v) - 0.6) * bl) }) / (1.0 + 0.3 * (sx * sx + sy * sy + sz * sz));
+		let f2 = F0 * LAC * LAC;
+		mask = if k == 3 { sstep(0.05, 0.45, h) * sstep(0.25, 0.75, ridge(vn(px * f2 + 41.3, py * f2 + 41.3, pz * f2 + 41.3).v)) } else { mask };
+		amp *= if k < 4 { 0.75 } else if k < 10 { 0.85 } else { 0.5 };
 		f *= LAC;
 	}
 	h
 }
-fn alt(c Cam) real { sqrt(c.px * c.px + c.py * c.py + c.pz * c.pz) - RG }
-fn surface(c Cam) real { let l = sqrt(c.px * c.px + c.py * c.py + c.pz * c.pz); var g = 0.0; for k in 3 { let r = (RG + g) / l; g = ground(c.px * r, c.py * r, c.pz * r); } max(g, sea as real) }
+fn mag(c Cam) real { sqrt(c.px * c.px + c.py * c.py + c.pz * c.pz) }
+fn alt(c Cam) real { mag(c) - RG }
+fn terrain(c Cam) real { let r = RG / mag(c); ground(c.px * r, c.py * r, c.pz * r) }
+fn surface(c Cam) real { max(terrain(c), sea as real) }
 fn above(c Cam) real { alt(c) - surface(c) }
 fn scaled(c Cam, s real) Cam { Cam { px: c.px * s, py: c.py * s, pz: c.pz * s, yaw: c.yaw, pitch: c.pitch, fov: c.fov } }
 fn spot(lat real, lon real) Cam { Cam { px: RG * cos(lat) * cos(lon), py: RG * sin(lat), pz: RG * cos(lat) * sin(lon), yaw: 0.0, pitch: 0.0, fov: 1.0 } }
 fn at(lat real, lon real, height real) Cam { let c = spot(lat, lon); scaled(c, (RG + surface(c) + height) / RG) }
 fn fits(lat real, lon real, lo real, hi real, peak real) bool { let g = surface(spot(lat, lon)); g >= lo && g <= hi && max(surface(spot(lat + 0.003, lon)), max(surface(spot(lat + 0.005, lon)), surface(spot(lat + 0.008, lon)))) >= peak }
-fn land(lat real, lon real, lo real, hi real, peak real) real { var j = 0; while j < 700 && !fits(lat, lon + j as real * 0.003, lo, hi, peak) { j += 1; } lon + j as real * 0.003 }
 fn lift(c Cam, clear real) Cam { let gap = above(c); let l = alt(c) + RG; if gap >= clear { c } else { scaled(c, (l + clear - gap) / l) } }
+fn dot3(c Cam, t Cam, v float3) real { (t.px - c.px) * v.x as real + (t.py - c.py) * v.y as real + (t.pz - c.pz) * v.z as real }
+fn aim(c Cam, t Cam) Cam {
+	let b = basis(Cam { px: c.px, py: c.py, pz: c.pz, yaw: 0.0, pitch: 0.0, fov: c.fov });
+	let dl = sqrt((t.px - c.px) * (t.px - c.px) + (t.py - c.py) * (t.py - c.py) + (t.pz - c.pz) * (t.pz - c.pz)); let fu = dot3(c, t, b.z) / dl;
+	Cam { px: c.px, py: c.py, pz: c.pz, yaw: atan2(dot3(c, t, b.r), dot3(c, t, b.f)), pitch: atan2(fu, sqrt(max(1.0 - fu * fu, 0.0))), fov: c.fov }
+}
+fn peak(lat real, lon real, n int, step real) Cam {
+	var best = spot(lat, lon); var bh = -1e9;
+	for i in n { for j in n { let c = spot(lat + (i as real - n as real * 0.5) * step, lon + (j as real - n as real * 0.5) * step); let g = surface(c); if g > bh { bh = g; best = c; } } }
+	scaled(best, (RG + bh) / RG)
+}
+fn coast(lat real, lon real) real { var j = 0; var l2 = lon; while j < 3000 && !(terrain(spot(lat, l2)) > sea as real && terrain(spot(lat, l2 + 0.0004)) <= sea as real) { j += 1; l2 += 0.0004; } l2 }
 fn f3r(x real, y real, z real) float3 { float3 { x as f32, y as f32, z as f32 } }
 fn basis(c Cam) Basis {
 	let l = sqrt(c.px * c.px + c.py * c.py + c.pz * c.pz); let ux = c.px / l; let uy = c.py / l; let uz = c.pz / l;
@@ -95,49 +128,99 @@ fn walk(c Cam, dist real, climb real) Cam {
 	let x = c.px + b.f.x as real * dist; let y = c.py + b.f.y as real * dist; let z = c.pz + b.f.z as real * dist; let m = sqrt(x * x + y * y + z * z); let s = (l + climb) / m;
 	Cam { px: x * s, py: y * s, pz: z * s, yaw: c.yaw, pitch: c.pitch, fov: c.fov }
 }
-fn amp_at(k int) real { if k < 4 { 2.0 * pow(0.75, k as real) } else if k < 10 { 0.6328125 * pow(0.72, (k - 4) as real) } else { 0.6328125 * pow(0.72, 6.0) * pow(0.5, (k - 10) as real) } }
-fn mul_at(k int) real { if k > 3 && k < 10 { 2.7 } else { 1.0 } }
+fn heat(c Cam, h real) real { let s = c.py / mag(c); warm as real - 50.0 * s * s - 8.0 * h }
+fn vista(lat real, lon real, n int, step real) Cam {
+	let ds = [0.7, 2.0, 4.0, 9.0, 13.0, 18.0, 25.0]; var best = spot(lat, lon); var bs = -1e9;
+	for i in n { for j in n {
+		let c = spot(lat + (i as real - n as real * 0.5) * step, lon + (j as real - n as real * 0.5) * step); let g = terrain(c);
+		if g > sea as real + 0.03 && heat(c, g) > 9.0 {
+			for k in 9 {
+				var tall = -1.0; var wall = -1.0; let y = k as real * 0.698;
+				for m in 7 { let q = walk(Cam { px: c.px, py: c.py, pz: c.pz, yaw: y, pitch: 0.0, fov: 1.0 }, ds[m], 0.0); let t = terrain(q); let e = (t - g) / ds[m]; wall = if m < 3 { max(wall, e) } else { wall }; tall = if m > 2 { max(tall, e + (if heat(q, t) < -2.0 { 0.1 } else { 0.0 })) } else { tall }; }
+				let s = tall - max(wall - tall * 0.3, 0.0) * 4.0;
+				if s > bs { bs = s; best = Cam { px: c.px, py: c.py, pz: c.pz, yaw: y, pitch: 0.0, fov: 1.0 }; }
+			}
+		}
+	} }
+	best
+}
+fn stand(c Cam, height real) Cam { let l = mag(c); scaled(c, (RG + surface(c) + height) / l) }
+fn landmark(c Cam, dist real, size real) { mark_at = stand(walk(c, dist, 0.0), -0.0007 * size / 0.04); mark_km = size; }
+fn start(height real) Cam {
+	let s = walk(vista(0.5, 2.4, 70, 0.007), 0.02, 0.0);
+	landmark(Cam { px: s.px, py: s.py, pz: s.pz, yaw: s.yaw + 0.3, pitch: 0.0, fov: 1.0 }, 0.11, 0.04);
+	stand(s, height)
+}
+fn dotb(c Cam, v float3) real { c.px * v.x as real + c.py * v.y as real + c.pz * v.z as real }
+fn halton(i int, b int) real { var f = 1.0; var r = 0.0; var k = i; while k > 0 { f /= b as real; r += f * (k % b) as real; k /= b; } r }
+fn reset() { prev_ok = false; }
+fn f4(v float3, w real) float4 { float4 { v.x, v.y, v.z, w as f32 } }
 fn uniforms(c Cam, w int, h int, sun float3, time f32) WorldU {
-	let b = basis(c); let th = sin(c.fov * 0.5) / cos(c.fov * 0.5); let sw = if cone_on { 1.0 } else { 0.0 };
-	var u = WorldU { cam: float4 { alt(c) as f32, (2.0 * th / h as real) as f32, time, th as f32 }, fwd: float4 { b.f.x, b.f.y, b.f.z, 0.0 }, rgt: float4 { b.r.x, b.r.y, b.r.z, 0.0 }, upv: float4 { b.u.x, b.u.y, b.u.z, 0.0 }, zen: float4 { b.z.x, b.z.y, b.z.z, 0.0 }, sun: float4 { sun.x, sun.y, sun.z, sw as f32 }, res: float4 { w as f32, h as f32, quality, exposure }, look: float4 { 0.0, sea, snow, clouds }, oct: [float4 { 0.0, 0.0, 0.0, 0.0 }; 20], bnd: [float4 { 0.0, 0.0, 0.0, 0.0 }; 5], slp: [float4 { 0.0, 0.0, 0.0, 0.0 }; 5], rk: float4 { wrap(c.px / rock_cell) as f32, wrap(c.py / rock_cell) as f32, wrap(c.pz / rock_cell) as f32, rock_cell as f32 }, tun: float4 { 0.9, 1.5, 0.0, 0.0 } };
+	let b = basis(c); let th = sin(c.fov * 0.5) / cos(c.fov * 0.5); let l = mag(c); let gs = RG / l; let zc = dotb(c, anc.z);
+	let sx = dotb(c, anc.r) / zc; let sy = dotb(c, anc.f) / zc; let ab = max(above(c), 0.001);
+	let lmin = clamp(floor(log2(ab * 14.0)), 0.0, 14.0); let jx = if taa { halton(tick % 16 + 1, 2) - 0.5 } else { 0.0 }; let jy = if taa { halton(tick % 16 + 1, 3) - 0.5 } else { 0.0 };
+	let pb = basis(prev); let mk = if mark_km > 0.0 { mark_km } else { 0.0 };
+	let z4 = float4 { 0.0, 0.0, 0.0, 0.0 };
+	var u = WorldU { cam: float4 { alt(c) as f32, (2.0 * th / h as real) as f32, time, th as f32 }, fwd: f4(b.f, 0.0), rgt: f4(b.r, 0.0), upv: f4(b.u, 0.0), zen: f4(b.z, 0.0), sun: f4(sun, 0.0), res: float4 { w as f32, h as f32, 0.0, exposure }, look: float4 { warm, sea, 0.0, clouds }, ae: f4(anc.r, sx), an: f4(anc.f, sy), az: f4(anc.z, zc), lod: float4 { lmin as f32, min(lmin + 13.0, 18.0) as f32, 0.0, (T0 * 440.0) as f32 }, mk: float4 { (mark_at.px - c.px) as f32, (mark_at.py - c.py) as f32, (mark_at.pz - c.pz) as f32, mk as f32 }, jit: float4 { jx as f32, jy as f32, (tick % 64) as f32, if taa { 1.0 } else { 0.0 } }, pd: float4 { (c.px - prev.px) as f32, (c.py - prev.py) as f32, (c.pz - prev.pz) as f32, if prev_ok { 1.0 } else { 0.0 } }, pf: f4(pb.f, 0.0), pr: f4(pb.r, 0.0), pu: f4(pb.u, 0.0), rk: [z4; 3], lev: [z4; 14], oct: [z4; 24], oci: [z4; 24] };
 	var f = F0;
-	for k in 20 { u.oct[k] = float4 { wrap(c.px * f) as f32, wrap(c.py * f) as f32, wrap(c.pz * f) as f32, f as f32 }; f *= LAC; }
-	var rb = [0.0; 20]; var ps = [0.0; 20]; var acc = 0.0; var cum = 0.0; var ff = F0;
-	for k in 20 { ps[k] = cum; cum += 3.0 * amp_at(k) * mul_at(k) * ff; ff *= LAC; }
-	for j in 20 { let k = 19 - j; acc += 0.5 * amp_at(k) * mul_at(k); rb[k] = acc; }
-	for i in 5 { u.bnd[i] = float4 { rb[i * 4] as f32, rb[i * 4 + 1] as f32, rb[i * 4 + 2] as f32, rb[i * 4 + 3] as f32 }; u.slp[i] = float4 { ps[i * 4] as f32, ps[i * 4 + 1] as f32, ps[i * 4 + 2] as f32, ps[i * 4 + 3] as f32 }; }
-	u.tun.y = max(cum, 1.5) as f32;
+	for k in 24 { let q = turn(k, c.px * gs, c.py * gs, c.pz * gs); u.oct[k] = float4 { fr(q.dx * f) as f32, fr(q.dy * f) as f32, fr(q.dz * f) as f32, f as f32 }; u.oci[k] = float4 { wrap(floor(q.dx * f)) as f32, wrap(floor(q.dy * f)) as f32, wrap(floor(q.dz * f)) as f32, 0.0 }; f *= LAC; }
+	let cells = [0.0014, 0.007, 0.035]; for k in 3 { let cell = cells[k]; u.rk[k] = float4 { wrap(c.px * gs / cell) as f32, wrap(c.py * gs / cell) as f32, wrap(c.pz * gs / cell) as f32, cell as f32 }; }
+	for k in 14 { let tx = T0 * pow(2.0, lv_l[k] as real); u.lev[k] = float4 { ((RG * sx - lv_x[k]) / tx) as f32, ((RG * sy - lv_y[k]) / tx) as f32, (1.0 / tx) as f32, lv_l[k] as f32 }; }
 	u
 }
 fn setup() {
 	if ready { return; }
 	let vs = embed_shader("shaders/screen.vert");
 	pipe = gfx::pipeline(vs, embed_shader("shaders/sdf_world.frag"));
-	pipe_cone = gfx::pipeline(vs, embed_shader("shaders/sdf_world_cone.frag"));
+	pipe_bake = gfx::pipeline(vs, embed_shader("shaders/sdf_world_bake.frag"));
+	pipe_top = gfx::pipeline(vs, embed_shader("shaders/sdf_world_top.frag"));
+	pipe_taa = gfx::pipeline(vs, embed_shader("shaders/sdf_world_taa.frag"));
 	pipe_blit = gfx::pipeline(vs, embed_shader("shaders/sdf_world_blit.frag"));
 	smp = gfx::sampler(gfx::NEAREST, gfx::CLAMP);
 	smp_lin = gfx::sampler(gfx::LINEAR, gfx::CLAMP);
+	hts = gfx::texture_array(1024, 1024, 14, gfx::R32F, gfx::SAMPLED | gfx::COLOR_TARGET);
+	aux = gfx::texture_array(1024, 1024, 14, gfx::RGBA16F, gfx::SAMPLED | gfx::COLOR_TARGET);
+	tops = gfx::texture_array(64, 64, 14, gfx::R32F, gfx::SAMPLED | gfx::COLOR_TARGET);
 	ready = true;
 }
-fn pass(target gfx::Texture, p gfx::Pipeline, u WorldU, src gfx::Texture, sm gfx::Sampler) bool {
+fn pass(t0 gfx::Texture, t1 gfx::Texture, layer int, p gfx::Pipeline, u WorldU, src gfx::Texture[3], sm gfx::Sampler[3]) bool {
 	let n = gfx::Texture { 0 };
-	if !gfx::begin_pass(gfx::PassDesc { color: [target, n, n, n], .. }) { return false; }
+	if !gfx::begin_pass(gfx::PassDesc { color: [t0, t1, n, n], layer: layer as i32, .. }) { return false; }
 	gfx::bind(p);
-	if src.id != 0 { gfx::bind_texture(gfx::FRAGMENT, 0, src, sm); }
+	for i in 3 { if src[i].id != 0 { gfx::bind_texture(gfx::FRAGMENT, i, src[i], sm[i]); } }
 	gfx::uniforms(gfx::FRAGMENT, 0, u);
 	gfx::draw(3);
 	gfx::end_pass();
 	true
 }
+fn resize(t gfx::Texture&, w int, h int) { if t.id != 0 { gfx::release(t); } t = gfx::render_target(w, h, gfx::RGBA16F); }
+fn bake(c Cam, w int, h int, sun float3) bool {
+	if !anchored || dotb(c, anc.z) < 0.985 * mag(c) { anc = basis(Cam { px: c.px, py: c.py, pz: c.pz, yaw: 0.0, pitch: 0.0, fov: 1.0 }); anchored = true; for k in 14 { lv_l[k] = -1; } }
+	let zc = dotb(c, anc.z); let gx = RG * dotb(c, anc.r) / zc; let gy = RG * dotb(c, anc.f) / zc; let u0 = uniforms(c, w, h, sun, 0.0); let lo = u0.lod.x as int; let hi = u0.lod.y as int;
+	var todo = [false; 14]; var any = false; let n = gfx::Texture { 0 };
+	for i in hi - lo + 1 {
+		let l = lo + i; let k = l % 14; let tx = T0 * pow(2.0, l as real);
+		if lv_l[k] != l || max(abs(gx - lv_x[k]), abs(gy - lv_y[k])) > 56.0 * tx { lv_l[k] = l; lv_x[k] = floor(gx / tx + 0.5) * tx; lv_y[k] = floor(gy / tx + 0.5) * tx; todo[k] = true; any = true; }
+	}
+	if !any { return true; }
+	var u = uniforms(c, w, h, sun, 0.0); var ok = true;
+	for k in 14 { if todo[k] {
+		u.lod.z = k as f32; bakes += 1;
+		ok = ok && pass(hts, aux, k, pipe_bake, u, [n, n, n], [smp, smp, smp]) && pass(tops, n, k, pipe_top, u, [hts, n, n], [smp, smp, smp]);
+	} }
+	ok
+}
 fn draw(target gfx::Texture, c Cam, w int, h int, sun float3, time f32) bool {
 	setup();
-	let lw = if scale < 0.999 { max((w as f32 * scale) as int, 16) } else { w };
-	let lh = if scale < 0.999 { max((h as f32 * scale) as int, 9) } else { h };
-	let cw = (lw + 7) / 8; let ch = (lh + 7) / 8;
-	if cw != cone_w || ch != cone_h { if cone.id != 0 { gfx::release(cone); } cone = gfx::render_target(cw, ch, gfx::R32F); cone_w = cw; cone_h = ch; }
-	if lw != low_w || lh != low_h { if low.id != 0 { gfx::release(low); } low = if lw == w { gfx::Texture { 0 } } else { gfx::render_target(lw, lh, gfx::RGBA8) }; low_w = lw; low_h = lh; }
-	let u = uniforms(c, lw, lh, sun, time);
-	let dst = if low.id != 0 { low } else { target };
-	(!cone_on || pass(cone, pipe_cone, u, gfx::Texture { 0 }, smp)) && pass(dst, pipe, u, cone, smp) && (low.id == 0 || pass(target, pipe_blit, u, low, smp_lin))
+	let lw = max((w as f32 * scale) as int, 16); let lh = max((h as f32 * scale) as int, 9); let n = gfx::Texture { 0 };
+	if lw != low_w || lh != low_h { resize(low, lw, lh); low_w = lw; low_h = lh; }
+	if w != out_w || h != out_h { for i in 2 { resize(hist[i], w, h); } out_w = w; out_h = h; prev_ok = false; }
+	let mx = c.px - prev.px; let my = c.py - prev.py; let mz = c.pz - prev.pz; let jump = sqrt(mx * mx + my * my + mz * mz);
+	prev_ok = prev_ok && taa && jump < max(above(c), 0.003) * 0.7;
+	if !bake(c, lw, lh, sun) { return false; }
+	let u = uniforms(c, lw, lh, sun, time); let cur = tick % 2;
+	let ok = pass(low, n, 0, pipe, u, [hts, tops, aux], [smp_lin, smp, smp_lin]) && (!taa || pass(hist[cur], n, 0, pipe_taa, u, [low, hist[1 - cur], n], [smp, smp_lin, smp])) && pass(target, n, 0, pipe_blit, u, [if taa { hist[cur] } else { low }, n, n], [smp_lin, smp, smp]);
+	prev = c; prev_ok = taa; tick += 1;
+	ok
 }
 ```

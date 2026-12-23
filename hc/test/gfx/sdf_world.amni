@@ -21,39 +21,36 @@ fn stats(t gfx::Texture, w int, h int) float4 {
 	let n = (w * h) as real; let mean = sum as real / n;
 	float4 { mean as f32, sqrt(max(sq as real / n - mean * mean, 0.0)) as f32, (top as real / (w * band) as real) as f32, (mid as real / (w * band) as real) as f32 }
 }
-fn stop(i int, lon real) sdfworld::Cam {
-	let hts = [0.003, 0.03, 0.25, 1.5, 9.0, 70.0, 400.0, 2500.0];
-	let pit = [-0.05, -0.08, -0.15, -0.2, -0.27, -0.37, -0.5, -0.95];
-	var c = sdfworld::at(0.3, lon, hts[i]);
-	c.pitch = pit[i];
-	c
-}
 fn main() {
-	let w = num(2, 480); let h = num(3, 270); let reps = num(4, 2); let dir = arg_of(1); let lon = sdfworld::land(0.3, 1.17, 0.2, 0.9, 1.4);
+	let w = num(2, 480); let h = num(3, 270); let reps = num(4, 8); let dir = arg_of(1);
 	if !gfx::open_headless(w, h) { print("No graphics device"); return; }
 	assert(gfx::frame());
 	let t = gfx::render_target(w, h, gfx::RGBA8);
-	let b = sdfworld::basis(stop(0, lon));
-	let sun = b.r * 0.85 + b.f * 0.25 + b.z * 0.35;
-	var bad = 0;
+	let hts = [0.003, 0.03, 0.25, 1.5, 9.0, 70.0, 400.0, 2500.0]; let pit = [0.02, -0.03, -0.08, -0.15, -0.27, -0.37, -0.5, -0.95];
+	let s0 = sdfworld::start(0.004); let b = sdfworld::basis(s0); let sun = b.r * 0.8 + b.f * 0.35 + b.z * 0.45;
+	var bad = 0; var last = float4 { 0.0, 0.0, 0.0, 0.0 };
 	for i in 8 {
-		let c = stop(i, lon);
-		assert(sdfworld::draw(t, c, w, h, sun, 0.0));
+		var c = sdfworld::stand(s0, hts[i]); c.pitch = pit[i];
+		sdfworld::reset(); let b0 = sdfworld::bakes; var worst = 0.0; var ms = 0.0;
+		for r in reps { let t0 = clock(); assert(sdfworld::draw(t, c, w, h, sun, 0.0)); assert(gfx::finish()); ms = (clock() - t0) * 1000.0; worst = max(worst, ms); }
 		let s = stats(t, w, h);
-		print("SDF world stop ", i, " height ", sdfworld::above(c), " km mean ", s.x, " spread ", s.y, " top ", s.z, " middle ", s.w);
+		print("SDF world stop ", i, " height ", sdfworld::above(c), " km mean ", s.x, " spread ", s.y, " top ", s.z, " middle ", s.w, " last ", ms, " ms worst ", worst, " ms bakes ", sdfworld::bakes - b0);
 		if dir.len > 0 { var p byte[>..] = []; p.append(dir[..]); p.append("/sdf_world_"); p.push((48 + i) as! byte); p.append(".png"); assert(gfx::save_png(t, p[..])); }
 		bad += if s.x < 8.0 || s.x > 240.0 || s.y < 4.0 { 1 } else { 0 };
+		bad += if sdfworld::bakes - b0 > 14 { 1 } else { 0 };
+		last = s;
 	}
-	let s = stats(t, w, h);
-	bad += if s.z > 40.0 || s.w < s.z + 20.0 { 1 } else { 0 };
-	for i in 3 {
-		let c = stop(if i == 0 { 0 } else if i == 1 { 3 } else { 7 }, lon);
-		let t0 = clock(); var done = 0;
-		for r in reps { if done == r && (r == 0 || clock() - t0 < 0.5 * r as real) { assert(sdfworld::draw(t, c, w, h, sun, r as f32)); assert(gfx::finish()); done += 1; } }
-		let ms = (clock() - t0) * 1000.0 / done as real;
-		print("SDF world ", w, "x", h, " view ", i, " ", ms, " ms per frame, ", 1000.0 / ms, " fps");
+	bad += if last.z > 40.0 || last.w < last.z + 20.0 { 1 } else { 0 };
+	var c = sdfworld::stand(s0, 0.03); c.pitch = -0.03; sdfworld::reset(); let b1 = sdfworld::bakes; var low = 1e9;
+	for i in 20 {
+		c = sdfworld::lift(sdfworld::walk(c, 0.004, 0.0), 0.0015); low = min(low, sdfworld::above(c));
+		assert(sdfworld::draw(t, c, w, h, sun, i as f32 * 0.016)); assert(gfx::finish());
 	}
+	let m = stats(t, w, h);
+	print("SDF world flight mean ", m.x, " spread ", m.y, " lowest ", low, " km bakes ", sdfworld::bakes - b1);
+	bad += if m.x < 8.0 || m.x > 240.0 || m.y < 4.0 || low < 0.0014 { 1 } else { 0 };
 	gfx::release(t);
 	gfx::close();
+	print(if bad == 0 { "SDF world ok" } else { "SDF world bad" });
 	assert(bad == 0);
 }

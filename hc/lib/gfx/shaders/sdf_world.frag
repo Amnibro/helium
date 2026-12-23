@@ -1,42 +1,105 @@
 #include "sdf_world.glsl"
+#include "sdf_world_map.glsl"
 layout(location = 0) in vec2 in_uv;
-layout(set = 2, binding = 0) uniform sampler2D tex_cone;
 layout(location = 0) out vec4 out_rgba;
+float nl(vec3 x, float w, float fp) { float f = clamp(1.4 / (oct[5].w * 4.0 * w * fp) - 1.0, 0.0, 1.0); return f > 0.0 ? mix(0.5, vn(x * w).x, f) : 0.5; }
+float cdens(vec3 p, float h, int hi, float fp) {
+	if (h < CLO || h > CHI) return 0.0;
+	vec3 w = p + zen.xyz * cam.x, x = ow(5) * 4.0 + w * oct[5].w * 4.0 + vec3(cam.z * 0.007, 0.0, 0.0); vec4 c1 = vn(ow(1) * 2.0 + w * oct[1].w * 2.0 + 5.7); vec3 x3 = ow(3) + w * oct[3].w + c1.yzw * 0.7;
+	float fr = (h - CLO) / (CHI - CLO), cov = look.w + (c1.x - 0.5) * 1.5 + (vn(x3).x - 0.5) * 0.9;
+	if (cov < 0.05 + 0.3 * fr) return 0.0;
+	cov += (vn(x3 * 2.3).x - 0.5) * 0.6 + (vn(x3 * 5.1 + 2.9).x - 0.5) * 0.45;
+	float base = nl(x, 1.0, fp * 3.0) * 0.6 + nl(x, 2.0, fp * 3.0) * 0.4 - (1.0 - cov) - 0.3 * fr - 0.25 * smoothstep(0.12, 0.0, fr);
+	if (base < -0.25) return 0.0;
+	float n = nl(x, 4.0, fp) * 0.35 + nl(x, 9.0, fp) * 0.28 + (hi > 0 ? nl(x, 21.0, fp) * 0.22 + nl(x, 45.0, fp) * 0.15 : 0.185);
+	return clamp((base + (n - 0.5) * 1.4) * mix(8.0, 2.4, smoothstep(0.7, 7.0, fp)), 0.0, 1.0);
+}
+float cshade(vec3 p, float mu, vec3 ld, float a, float fp) { return look.w <= 0.0 || a > 3.1 ? 1.0 : mix(1.0, exp(-cdens(p + ld * (3.1 - a) / max(mu, 0.07), 3.1, 0, fp) * 3.0), 0.85); }
+void scatter(vec3 o, vec3 d, float tmax, vec3 ld, int n, out vec3 ins, out vec3 tr) {
+	float cs = dot(d, ld), pr = 0.0596831037 * (1.0 + cs * cs), pm = 0.119366207 * 0.36 * (1.0 + cs * cs) / (2.64 * pow(max(1.64 - 1.6 * cs, 1e-4), 1.5));
+	vec2 at = shell(d, 100.0); float t0 = max(at.x, 0.0), t1 = min(at.y, tmax);
+	ins = vec3(0.0); tr = vec3(1.0);
+	if (at.y < 0.0 || t1 <= t0) return;
+	float dt = (t1 - t0) / float(n);
+	for (int i = 0; i < n; i++) {
+		vec3 q = o + d * (t0 + (float(i) + 0.5) * dt); float h = max(length(q) - A_RG, 0.0);
+		ins += tr * trn(q, ld) * (a_ray(h) * (pr + 0.012) + vec3(3.996e-3 * a_mie(h, 1.0)) * (pm + 0.02)) * dt;
+		tr *= exp(-a_ext(h, 1.0) * dt);
+	}
+	ins *= 7.5;
+}
+vec3 stars(vec3 d) { vec3 x = d * 210.0, i = floor(x), r = hs3(i); float s = length(x - i - 0.3 - 0.4 * r), b = pow(r.x, 300.0); return mix(vec3(1.0, 0.75, 0.55), vec3(0.65, 0.8, 1.0), r.y) * b * 5.0 * exp(-s * s * 260.0 / max(210.0 * 210.0 * cam.y * cam.y * 170.0, 1.0)); }
+vec3 skyamb(float mu) { return vec3(0.33, 0.46, 0.72) * 0.6 * smoothstep(-0.2, 0.35, mu) + vec3(0.003, 0.005, 0.010); }
+float nz(int k, vec3 q, float fp, float of) { float f = clamp(1.0 / (oct[k].w * fp) - 1.0, 0.0, 1.0); return f > 0.0 ? mix(0.5, oc(k, q, of).x, f) : 0.5; }
+vec4 fine(vec3 q, float fp, float m) { float w = rk[0].w / m, f = clamp(w / fp * 0.5 - 0.5, 0.0, 1.0); vec4 n = f > 0.0 ? vn(rmf((rk[0].xyz + q / rk[0].w) * m)) : vec4(0.0); return vec4((n.x - 0.5) * f, rmb(n.yzw) * f); }
+vec3 ground(vec3 q, vec3 up, float sl, float hh, float fp, vec4 ax, out float sn) {
+	float v0 = nz(11, q, fp, 0.0), v1 = nz(15, q, fp, 0.0), v2 = nz(20, q, fp, 0.0), v3 = nz(23, q, fp, 5.0), tc = look.x - 50.0 * up.y * up.y - 8.0 * max(hh, 0.0) + (v0 - 0.5) * 7.0 + (v1 - 0.5) * 3.0, wet = ax.w + 0.05 * cos(7.5 * abs(up.y)) + (v0 - 0.5) * 0.09 + (v1 - 0.5) * 0.08;
+	vec3 sand = mix(vec3(0.40, 0.25, 0.13), vec3(0.54, 0.39, 0.23), v1), sav = mix(vec3(0.27, 0.20, 0.085), vec3(0.36, 0.29, 0.12), v2), gra = mix(vec3(0.085, 0.125, 0.030), vec3(0.17, 0.19, 0.055), v2), fst = mix(vec3(0.022, 0.050, 0.016), vec3(0.050, 0.085, 0.026), v2), tun = mix(vec3(0.15, 0.13, 0.08), vec3(0.23, 0.20, 0.13), v2);
+	vec3 c = mix(mix(sand, sav, smoothstep(0.41, 0.46, wet)), mix(gra, fst, smoothstep(0.53, 0.58, wet)), smoothstep(0.46, 0.51, wet));
+	c = mix(tun, c, smoothstep(1.0, 9.0, tc));
+	float st = vn(vec3(hh * 34.0 + (v1 - 0.5) * 1.4, 3.0 + (v0 - 0.5) * 3.0, 9.0)).x, dry = smoothstep(0.50, 0.42, wet) * smoothstep(5.0, 16.0, tc);
+	vec3 rock = mix(mix(vec3(0.15, 0.135, 0.12), vec3(0.27, 0.245, 0.21), st * 0.3 + v1 * 0.3 + v2 * 0.4), mix(vec3(0.32, 0.17, 0.095), vec3(0.45, 0.28, 0.165), st * 0.5 + v2 * 0.5), dry);
+	float rk1 = smoothstep(0.90, 0.80, sl + (v2 - 0.5) * 0.12 + (v1 - 0.5) * 0.08);
+	c = mix(c, rock, max(rk1, ax.z * 0.35 * smoothstep(0.35, 0.6, v2))) * (0.72 + 0.56 * v3) * (0.85 + 0.3 * v2);
+	c = mix(vec3(0.50, 0.42, 0.28) * (0.8 + 0.4 * v3), c, smoothstep(0.001, 0.006, hh - look.y + (v1 - 0.5) * 0.008));
+	sn = smoothstep(1.2, -2.2, tc + (v2 - 0.5) * 2.0) * smoothstep(0.72, 0.88, sl + (v2 - 0.5) * 0.1);
+	return mix(c, vec3(0.84, 0.87, 0.93), sn);
+}
+vec3 rocky(vec3 q, float n, float mat, float hh) { float s = vn(vec3(hh * 330.0 + n * 0.7, 3.0, 7.0)).x * 0.6 + vn(vec3(hh * 1100.0 + n, 9.0, 2.0)).x * 0.4; s = smoothstep(0.3, 0.7, s); return mat > 2.5 ? mix(vec3(0.30, 0.17, 0.10), vec3(0.50, 0.33, 0.21), s) * (0.7 + 0.6 * n) : mix(vec3(0.17, 0.16, 0.15), vec3(0.36, 0.34, 0.31), n); }
+vec3 shade(vec3 o, vec3 d, float t, float mat, vec3 ld) {
+	vec3 p = d * t, up = upat(p); vec2 g = gno(p); float fp = max(t * cam.y, 2e-6), a = alt(p), mu = dot(up, ld), x = lx(g), L = lvl(g), e = (1.0 + clamp((x - L) * 5.0 + 1.0, 0.0, 1.0)) / lev[slot(L)].z, w = az.w + dot(p, az.xyz), hh = hmap(g), m0, sn = 0.0, ds;
+	vec3 q = prj(p, a), sunc = trn(o + p, ld) * 2.2 * cshade(p, mu, ld, a, fp), amb = skyamb(mu), alb, n, dt; vec4 ax = texture(tex_a, guv(g, slot(L)));
+	if (mat == 2.0) {
+		vec2 wf = vec2(cam.z * 0.7, cam.z * 0.4); vec3 wn = vec3(0.0); float dep = max(look.y - hh, 0.0);
+		for (int k = 0; k < 4; k++) { int j = 23 - k * 2; float f = clamp(1.0 / (oct[j].w * fp * 2.0) - 1.0, 0.0, 1.0); wn += f * (vn(ow(j) + ((j & 1) == 1 ? rmf(q) : q) * oct[j].w + vec3(wf, wf.x) * (0.5 + 0.25 * float(k))).yzw) * 0.05; }
+		n = normalize(up + wn - up * dot(wn, up)); vec3 r = reflect(d, n); float f = 0.02 + 0.98 * pow(1.0 - max(dot(-d, n), 0.0), 5.0), ru = max(dot(r, up), 0.0);
+		vec3 deep = mix(vec3(0.16, 0.30, 0.28), vec3(0.008, 0.035, 0.075), 1.0 - exp(-dep * 45.0)), foam = vec3(0.7) * smoothstep(0.0035, 0.0, dep + (nz(21, q, fp, cam.z * 0.2) - 0.5) * 0.004);
+		float sp = pow(max(dot(r, ld), 0.0), mix(420.0, 90.0, smoothstep(0.2, 20.0, t))) * mix(7.0, 1.6, smoothstep(0.2, 20.0, t));
+		float ice = smoothstep(-6.0, -10.0, look.x - 50.0 * up.y * up.y + (nz(9, q, fp, 0.0) - 0.5) * 14.0 + (nz(12, q, fp, 0.0) - 0.5) * 8.0);
+		float wetf = smoothstep(0.0, 0.0007, dep); vec3 c = mix(mix(vec3(0.33, 0.27, 0.18), deep + foam * wetf, wetf), vec3(0.72, 0.80, 0.86), ice); f *= (1.0 - ice * 0.8) * (0.15 + 0.85 * wetf);
+		return c * (sunc * max(mu, 0.0) + amb) * (1.0 - f) + f * (mix(vec3(0.55, 0.66, 0.80), vec3(0.16, 0.30, 0.62), pow(ru, 0.5)) * 0.7 * smoothstep(-0.2, 0.3, mu) + sunc * sp);
+	}
+	vec2 gr = vec2(hmap(g + vec2(e, 0.0)) - hmap(g - vec2(e, 0.0)), hmap(g + vec2(0.0, e)) - hmap(g - vec2(0.0, e))) / (2.0 * e);
+	vec3 gh = ((A_RG * ae.xyz - (A_RG * ae.w + g.x) * az.xyz) * gr.x + (A_RG * an.xyz - (A_RG * an.w + g.y) * az.xyz) * gr.y) / w, nm = normalize(up - gh);
+	float occ = L + 2.0 <= lod.y ? clamp((textureLod(tex_h, guv(g, slot(L + 2.0)), 0.0).r - hh) * lev[slot(L + 2.0)].z * 0.5, 0.0, 0.7) : 0.0, ao = 1.0 - occ;
+	if (mat == 0.0) {
+		vec4 d1 = fine(q, fp, 7.0), d2 = fine(q, fp, 23.0), d3 = fine(q, fp, 61.0); dt = det(q, 2.0 * e, fp * 1.4, ax.xy) + (d1.yzw + d2.yzw + d3.yzw) * 0.17; dt -= up * dot(dt, up); n = normalize(up - gh - dt);
+		alb = ground(q, up, dot(normalize(nm + n * 0.5), up), hh, fp, ax, sn) * (1.0 + 0.7 * d1.x + 0.8 * d2.x + 0.8 * d3.x); n = normalize(mix(n, nm, sn * 0.5));
+	} else {
+		float h1 = max(fp * 0.7, 4e-6); vec2 k = vec2(1.0, -1.0); vec3 ga = vec3(0.0);
+		for (int i = 0; i < 4; i++) { vec3 kk = i == 0 ? k.xyy : i == 1 ? k.yyx : i == 2 ? k.yxy : k.xxx, pp = p + kk * h1; vec2 gg = gno(pp); ga += kk * near(pp, alt(pp) - hmap(gg), fp, gg, up, m0); }
+		vec4 r1 = fine(q + up * a, fp, 1.9), r2 = fine(q + up * a, fp, 5.3), rn = vec4(0.5 + r1.x * 0.6 + r2.x * 0.5, r1.yzw * 0.6 + r2.yzw * 0.4 + fine(q + up * a, fp, 17.0).yzw * 0.3);
+		n = normalize(normalize(ga) - rn.yzw * 0.35); alb = rocky(q, clamp(rn.x, 0.0, 1.0), mat, a); ax.z = 0.0;
+		sn = smoothstep(1.2, -2.2, look.x - 50.0 * up.y * up.y - 8.0 * max(hh, 0.0)) * smoothstep(0.55, 0.8, dot(n, up)); alb = mix(alb, vec3(0.84, 0.87, 0.93), sn);
+		ao *= 0.55 + 0.45 * clamp((a - hh) * 900.0, 0.0, 1.0);
+	}
+	float bias = max(mat == 0.0 ? e * 0.7 : 0.0, fp) + 2e-5;
+	for (int i = 1; i < 3 && t < 0.4 && mat < 1.5; i++) { float s = 0.0005 * float(i * i); vec3 pp = p + n * s; vec2 gg = gno(pp); ao *= 1.0 - 0.45 * clamp(1.0 - max(near(pp, alt(pp) - hmap(gg), fp, gg, up, m0), 0.0) / s, 0.0, 1.0); }
+	float dif = max(dot(n, ld), 0.0), sh = 0.0;
+	if (dif > 0.0 && mu > -0.1) march(p + nm * bias, ld, bias, 170.0, 0.0, 0.017, max(fp, 2e-5), 48, m0, sh);
+	vec3 bou = alb * 0.28 * max(mu, 0.0) * sunc * clamp(0.5 - 0.5 * dot(n, up) + 0.2, 0.0, 1.0);
+	return alb * (sunc * dif * sh * (1.0 + 0.0 * ao) + amb * ao * (0.55 + 0.45 * dot(n, up))) + bou * ao;
+}
 void main() {
-	vec3 d = rayd(in_uv); float tc = sun.w > 0.5 ? texelFetch(tex_cone, ivec2(gl_FragCoord.xy) / 8, 0).r : 0.0;
-	vec3 o = zen.xyz * (A_RG + cam.x), ld = normalize(sun.xyz);
-	vec2 bs = shell(o, d, A_RG + look.x + HMAX);
-	float t = max(max(bs.x, 0.0), tc), hit = -1.0, mat = 0.0, m = 0.0, dd = 1e9;
-	if (bs.y > 0.0 && tc < 1e8) {
-		for (int i = 0; i < 300; i++) {
-			float fp = max(t * cam.y, 1e-5); dd = sdf(d * t, fp * res.z, m);
-			mat = m;
-			if (dd < fp * 0.7) { hit = t; break; }
-			t += max(dd, fp * 0.4);
-			if (t > bs.y) break;
-		}
-		hit = hit < 0.0 && t < bs.y && dd < t * cam.y * 3.0 ? t : hit;
-		for (int i = 0; i < 4; i++) { float fp = hit * cam.y; hit += hit > 0.0 ? clamp(sdf(d * hit, fp * res.z, m) * 1.5, -fp * 4.0, fp * 4.0) : 0.0; }
-		mat = hit > 0.0 ? m : mat;
-	}
-	vec3 ins, tr, col;
-	scatter(o, d, hit > 0.0 ? hit : 1e9, ld, ins, tr);
+	vec3 d = rayd(in_uv + jit.xy / res.xy), o = zen.xyz * (A_RG + cam.x), ld = normalize(sun.xyz), ins, tr, col;
+	vec2 bs = shell(d, HMAX), se = shell(d, look.y); float ts = se.x > 0.0 ? se.x : 1e9, t1 = min(ts, bs.y), mat = 0.0, sh, hit = -1.0, dd = 6e4;
+	if (bs.y > 0.0) { hit = march(vec3(0.0), d, max(bs.x, 0.0), t1, cam.y, 0.0, 2e-6, 200, mat, sh); }
+	mat = hit < 0.0 && ts < 1e8 ? 2.0 : mat; hit = hit < 0.0 && ts < 1e8 ? ts : hit;
+	scatter(o, d, hit > 0.0 ? hit : 1e9, ld, hit > 0.0 && hit < 40.0 ? 5 : 14, ins, tr);
 	col = hit > 0.0 ? shade(o, d, hit, mat, ld) * tr + ins : ins + tr * (stars(d) * clamp(1.0 - dot(ins, vec3(0.2126, 0.7152, 0.0722)) * 30.0, 0.0, 1.0) + vec3(1.0, 0.95, 0.85) * 70.0 * smoothstep(0.99995, 0.99999, dot(d, ld)));
-	float ca = cam.x - look.x;
-	vec2 li = shell(o, d, A_RG + look.x + CLO), ho = shell(o, d, A_RG + look.x + CHI);
-	float c0 = ca < CLO ? li.y : ca > CHI ? ho.x : 0.0, c1 = min(min(li.x > 0.0 ? li.x : ho.y, hit > 0.0 ? hit : 1e9), c0 + 170.0);
-	if (look.w > 0.0 && ho.y > 0.0 && c1 > c0) {
-		float dt = (c1 - c0) / 28.0, trc = 1.0, j = hs(vec3(gl_FragCoord.xy, cam.z)); vec3 acc = vec3(0.0), st = trn(o + d * (0.5 * (c0 + c1)), ld) * 2.2, amb = 0.25 * vec3(0.55, 0.65, 0.85) * st, ph = vec3(0.55 + 0.45 * pow(max(dot(d, ld), 0.0), 8.0));
-		for (int i = 0; i < 28; i++) {
+	dd = hit > 0.0 ? min(hit, 6e4) : 6e4;
+	vec2 li = shell(d, CLO), ho = shell(d, CHI);
+	float c0 = cam.x < CLO ? li.y : cam.x > CHI ? ho.x : 0.0, c1 = min(min(cam.x > CLO && li.x > 0.0 ? li.x : ho.y, hit > 0.0 ? hit : 1e9), c0 + 170.0);
+	if (look.w > 0.0 && ho.y > 0.0 && c1 > c0 && c0 >= 0.0) {
+		float dt = (c1 - c0) / 24.0, trc = 1.0, j = hs(vec3(gl_FragCoord.xy, jit.z)), cs = dot(d, ld); vec3 acc = vec3(0.0), pm = d * (0.5 * (c0 + c1)), st = trn(o + pm, ld) * 2.2, amb = skyamb(dot(upat(pm), ld)) * 0.9; float ph = 0.42 + 0.5 * pow(max(cs, 0.0), 7.0), tw = 0.0, ww = 0.0;
+		for (int i = 0; i < 24; i++) {
 			if (trc < 0.03) break;
-			vec3 w = d * (c0 + (float(i) + j) * dt); float de = cdens(w, length(o + w) - A_RG - look.x);
+			float tt = c0 + (float(i) + j) * dt; vec3 p = d * tt; float h = alt(p), fc = tt * cam.y, de = cdens(p, h, dt < 1.4 ? 1 : 0, fc);
 			if (de <= 0.0) continue;
-			vec3 w2 = w + ld * 0.4; float lt = exp(-cdens(w2, length(o + w2) - A_RG - look.x) * 0.9 - de * 0.4), ab = exp(-de * dt * 3.0);
-			acc += trc * (1.0 - ab) * (st * lt * ph + amb); trc *= ab;
+			vec3 p2 = p + ld * 0.35; float lt = exp(-cdens(p2, alt(p2), 0, fc) * 1.4 - de * 0.25), ab = exp(-de * dt * 5.0);
+			acc += trc * (1.0 - ab) * (st * lt * ph + amb * (0.5 + 0.5 * (h - CLO) / (CHI - CLO))); tw += trc * (1.0 - ab) * tt; ww += trc * (1.0 - ab); trc *= ab;
 		}
-		col = col * trc + acc;
+		if (ww > 0.0) { vec3 i2, t2; float tc = tw / ww; scatter(o, d, tc, ld, 5, i2, t2); col = col * trc + acc * t2 + i2 * ww; dd = trc < 0.5 ? tc : dd; }
 	}
-	col *= res.w;
-	col = col * (2.51 * col + 0.03) / (col * (2.43 * col + 0.59) + 0.14);
-	out_rgba = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+	out_rgba = vec4(min(col * res.w, vec3(200.0)), dd);
 }

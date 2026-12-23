@@ -5595,24 +5595,27 @@ pass lights spot lights as points (no cone). Also:
 
 ## sdfworld: a meshless planet
 
-`gfx/sdfworld` draws a whole planet (3,952 mi / 6,360 km radius) from a signed distance field. No meshes exist: a fragment shader sphere-traces terrain, boulders, sea, clouds and atmosphere, from a few feet above the ground out to orbit with no seams.
+`gfx/sdfworld` draws a whole planet (3,952 mi / 6,360 km radius) from distance fields. No meshes exist: a fragment shader marches terrain, boulders, a balanced-rock landmark, sea, clouds and atmosphere, from a few feet above the ground out to orbit with no seams.
 
-- Camera in double precision on the host. Every noise octave gets its own wrapped origin, so 20 octaves stay sharp from 2 in (5 cm) details to continents.
-- Footprint LOD: an octave fades out once it is finer than a pixel, so cost follows what the screen can show.
-- Step sizes come from octave bounds. The remaining amplitude of unevaluated octaves and the slope of the evaluated ones give a distance bound that lets rays in open air and far away take long steps.
-- A one-eighth-resolution cone pass finds where each tile of rays can first touch the surface and the full pass starts there.
-- Boulders are a cell SDF in the local tangent plane. Snow follows altitude and slope. Soft shadows, ambient occlusion, cloud shadows, analytic sun transmittance and a stars pass finish the frame.
-- `sdfworld::scale` renders at a fraction of the target size and upscales, `sdfworld::cone_on` toggles the cone pass.
+- Camera in double precision on the host. Each of the 24 noise octaves gets its own whole-cell and fractional origin, so continents and 2 in (5 cm) details keep full precision anywhere on the globe.
+- Terrain is baked into a clipmap around the camera: 14 levels of 1024x1024 heights, 5 in (12.5 cm) per texel at the finest level. A level bakes again only after the camera crosses 56 of its texels.
+- A 64x64 max-height map per level lets rays skip empty air a block at a time. Octaves finer than a texel shape the surface normal.
+- Biomes follow temperature and moisture: desert, savanna, grass, forest, tundra, snow, beach and sea ice. Mountains use rotated ridged octaves with slope damping.
+- Boulders come in three sizes of faceted cell SDF. Soft shadows march the same clipmap. Clouds are ray-marched with weather systems that stay stable from the ground to orbit.
+- Temporal accumulation: jittered frames reproject through hit distance into a history buffer. Call `sdfworld::reset()` after a teleport.
+- `sdfworld::scale` renders at a fraction of the target size and the history pass rebuilds the rest. `taa`, `clouds`, `warm`, `sea` and `exposure` are plain module variables.
 
 ```
+sdfworld::start(km_above_ground) Cam
 sdfworld::at(lat, lon, km_above_ground) Cam
+sdfworld::vista(lat, lon, n, step) Cam
+sdfworld::stand(cam, km_above_ground) Cam
+sdfworld::landmark(cam, km_ahead, size_km)
 sdfworld::draw(target, cam, w, h, sun, time) bool
 sdfworld::walk(cam, km, climb_km) Cam
 sdfworld::lift(cam, clear_km) Cam
 sdfworld::above(cam) real
-sdfworld::land(lat, lon, lo_km, hi_km, peak_km) real
+sdfworld::reset()
 ```
 
-`hc/test/gfx/sdf_world.gold` renders eight stops from 10 ft up to 1,550 mi and checks brightness bands (`sdf_world <out dir> <w> <h> <timing reps>`). `hc/apps/sdfworld` is the interactive flight: click to capture the mouse, W/S move, A/D turn, Space/C climb, Shift boosts, Q/E move the sun, and the render scale adapts toward 60 fps.
-
-RX 7800 XT (RADV) at 1920x1080: about 90 ms per frame standing on the ground and 56 ms at 1 mi up at full size, 27 ms and 17 ms at half size, and 10 ms from orbit. Ground-level horizons are the hard case: grazing rays take the most steps.
+`hc/test/gfx/sdf_world.gold` renders eight stops from 10 ft up to 1,550 mi plus a short flight, checks brightness bands and ground clearance and prints frame times (`sdf_world <out dir> <w> <h> <frames per stop>`). `hc/apps/sdfworld` is the interactive flight: click to capture the mouse, W/S move, A/D turn, Space/C climb, Shift boosts, Q/E move the sun, and the render scale adapts toward 60 fps.
