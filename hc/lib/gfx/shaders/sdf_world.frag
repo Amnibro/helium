@@ -60,7 +60,7 @@ vec3 shade(vec3 o, vec3 d, float t, float mat, vec3 ld) {
 		vec4 r1 = fine(q + up * a, fp, 1.9), r2 = fine(q + up * a, fp, 5.3), rn = vec4(0.5 + r1.x * 0.6 + r2.x * 0.5, r1.yzw * 0.6 + r2.yzw * 0.4 + fine(q + up * a, fp, 17.0).yzw * 0.3);
 		n = normalize(normalize(ga) - rn.yzw * (mp.z > 0.5 ? 0.12 : 0.35)); alb = rocky(q, clamp(mp.z > 0.5 ? 0.5 + (rn.x - 0.5) * 0.4 : rn.x, 0.0, 1.0), mat, a); ax.z = 0.0;
 		if (mp.z > 0.5) { vec3 ea = normalize(ae.xyz - up * dot(ae.xyz, up)), no = normalize(an.xyz - up * dot(an.xyz, up)), k = vec3(1.0), dn = vec3(0.0), s = pow(max(sc.rgb, 0.0), vec3(2.2)); clad(6.0, vec3(dot(n, ea), dot(n, no), dot(n, up)), g, a, ea, no, up, fp, k, dn, ao); alb *= mix(vec3(1.0), clamp(s / max(dot(s, vec3(0.3, 0.6, 0.1)), 0.01), 0.7, 1.4), 0.6) * clamp(k, 0.12, 3.0); n = normalize(n + dn * 0.7); sunc *= leaf(p, g, hh, ld, up, ea, no, fp); }
-		sn = smoothstep(1.2, -2.2, look.x - 50.0 * up.y * up.y - 8.0 * max(hh, 0.0)) * smoothstep(0.55, 0.8, dot(n, up)); alb = mix(alb, vec3(0.84, 0.87, 0.93), sn);
+		sn = smoothstep(1.2, -2.2, look.x - 50.0 * up.y * up.y - 8.0 * max(hh, 0.0)) * smoothstep(0.55, 0.8, dot(n, up)) * (geo.x > 0.5 ? smoothstep(0.55, 0.75, min(sc.r, min(sc.g, sc.b))) : 1.0); alb = mix(alb, vec3(0.84, 0.87, 0.93), sn);
 		ao *= 0.55 + 0.45 * clamp((a - hh) * 900.0, 0.0, 1.0);
 	}
 	float bias = max(mat == 0.0 ? e * 0.7 : 0.0, fp) + 2e-5;
