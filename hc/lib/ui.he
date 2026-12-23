@@ -738,7 +738,7 @@ struct Tbl { seq u32, size u32, keys u32[>..], values u32[>..], next int = -1, p
 struct Win { seq u32, name u32, ns byte[>..], flags u32, bounds Rect, sx u32, sy u32, buf CB, lay int = -1, sht f32, prop Prop, pop Pop, ed Ed, scrolled u32, wdis bool, tables int = -1, tcount u32, next int = -1, prev int = -1, parent int = -1 }
 struct Cm { c Command, nx int }
 struct Scope { kind int, open bool, by byte[>..], sx u32, sy u32, view ListView, lv_sv u32, lv_ptr Ptr, lv_th int }
-struct UC { id u32, atlas u32, owns bool, scale f32, sc Scope[>..], in_input bool, drawn bool, converted bool, vx Vertex[>..], ixs u32[>..], dc DrawCommand[>..], ratios f32[>..], paste byte[>..], copy byte[>..], copied bool, cursors Cursor[7], styles Style[>..], inp Inp, st Style, font u32, curs int[7], cact int, cvis bool, dt f32, seq u32, build bool, lws u32, bb i32, fstk u32[>..], bbstk i32[>..], begin int, end int, active int, current int, count u32, ov CB, ws Win[>..], wfree int[>..], ps Pan[>..], pfree int[>..], ts Tbl[>..], tfree int[>..], cm Cm[>..], pt int2[>..], tx byte[>..], te TE }
+struct UC { id u32, atlas u32, owns bool, scale f32, sc Scope[>..], in_input bool, drawn bool, converted bool, vx Vertex[>..], ixs u32[>..], dc DrawCommand[>..], ratios f32[>..], paste byte[>..], copy byte[>..], copied bool, cursors Cursor[7], styles Style[>..], inp Inp, st Style, font u32, curs int[7], cact int, cvis bool, dt f32, seq u32, build bool, lws u32, bb i32, fstk u32[>..], bbstk i32[>..], begin int, end int, active int, current int, count u32, ov CB, ws Win[>..], wfree int[>..], ps Pan[>..], pfree int[>..], ts Tbl[>..], tfree int[>..], cm Cm[>..], pt int2[>..], tx byte[>..], te TE, flip f32 = 0.0 }
 var TCTX = gfx::Tab{[], [], [], []}
 var CT UC[>..] = []
 mx(a f32, b f32) f32: if a < b { b } else { a }
@@ -871,10 +871,13 @@ inp_ctx(c Context, fw const byte[:]) int:
 	k := ctx_get(c, fw); if k < 0: return -1
 	if !in_input(CT[k], fw): return -1
 	k
+turned(u UC&, x int, y int) float2: float2{if u.flip > 0.0 { u.flip - x as f32 / u.scale } else { x as f32 / u.scale }, y as f32 / u.scale}
+mirror(c Context, width f32):
+	k := ctx_get(c, "ui::mirror"); if k >= 0: CT[k].flip = if fin(width) && width > 0.0 { width } else { 0.0 }
 input_motion(c Context, x int, y int):
 	k := inp_ctx(c, "ui::input_motion"); if k < 0: return
 	let u .= CT[k]; let i .= u.inp
-	i.pos = float2{x as f32 / u.scale, y as f32 / u.scale}; i.delta = float2{i.pos.x - i.prev.x, i.pos.y - i.prev.y}
+	i.pos = turned(u, x, y); i.delta = float2{i.pos.x - i.prev.x, i.pos.y - i.prev.y}
 input_key(c Context, key int, down bool):
 	k := inp_ctx(c, "ui::input_key"); if k < 0: return
 	if key_ok(key, "ui::input_key"): let y .= CT[k].inp.keys[key]; y.clicked += 1; y.down = down
@@ -883,7 +886,7 @@ input_button(c Context, button int, x int, y int, down bool):
 	if !button_ok(button, "ui::input_button"): return
 	let u .= CT[k]; let b .= u.inp.mb[button]
 	if b.down == down: return
-	b.pos = float2{x as f32 / u.scale, y as f32 / u.scale}; b.down = down; b.clicked += 1; u.inp.delta = float2{0.0, 0.0}
+	b.pos = turned(u, x, y); b.down = down; b.clicked += 1; u.inp.delta = float2{0.0, 0.0}
 input_scroll(c Context, amount float2):
 	k := inp_ctx(c, "ui::input_scroll"); if k < 0: return
 	if !fin(amount.x) || !fin(amount.y): misuse(str("ui::input_scroll: a scroll of ", pg(amount.x as real), ", ", pg(amount.y as real))); return
@@ -1811,10 +1814,21 @@ add_image(u UC&, img Image, r Rect, col Color):
 	else: rect_uv(u, float2{r.x, r.y}, float2{r.x + r.w, r.y + r.h}, float2{0.0, 0.0}, float2{1.0, 1.0}, col)
 cxy(c Command) Rect: Rect{c.x as f32, c.y as f32, c.w as f32, c.h as f32}
 cpt(p int2) float2: float2{p.x as f32, p.y as f32}
+turn_over(u UC&, m Command, from int):
+	ki := m.kind; r := cxy(m)
+	if ki == COMMAND_TEXT:
+		f0 := m.first as int; k := fidx(m.font.id); let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]
+		shift := u.flip - 2.0 * r.x - nk_text_width(a, f, m.height, u.tx[f0..f0 + m.count as int], FNT[k].strong)
+		for i from..u.vx.len { u.vx[i].pos.x += shift }
+		return
+	for i from..u.vx.len { u.vx[i].pos.x = u.flip - u.vx[i].pos.x }
+	if ki == COMMAND_IMAGE:
+		for q (u.vx.len - from) / 4:
+			for s 2 { i := from + q * 4 + s * 2; t := u.vx[i].uv.x; u.vx[i].uv.x = u.vx[i + 1].uv.x; u.vx[i + 1].uv.x = t }
 convert_cmds(u UC&):
 	cg := DL.cfg; c ~= first_cmd(u)
 	while c >= 0:
-		m := u.cm[c].c; ki := m.kind
+		m := u.cm[c].c; ki := m.kind; from := u.vx.len
 		if ki == COMMAND_SCISSOR: dl_add_clip(cxy(m))
 		else if ki == COMMAND_LINE:
 			if m.color.a != 0:
@@ -1857,6 +1871,7 @@ convert_cmds(u UC&):
 			else: path_stroke(u, m.color, ki == COMMAND_POLYGON, m.line_thickness as f32)
 		else if ki == COMMAND_TEXT: f0 := m.first as int; f1 := f0 + m.count as int; add_text(u, m.font.id, cxy(m), u.tx[f0..f1], m.height, m.color)
 		else if ki == COMMAND_IMAGE: add_image(u, m.image, cxy(m), m.color)
+		if u.flip > 0.0 && u.vx.len > from: turn_over(u, m, from)
 		c = next_cmd(u, c)
 circle_init(): for i 12 { a := (i as f32 / 12.0) * 2.0 * NKPI; DL.circ[i] = float2{nk_cos(a), nk_sin(a)} }
 convert_raw(c Context, config const ConvertConfig&) int:
@@ -1871,7 +1886,7 @@ convert_raw(c Context, config const ConvertConfig&) int:
 	u.vx.clear(); u.ixs.clear(); u.dc.clear()
 	convert_cmds(u)
 	if u.scale != 1.0: for i u.vx.len { u.vx[i].pos = float2{u.vx[i].pos.x * u.scale, u.vx[i].pos.y * u.scale} }
-	for d DL.cmds: if d.n != 0 { u.dc.push(DrawCommand{d.n, Rect{d.clip.x * u.scale, d.clip.y * u.scale, d.clip.w * u.scale, d.clip.h * u.scale}, d.tex}) }
+	for d DL.cmds: if d.n != 0 { u.dc.push(DrawCommand{d.n, Rect{(if u.flip > 0.0 { u.flip - d.clip.x - d.clip.w } else { d.clip.x }) * u.scale, d.clip.y * u.scale, d.clip.w * u.scale, d.clip.h * u.scale}, d.tex}) }
 	u.converted = true; CONVERT_SUCCESS
 vertices_into(c Context, out Vertex[:]) int: k := ctx_get(c, "ui::vertices"); if k < 0 || !CT[k].converted { 0 } else { copy_out(CT[k].vx[..], out) }
 indices_into(c Context, out u32[:]) int: k := ctx_get(c, "ui::indices"); if k < 0 || !CT[k].converted { 0 } else { copy_out(CT[k].ixs[..], out) }
