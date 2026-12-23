@@ -1,0 +1,102 @@
+import gfx;
+import math;
+namespace plot;
+struct PlotU { vx float4, vy float4, vz float4, pm float4, col float4[14], cas float4[14], opt float4[14], dsh float4[14] }
+struct BoxU { bc float4, bs float4 }
+struct Batch { x real, y real, z real, n int, room int, buf gfx::Buffer }
+let NL int = 7;
+var GN int = 1024;
+let R real = 6360.0;
+let T0 real = 0.000125;
+var on bool = false;
+var lite bool = false;
+var ready bool = false;
+var tint f32 = 0.72;
+var fresh bool = false;
+var frame float4[2] = [float4 { 0.43, 0.4, 0.01, 0.0 }; 2];
+var bakes int = 0;
+var ov gfx::Texture;
+var om gfx::Texture;
+var line Batch[3];
+var fill Batch;
+var box Batch[2];
+var unit gfx::Buffer;
+var pipe_line gfx::Pipeline;
+var pipe_fill gfx::Pipeline;
+var pipe_box gfx::Pipeline;
+var sty PlotU;
+var ll int[7] = [-1; 7];
+var lx real[7] = [0.0; 7];
+var ly real[7] = [0.0; 7];
+var old bool[7] = [true; 7];
+var at real[3] = [0.0, 6360.0, 0.0];
+var px real = 0.001;
+var gx real = 0.0;
+var gy real = 0.0;
+var l0 int = 0;
+fn f4(x real, y real, z real, w real) float4 { float4 { x as f32, y as f32, z as f32, w as f32 } }
+fn step(l int) real { T0 * pow(2.0, l as real) }
+fn style(k int, r real, g real, b real, a real, least real, lo real, hi real, mask real) { sty.col[k] = f4(r, g, b, a); sty.opt[k] = f4(least, lo, hi, mask); sty.cas[k] = f4(0.0, 0.0, 0.0, -1.0); sty.dsh[k] = f4(0.0, 0.0, 0.0, 0.0); }
+fn casing(k int, r real, g real, b real, grow real) { sty.cas[k] = f4(r, g, b, grow); }
+fn dash(k int, n real, soft real) { sty.dsh[k] = f4(n, soft, 0.0, 0.0); }
+fn setup() {
+	if ready { return; } ready = true;
+	let n = if on { GN } else { 1 };
+	ov = gfx::texture_array(n, n, NL, gfx::RGBA8, gfx::SAMPLED | gfx::COLOR_TARGET); om = gfx::texture_array(n, n, NL, gfx::R8, gfx::SAMPLED | gfx::COLOR_TARGET);
+	if !on { return; }
+	var fm = [0 as u8; 16]; fm[1] = gfx::VERTEX_UBYTE4_NORM; fm[2] = gfx::VERTEX_UBYTE4_NORM;
+	pipe_line = gfx::pipeline(embed_shader("shaders/plot_line.vert"), embed_shader("shaders/plot_line.frag"), gfx::PipelineDesc { primitive: 1, blend: 3, instance_location: 0, .. });
+	pipe_fill = gfx::pipeline(embed_shader("shaders/plot_fill.vert"), embed_shader("shaders/plot_fill.frag"), gfx::PipelineDesc { blend: 3, formats: fm, .. });
+	pipe_box = gfx::pipeline(embed_shader("shaders/plot_box.vert"), embed_shader("shaders/plot_box.frag"), gfx::PipelineDesc { depth_test: true, depth_write: true, instance_location: 2, .. });
+	var v f32[>..] = [];
+	for s in 5 { for c in [0, 1, 2, 0, 2, 3] {
+		let a = if c == 1 || c == 2 { 1.0 } else { -1.0 }; let b = if c > 1 { 1.0 } else { 0.0 };
+		let p = if s == 4 { [a, b * 2.0 - 1.0, 1.0, 0.0, 0.0, 1.0] } else if s == 0 { [a, -1.0, b, 0.0, -1.0, 0.0] } else if s == 1 { [1.0, a, b, 1.0, 0.0, 0.0] } else if s == 2 { [-a, 1.0, b, 0.0, 1.0, 0.0] } else { [-1.0, -a, b, -1.0, 0.0, 0.0] };
+		for q in p { v.push(q as f32); }
+	} }
+	unit = gfx::vertex_buffer(bytes_of(v[..]));
+}
+fn put(s Batch&, x real, y real, z real, data const byte[:], each int) {
+	s.x = x; s.y = y; s.z = z; s.n = data.len / each; if data.len == 0 { return; }
+	if data.len > s.room { if s.buf.id != 0 { gfx::release(s.buf); } s.room = (data.len * 3 / 2 + 1024) / 16 * 16; s.buf = gfx::buffer(gfx::BUFFER_VERTEX as int, s.room, data); } else { gfx::update_buffer(s.buf, 0, data); }
+}
+fn redo() { for k in NL { old[k] = true; } }
+fn lines(k int, x real, y real, z real, data const f32[:]) { put(line[k], x, y, z, bytes_of(data), 32); redo(); }
+fn fills(x real, y real, z real, data const byte[:]) { put(fill, x, y, z, data, 32); redo(); }
+fn boxes(k int, x real, y real, z real, data const f32[:]) { put(box[k], x, y, z, bytes_of(data), 64); }
+fn base(k int, size real, foot real, under real, lift real) { frame[k] = f4(size, foot, under, lift); }
+fn bare() bool { box[0].n + box[1].n == 0 }
+fn aim(x real, y real, z real, p real) { at = [x, y, z]; px = p; }
+fn view(s Batch&, k int, r float3, f float3, z float3, casing bool) PlotU {
+	let t = step(ll[k]); let cx = s.x * r.x as real + s.y * r.y as real + s.z * r.z as real; let cy = s.x * f.x as real + s.y * f.y as real + s.z * f.z as real; let cz = s.x * z.x as real + s.y * z.y as real + s.z * z.z as real;
+	var u = sty;
+	u.vx = f4((R * r.x as real - lx[k] * z.x as real) / t, (R * r.y as real - lx[k] * z.y as real) / t, (R * r.z as real - lx[k] * z.z as real) / t, (R * cx - lx[k] * cz) / t);
+	u.vy = f4((R * f.x as real - ly[k] * z.x as real) / t, (R * f.y as real - ly[k] * z.y as real) / t, (R * f.z as real - ly[k] * z.z as real) / t, (R * cy - ly[k] * cz) / t);
+	u.vz = float4 { z.x, z.y, z.z, cz as f32 }; u.pm = f4(1.0 / t, if casing { 1.0 } else { 0.0 }, t, GN as real * 0.5);
+	u
+}
+fn stroke(q int, k int, r float3, f float3, z float3, casing bool) {
+	if line[q].n == 0 { return; } let u = view(line[q], k, r, f, z, casing);
+	gfx::bind(pipe_line); gfx::bind_vertex_buffer(1, line[q].buf, 0); gfx::uniforms(gfx::VERTEX, 0, u); gfx::draw(4, line[q].n, 0, 0);
+}
+fn bake(r float3, f float3, z float3) bool {
+	if !on { return true; } if fresh { for k in NL { ll[k] = -1; } fresh = false; }
+	let zc = at[0] * z.x as real + at[1] * z.y as real + at[2] * z.z as real; if zc < R * 0.2 { return true; }
+	gx = R * (at[0] * r.x as real + at[1] * r.y as real + at[2] * r.z as real) / zc; gy = R * (at[0] * f.x as real + at[1] * f.y as real + at[2] * f.z as real) / zc;
+	l0 = max(floor(log2(px / T0) + 0.35) as int, 0); var left = if lite { 2 } else { NL }; let n = gfx::Texture { 0 };
+	for i in NL {
+		let l = l0 + i; let k = l % NL; let t = step(l);
+		if left == 0 || !(old[k] || ll[k] != l || max(abs(gx - lx[k]), abs(gy - ly[k])) > 56.0 * t) { continue; }
+		left -= 1; ll[k] = l; lx[k] = floor(gx / t + 0.5) * t; ly[k] = floor(gy / t + 0.5) * t; old[k] = false; bakes += 1;
+		if !gfx::begin_pass(gfx::PassDesc { color: [ov, om, n, n], layer: k as i32, color_value: float4 { 0.0, 0.0, 0.0, 0.0 }, .. }) { return false; }
+		stroke(0, k, r, f, z, false); stroke(1, k, r, f, z, true); stroke(1, k, r, f, z, false);
+		if fill.n > 0 { let u = view(fill, k, r, f, z, false); gfx::bind(pipe_fill); gfx::bind_vertex_buffer(0, fill.buf, 0); gfx::uniforms(gfx::VERTEX, 0, u); gfx::draw(fill.n); }
+		stroke(2, k, r, f, z, false);
+		gfx::end_pass();
+	}
+	true
+}
+fn level(k int, cx real, cy real) float4 { if ll[k] < 0 { return f4(0.0, 0.0, 0.0, 0.0); } let t = step(ll[k]); f4((cx - lx[k]) / t, (cy - ly[k]) / t, 1.0 / t, if ll[k] >= l0 && ll[k] < l0 + NL { 1.0 } else { 0.0 }) }
+fn param() float4 { f4((l0 % NL) as real, if on { 1.0 } else { 0.0 }, 1.0 / step(l0), tint as real) }
+fn city(cx real, cy real, cz real, near real) { for k in 2 { let b const Batch& = box[k]; if b.n == 0 { continue; } gfx::bind(pipe_box); gfx::bind_vertex_buffer(0, unit, 0); gfx::bind_vertex_buffer(1, b.buf, 0); gfx::uniforms(gfx::VERTEX, 1, BoxU { bc: f4(R * b.x - cx, R * b.y - cy, R * b.z - cz, near), bs: frame[k] }); gfx::draw(30, b.n, 0, 0); } }
+fn lens(cx real, cy real) float4 { f4(cx - gx, cy - gy, GN as real * 0.4375, 0.0) }

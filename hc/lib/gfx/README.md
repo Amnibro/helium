@@ -5592,3 +5592,58 @@ pass lights spot lights as points (no cone). Also:
   left out of every image metric, so ghosts over the sky are only reported.
 * Transparent (blended) surfaces write no motion, so the surface behind them is
   reprojected.
+
+## sdfworld: a meshless planet
+
+`gfx/sdfworld` draws a whole planet (3,952 mi / 6,360 km radius) from distance fields. No meshes exist: a fragment shader marches terrain, boulders, a balanced-rock landmark, sea, clouds and atmosphere, from a few feet above the ground out to orbit with no seams.
+
+- Camera in double precision on the host. Each of the 24 noise octaves gets its own whole-cell and fractional origin, so continents and 2 in (5 cm) details keep full precision anywhere on the globe.
+- Terrain is baked into a clipmap around the camera: 14 levels of 1024x1024 heights, 5 in (12.5 cm) per texel at the finest level. A level bakes again only after the camera crosses 56 of its texels.
+- A 64x64 max-height map per level lets rays skip empty air a block at a time. Octaves finer than a texel shape the surface normal.
+- Biomes follow temperature and moisture: desert, savanna, grass, forest, tundra, snow, beach and sea ice. Mountains use rotated ridged octaves with slope damping.
+- Boulders come in three sizes of faceted cell SDF. Soft shadows march the same clipmap. Clouds are ray-marched with weather systems that stay stable from the ground to orbit.
+- Temporal accumulation: jittered frames reproject through hit distance into a history buffer. Call `sdfworld::reset()` after a teleport.
+- `sdfworld::scale` renders at a fraction of the target size and the history pass rebuilds the rest. `taa`, `clouds`, `warm`, `sea` and `exposure` are plain module variables.
+
+```
+sdfworld::start(km_above_ground) Cam
+sdfworld::at(lat, lon, km_above_ground) Cam
+sdfworld::vista(lat, lon, n, step) Cam
+sdfworld::stand(cam, km_above_ground) Cam
+sdfworld::landmark(cam, km_ahead, size_km)
+sdfworld::draw(target, cam, w, h, sun, time) bool
+sdfworld::walk(cam, km, climb_km) Cam
+sdfworld::lift(cam, clear_km) Cam
+sdfworld::above(cam) real
+sdfworld::reset()
+```
+
+`hc/test/gfx/sdf_world.gold` renders eight stops from 10 ft up to 1,550 mi plus a short flight, checks brightness bands and ground clearance and prints frame times (`sdf_world <out dir> <w> <h> <frames per stop>`). `hc/apps/sdfworld` is the interactive flight: click to capture the mouse, W/S move, A/D turn, Space/C climb, Shift boosts, Q/E move the sun, and the render scale adapts toward 60 fps.
+
+### Real Earth
+
+`gfx/earth` and `gfx/globe` put measured data on the same planet. `earth` keeps 32 tile windows around the camera and feeds height and color to the terrain bake. `globe` owns the camera: nine places, flights between them, steering and frame-rate scaling.
+
+- Height: Terrain Tiles (NASA SRTM, USGS 3DEP and other public surveys) from `s3.amazonaws.com/elevation-tiles-prod`.
+- Color: NASA GIBS Blue Marble Next Generation at a distance and Landsat WELD up close.
+- Landsat strips differ in tint. From high up `tint()` in `sdf_world_earth.glsl` matches bright land to Blue Marble, and color blends between detail levels so the change has no edge.
+- Close-up detail: USGS aerial imagery in the United States and EOxCloudless 2016 (Sentinel-2, CC BY 4.0, credit required) elsewhere. The bake keeps the Landsat color and takes only local contrast from these.
+- Ground: `gfx/flora` loads `land.pak`, seven scanned materials with color, normals and occlusion. The shader samples them at 2 m, 16 m, 112 m and (on cliffs) 784 m and multiplies the satellite color by each scan relative to its mean.
+- Trees: `trees.pak` holds six scanned plants from 24 directions, baked offline by `apps/sdfworld/trees`. Each sprite stores normals and depth. The shader uses them to turn the sprite toward the exact view and to shade the crown against itself. Two woven tiles of scanned fir sprigs and leaves (`trees ... needles` and `trees ... leaves`) add detail to foliage up close. `woods()` draws them as instanced billboards after the world pass and tests them against its distance target. `plant()` in `sdf_world_wood.glsl` picks position, species and height for both the billboards and their ground shadows.
+- Clouds: NASA GIBS VIIRS NOAA-20 true color from two days ago.
+- `sdfworld::soft` picks `sdf_world_soft.frag`, which blends height texels by hand for devices without linear filtering of 32-bit float textures.
+- `sdf_world_top.frag` adds the steepest step in each block to its height bound. Without that margin rays skip through sharp cliff rims.
+
+```
+earth::ask(out) int
+earth::give(slot, bytes)
+earth::left() int
+globe::go(globe::place(i))
+globe::step(dt, w, h)
+globe::steer(dt, h)
+globe::height() real
+```
+
+The caller does the network work: `ask` writes the next tile URL and returns its slot, then `give` takes the downloaded bytes. `hc/apps/sdfworld/earth.gold` is the web page (`hcn build --web`). `web::fetch_take` appends to its buffer, so clear the buffer before each call. `hc/test/gfx/earth_look.gold` renders places, flight snapshots or exact coordinates to PNG from a folder of cached tiles.
+
+RX 7800 XT (RADV) at 1920x1080 with full render scale, best frame of 17: 13.9 ms standing among boulders (8.5 ms at 0.77 scale), 8.4 ms at 820 ft, 8.5 ms on the coast, 9.7 ms among the clouds at 16,400 ft, 5.0 ms at 250 mi and 3.3 ms at 3,700 mi. A frame that bakes new terrain levels takes 20 to 39 ms.

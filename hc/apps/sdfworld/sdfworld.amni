@@ -1,0 +1,37 @@
+import os;
+import gfx;
+import math;
+import gfx.sdfworld;
+fn key(name const byte[:]) real { if gfx::key_down(name) { 1.0 } else { 0.0 } }
+fn arg_of(i int) byte[>..] { var out byte[>..] = []; for a, k in args() { if k == i { out.append(a); } } out }
+fn main() {
+	let v1, ok1 = parse_flt(arg_of(1)[..]); let maxf = if ok1 { v1 as int } else { 0 }; let shot = arg_of(2); let test = maxf > 0;
+	if !(if test { gfx::open_headless(1280, 720) } else { gfx::open("SDF world", 1280, 720, 0) }) { print("No graphics device"); return; }
+	var tgt = if test { gfx::render_target(1280, 720, gfx::RGBA8) } else { gfx::screen() };
+	var c = sdfworld::start(0.004);
+	c.pitch = 0.02;
+	let b0 = sdfworld::basis(c); let sun0 = b0.r * 0.8 + b0.f * 0.35 + b0.z * 0.45; let side = b0.z * 0.9 - b0.r * 0.5; var sun_a = 0.0; var last = clock(); let t0 = last; var scale = 1.0; var mouse = false; var frames = 0;
+	while gfx::frame() {
+		if !test { tgt = gfx::screen(); }
+		let now = clock(); let dt = if test { 0.05 } else { min(now - last, 0.1) }; last = now;
+		let sw = if test { 1280 } else { gfx::screen_size().x as int }; let sh = if test { 720 } else { gfx::screen_size().y as int };
+		if gfx::mouse_pressed(1) && !mouse { mouse = gfx::set_mouse_relative(true); }
+		if gfx::key_down("Escape") && mouse { gfx::set_mouse_relative(false); mouse = false; }
+		let md = gfx::mouse_delta();
+		c.yaw += (if mouse { md.x as real * 0.0025 } else { 0.0 }) + (key("D") - key("A")) * dt * 1.2;
+		c.pitch = clamp(c.pitch - (if mouse { md.y as real * 0.0025 } else { 0.0 }), -1.55, 1.55);
+		let v = max(sdfworld::above(c) * 1.2, 0.004) * (1.0 + 4.0 * key("Left Shift")) * (if test { 7.0 } else { 1.0 });
+		c = sdfworld::walk(c, (key("W") - key("S") + (if test { 1.0 } else { 0.0 })) * v * dt, (key("Space") - key("C")) * v * dt);
+		c = sdfworld::lift(c, 0.0015);
+		sun_a += (key("E") - key("Q")) * dt * 0.5;
+		let sunv = sun0 * cos(sun_a) as f32 + side * sin(sun_a) as f32;
+		let ms = dt * 1000.0;
+		scale = if test { 0.5 } else { clamp(scale * pow(clamp(16.0 / max(ms, 1.0), 0.8, 1.25), 0.3), 0.5, 1.0) };
+		sdfworld::scale = scale as f32;
+		if !sdfworld::draw(tgt, c, sw, sh, sunv, (now - t0) as f32) { break; }
+		if test { assert(gfx::finish()); } else { gfx::set_title(str("SDF world ", sw, "x", sh, " scale ", (scale * 100.0) as int, "% ", ms as int, " ms alt ", (sdfworld::above(c) * 1000.0) as int, " m")); }
+		frames += 1;
+		if test && frames >= maxf { if shot.len > 0 { assert(gfx::save_png(tgt, shot[..])); } print("frames ", frames, " alt ", sdfworld::above(c) * 1000.0, " m"); break; }
+	}
+	gfx::close();
+}

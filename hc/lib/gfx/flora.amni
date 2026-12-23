@@ -1,0 +1,55 @@
+import gfx;
+import math;
+import gfx.codec_webp;
+namespace flora;
+let KINDS = 7;
+let VIEWS = 24;
+var low bool = false;
+var ready bool = false;
+var lite bool = false;
+var trees bool = false;
+var land bool = false;
+var tc gfx::Texture;
+var tn gfx::Texture;
+var mc gfx::Texture;
+var mn gfx::Texture;
+var pa byte[>..] = [];
+var pb byte[>..] = [];
+var px byte[>..] = [];
+var out byte[>..] = [];
+var at int[2] = [0; 2];
+var off int[2] = [0; 2];
+var asked bool[2] = [false; 2];
+var fails int[2] = [0; 2];
+fn array(w int, h int, n int, srgb bool, full bool) gfx::Texture { var m = 1; if full { while (max(w, h) >> m) > 0 { m += 1; } } gfx::texture(gfx::TextureDesc { kind: gfx::TEXTURE_2D_ARRAY, format: if srgb { gfx::RGBA8_SRGB } else { gfx::RGBA8 }, usage: gfx::SAMPLED | gfx::COLOR_TARGET, width: w as i32, height: h as i32, depth: n as i32, mips: m as i32 }) }
+fn setup() { if ready { return; } lite = lite || gfx::touch_first(); tc = array(4, 4, 2, true, false); tn = array(4, 4, 2, false, false); mc = array(4, 4, 2, true, false); mn = array(4, 4, 2, false, false); ready = true; }
+fn word(b const byte[:], o int) int { b[o] as int + b[o + 1] as int * 256 + b[o + 2] as int * 65536 + b[o + 3] as int * 16777216 }
+fn count(k int) int { let n = if k == 0 { pa.len } else { pb.len }; if n < 8 { 0 } else { word(if k == 0 { pa[..] } else { pb[..] }, 4) } }
+fn done(k int) bool { if k == 0 { trees } else { land } }
+fn call(k int) bool { let go = low && ready && !asked[k] && !done(k) && fails[k] < 3; if go { asked[k] = true; } go }
+fn left() int { var c = 0; for k in 2 { c += if done(k) || !low || fails[k] > 2 { 0 } else { max(count(k) - at[k], 1) }; } c }
+fn feed(k int, data const byte[:]) {
+	if data.len < 70000 || word(data, 0) != 1263551816 { fails[k] += 1; asked[k] = false; return; }
+	if k == 0 { pa.append(data); } else { pb.append(data); }
+	at[k] = 0; off[k] = 8 + 4 * count(k); let q = if lite { 1 } else { 0 };
+	if k == 0 { gfx::release(tc); gfx::release(tn); tc = array(256 >> q, 512 >> q, 146, true, true); tn = array(128 >> q, 256 >> q, 146, false, true); } else { gfx::release(mc); gfx::release(mn); mc = array(1024 >> q, 1024 >> q, KINDS, true, true); mn = array(512 >> q, 512 >> q, KINDS, false, true); }
+}
+fn put(t gfx::Texture, layer int, w int, h int, x int, y int, stack bool) {
+	let q = if lite { 1 } else { 0 }; let s = 1 << q; let ow = w >> q; let oh = h >> q; let pl = w * h * 4; out.clear(); out.resize(ow * oh * 4, 255);
+	for j in oh { for i in ow { let o = (j * ow + i) * 4; for c in 4 { if stack && c == 3 { continue; } var v = 0; for a in s { for b in s { v += px[((j * s + a) * w + i * s + b) * 4 + (if stack { c * pl } else { c })] as int; } } out[o + c] = (v / (s * s)) as byte; } } }
+	gfx::update_texture(t, gfx::Region { layer: layer as i32, x: (x >> q) as i32, y: (y >> q) as i32, w: ow as i32, h: oh as i32, d: 1 }, out[..]);
+}
+fn step(ms real) {
+	let t0 = clock();
+	for k in 2 {
+		let n = count(k); if n == 0 || done(k) { continue; }
+		while at[k] < n && (clock() - t0) * 1000.0 < ms {
+			let i = at[k]; let src = if k == 0 { pa[..] } else { pb[..] }; let len = word(src, 8 + 4 * i); px.clear();
+			let w, h, ok = codec_webp::decode(src[off[k]..off[k] + len], px); off[k] += len; at[k] += 1; if !ok { continue; }
+			if k == 0 { if i % 2 == 0 { put(tc, i / 2, w, h, 0, 0, false); } else { put(tn, i / 2, w, h / 3, 0, 0, true); } } else { let m = i / 5; let p = i % 5; if p < 4 { put(mc, m, w, h, (p % 2) * 512, (p / 2) * 512, false); } else { put(mn, m, w, h / 3, 0, 0, true); } }
+		}
+		if at[k] < n { return; }
+		if k == 0 { gfx::generate_mips(tc); gfx::generate_mips(tn); trees = true; pa.clear(); } else { gfx::generate_mips(mc); gfx::generate_mips(mn); land = true; pb.clear(); }
+		return;
+	}
+}

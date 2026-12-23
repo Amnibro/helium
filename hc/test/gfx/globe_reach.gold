@@ -1,0 +1,18 @@
+use std
+into globe_reach.amni
+```amni
+import math;
+import gfx.globe;
+import gfx.sdfworld;
+fn slip(nx real, ny real) real { let d = globe::aim(nx, ny, 1280.0, 720.0); let k = globe::shell(d, sqrt(globe::mark.x * globe::mark.x + globe::mark.y * globe::mark.y + globe::mark.z * globe::mark.z)); let c = globe::cam; let x = c.px + d.x * k - globe::mark.x; let y = c.py + d.y * k - globe::mark.y; let z = c.pz + d.z * k - globe::mark.z; sqrt(x * x + y * y + z * z) / max(k, 1e-9) * 720.0 / globe::lens }
+fn main() {
+	let ups = [15000.0, 4000.0, 700.0, 70.0, 7.0]; var bad = 0;
+	for up in ups { for way in 3 {
+		let p = globe::Place { lat: 36.1, lon: -112.1, yaw: 40.0, pitch: if up > 200.0 { -80.0 } else { -50.0 }, up: up, fov: 47.0, sa: 60.0, se: 40.0 }; globe::visit(p); globe::held = false; let h0 = globe::height(); let q0 = globe::cam.pitch; var worst = 0.0; var ok = true;
+		for i in 24 { let t = (i + 1) as real / 24.0; let nx = 830.0 + (if way == 1 { 120.0 * t } else { 0.0 }); let ny = 300.0 + (if way == 1 { 70.0 * t } else { 0.0 }); ok = globe::reach(830.0, 300.0, nx, ny, if way == 2 { 0.04 } else { -0.07 }, 0.0, 0.0, 1280.0, 720.0) && ok; worst = max(worst, slip(nx, ny)); }
+		let good = ok && worst < 3.0 && (way == 2 || globe::height() < h0 * 0.4 + 0.1) && (way != 2 || globe::height() > h0); bad += if good { 0 } else { 1 };
+		print(if good { "ok   " } else { "FAIL " }, "from ", up, " km way ", way, " slip px ", worst, " height ", globe::height(), " pitch ", q0, " to ", globe::cam.pitch, " pinned ", ok, "\n");
+	} }
+	assert(bad == 0);
+}
+```
