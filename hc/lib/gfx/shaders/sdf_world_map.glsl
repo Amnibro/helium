@@ -8,6 +8,12 @@ float hb(vec3 u) { return textureLod(tex_h, u, 0.0).r; }
 #endif
 layout(set = TSET, binding = 3) uniform sampler2DArray tex_c;
 layout(set = TSET, binding = 4) uniform sampler2DArray tex_k;
+#ifdef SDF_VERT
+layout(set = TSET, binding = 5) uniform sampler2DArray tex_m;
+#else
+layout(set = TSET, binding = 8) uniform sampler2DArray tex_o;
+layout(set = TSET, binding = 9) uniform sampler2DArray tex_m;
+#endif
 const float SMAX = 1.5;
 int slot(float L) { return int(mod(L + 0.5, 14.0)); }
 vec3 guv(vec2 g, int s) { return vec3((g * lev[s].z + lev[s].xy) / GN + 0.5, float(s)); }
@@ -18,7 +24,17 @@ float hmap(vec2 g) {
 	return f > 0.0 ? mix(h, hb(guv(g, slot(L + 1.0))), f) : h;
 }
 float wood(vec4 c, float m) { return geo.x * smoothstep(0.0, 0.05, c.g - max(c.r, c.b)) * smoothstep(0.46, 0.26, c.g) * (1.0 - 0.45 * m) * step(c.a, 0.04); }
+int oslot(float L) { return int(mod(op.x + L + 0.5, 7.0)); }
+vec3 ouv(vec2 g, int s) { return vec3((g * ov[s].z + ov[s].xy) / (oq.z * 2.2857143) + 0.5, float(s)); }
+float ofar(vec2 g) { vec2 c = abs(g + oq.xy) * op.z; return log2(max(max(c.x, c.y), 1.0) / oq.z); }
+float olev(float L) { for (int j = 0; j < 7 && L < 6.0 && ov[oslot(L)].w < 0.5; j++) L += 1.0; return L; }
+float clr(vec2 g) { float m = ofar(g); if (op.y < 0.5 || m > 6.0) return 0.0; int s = oslot(olev(max(ceil(m), 0.0))); return ov[s].w * textureLod(tex_m, ouv(g, s), 0.0).r; }
 #ifndef SDF_VERT
+vec4 over(vec2 g, float fq) {
+	float m = ofar(g); if (op.y < 0.5 || m > 6.0) return vec4(0.0);
+	float L = max(ceil(m), 0.0), x = min(max(log2(max(fq * op.z, 1.0)), L + clamp((m - L) * 5.0 + 1.0, 0.0, 1.0)), 6.0), b = olev(floor(x)); int s = oslot(b), n = oslot(min(b + 1.0, 6.0)); vec4 c = textureLod(tex_o, ouv(g, s), 0.0) * ov[s].w;
+	return (ov[n].w > 0.5 && x > b ? mix(c, textureLod(tex_o, ouv(g, n), 0.0), x - b) : c) * smoothstep(6.0, 5.6, m);
+}
 vec3 flat3(vec3 up, vec2 v) { vec3 a = abs(up); return a.x > a.y && a.x > a.z ? vec3(-(v.x * up.y + v.y * up.z) / up.x, v) : a.y > a.z ? vec3(v.y, -(v.x * up.z + v.y * up.x) / up.y, v.x) : vec3(v, -(v.x * up.x + v.y * up.y) / up.z); }
 vec2 flat2(vec3 up, vec3 v) { vec3 a = abs(up); return a.x > a.y && a.x > a.z ? v.yz : a.y > a.z ? v.zx : v.xy; }
 float cut(vec3 v, float s, vec3 c3, int n, float lim) {
@@ -51,7 +67,7 @@ float mark(vec3 p, vec3 u) {
 }
 float near(vec3 p, float y, float fp, vec2 g, vec3 up, out float mt) {
 	float r = 1e9, m = 1e9; mt = 1.0;
-	if (y < rk[2].w * 0.5 && fp < rk[2].w * 0.05) { vec3 uv = guv(g, slot(lvl(g))), pq = prj(p, alt(p)); vec4 ta = texture(tex_a, uv); r = rocks(pq, y, fp, ta.z, up); }
+	if (y < rk[2].w * 0.5 && fp < rk[2].w * 0.05) { vec3 uv = guv(g, slot(lvl(g))), pq = prj(p, alt(p)); vec4 ta = texture(tex_a, uv); r = rocks(pq, y, fp, ta.z * (1.0 - clr(g)), up); }
 	if (mk.w > 0.0) { vec3 u = upat(mk.xyz), c = p - mk.xyz - u * mk.w * 0.5; float b = length(c) - mk.w * 0.72; m = b > mk.w * 0.2 ? b : mark(p, u); }
 	mt = m < r ? 3.0 : 1.0;
 	return min(r, m);

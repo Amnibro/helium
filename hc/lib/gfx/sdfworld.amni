@@ -2,8 +2,9 @@ import gfx;
 import math;
 import gfx.earth;
 import gfx.flora;
+import gfx.plot;
 namespace sdfworld;
-struct WorldU { cam float4, fwd float4, rgt float4, upv float4, zen float4, sun float4, res float4, look float4, ae float4, an float4, az float4, lod float4, mk float4, jit float4, pd float4, pf float4, pr float4, pu float4, rk float4[3], lev float4[14], oct float4[24], oci float4[24], geo float4, tw float4[28], tv float4[28], mp float4, rg float4[7], wv float4[5] }
+struct WorldU { cam float4, fwd float4, rgt float4, upv float4, zen float4, sun float4, res float4, look float4, ae float4, an float4, az float4, lod float4, mk float4, jit float4, pd float4, pf float4, pr float4, pu float4, rk float4[3], lev float4[14], oct float4[24], oci float4[24], geo float4, tw float4[28], tv float4[28], mp float4, rg float4[7], wv float4[5], ov float4[7], op float4, oq float4 }
 struct TreeU { tk float4, bl float4[128] }
 struct Cam { px real, py real, pz real, yaw real, pitch real, fov real }
 struct Basis { f float3, r float3, u float3, z float3 }
@@ -45,6 +46,8 @@ var anchored bool = false;
 var prev Cam;
 var prev_ok bool = false;
 var tick int = 0;
+var ox real[2] = [0.0; 2];
+var oy real[2] = [0.0; 2];
 var bakes int = 0;
 var mark_at Cam;
 var mark_km real = 0.0;
@@ -148,7 +151,7 @@ fn basis(c Cam) Basis {
 	let nx = uy * ez - uz * ey; let ny = uz * ex - ux * ez; let nz = ux * ey - uy * ex;
 	let cp = cos(c.pitch); let sp = sin(c.pitch); let cy = cos(c.yaw); let sy = sin(c.yaw);
 	let fx = cp * (cy * nx + sy * ex) + sp * ux; let fy = cp * (cy * ny + sy * ey) + sp * uy; let fz = cp * (cy * nz + sy * ez) + sp * uz;
-	var rx = fy * uz - fz * uy; var ry = fz * ux - fx * uz; var rz = fx * uy - fy * ux; let rl = sqrt(rx * rx + ry * ry + rz * rz);
+	let hx = cy * nx + sy * ex; let hy = cy * ny + sy * ey; let hz = cy * nz + sy * ez; var rx = hy * uz - hz * uy; var ry = hz * ux - hx * uz; var rz = hx * uy - hy * ux; let rl = sqrt(rx * rx + ry * ry + rz * rz);
 	rx /= rl; ry /= rl; rz /= rl;
 	Basis { f: f3r(fx, fy, fz), r: f3r(rx, ry, rz), u: f3r(ry * fz - rz * fy, rz * fx - rx * fz, rx * fy - ry * fx), z: f3r(ux, uy, uz) }
 }
@@ -192,7 +195,8 @@ fn uniforms(c Cam, w int, h int, sun float3, time f32) WorldU {
 	let lmin = clamp(floor(log2(ab * 14.0)), 0.0, 14.0); let jx = if taa { halton(tick % 16 + 1, 2) - 0.5 } else { 0.0 }; let jy = if taa { halton(tick % 16 + 1, 3) - 0.5 } else { 0.0 };
 	let pb = basis(prev); let mk = if mark_km > 0.0 { mark_km } else { 0.0 };
 	let z4 = float4 { 0.0, 0.0, 0.0, 0.0 };
-	var u = WorldU { cam: float4 { alt(c) as f32, (2.0 * th / h as real) as f32, time, th as f32 }, fwd: f4(b.f, 0.0), rgt: f4(b.r, 0.0), upv: f4(b.u, 0.0), zen: f4(b.z, 0.0), sun: f4(sun, 0.0), res: float4 { w as f32, h as f32, 0.0, exposure }, look: float4 { warm, sea, waves, clouds }, ae: f4(anc.r, sx), an: f4(anc.f, sy), az: f4(anc.z, zc), lod: float4 { lmin as f32, min(lmin + 13.0, 18.0) as f32, 0.0, (T0 * 440.0) as f32 }, mk: float4 { (mark_at.px - c.px) as f32, (mark_at.py - c.py) as f32, (mark_at.pz - c.pz) as f32, mk as f32 }, jit: float4 { jx as f32, jy as f32, (tick % 64) as f32, if taa { 1.0 } else { 0.0 } }, pd: float4 { (c.px - prev.px) as f32, (c.py - prev.py) as f32, (c.pz - prev.pz) as f32, if prev_ok { 1.0 } else { 0.0 } }, pf: f4(pb.f, 0.0), pr: f4(pb.r, 0.0), pu: f4(pb.u, 0.0), rk: [z4; 3], lev: [z4; 14], oct: [z4; 24], oci: [z4; 24], geo: float4 { if earth::on { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0 }, tw: [z4; 28], tv: [z4; 28], mp: float4 { ((RG * sx / 0.784 - floor(RG * sx / 0.784)) * 0.784) as f32, ((RG * sy / 0.784 - floor(RG * sy / 0.784)) * 0.784) as f32, if earth::on && flora::land { 1.0 } else { 0.0 }, if earth::on && flora::trees { 1.0 } else { 0.0 } }, rg: [z4; 7], wv: [z4; 5] };
+	var u = WorldU { cam: float4 { alt(c) as f32, (2.0 * th / h as real) as f32, time, th as f32 }, fwd: f4(b.f, 0.0), rgt: f4(b.r, ox[0]), upv: f4(b.u, oy[0]), zen: f4(b.z, 0.0), sun: f4(sun, 0.0), res: float4 { w as f32, h as f32, 0.0, exposure }, look: float4 { warm, sea, waves, clouds }, ae: f4(anc.r, sx), an: f4(anc.f, sy), az: f4(anc.z, zc), lod: float4 { lmin as f32, min(lmin + 13.0, 18.0) as f32, 0.0, (T0 * 440.0) as f32 }, mk: float4 { (mark_at.px - c.px) as f32, (mark_at.py - c.py) as f32, (mark_at.pz - c.pz) as f32, mk as f32 }, jit: float4 { jx as f32, jy as f32, (tick % 64) as f32, if taa { 1.0 } else { 0.0 } }, pd: float4 { (c.px - prev.px) as f32, (c.py - prev.py) as f32, (c.pz - prev.pz) as f32, if prev_ok { 1.0 } else { 0.0 } }, pf: f4(pb.f, 0.0), pr: f4(pb.r, ox[1]), pu: f4(pb.u, oy[1]), rk: [z4; 3], lev: [z4; 14], oct: [z4; 24], oci: [z4; 24], geo: float4 { if earth::on { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0 }, tw: [z4; 28], tv: [z4; 28], mp: float4 { ((RG * sx / 0.784 - floor(RG * sx / 0.784)) * 0.784) as f32, ((RG * sy / 0.784 - floor(RG * sy / 0.784)) * 0.784) as f32, if earth::on && flora::land { 1.0 } else { 0.0 }, if earth::on && flora::trees { 1.0 } else { 0.0 } }, rg: [z4; 7], wv: [z4; 5], ov: [z4; 7], op: plot::param(), oq: plot::lens(RG * sx, RG * sy) };
+	for k in 7 { u.ov[k] = plot::level(k, RG * sx, RG * sy); }
 	for k in 3 { let cell = ring_cell[k]; let q = if flora::lite { 0.5 } else { 1.0 }; u.rg[k * 2] = float4 { fr(RG * sx / cell) as f32, fr(RG * sy / cell) as f32, cell as f32, (ring_far[k] * q) as f32 }; u.rg[k * 2 + 1] = float4 { wrap(floor(RG * sx / cell)) as f32, wrap(floor(RG * sy / cell)) as f32, if k == 1 { (ring_far[0] * q) as f32 } else { 0.0 }, 0.0 }; }
 	let wx = RG * sx * 1000.0; let wy = RG * sy * 1000.0; var dx = 0.76484219; var dy = 0.64421769; var wf = 0.26; var ph = [0.0 as f32; 20]; for i in 18 { ph[i] = phase((wx * dx + wy * dy) * wf + time as real * sqrt(9.81 * wf)); let nx = dx * -0.73739372 - dy * 0.67546318; dy = dx * 0.67546318 - dy * 0.73739372; dx = nx; wf *= 1.31; }
 	ph[18] = phase((wx * 0.9553 + wy * 0.2955) * 0.07 + time as real * 0.8287); ph[19] = phase((wx * 0.5817 - wy * 0.8134) * 0.105 + time as real * 1.0149 + 1.7); for i in 5 { u.wv[i] = float4 { ph[i * 4], ph[i * 4 + 1], ph[i * 4 + 2], ph[i * 4 + 3] }; }
@@ -220,14 +224,14 @@ fn setup() {
 	pho = gfx::texture_array(1024, 1024, 14, gfx::RGBA8, gfx::SAMPLED | gfx::COLOR_TARGET);
 	smp_rep = gfx::sampler(gfx::LINEAR, gfx::REPEAT);
 	smp_mip = gfx::sampler(gfx::SamplerDesc { wrap_u: gfx::REPEAT, wrap_v: gfx::REPEAT, .. }); smp_mic = gfx::sampler(gfx::SamplerDesc { wrap_u: gfx::CLAMP, wrap_v: gfx::CLAMP, .. });
-	earth::setup(); flora::setup();
+	earth::setup(); flora::setup(); plot::setup();
 	ready = true;
 }
-fn pass(t0 gfx::Texture, t1 gfx::Texture, t2 gfx::Texture, layer int, p gfx::Pipeline, u WorldU, src gfx::Texture[8], sm gfx::Sampler[8]) bool {
+fn pass(t0 gfx::Texture, t1 gfx::Texture, t2 gfx::Texture, layer int, p gfx::Pipeline, u WorldU, src gfx::Texture[10], sm gfx::Sampler[10]) bool {
 	let n = gfx::Texture { 0 };
 	if !gfx::begin_pass(gfx::PassDesc { color: [t0, t1, t2, n], layer: layer as i32, .. }) { return false; }
 	gfx::bind(p);
-	for i in 8 { if src[i].id != 0 { gfx::bind_texture(gfx::FRAGMENT, i, src[i], sm[i]); } }
+	for i in 10 { if src[i].id != 0 { gfx::bind_texture(gfx::FRAGMENT, i, src[i], sm[i]); } }
 	gfx::uniforms(gfx::FRAGMENT, 0, u);
 	gfx::draw(3);
 	gfx::end_pass();
@@ -235,12 +239,13 @@ fn pass(t0 gfx::Texture, t1 gfx::Texture, t2 gfx::Texture, layer int, p gfx::Pip
 }
 fn d3(a float4, b float4) real { (a.x * b.x + a.y * b.y + a.z * b.z) as real }
 fn woods(u WorldU, c Cam, asp real) bool {
-	let ab = max(above(c), 0.0); if !earth::on || !flora::trees || ab > 4.2 { return true; }
+	let ab = max(above(c), 0.0); let green = earth::on && flora::trees && ab <= 4.2; if !green && plot::bare() { return true; }
 	let n = gfx::Texture { 0 }; if !gfx::begin_pass(gfx::PassDesc { color: [low, n, n, n], depth: dep, clear_color: false, .. }) { return false; }
-	gfx::bind(pipe_tree); let vt = [hts, tops, aux, pho, earth::sat]; let vm = [smp, smp, smp_lin, smp_lin, smp_rep]; for i in 5 { gfx::bind_texture(gfx::VERTEX, i, vt[i], vm[i]); }
+	let vt = [hts, tops, aux, pho, earth::sat, plot::om]; let vm = [smp, smp, smp_lin, smp_lin, smp_rep, smp_lin]; for i in 6 { gfx::bind_texture(gfx::VERTEX, i, vt[i], vm[i]); }
+	gfx::uniforms(gfx::VERTEX, 0, u); gfx::uniforms(gfx::FRAGMENT, 0, u); gfx::bind_texture(gfx::FRAGMENT, 0, dis, smp); plot::city(c.px, c.py, c.pz, if green { 0.05 } else { max(ab * 0.2, 0.05) }); if !green { gfx::end_pass(); return true; }
+	gfx::bind(pipe_tree);
 	gfx::bind_texture(gfx::FRAGMENT, 0, flora::tc, smp_mic); gfx::bind_texture(gfx::FRAGMENT, 1, flora::tn, smp_mic); gfx::bind_texture(gfx::FRAGMENT, 2, dis, smp);
-	gfx::uniforms(gfx::VERTEX, 0, u); gfx::uniforms(gfx::FRAGMENT, 0, u);
-	let ty = u.cam.w as real; let tx = ty * asp; let sx = sqrt(1.0 + tx * tx); let sy = sqrt(1.0 + ty * ty); let ez = d3(u.ae, u.zen); let nz = d3(u.an, u.zen); var tu = TreeU { tk: float4 { 0.0, 0.0, 0.0, 0.0 }, bl: [float4 { 0.0, 0.0, 0.0, 0.0 }; 128] };
+	let ty = u.cam.w as real * (1.0 + abs(oy[0])); let tx = u.cam.w as real * asp * (1.0 + abs(ox[0])); let sx = sqrt(1.0 + tx * tx); let sy = sqrt(1.0 + ty * ty); let ez = d3(u.ae, u.zen); let nz = d3(u.an, u.zen); var tu = TreeU { tk: float4 { 0.0, 0.0, 0.0, 0.0 }, bl: [float4 { 0.0, 0.0, 0.0, 0.0 }; 128] };
 	for o in 3 {
 		let k = (o + 2) % 3; let a = u.rg[k * 2]; let cell = a.z as real; let far = a.w as real; let near = u.rg[k * 2 + 1].z as real; if ab > far * 0.8 { continue; }
 		let m = (far / cell / 16.0) as int + 1; let rad = cell * 11.7 + (if k == 2 { 0.001 } else { 0.03 }); var nb = 0; tu.tk.x = k as f32;
@@ -258,7 +263,7 @@ fn woods(u WorldU, c Cam, asp real) bool {
 }
 fn resize(t gfx::Texture&, w int, h int, f i32) { if t.id != 0 { gfx::release(t); } t = gfx::texture2d(w, h, f, if f == gfx::DEPTH32F { gfx::DEPTH_TARGET } else { gfx::SAMPLED | gfx::COLOR_TARGET }); }
 fn bake(c Cam, w int, h int, sun float3) bool {
-	if !anchored || dotb(c, anc.z) < 0.985 * mag(c) { anc = basis(Cam { px: c.px, py: c.py, pz: c.pz, yaw: 0.0, pitch: 0.0, fov: 1.0 }); anchored = true; for k in 14 { lv_l[k] = -1; } }
+	if !anchored || dotb(c, anc.z) < 0.985 * mag(c) { anc = basis(Cam { px: c.px, py: c.py, pz: c.pz, yaw: 0.0, pitch: 0.0, fov: 1.0 }); anchored = true; plot::fresh = true; for k in 14 { lv_l[k] = -1; } }
 	let zc = dotb(c, anc.z); let gx = RG * dotb(c, anc.r) / zc; let gy = RG * dotb(c, anc.f) / zc; let u0 = uniforms(c, w, h, sun, 0.0); let lo = u0.lod.x as int; let hi = u0.lod.y as int;
 	var todo = [false; 14]; var any = false; let n = gfx::Texture { 0 }; var spare = 2;
 	if earth::on { let mx, my = merc(c.px, c.py, c.pz); let sy = c.py / mag(c); let cl = sqrt(max(1.0 - sy * sy, 0.0074)); earth::center(mx, my, max(alt(c), 0.001), cl); for k in 14 { stale[k] = stale[k] || lv_l[k] >= 0 && earth::fresh > 0.0 && T0 * pow(2.0, lv_l[k] as real) * 0.7 <= earth::fresh; } earth::fresh = 0.0; }
@@ -271,7 +276,7 @@ fn bake(c Cam, w int, h int, sun float3) bool {
 	var u = uniforms(c, w, h, sun, 0.0); var ok = true;
 	for k in 14 { if todo[k] {
 		u.lod.z = k as f32; bakes += 1;
-		ok = ok && pass(hts, aux, pho, k, pipe_bake, u, [earth::el, earth::sat, n, n, n, n, n, n], [smp; 8]) && pass(tops, n, n, k, pipe_top, u, [hts, n, n, n, n, n, n, n], [smp; 8]);
+		ok = ok && pass(hts, aux, pho, k, pipe_bake, u, [earth::el, earth::sat, n, n, n, n, n, n, n, n], [smp; 10]) && pass(tops, n, n, k, pipe_top, u, [hts, n, n, n, n, n, n, n, n, n], [smp; 10]);
 	} }
 	ok
 }
@@ -283,9 +288,9 @@ fn draw(target gfx::Texture, c Cam, w int, h int, sun float3, time f32) bool {
 	let mx = c.px - prev.px; let my = c.py - prev.py; let mz = c.pz - prev.pz; let jump = sqrt(mx * mx + my * my + mz * mz);
 	prev_ok = prev_ok && taa && jump < max(above(c), 0.003) * 0.7;
 	if earth::on { flora::step(if flora::lite { 2.0 } else { 7.0 }); }
-	if !bake(c, lw, lh, sun) { return false; }
+	if !bake(c, lw, lh, sun) || !plot::bake(anc.r, anc.f, anc.z) { return false; }
 	let u = uniforms(c, lw, lh, sun, time); let cur = tick % 2;
-	let ok = pass(low, dis, n, 0, pipe, u, [hts, tops, aux, pho, earth::sat, flora::mc, flora::mn, flora::tc], [if soft { smp } else { smp_lin }, smp, smp_lin, smp_lin, smp_rep, smp_mip, smp_mip, smp_mic]) && woods(u, c, lw as real / lh as real) && (!taa || pass(hist[cur], n, n, 0, pipe_taa, u, [low, hist[1 - cur], n, n, n, n, n, n], [smp, smp_lin, smp, smp, smp, smp, smp, smp])) && pass(target, n, n, 0, pipe_blit, u, [if taa { hist[cur] } else { low }, n, n, n, n, n, n, n], [smp_lin, smp, smp, smp, smp, smp, smp, smp]);
-	prev = c; prev_ok = taa; tick += 1;
+	let ok = pass(low, dis, n, 0, pipe, u, [hts, tops, aux, pho, earth::sat, flora::mc, flora::mn, flora::tc, plot::ov, plot::om], [if soft { smp } else { smp_lin }, smp, smp_lin, smp_lin, smp_rep, smp_mip, smp_mip, smp_mic, smp_lin, smp_lin]) && woods(u, c, lw as real / lh as real) && (!taa || pass(hist[cur], n, n, 0, pipe_taa, u, [low, hist[1 - cur], n, n, n, n, n, n, n, n], [smp, smp_lin, smp, smp, smp, smp, smp, smp, smp, smp])) && pass(target, n, n, 0, pipe_blit, u, [if taa { hist[cur] } else { low }, n, n, n, n, n, n, n, n, n], [smp_lin, smp, smp, smp, smp, smp, smp, smp, smp, smp]);
+	prev = c; ox[1] = ox[0]; oy[1] = oy[0]; prev_ok = taa; tick += 1;
 	ok
 }

@@ -34,10 +34,10 @@ vec3 rocky(vec3 q, float n, float mat, float hh) { float s = vn(vec3(hh * 330.0 
 vec3 shade(vec3 o, vec3 d, float t, float mat, vec3 ld) {
 	vec3 p = d * t, up = upat(p); vec2 g = gno(p); float fp = max(t * cam.y, 2e-6), a = alt(p), mu = dot(up, ld), x = lx(g), L = lvl(g), e = (1.0 + clamp((x - L) * 5.0 + 1.0, 0.0, 1.0)) / lev[slot(L)].z, w = az.w + dot(p, az.xyz), hh = hmap(g), m0, sn = 0.0, ds;
 	vec3 q = prj(p, a), sunc = trn(o + p, ld) * 2.2 * cshade(p, mu, ld, a, fp), amb = skyamb(mu), alb, n, dt; vec4 ax = texture(tex_a, guv(g, slot(L))), sc; { vec2 gw = g; if (geo.x > 0.5 && ax.w > 0.01 && fp < 0.0007) gw += (vec2(nz(21, q, fp, 3.0), nz(21, q, fp, 11.0)) - 0.5) * 0.0017 + (vec2(nz(23, q, fp, 1.0), nz(23, q, fp, 13.0)) - 0.5) * 0.0009; sc = mix(texture(tex_c, guv(gw, slot(L))), texture(tex_c, guv(gw, slot(min(L + 1.0, lod.y)))), smoothstep(-0.7, 0.0, x - L)); }
-	bool lake = geo.x > 0.5 && mat == 0.0 && sc.a > 0.5; bool wet = geo.x > 0.5 && (sc.a > 0.5 || mat == 2.0 && fp > 0.002 && look.y - hh >= 0.003 && sc.g > 0.01 && sc.g < 0.4); mat = lake ? 2.0 : geo.x > 0.5 && mat == 2.0 && (fp > 0.05 ? sc.r + 0.02 > sc.b : !wet && sc.g > 0.01 && look.y - hh < 0.003) ? 0.0 : mat;
+	vec4 ol = over(g, fp / sqrt(max(dot(-d, up), 0.06))); vec3 oc3 = pow(ol.rgb / max(ol.a, 1e-3), vec3(2.2)) * op.w; bool lake = geo.x > 0.5 && mat == 0.0 && sc.a > 0.5; bool wet = geo.x > 0.5 && (sc.a > 0.5 || mat == 2.0 && fp > 0.002 && look.y - hh >= 0.003 && sc.g > 0.01 && sc.g < 0.4); mat = lake ? 2.0 : geo.x > 0.5 && mat == 2.0 && (fp > 0.05 ? sc.r + 0.02 > sc.b : !wet && sc.g > 0.01 && look.y - hh < 0.003) ? 0.0 : mat;
 	if (mat == 2.0) {
 		float dep = max(look.y - hh, wet ? 0.03 * smoothstep(0.5, 0.97, sc.a) : 0.0), wetf = smoothstep(0.0, 0.0007, dep), ice = smoothstep(-6.0, -10.0, look.x - 50.0 * up.y * up.y + (nz(9, q, fp, 0.0) - 0.5) * 14.0 + (nz(12, q, fp, 0.0) - 0.5) * 8.0); float clr = smoothstep(7.0, 17.0, look.x - 50.0 * up.y * up.y); vec3 E = sunc * max(mu, 0.0) + amb, deep = mix(vec3(0.008, 0.035, 0.075), min(pow(max(sc.rgb, 0.0), vec3(2.2)) * 0.7, vec3(0.045, 0.06, 0.07)), (wet ? 1.0 : smoothstep(0.01, 0.03, sc.g)) * smoothstep(0.09, 0.05, look.y - hh) * (hh - look.y > 0.004 ? 1.0 : 1.0 - clr));
-		return mix(mix(mix(vec3(0.17, 0.15, 0.11), vec3(0.33, 0.27, 0.18), clr) * E, sea(o, d, p, up, q, a, t, fp, mu, ld, sunc, amb, dep, deep, wet && hh - look.y > 0.004 ? 1.0 : 0.0, clr), wetf), vec3(0.72, 0.80, 0.86) * E, ice);
+		return mix(mix(mix(mix(vec3(0.17, 0.15, 0.11), vec3(0.33, 0.27, 0.18), clr) * E, sea(o, d, p, up, q, a, t, fp, mu, ld, sunc, amb, dep, deep, wet && hh - look.y > 0.004 ? 1.0 : 0.0, clr), wetf), vec3(0.72, 0.80, 0.86) * E, ice), oc3 * E, ol.a);
 	}
 	vec2 gr = vec2(hmap(g + vec2(e, 0.0)) - hmap(g - vec2(e, 0.0)), hmap(g + vec2(0.0, e)) - hmap(g - vec2(0.0, e))) / (2.0 * e);
 	vec3 gh = ((A_RG * ae.xyz - (A_RG * ae.w + g.x) * az.xyz) * gr.x + (A_RG * an.xyz - (A_RG * an.w + g.y) * az.xyz) * gr.y) / w, nm = normalize(up - gh);
@@ -60,6 +60,7 @@ vec3 shade(vec3 o, vec3 d, float t, float mat, vec3 ld) {
 		sn = smoothstep(1.2, -2.2, look.x - 50.0 * up.y * up.y - 8.0 * max(hh, 0.0)) * smoothstep(0.55, 0.8, dot(n, up)) * (geo.x > 0.5 ? smoothstep(0.55, 0.75, min(sc.r, min(sc.g, sc.b))) : 1.0); alb = mix(alb, vec3(0.84, 0.87, 0.93), sn);
 		ao *= 0.55 + 0.45 * clamp((a - hh) * 900.0, 0.0, 1.0);
 	}
+	if (mat == 0.0) { alb = mix(alb, oc3, ol.a); n = normalize(mix(n, nm, ol.a * 0.85)); }
 	float bias = max(mat == 0.0 ? e * 0.7 : 0.0, fp) + 2e-5;
 	for (int i = 1; i < 3 && t < 0.4 && mat < 1.5; i++) { float s = 0.0005 * float(i * i); vec3 pp = p + n * s; vec2 gg = gno(pp); ao *= 1.0 - 0.45 * clamp(1.0 - max(near(pp, alt(pp) - hmap(gg), fp, gg, up, m0), 0.0) / s, 0.0, 1.0); }
 	float dif = max(dot(n, ld), 0.0), sh = 0.0;

@@ -6,7 +6,7 @@
 #define USET 3
 #define TSET 2
 #endif
-layout(set = USET, binding = 0) uniform SdfWorldU { vec4 cam; vec4 fwd; vec4 rgt; vec4 upv; vec4 zen; vec4 sun; vec4 res; vec4 look; vec4 ae; vec4 an; vec4 az; vec4 lod; vec4 mk; vec4 jit; vec4 pd; vec4 pf; vec4 pr; vec4 pu; vec4 rk[3]; vec4 lev[14]; vec4 oct[24]; vec4 oci[24]; vec4 geo; vec4 tw[28]; vec4 tv[28]; vec4 mp; vec4 rg[7]; vec4 wv[5]; };
+layout(set = USET, binding = 0) uniform SdfWorldU { vec4 cam; vec4 fwd; vec4 rgt; vec4 upv; vec4 zen; vec4 sun; vec4 res; vec4 look; vec4 ae; vec4 an; vec4 az; vec4 lod; vec4 mk; vec4 jit; vec4 pd; vec4 pf; vec4 pr; vec4 pu; vec4 rk[3]; vec4 lev[14]; vec4 oct[24]; vec4 oci[24]; vec4 geo; vec4 tw[28]; vec4 tv[28]; vec4 mp; vec4 rg[7]; vec4 wv[5]; vec4 ov[7]; vec4 op; vec4 oq; };
 const int NO = 24;
 const float HMAX = 9.2;
 const float CLO = 2.4;
@@ -64,7 +64,7 @@ vec3 det(vec3 q, float fb, float fp, vec2 ax) {
 	return g;
 }
 vec2 shell(vec3 d, float hh) { float r0 = A_RG + cam.x, b = dot(zen.xyz, d) * r0, c = (cam.x - hh) * (r0 + A_RG + hh), di = b * b - c, s = sqrt(max(di, 0.0)), q = b < 0.0 ? s - b : -b - s, k = abs(q) > 1e-9 ? c / q : 0.0; return di < 0.0 ? vec2(-1.0) : b < 0.0 ? vec2(k, q) : vec2(q, k); }
-vec3 rayd(vec2 uv) { vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0); return normalize(fwd.xyz + rgt.xyz * ndc.x * cam.w * res.x / res.y + upv.xyz * ndc.y * cam.w); }
+vec3 rayd(vec2 uv) { vec2 ndc = vec2(uv.x * 2.0 - 1.0 - rgt.w, 1.0 - uv.y * 2.0 - upv.w); return normalize(fwd.xyz + rgt.xyz * ndc.x * cam.w * res.x / res.y + upv.xyz * ndc.y * cam.w); }
 float odh(float h, float mu, float sh) { float c = 1.2533 * sqrt((A_RG + h) / sh); return sh * exp(-h / sh) * c / ((c - 1.0) * mu + 1.0); }
 float odv(float h, float mu, float sh) { return mu >= 0.0 ? odh(h, mu, sh) : 2.0 * odh((A_RG + h) * sqrt(1.0 - mu * mu) - A_RG, 0.0, sh) - odh(h, -mu, sh); }
 vec3 trn(vec3 q, vec3 ld) {
