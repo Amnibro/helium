@@ -1,13 +1,13 @@
-layout(set = 2, binding = 0) uniform sampler2DArray tex_h;
-layout(set = 2, binding = 1) uniform sampler2DArray tex_top;
-layout(set = 2, binding = 2) uniform sampler2DArray tex_a;
+layout(set = TSET, binding = 0) uniform sampler2DArray tex_h;
+layout(set = TSET, binding = 1) uniform sampler2DArray tex_top;
+layout(set = TSET, binding = 2) uniform sampler2DArray tex_a;
 #ifdef SOFT
 float hb(vec3 u) { vec2 p = u.xy * GN - 0.5, b = floor(p), f = p - b; ivec2 a = clamp(ivec2(b), ivec2(0), ivec2(1023)), c = clamp(ivec2(b) + 1, ivec2(0), ivec2(1023)); int k = int(u.z + 0.5); return mix(mix(texelFetch(tex_h, ivec3(a, k), 0).r, texelFetch(tex_h, ivec3(c.x, a.y, k), 0).r, f.x), mix(texelFetch(tex_h, ivec3(a.x, c.y, k), 0).r, texelFetch(tex_h, ivec3(c, k), 0).r, f.x), f.y); }
 #else
 float hb(vec3 u) { return textureLod(tex_h, u, 0.0).r; }
 #endif
-layout(set = 2, binding = 3) uniform sampler2DArray tex_c;
-layout(set = 2, binding = 4) uniform sampler2DArray tex_k;
+layout(set = TSET, binding = 3) uniform sampler2DArray tex_c;
+layout(set = TSET, binding = 4) uniform sampler2DArray tex_k;
 const float SMAX = 1.5;
 int slot(float L) { return int(mod(L + 0.5, 14.0)); }
 vec3 guv(vec2 g, int s) { return vec3((g * lev[s].z + lev[s].xy) / GN + 0.5, float(s)); }
@@ -17,6 +17,8 @@ float hmap(vec2 g) {
 	float x = lx(g), L = clamp(ceil(x), lod.x, lod.y), f = L < lod.y ? clamp((x - L) * 5.0 + 1.0, 0.0, 1.0) : 0.0, h = hb(guv(g, slot(L)));
 	return f > 0.0 ? mix(h, hb(guv(g, slot(L + 1.0))), f) : h;
 }
+float wood(vec4 c, float m) { return geo.x * smoothstep(0.0, 0.05, c.g - max(c.r, c.b)) * smoothstep(0.46, 0.26, c.g) * (1.0 - 0.45 * m) * step(c.a, 0.04); }
+#ifndef SDF_VERT
 vec3 flat3(vec3 up, vec2 v) { vec3 a = abs(up); return a.x > a.y && a.x > a.z ? vec3(-(v.x * up.y + v.y * up.z) / up.x, v) : a.y > a.z ? vec3(v.y, -(v.x * up.z + v.y * up.x) / up.y, v.x) : vec3(v, -(v.x * up.x + v.y * up.y) / up.z); }
 vec2 flat2(vec3 up, vec3 v) { vec3 a = abs(up); return a.x > a.y && a.x > a.z ? v.yz : a.y > a.z ? v.zx : v.xy; }
 float cut(vec3 v, float s, vec3 c3, int n, float lim) {
@@ -41,21 +43,6 @@ float rocks(vec3 q, float y, float fp, float dens, vec3 up) {
 	}
 	return best;
 }
-float wood(vec4 c, float m) { return geo.x * smoothstep(0.0, 0.05, c.g - max(c.r, c.b)) * smoothstep(0.46, 0.26, c.g) * (1.0 - 0.45 * m) * step(c.a, 0.3); }
-float trees(vec3 q, float y, float fp, float dens, float warmth, vec3 up) {
-	float c = rk[1].w, fa = clamp(c / (fp * 9.0) - 0.5, 0.0, 1.0), top = c * 2.3 * fa, best = c * 0.45;
-	if (dens < 0.04 || fa <= 0.0) return 1e9;
-	if (y > top) return y - top + max(c * 0.05, fp);
-	vec2 x = flat2(up, rk[1].xyz + q / c), b = floor(x - 0.5);
-	for (int n = 0; n < 4; n++) {
-		vec2 cc = b + vec2(n & 1, n >> 1); vec3 c3 = vec3(cc, 23.0), r = hs3(c3);
-		if (hs(c3 + 9.0) > dens * 0.92) continue;
-		float ht = c * (1.0 + 1.3 * r.z) * fa; vec3 h3 = flat3(up, (x - cc - 0.5 - (r.xy - 0.5) * 0.5) * c), v3 = (h3 + up * y) / ht * 14.0 + r * 7.0; float rr = length(h3), lo2 = 1.0 + 0.17 * sin(v3.x) * sin(v3.y + 1.0) * sin(v3.z + 2.0) + 0.07 * sin(v3.x * 2.3 + v3.y) * sin(v3.z * 2.1), lob = 1.0 + 0.13 * sin(y / ht * 34.0 + r.x * 7.0) + 0.22 * (lo2 - 1.0);
-		float con = max((rr - 0.23 * ht * (1.02 - y / ht) * lob) * 0.85, 0.1 * ht - y), rnd = (length(vec2(rr, (y - 0.62 * ht) * 0.85)) - 0.3 * ht * lo2) * 0.8;
-		best = min(best, min(mix(con, rnd, step(r.y * 7.0 + 7.0, warmth)), max(rr - 0.025 * ht, y - 0.5 * ht)));
-	}
-	return best;
-}
 float mark(vec3 p, vec3 u) {
 	vec3 v = (p - mk.xyz) / mk.w; float y = dot(v, u); vec3 h3 = v - u * y; float r = length(h3), w = vn(v * 5.0 + 11.0).x - 0.5, w2 = vn(v * 19.0 + 3.0).x - 0.5;
 	float rad = 0.06 + 0.22 * pow(clamp(1.0 - y / 0.62, 0.0, 1.0), 2.2) + 0.014 * sin(y * 31.0 + w * 14.0) + 0.09 * w + 0.03 * w2;
@@ -63,11 +50,11 @@ float mark(vec3 p, vec3 u) {
 	return min(col, e) * mk.w * 0.8;
 }
 float near(vec3 p, float y, float fp, vec2 g, vec3 up, out float mt) {
-	float r = 1e9, m = 1e9, tr = 1e9; mt = 1.0;
-	if (y < rk[2].w * 0.5 && fp < rk[2].w * 0.05) { vec3 uv = guv(g, slot(lvl(g))), pq = prj(p, alt(p)); vec4 ta = texture(tex_a, uv); r = rocks(pq, y, fp, ta.z, up); if (geo.x > 0.5) tr = trees(pq, y, max(fp, length(p) * 0.0016), wood(texture(tex_c, uv), ta.y) * smoothstep(0.004, 0.012, length(p)), look.x - 50.0 * up.y * up.y, up); }
+	float r = 1e9, m = 1e9; mt = 1.0;
+	if (y < rk[2].w * 0.5 && fp < rk[2].w * 0.05) { vec3 uv = guv(g, slot(lvl(g))), pq = prj(p, alt(p)); vec4 ta = texture(tex_a, uv); r = rocks(pq, y, fp, ta.z, up); }
 	if (mk.w > 0.0) { vec3 u = upat(mk.xyz), c = p - mk.xyz - u * mk.w * 0.5; float b = length(c) - mk.w * 0.72; m = b > mk.w * 0.2 ? b : mark(p, u); }
-	mt = tr < min(m, r) ? 4.0 : m < r ? 3.0 : 1.0;
-	return min(tr, min(r, m));
+	mt = m < r ? 3.0 : 1.0;
+	return min(r, m);
 }
 float march(vec3 s, vec3 d, float t0, float t1, float px, float pen, float fb, int cap, out float mt, out float sh) {
 	float t = t0, lt = t0, ly = 0.0, w0 = az.w + dot(s, az.xyz), w1 = dot(d, az.xyz); mt = 0.0; sh = 1.0;
@@ -103,3 +90,4 @@ float march(vec3 s, vec3 d, float t0, float t1, float px, float pen, float fb, i
 	}
 	return pen > 0.0 || (dot(d, upat(s + d * t)) > 0.0 && ly > t * px * 4.0) ? -1.0 : t;
 }
+#endif

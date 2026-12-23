@@ -16,15 +16,15 @@ fn commas(n int) byte[>..] { if n < 1000 { str(n) } else { let r = n % 1000; str
 fn far(km real) byte[>..] { let ft = km * 3280.84; if ft < 52800.0 { str(commas(ft as int)[..], " ft (", commas((km * 1000.0) as int)[..], " m)") } else { str(commas((km * 0.621371) as int)[..], " mi (", commas(km as int)[..], " km)") } }
 fn main() {
 	if !gfx::open("Earth", 1280, 720, 0) { return; }
-	var pulls Pull[7]; var u byte[>..] = []; var b byte[>..] = []; var last = clock(); let t0 = last; var hud = 0.0; let phone = web::win_w() < 700;
+	var pulls Pull[17]; var u byte[>..] = []; var b byte[>..] = []; var last = clock(); let t0 = last; var hud = 0.0; let phone = web::win_w() < 700;
 	let alt = web::el("alt"); let spot = web::el("spot"); let load = web::el("load"); let root = web::query(web::ROOT, "body");
 	earth::on = true; earth::day.clear(); earth::day.append(day_of((time() / 86400.0) as int - 2)[..]); web::text(web::el("day"), earth::day[..]);
 	sdfworld::scale = if phone { 0.5 } else { 0.7 }; for a in args() { sdfworld::soft = sdfworld::soft || a == "soft"; }
 	globe::visit(globe::place(0)); if web::param("p", u) { let v, ok = parse_int(u[..]); if ok && v > 1 { globe::here = clamp(v - 1, 0, globe::count() - 1); globe::go(globe::place(globe::here)); } } var shown = -1;
 	while gfx::frame() {
 		let now = clock(); let raw = now - last; let dt = min(raw, 0.05); last = now; var busy = false;
-		for i in 7 { if !pulls[i].live || busy { continue; } b.clear(); if web::fetch_take(pulls[i].id, b) { earth::give(pulls[i].job, b[..]); web::fetch_free(pulls[i].id); pulls[i].live = false; busy = true; } }
-		for i in 7 { if !pulls[i].live { let j = earth::ask(u); if j < 0 { break; } pulls[i] = Pull { id: web::fetch(u[..], 1 as i32), job: j, live: true }; } }
+		for i in 17 { if !pulls[i].live || busy { continue; } b.clear(); if web::fetch_take(pulls[i].id, b) { earth::give(pulls[i].job, b[..]); web::fetch_free(pulls[i].id); pulls[i].live = false; busy = true; } }
+		for i in 17 { if !pulls[i].live { let j = earth::ask(u); if j < 0 { break; } pulls[i] = Pull { id: web::fetch(u[..], 1 as i32), job: j, live: true }; } }
 		let sz = gfx::screen_size(); globe::step(dt, sz.x as int, sz.y as int); globe::tune(raw * 1000.0, busy, if phone { 0.35 } else { 0.42 });
 		if !sdfworld::draw(gfx::screen(), globe::cam, sz.x as int, sz.y as int, globe::sun, (now - t0) as f32) { break; }
 		if now > hud { hud = now + 0.21; let la = globe::lat(); let lo = globe::lon(); web::text(alt, far(globe::height())[..]); web::text(spot, str(deg(la)[..], if la < 0.0 { "° S " } else { "° N " }, deg(lo)[..], if lo < 0.0 { "° W" } else { "° E" })[..]); web::cls(load, "on", earth::left() > 0); if shown != globe::here { shown = globe::here; web::attr(root, "data-place", str(shown + 1)[..]); } }

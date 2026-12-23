@@ -17,15 +17,23 @@ vec3 cub(int j, vec2 a) {
 vec4 bil(int j, int l, vec2 a) { vec2 b = a - 0.5, i = floor(b), f = b - i; ivec2 o = ivec2(i); return mix(mix(texelFetch(tex_k, ivec3(wrp(o, j), l), 0), texelFetch(tex_k, ivec3(wrp(o + ivec2(1, 0), j), l), 0), f.x), mix(texelFetch(tex_k, ivec3(wrp(o + ivec2(0, 1), j), l), 0), texelFetch(tex_k, ivec3(wrp(o + ivec2(1, 1), j), l), 0), f.x), f.y); }
 float edge(int i, vec2 a) { vec2 e = min(a - tv[i].xy, tv[i].zw - a); return tv[i].z <= tv[i].x ? 0.0 : clamp((min(e.x, e.y) - 3.0) / 40.0, 0.0, 1.0); }
 vec4 photo(vec3 m, float tx, float cl) {
-	vec4 o = vec4(0.0); float rem = 1.0;
-	for (int j = clamp(int(floor(log2(max(tw[13].w * cl / (tx * 0.7), 1.0)))), 0, 10); j >= 0; j--) {
+	vec4 o = vec4(0.0); float rem = 1.0; int j0 = clamp(int(floor(log2(max(tw[13].w * cl / (tx * 0.7), 1.0)))), 0, 14);
+	for (int j = min(j0, 10); j >= 0; j--) {
 		vec2 a = tw[j + 13].xy + m.xy * tw[j + 13].z; vec4 r = tv[j + 13]; vec2 e = min(a - r.xy, r.zw - a); float w = r.z <= r.x ? 0.0 : rem * smoothstep(3.0, 210.0, min(e.x, e.y));
 		if (w <= 0.0) continue;
 		vec4 c = bil(j, j, a); w *= j > 6 ? smoothstep(0.05, 0.13, max(c.r, max(c.g, c.b))) : 1.0;
 		o += w * vec4(c.rgb, 1.0); rem -= w;
 		if (rem < 0.01) break;
 	}
-	return o / max(o.w, 1e-4);
+	o /= max(o.w, 1e-4); vec3 k = vec3(1.0); rem = 1.0;
+	for (int j = j0; j > 10 && rem > 0.01; j--) {
+		vec2 a = tw[j + 13].xy + m.xy * tw[j + 13].z; vec4 r = tv[j + 13]; vec2 e = min(a - r.xy, r.zw - a); float s = exp2(float(j - 10)) * 0.5, w = r.z <= r.x ? 0.0 : smoothstep(3.0 + s * 2.0, 90.0 + s * 2.0, min(e.x, e.y));
+		if (w <= 0.0) continue;
+		vec4 c = bil(j, j, a), t = vec4(0.0); w *= step(0.99, c.a) * rem; if (w <= 0.0) continue;
+		for (int i = 0; i < 16; i++) t += texelFetch(tex_k, ivec3(wrp(ivec2(floor(a + (vec2(i & 3, i >> 2) - 1.5) * s)), j), j), 0);
+		k += (clamp((c.rgb + 0.03) / (t.rgb / 16.0 + 0.03), 0.45, 1.7) - 1.0) * w * step(15.5, t.a); rem -= w;
+	}
+	return vec4(min(o.rgb * k, max(o.rgb, vec3(0.58))), o.w);
 }
 float ehgt(vec3 q, float fp, float tx, out vec2 ax, out vec4 sc) {
 	vec3 m = mer(q); float cl = sqrt(max(1.0 - m.z * m.z, 0.0074)), h = 0.0, sl = 0.0, rz = 0.0, rem = 1.0;

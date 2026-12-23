@@ -1,0 +1,101 @@
+use std
+into trees.amni
+```amni
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.codec_jpeg;
+import gfx.gltf;
+import gfx.scene3d;
+let AZ = 8;
+let EL = 3;
+let TW = 256;
+let TH = 512;
+var tilt real[3] = [0.0, 0.45, 1.1];
+fn arg_of(i int) byte[>..] { var out byte[>..] = []; for a, k in args() { if k == i { out.append(a); } } out }
+fn tex(dir const byte[:], name const byte[:], kind const byte[:]) byte[>..] { var p byte[>..] = []; p.append(str(dir, name, "/textures/", name, "_", kind, "_2k.jpg")); p }
+fn sheet(dir const byte[:], name const byte[:], diff const byte[:], cut const byte[:], out byte[>..]&) int, int {
+	var fa byte[>..] = []; var fb byte[>..] = []; var pa byte[>..] = []; var pb byte[>..] = []; let da = tex(dir, name, diff); let db = tex(dir, name, cut);
+	if !read_file(da[..], fa) || !read_file(db[..], fb) { print("no cut-out map ", db[..]); return -1, 0; }
+	let w, h, ok = codec_jpeg::decode(fa[..], pa); let w2, h2, ok2 = codec_jpeg::decode(fb[..], pb);
+	if !ok || !ok2 || w != w2 || h != h2 { print("cut-out map does not fit ", db[..]); return -1, 0; }
+	let ca = pa.len / (w * h); let cb = pb.len / (w * h); out.clear(); out.resize(w * h * 4, 0);
+	for i in w * h { out[i * 4] = pa[i * ca]; out[i * 4 + 1] = pa[i * ca + 1]; out[i * 4 + 2] = pa[i * ca + 2]; out[i * 4 + 3] = pb[i * cb]; }
+	return w, h;
+}
+fn rnd(s int&) real { s = (s * 1103515245 + 12345) % 2147483648; (s / 256 % 65536) as real / 65536.0 }
+fn weave(dir const byte[:], name const byte[:], diff const byte[:], cut const byte[:], out const byte[:], leafy bool) bool {
+	var sh byte[>..] = []; let sw, sv = sheet(dir, name, diff, cut, sh); if sw < 0 { return false; }
+	let fir = [0.313, 0.180, 0.124, 0.142, 0.564, 0.083, 0.033, 0.072, 0.797, 0.205, 0.150, 0.172, 0.474, 0.589, 0.174, 0.193, 0.797, 0.641, 0.166, 0.193, 0.561, 0.329, 0.071, 0.074];
+	let lf = [0.325, 0.455, 0.083, 0.043, 0.333, 0.578, 0.075, 0.047, 0.355, 0.702, 0.075, 0.034, 0.342, 0.805, 0.077, 0.043, 0.358, 0.928, 0.075, 0.047, 0.308, 0.213, 0.070, 0.032];
+	let w = TW * 2; let h = TH * 2; let n = if leafy { 210 } else { 120 }; var ca byte[>..] = []; var cb byte[>..] = []; ca.resize(w * h * 4, 0); cb.resize(w * h * 4, 128); var seed = 7177;
+	for i in n {
+		let r = (rnd(seed) * 5.999) as int * 4; let o = i as real / n as real; let box = if leafy { lf[r..r + 4] } else { fir[r..r + 4] }; let an = rnd(seed) * 6.283185307179586; let cx = rnd(seed) * w as real; let cy = rnd(seed) * h as real; let big = if leafy { 57.0 + 28.0 * rnd(seed) } else { 117.0 + 70.0 * rnd(seed) }; let k = big / (max(box[2], box[3]) * sw as real); let tx = rnd(seed) - 0.5; let ty = rnd(seed) - 0.5; let br = (0.42 + 0.58 * o) * (0.72 + 0.7 * rnd(seed)); let ra = (big * 1.42) as int + 1; let c = cos(an); let s = sin(an);
+		for pass in 2 { for y in ra * 2 { for x in ra * 2 {
+			let dx = (x - ra) as real; let dy = (y - ra) as real; let u = (dx * c + dy * s) / k; let v = (dy * c - dx * s) / k; let eu = u / (box[2] * sw as real); let ev = v / (box[3] * sv as real); if abs(eu) > 1.0 || abs(ev) > 1.0 || leafy && eu * eu + ev * ev > 0.94 { continue; }
+			let q = (clamp((box[1] * sv as real + v) as int, 0, sv - 1) * sw + clamp((box[0] * sw as real + u) as int, 0, sw - 1)) * 4; if sh[q + 3] < 128 { continue; }
+			let t = (((cy as int + y - ra + 9 * (1 - pass)) % h + h) % h * w + ((cx as int + x - ra + 5 * (1 - pass)) % w + w) % w) * 4; if pass == 0 { for j in 3 { ca[t + j] = (ca[t + j] as int * 5 / 9) as byte; } continue; } for j in 3 { ca[t + j] = clamp(sh[q + j] as real * br, 0.0, 255.0) as int as byte; } ca[t + 3] = 255; cb[t] = ((0.5 + tx * 0.9) * 255.0) as int as byte; cb[t + 1] = ((0.5 + ty * 0.9) * 255.0) as int as byte; cb[t + 2] = ((1.0 - o) * 255.0) as int as byte;
+		} } }
+	}
+	let fa = gfx::texture2d(w, h, gfx::RGBA8, gfx::COLOR_TARGET | gfx::SAMPLED); let fb = gfx::texture2d(w, h, gfx::RGBA8, gfx::COLOR_TARGET | gfx::SAMPLED); for i in w * h { cb[i * 4 + 3] = 255; }
+	gfx::update_texture(fa, ca[..]) && gfx::update_texture(fb, cb[..]) && gfx::save_png(fa, str(out, "_c.png")) && gfx::save_png(fb, str(out, "_n.png"))
+}
+fn model(dir const byte[:], name const byte[:], diff const byte[:], cut const byte[:]) int {
+	let path = str(dir, name, "/", name, "_2k.gltf"); let id = gltf::load(path);
+	if id < 0 { print(name, " ", gltf::error()); return id; }
+	let a = gltf::assets[id]; var px byte[>..] = []; let sw, sv = sheet(dir, name, diff, cut, px); let t = if sw < 0 { -1 } else { gltf::add_texture_rgba(px[..], sw, sv, 10497) };
+	for k in a.materials.count { let m = a.materials.first + k; if gltf::materials[m].alpha_mode != gltf::ALPHA_OPAQUE { gltf::materials[m].alpha_mode = gltf::ALPHA_MASK; gltf::materials[m].alpha_cutoff = 0.4; gltf::materials[m].double_sided = true; if t >= 0 { gltf::materials[m].base_tex.texture = t; } } }
+	id
+}
+fn piece(asset int, k int) int {
+	var b = gltf::assets[asset]; gltf::ints.push(b.nodes.first + k);
+	b.nodes = gltf::Span { b.nodes.first + k, 1 }; b.roots = gltf::Span { gltf::ints.len - 1, 1 };
+	gltf::assets.push(b); gltf::assets.len - 1
+}
+fn shoot(asset int, out const byte[:]) bool {
+	if !s3d::render_begin() { return false; } s3d::imp_pipes(); let lo, hi = s3d::asset_box(asset); let c = linalg::mix3(lo, hi, 0.5); let hy = (hi.y - lo.y) * 0.5; let rh = max(hi.x - lo.x, hi.z - lo.z) * 0.5; let rr = sqrt((hy * hy + rh * rh * 2.0) as real) as f32;
+	let bb = s3d::asset_batches(asset, -1, 0, 0.0, true, -1, true); s3d::capturing = true; for b in bb { let m = s3d::bmat(b); s3d::warm(m.base_tex, true); s3d::warm(m.emissive_tex, true); s3d::warm(m.mr_tex, false); s3d::warm(m.normal_tex, false); s3d::warm(m.occlusion_tex, false); } let bw = TW * 3; let bh = TH * 3; let keep = s3d::view_proj; let usage = gfx::COLOR_TARGET | gfx::SAMPLED;
+	let ta = gfx::texture2d(bw, bh, gfx::RGBA16F, usage); let tb = gfx::texture2d(bw, bh, gfx::RGBA16F, usage); let td = gfx::texture2d(bw, bh, gfx::DEPTH32F, gfx::DEPTH_TARGET); let oa = gfx::texture2d(TW, TH, gfx::RGBA8_SRGB, usage); let ob = gfx::texture2d(TW, TH, gfx::RGBA8, usage);
+	var ca byte[>..] = []; var cb byte[>..] = []; let aw = AZ * TW; let ah = EL * TH; ca.resize(aw * ah * 4, 0); cb.resize(aw * ah * 4, 0); var ok = true;
+	for e in EL { for a in AZ {
+		let el = tilt[e]; let az = a as real * 6.283185307179586 / AZ as real; let hh = hy * cos(el) as f32 + rh * sin(el) as f32;
+		let d = linalg::v3((cos(el) * sin(az)) as f32, sin(el) as f32, (cos(el) * cos(az)) as f32); let r = linalg::v3(cos(az) as f32, 0.0, -sin(az) as f32); let u = linalg::cross3(d, r);
+		s3d::view_proj = gfx::mat4 { c0: float4 { r.x / rh, u.x / hh, -d.x / (2.0 * rr), 0.0 }, c1: float4 { r.y / rh, u.y / hh, -d.y / (2.0 * rr), 0.0 }, c2: float4 { r.z / rh, u.z / hh, -d.z / (2.0 * rr), 0.0 }, c3: float4 { -linalg::dot3(c, r) / rh, -linalg::dot3(c, u) / hh, 0.5 + linalg::dot3(c, d) / (2.0 * rr), 1.0 } };
+		s3d::ext_pushed = false; var first = true;
+		if !gfx::begin_pass(gfx::PassDesc { color: [ta, tb, s3d::none(), s3d::none()], depth: td, color_value: float4 { 0.0, 0.0, 0.0, 0.0 }, .. }) { return false; }
+		for b in bb { gfx::bind(s3d::pipe_imp_bake_two); if first { s3d::bind_geometry(); s3d::bind_frame_lit(); first = false; } s3d::draw_lit(b); }
+		gfx::end_pass();
+		if !gfx::begin_pass(gfx::PassDesc { color: [oa, ob, s3d::none(), s3d::none()], .. }) { return false; }
+		gfx::bind(s3d::pipe_imp_down); gfx::bind_texture(gfx::FRAGMENT, 0, ta, s3d::smp_point); gfx::bind_texture(gfx::FRAGMENT, 1, tb, s3d::smp_point); gfx::uniforms(gfx::FRAGMENT, 0, s3d::ImpDownU { k: float4 { 3.0, 0.0, 0.0, 0.0 } }); gfx::draw(3); gfx::end_pass(); gfx::finish();
+		let pa = gfx::read_pixels(oa); let pb = gfx::read_pixels(ob);
+		for y in TH { for x in TW {
+			let s = (y * TW + x) * 4; let t = ((e * TH + y) * aw + a * TW + x) * 4; let w = pa[s + 3] as real / 255.0; let iw = if w > 0.01 { 1.0 / w } else { 0.0 };
+			let nx = pb[s] as real / 255.0 * iw * 2.0 - 1.0; let ny = pb[s + 1] as real / 255.0 * iw * 2.0 - 1.0; let nz = pb[s + 2] as real / 255.0 * iw * 2.0 - 1.0; let nl = 1.0 / max(sqrt(nx * nx + ny * ny + nz * nz), 0.001);
+			let sg = if nx * d.x as real + ny * d.y as real + nz * d.z as real < 0.0 { -nl } else { nl };
+			for k in 4 { ca[t + k] = pa[s + k]; }
+			cb[t] = if w > 0.01 { clamp((0.5 + 0.5 * sg * (nx * r.x as real + ny * r.y as real + nz * r.z as real)) * 255.0, 0.0, 255.0) as int as byte } else { 128 }; cb[t + 1] = if w > 0.01 { clamp((0.5 + 0.5 * sg * (nx * u.x as real + ny * u.y as real + nz * u.z as real)) * 255.0, 0.0, 255.0) as int as byte } else { 128 }; cb[t + 2] = if w > 0.01 { clamp(pb[s + 3] as real * iw, 0.0, 255.0) as int as byte } else { 128 }; cb[t + 3] = 255;
+		} }
+	} }
+	s3d::view_proj = keep; let fa = gfx::texture2d(aw, ah, gfx::RGBA8, gfx::SAMPLED); let fb = gfx::texture2d(aw, ah, gfx::RGBA8, gfx::SAMPLED);
+	ok = gfx::update_texture(fa, ca[..]) && gfx::update_texture(fb, cb[..]) && gfx::save_png(fa, str(out, "_c.png")) && gfx::save_png(fb, str(out, "_n.png"));
+	print(out, " height ", 2.0 * hy, " radius ", rh, " reach ", rr, " parts ", bb.len); ok
+}
+fn le(v int, out byte[>..]&) { for k in 4 { out.push((v / (1 << (k * 8)) % 256) as byte); } }
+fn pack(out const byte[:]) bool {
+	var head byte[>..] = []; var body byte[>..] = []; var n = 0; for a, k in args() { n = if k > 2 { n + 1 } else { n }; } le(1263551816, head); le(n, head);
+	for a, k in args() { if k > 2 { var f byte[>..] = []; if !read_file(a, f) { print("missing ", a); return false; } le(f.len, head); body.append(f[..]); } }
+	head.append(body[..]); print(out, " ", n, " parts ", head.len, " bytes"); write_file(out, head[..])
+}
+fn main() {
+	if arg_of(1) == "pack" { let to = arg_of(2); print(if pack(to[..]) { "pack ok" } else { "pack failed" }); return; }
+	let dir = arg_of(1); let out = arg_of(2); let name = arg_of(3); let diff = arg_of(4); let cut = arg_of(5); let one = arg_of(6);
+	if !gfx::open_headless(640, 360) || !s3d::init(640, 360) { print("no graphics"); return; }
+	if one == "needles" || one == "leaves" { print(if weave(dir[..], name[..], diff[..], cut[..], str(out[..], one[..]), one == "leaves") { "trees ok" } else { "trees failed" }); gfx::close(); return; }
+	let id = model(dir[..], name[..], diff[..], cut[..]); if id < 0 { return; }
+	let n = gltf::assets[id].nodes.count; print(name[..], " nodes ", n);
+	if one == "clump" { for k in n { let q = gltf::assets[id].nodes.first + k; let w = k as real * 2.39996; let r = 0.075 * sqrt(k as real); gltf::nodes[q].t = linalg::v3((r * cos(w)) as f32, 0.0, (r * sin(w)) as f32); } }
+	let ok = if one.len == 0 || one == "clump" { shoot(id, str(out[..], name[..])) } else { let k, good = parse_int(one[..]); good && k < n && shoot(piece(id, k), str(out[..], name[..], one[..])) };
+	print(if ok { "trees ok" } else { "trees failed" }); gfx::close();
+}
+```

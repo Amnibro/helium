@@ -5,6 +5,7 @@ import gfx;
 import math;
 import gfx.codec_png;
 import gfx.codec_jpeg;
+import gfx.flora;
 namespace earth;
 struct Job { layer int = 0, tx int = 0, ty int = 0, live bool = false }
 struct Dem { h real, slope real, r real }
@@ -18,25 +19,26 @@ var sat gfx::Texture;
 var eh f32[>..] = [];
 var px byte[>..] = [];
 var fb f32[>..] = [];
-var ox int[28] = [0; 28];
-var oy int[28] = [0; 28];
-var got int[28] = [0; 28];
-var fails int[28] = [0; 28];
-var seen bool[28] = [false; 28];
-var want bool[28] = [false; 28];
-var vx0 int[28] = [0; 28];
-var vy0 int[28] = [0; 28];
-var vx1 int[28] = [0; 28];
-var vy1 int[28] = [0; 28];
-var jobs Job[7];
+var ox int[32] = [0; 32];
+var oy int[32] = [0; 32];
+var got int[32] = [0; 32];
+var fails int[32] = [0; 32];
+var seen bool[32] = [false; 32];
+var want bool[32] = [false; 32];
+var vx0 int[32] = [0; 32];
+var vy0 int[32] = [0; 32];
+var vx1 int[32] = [0; 32];
+var vy1 int[32] = [0; 32];
+var jobs Job[17];
 var fresh real = 0.0;
-fn zof(i int) int { if i < 13 { i + 2 } else if i < 24 { i - 11 } else { 3 } }
-fn fixed(i int) bool { i == 0 || i == 13 || i > 23 }
+fn zof(i int) int { if i < 13 { i + 2 } else if i < 28 { i - 11 } else { 3 } }
+fn fixed(i int) bool { i == 0 || i == 13 || i > 27 }
 fn res(i int) real { 40075.0 / ((1 << zof(i)) as real * 256.0) }
+fn states(z int, x real, y real) bool { let n = (1 << z) as real; let lon = x / n * 360.0 - 180.0; let v = y / n; lon > -125.0 && lon < -66.9 && v > 0.3435 && v < 0.4302 || lon > -160.7 && lon < -154.6 && v > 0.4359 && v < 0.4470 }
 fn setup() {
 	if ready { return; }
 	el = gfx::texture_array(1024, 1024, 13, gfx::R32F, gfx::SAMPLED);
-	sat = gfx::texture_array(1024, 1024, 15, gfx::RGBA8, gfx::SAMPLED);
+	sat = gfx::texture_array(1024, 1024, 19, gfx::RGBA8, gfx::SAMPLED);
 	eh.resize(13 * 1048576, 0.0); fb.resize(65536, 0.0); ready = true;
 }
 fn slot(tx int, ty int) int { (ty & 3) * 4 + (tx & 3) }
@@ -50,30 +52,32 @@ fn shift(i int, nx int, ny int) {
 	ox[i] = nx; oy[i] = ny; got[i] = keep; seen[i] = true; fails[i] = 0; settle(i);
 }
 fn center(mx real, my real, alt real, cl real) {
-	for i in 28 {
+	flora::low = alt < 1400.0;
+	for i in 32 {
 		let z = zof(i); let n = 1 << z; let x = mx * n as real; let y = my * n as real;
-		want[i] = fixed(i) || res(i) * cl > alt / 1400.0;
+		want[i] = fixed(i) || res(i) * cl > alt / 1400.0 && (z < 15 || i < 13 || states(z, x, y));
 		if !want[i] { continue; }
 		let wrap = if !fixed(i) && seen[i] && (ox[i] + 2) as real - x > n as real * 0.5 { -n } else if !fixed(i) && seen[i] && x - (ox[i] + 2) as real > n as real * 0.5 { n } else { 0 };
 		ox[i] += wrap; vx0[i] += wrap; vx1[i] += wrap;
-		let nx = if fixed(i) { if i > 23 { (i & 1) * 4 } else { 0 } } else { floor(x + 0.5) as int - 2 }; let ny = if fixed(i) { if i > 25 { 4 } else { 0 } } else { clamp(floor(y + 0.5) as int - 2, 0, n - 4) };
+		let nx = if fixed(i) { if i > 27 { (i & 1) * 4 } else { 0 } } else { floor(x + 0.5) as int - 2 }; let ny = if fixed(i) { if i > 29 { 4 } else { 0 } } else { clamp(floor(y + 0.5) as int - 2, 0, n - 4) };
 		if !seen[i] || !fixed(i) && (abs(x - (ox[i] + 2) as real) > 0.77 || abs(y - (oy[i] + 2) as real) > 0.77 && ny != oy[i]) { shift(i, nx, ny); }
 	}
 }
-fn left() int { var c = 0; for i in 28 { if want[i] && fails[i] < 14 { for b in 16 { c += if got[i] & (1 << b) == 0 { 1 } else { 0 }; } } } c }
+fn left() int { var c = flora::left(); for i in 32 { if want[i] && fails[i] < 14 { for b in 16 { c += if got[i] & (1 << b) == 0 { 1 } else { 0 }; } } } c }
 fn busy(i int, tx int, ty int) bool { for j in jobs { if j.live && j.layer == i && j.tx == tx && j.ty == ty { return true; } } false }
 fn url(i int, tx int, ty int, out byte[>..]&) {
 	let z = zof(i); let n = 1 << z; let x = ((tx % n) + n) % n;
 	out.clear();
-	out.append(if i == 0 { str(base[..], "e2_", x, "_", ty, ".png") } else if i == 13 { str(base[..], "c2_", x, "_", ty, ".jpg") } else if i < 13 { str("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/", z, "/", x, "/", ty, ".png") } else if i > 23 { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/", day[..], "/GoogleMapsCompatible_Level9/3/", ty, "/", x, ".jpg") } else if z < 9 { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_NextGeneration/default/2004-12-01/GoogleMapsCompatible_Level8/", z, "/", ty, "/", x, ".jpg") } else { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Landsat_WELD_CorrectedReflectance_TrueColor_Global_Annual/default/2000-12-01/GoogleMapsCompatible_Level12/", z, "/", ty, "/", x, ".jpg") });
+	out.append(if i == 0 { str(base[..], "e2_", x, "_", ty, ".png") } else if i == 13 { str(base[..], "c2_", x, "_", ty, ".jpg") } else if i < 13 { str("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/", z, "/", x, "/", ty, ".png") } else if i > 27 { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/", day[..], "/GoogleMapsCompatible_Level9/3/", ty, "/", x, ".jpg") } else if z < 9 { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_NextGeneration/default/2004-12-01/GoogleMapsCompatible_Level8/", z, "/", ty, "/", x, ".jpg") } else if z > 12 { if states(z, x as real + 0.5, ty as real + 0.5) { str("https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/", z, "/", ty, "/", x) } else { str("https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/", z, "/", ty, "/", x, ".jpg") } } else { str("https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Landsat_WELD_CorrectedReflectance_TrueColor_Global_Annual/default/2000-12-01/GoogleMapsCompatible_Level12/", z, "/", ty, "/", x, ".jpg") });
 }
 fn ask(out byte[>..]&) int {
 	let ord = [5, 6, 9, 10, 1, 2, 4, 7, 8, 11, 13, 14, 0, 3, 12, 15]; var j = -1;
-	for k in 7 { j = if jobs[k].live { j } else { k }; }
+	for k in 17 { j = if jobs[k].live { j } else { k }; }
 	if j < 0 || !on { return -1; }
-	for z in 13 { for s in 7 {
-		if s == 1 && z > 10 || s > 1 && (z != 1 || s > 5) { continue; }
-		let i = if s == 0 { z } else if s == 1 { z + 13 } else { 22 + s };
+	for k in 2 { if flora::call(k) { jobs[j] = Job { layer: 32 + k, tx: 0, ty: 0, live: true }; out.clear(); out.append(str(base[..], if k == 0 { "trees.pak" } else { "land.pak" })); return j; } }
+	for z in 15 { for s in 7 {
+		if s == 0 && z > 12 || s > 1 && (z != 1 || s > 5) { continue; }
+		let i = if s == 0 { z } else if s == 1 { z + 13 } else { 26 + s };
 		if !want[i] || got[i] == 65535 || fails[i] > 13 { continue; }
 		for q in 16 {
 			let tx = ox[i] + ord[q] % 4; let ty = oy[i] + ord[q] / 4;
@@ -85,6 +89,7 @@ fn ask(out byte[>..]&) int {
 }
 fn give(j int, data const byte[:]) {
 	let i = jobs[j].layer; let tx = jobs[j].tx; let ty = jobs[j].ty; jobs[j].live = false;
+	if i > 31 { flora::feed(i - 32, data); return; }
 	if !inside(i, tx, ty) { return; }
 	var w = 0; var h = 0; var ok = false; px.clear();
 	if data.len > 7 { if data[0] as int == 137 { w, h, ok = codec_png::decode(data, px); } else { w, h, ok = codec_jpeg::decode(data, px); } }
@@ -99,7 +104,7 @@ fn give(j int, data const byte[:]) {
 		for y in 256 { let o = i * 1048576 + (sy + y) * 1024 + sx; for x in 256 { fb[y * 256 + x] = eh[o + x]; } }
 		gfx::update_texture(el, gfx::Region { layer: i as i32, x: sx as i32, y: sy as i32, w: 256, h: 256, d: 1 }, bytes_of(fb)[..262144]);
 	} else {
-		if i > 23 { for p in 65536 { let q = p * 4; px[q + 3] = if px[q] as int + px[q + 1] as int + px[q + 2] as int > 21 { 255 } else { 0 }; } }
+		if i > 27 { for p in 65536 { let q = p * 4; px[q + 3] = if px[q] as int + px[q + 1] as int + px[q + 2] as int > 21 { 255 } else { 0 }; } }
 		gfx::update_texture(sat, gfx::Region { layer: (i - 13) as i32, x: sx as i32, y: sy as i32, w: 256, h: 256, d: 1 }, px[..262144]);
 	}
 	got[i] |= 1 << slot(tx, ty); settle(i);
