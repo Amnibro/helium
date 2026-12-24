@@ -1462,7 +1462,9 @@ recursive lbuiltin1(n int, b int, dst int, total int) int:
 		ms := if b == B_QPOLL { imm(0) } else { if total > 0 { lx(barg(n, 0)) } else { imm(-1) } }; cl := imm(if b == B_QGET && total > 0 { 1 } else { 0 })
 		dd := if dst >= 0 && !is_scal(rt) { dst } else { v := nv(); ir(I_SLOT, 8, v, -1, -1, slot(tsz(rt), tal(rt))); v }; ta := if mu { addi(dd, moff(rt, 0)) } else { dd }
 		ok ~= -1
-		if !pneeds(t): ok = rtcall("rt_qget", [q as i32, ms as i32, cl as i32, ta as i32, imm(tsz(t)) as i32])
+		if !pneeds(t):
+			ok = rtcall("rt_qget", [q as i32, ms as i32, cl as i32, ta as i32, imm(tsz(t)) as i32])
+			if ndef(t): dsuse(); lf := nlbl(); le := nlbl(); ir(I_BZ, 3, -1, ok, -1, lf); ir(I_JMP, 3, -1, -1, -1, le); ir(I_LBL, 3, -1, -1, -1, lf); ldefault(ta, t); ir(I_LBL, 3, -1, -1, -1, le)
 		else:
 			dsuse(); h := nv(); ir(I_SLOT, 8, h, -1, -1, slot(16, 8))
 			ok = rtcall("rt_qget", [q as i32, ms as i32, cl as i32, h as i32, imm(-1) as i32]); lf := nlbl(); le := nlbl(); ir(I_BZ, 3, -1, ok, -1, lf)
