@@ -138,9 +138,11 @@ var lite = false;
 var lite_made = false;
 var lit_f gfx::Pipeline[>..] = [];
 var lit_l gfx::Pipeline[>..] = [];
+var lit_r gfx::Pipeline[>..] = [];
 var sh_vs const byte[:] = "";
 var sh_fs const byte[:] = "";
 var sh_fl const byte[:] = "";
+var sh_fr const byte[:] = "";
 var ssr_steps = 48;
 var ssr_thickness f32 = 0.05;
 var ssr_max_dist f32 = 3.0;
@@ -1235,6 +1237,7 @@ fn init(w int, h int, ow int, oh int) bool {
 	sh_vs = embed_shader("shaders/surface.vert");
 	sh_fs = embed_shader("shaders/surface.frag");
 	sh_fl = embed_shader("shaders/surface_lite.frag");
+	sh_fr = embed_shader("shaders/surface_relief.frag");
 	let vs = sh_vs;
 	let fs = sh_fs;
 	let scr = embed_shader("shaders/screen.vert");
@@ -4133,6 +4136,8 @@ fn ssr_capture() {
 fn cut_cover(m gltf::Material) bool { MSAA > 1 && alpha_to_coverage && m.alpha_mode == gltf::ALPHA_MASK }
 fn lit_make(f const byte[:], k int) gfx::Pipeline { gfx::pipeline(sh_vs, f, if k < 4 { surface_desc(if k % 2 == 0 { gfx::CULL_BACK } else { gfx::CULL_NONE }, gfx::BLEND_NONE, k < 2) } else { gfx::PipelineDesc { cull: if k == 4 { gfx::CULL_BACK } else { gfx::CULL_NONE }, depth_test: true, depth_write: true, depth_compare: gfx::COMPARE_LESS_EQUAL, alpha_to_coverage: true } }) }
 fn lit_at(k int) gfx::Pipeline { if lite { lit_l[k] } else { lit_f[k] } }
+fn lit_rel(m gltf::Material) bool { !lite && (m.relief > 0.0 || m.fine > 0.0 || m.patchy > 0.0 || m.sp_height) }
+fn lit_relief(k int) gfx::Pipeline { while lit_r.len < 6 { lit_r.push(lit_make(sh_fr, lit_r.len)); } lit_r[k] }
 fn lit_use() {
 	let nf = if lite { 2 } else { 6 };
 	while lit_f.len < nf { lit_f.push(lit_make(sh_fs, lit_f.len)); }
@@ -4323,7 +4328,7 @@ fn color_pass() {
 			let b .= batch[bi];
 			if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis { continue; }
 			if lit_pipe(bmat(b)).id != match_pp.id { continue; }
-			let fp = if b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0 { pipe_fade[pass] } else { pp };
+			let fp = if b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0 { pipe_fade[pass] } else if lit_rel(bmat(b)) { lit_relief(if pass > 1 { pass + 2 } else if ez { pass + 2 } else { pass }) } else { pp };
 			if fp.id != cur {
 				gfx::bind(fp);
 				if !frame_bound { bind_geometry(); bind_frame_lit(); frame_bound = true; }

@@ -154,6 +154,11 @@ layout(set = 3, binding = 1) uniform Surface {
 	vec4 sp_t3;
 	vec4 rel;
 };
+#ifdef SURF_RELIEF
+#define REL rel
+#else
+const vec4 REL = vec4(0.0);
+#endif
 vec4 sp_tint(int k) { return k == 0 ? sp_t0 : k == 1 ? sp_t1 : k == 2 ? sp_t2 : sp_t3; }
 
 layout(location = 0) out vec4 out_rgba;
@@ -1072,7 +1077,7 @@ void main() {
 	int rl_ax = 1;
 	float rl_in = 0.0;
 #ifndef SURF_LITE
-	if (tp && rel.x + rel.y > 0.0) {
+	if (tp && REL.x + REL.y > 0.0) {
 		vec3 vd = eye.xyz - in_world;
 		float rl_d = length(vd);
 		vd /= max(rl_d, 1e-4);
@@ -1082,7 +1087,7 @@ void main() {
 		float ln = to_sun[rl_ax] * sign(gw[rl_ax]);
 		if (rl_ax != 1) { rl_uv = rl_ax == 0 ? ux : uz; rl_gx = (rl_ax == 0 ? sp_dx.zy : sp_dx.xy) * tri.x; rl_gy = (rl_ax == 0 ? sp_dy.zy : sp_dy.xy) * tri.x; }
 		rl_in = (1.0 - smoothstep(3.0, 9.0, rl_d)) * smoothstep(0.6, 0.9, sp_w[rl_ax]);
-		float dp = rel.x * (1.0 - smoothstep(12.0, 20.0, rl_d)) * smoothstep(0.7, 0.95, sp_w[rl_ax]);
+		float dp = REL.x * (1.0 - smoothstep(12.0, 20.0, rl_d)) * smoothstep(0.7, 0.95, sp_w[rl_ax]);
 		if (dp > 0.0) {
 			float vn = abs(vd[rl_ax]);
 			vec2 way = -vt / max(vn, 0.3) * dp;
@@ -1112,7 +1117,7 @@ void main() {
 				vec2 up = lt / max(ln, 0.2) * dp;
 				float hid = 0.0;
 				for (int i = 1; i < 6; i++) { float s = (1.0 - lay) * float(i) * 0.19; hid = max(hid, (atsg(tex_mr, rp + up * s, rl_gx, rl_gy).a - lay - s) * (1.3 - float(i) * 0.17)); }
-				rel_sun = 1.0 - clamp(hid * 7.0, 0.0, 1.0) * smoothstep(0.0, rel.x * 0.5, dp);
+				rel_sun = 1.0 - clamp(hid * 7.0, 0.0, 1.0) * smoothstep(0.0, REL.x * 0.5, dp);
 			}
 		}
 	}
@@ -1130,15 +1135,15 @@ void main() {
 	if (model == 2) tint.rgb *= eye_ring(buv);
 	vec3 rl_n = vec3(0.0);
 #ifndef SURF_LITE
-	if (rl_in > 0.0 && rel.y > 0.0) {
+	if (rl_in > 0.0 && REL.y > 0.0) {
 		vec2 du = rl_uv * 7.3 + 0.37;
-		vec2 dn = (atsg(tex_normal, du, rl_gx * 7.3, rl_gy * 7.3).xy * 2.0 - 1.0) * params.z * rel.y * rl_in;
+		vec2 dn = (atsg(tex_normal, du, rl_gx * 7.3, rl_gy * 7.3).xy * 2.0 - 1.0) * params.z * REL.y * rl_in;
 		rl_n = rl_ax == 0 ? vec3(0.0, dn.y, dn.x) : rl_ax == 1 ? vec3(dn.x, 0.0, dn.y) : vec3(dn.xy, 0.0);
-		tint.rgb *= 1.0 + (atsg(tex_mr, du, rl_gx * 7.3, rl_gy * 7.3).a - 0.5) * rel.y * rl_in * 0.7;
+		tint.rgb *= 1.0 + (atsg(tex_mr, du, rl_gx * 7.3, rl_gy * 7.3).a - 0.5) * REL.y * rl_in * 0.7;
 	}
-	if (!sp && rel.z > 0.0) { vec2 mq = in_world.xz + in_world.y * vec2(0.71, -0.53); tint.rgb *= mix(vec3(1.0), mix(vec3(0.8, 0.82, 0.86), vec3(1.16, 1.13, 1.08), at_n(mq * 0.13 + 17.0) * 0.6 + at_n(mq * 0.71 - 5.0) * 0.4), rel.z); }
+	if (!sp && REL.z > 0.0) { vec2 mq = in_world.xz + in_world.y * vec2(0.71, -0.53); tint.rgb *= mix(vec3(1.0), mix(vec3(0.8, 0.82, 0.86), vec3(1.16, 1.13, 1.08), at_n(mq * 0.13 + 17.0) * 0.6 + at_n(mq * 0.71 - 5.0) * 0.4), REL.z); }
 	vec4 sp_o[4];
-	float rl_h = sp && rel.w > 0.5 ? atsg(tex_mr, uy, rl_gx, rl_gy).a : 0.0;
+	float rl_h = sp && REL.w > 0.5 ? atsg(tex_mr, uy, rl_gx, rl_gy).a : 0.0;
 #endif
 	vec4 spf = vec4(0.0);
 	float spb = 1.0;
@@ -1149,7 +1154,7 @@ void main() {
 #ifdef SURF_LITE
 		float eb = wb > 0.001 ? wb + dot(tint.rgb, vec3(0.333)) * 0.5 : -1.0;
 #else
-		float eb = wb > 0.001 ? wb + (rel.w > 0.5 ? rl_h * 0.7 : dot(tint.rgb, vec3(0.333)) * 0.5) : -1.0;
+		float eb = wb > 0.001 ? wb + (REL.w > 0.5 ? rl_h * 0.7 : dot(tint.rgb, vec3(0.333)) * 0.5) : -1.0;
 #endif
 		float mx = eb;
 		vec4 e = vec4(-1.0);
@@ -1163,7 +1168,7 @@ void main() {
 				e[k] = w[k] + dot(sa[k], vec3(0.333)) * 0.5;
 #else
 				sp_o[k] = sp_m[k] < 0.0 ? vec4(-1.0) : atst(tex_ext_l, sp_s[k], sp_m[k]);
-				e[k] = w[k] + (rel.w > 0.5 && sp_o[k].r >= 0.0 ? sp_o[k].a * 0.7 : dot(sa[k], vec3(0.333)) * 0.5);
+				e[k] = w[k] + (REL.w > 0.5 && sp_o[k].r >= 0.0 ? sp_o[k].a * 0.7 : dot(sa[k], vec3(0.333)) * 0.5);
 #endif
 				mx = max(mx, e[k]);
 			}
