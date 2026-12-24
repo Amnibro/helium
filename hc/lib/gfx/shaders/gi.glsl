@@ -64,6 +64,12 @@ vec3 gi_sample_irr(int probe, vec3 dir) {
 	vec2 f = x - vec2(i);
 	return mix(mix(gi_texel_irr(probe, i).rgb, gi_texel_irr(probe, i + ivec2(1, 0)).rgb, f.x), mix(gi_texel_irr(probe, i + ivec2(0, 1)).rgb, gi_texel_irr(probe, i + ivec2(1, 1)).rgb, f.x), f.y);
 }
+vec4 gi_sample_sky(int probe, vec3 dir) {
+	vec2 x = gi_oct(dir) * float(GI_IRR) - 0.5;
+	ivec2 i = ivec2(floor(x));
+	vec2 f = x - vec2(i);
+	return mix(mix(gi_texel_irr(probe, i), gi_texel_irr(probe, i + ivec2(1, 0)), f.x), mix(gi_texel_irr(probe, i + ivec2(0, 1)), gi_texel_irr(probe, i + ivec2(1, 1)), f.x), f.y);
+}
 vec2 gi_sample_dist(int probe, vec3 dir) {
 	vec2 x = gi_oct(dir) * float(GI_DIST) - 0.5;
 	ivec2 i = ivec2(floor(x));
@@ -72,6 +78,63 @@ vec2 gi_sample_dist(int probe, vec3 dir) {
 }
 vec3 gi_probe_pos(ivec3 c, vec4 origin, vec4 step) { return origin.xyz + vec3(c) * step.xyz; }
 int gi_probe_index(ivec3 c, vec4 dims) { return (c.z * int(dims.y) + c.y) * int(dims.x) + c.x; }
+float gi_size(int c, vec4 step) { float s = step.x; for (int i = 0; i < 4; i++) { if (i >= c) break; s *= step.y; } return s; }
+ivec3 gi_base(float s, vec4 origin, vec4 dims) { return ivec3(floor(origin.xyz / s)) - ivec3(dims.xyz) / 2; }
+ivec3 gi_wrap(ivec3 cell, vec4 dims) { ivec3 d = ivec3(dims.xyz); return (cell + d * 65536) % d; }
+vec3 gi_slot_pos(int pi, vec4 origin, vec4 step, vec4 dims) {
+	ivec3 d = ivec3(dims.xyz);
+	int c = pi / (d.x * d.y * d.z);
+	int q = pi - c * d.x * d.y * d.z;
+	float s = gi_size(c, step);
+	ivec3 b = gi_base(s, origin, dims);
+	return (vec3(b + gi_wrap(ivec3(q % d.x, (q / d.x) % d.y, q / (d.x * d.y)) - b, dims)) + 0.5) * s;
+}
+vec4 gi_rings(vec3 p, vec3 n, vec3 v, vec4 origin, vec4 step, vec4 dims) {
+	int nc = int(0.5 - origin.w);
+	ivec3 d = ivec3(dims.xyz);
+	vec4 acc = vec4(0.0);
+	float rest = 1.0;
+	for (int c = 0; c < 4; c++) {
+		if (c >= nc || rest < 0.01) break;
+		float s = gi_size(c, step);
+		vec3 bp = p + (n * 0.4 + v * 0.6) * min(step.w * s, 0.9);
+		ivec3 b = gi_base(s, origin, dims);
+		vec3 g = bp / s - 0.5 - vec3(b);
+		vec3 e = min(g, dims.xyz - 1.0 - g);
+		float f = clamp(min(e.x, min(e.y, e.z)), 0.0, 1.0) * rest;
+		if (f <= 0.0) continue;
+		ivec3 lo = ivec3(floor(g));
+		vec3 a = g - vec3(lo);
+		vec4 sum = vec4(0.0);
+		float wsum = 0.0;
+		for (int k = 0; k < 8; k++) {
+			ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+			ivec3 cell = b + lo + o;
+			ivec3 m = gi_wrap(cell, dims);
+			int pi = ((c * d.z + m.z) * d.y + m.y) * d.x + m.x;
+			vec4 irr = gi_sample_sky(pi, n);
+			if (irr.a < 0.0) continue;
+			vec3 pp = (vec3(cell) + 0.5) * s;
+			vec3 tri = mix(1.0 - a, a, vec3(o));
+			float bf = (dot(normalize(pp - p), n) + 1.0) * 0.5;
+			float vw = bf * bf + 0.2;
+			vec3 dl = bp - pp;
+			float r = length(dl);
+			vec2 mo = gi_sample_dist(pi, dl / max(r, 1e-6));
+			float cheb = 1.0;
+			if (r > mo.x) { float var = abs(mo.y - mo.x * mo.x); float dd = r - mo.x; cheb = var / (var + dd * dd); cheb = cheb * cheb * cheb; }
+			vw = max(vw * max(0.02, cheb), 1e-6);
+			if (vw < 0.2) vw *= vw * vw * 25.0;
+			float w = tri.x * tri.y * tri.z * vw;
+			sum += w * irr;
+			wsum += w;
+		}
+		if (wsum <= 1e-12) continue;
+		acc += f * sum / wsum;
+		rest -= f;
+	}
+	return acc + rest * vec4(0.0, 0.0, 0.0, 1.0);
+}
 vec3 gi_irradiance(vec3 p, vec3 n, vec3 v, vec4 origin, vec4 step, vec4 dims) {
 	float sp = min(step.x, min(step.y, step.z));
 	vec3 bp = p + (n * 0.2 + v * 0.8) * (step.w * sp);

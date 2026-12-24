@@ -152,6 +152,7 @@ layout(set = 3, binding = 1) uniform Surface {
 	vec4 sp_t1;
 	vec4 sp_t2;
 	vec4 sp_t3;
+	vec4 rel;
 };
 vec4 sp_tint(int k) { return k == 0 ? sp_t0 : k == 1 ? sp_t1 : k == 2 ? sp_t2 : sp_t3; }
 
@@ -170,6 +171,7 @@ layout(location = 1) out vec4 out_nd;
 
 vec2 pom_off = vec2(0.0);
 vec3 sss_d = vec3(0.0);
+vec4 gi_sky = vec4(0.0, 0.0, 0.0, 1.0);
 vec3 sss_k = vec3(1.0);
 float sss_w = 1.0;
 float cor_w = 1.0;
@@ -189,6 +191,7 @@ vec4 atsa(sampler2DArray s, vec2 u, float l, vec2 dx, vec2 dy) { if (!at_on) ret
 float wfall_st() { return max(smoothstep(0.7, 0.3, abs(normalize(in_nrm).y)), int(misc.y + 0.5) == 4 ? clamp(shade_a.w - 1.0, 0.0, 1.0) : 0.0); }
 vec2 wfall_p() { return vec2(in_uv.x * 7.0, in_uv.y * 3.7 - cluster.w * 2.2); }
 vec3 sp_w = vec3(0.0, 1.0, 0.0);
+float rel_sun = 1.0;
 vec3 sp_g = vec3(0.0, 1.0, 0.0);
 vec3 sp_dx = vec3(0.0);
 vec3 sp_dy = vec3(0.0);
@@ -826,6 +829,7 @@ vec3 env_lobe(vec3 nn, vec3 v, float rough, vec3 gn, vec3 oc, vec4 sr, vec4 rr) 
 		vec4 p = probe_mix(d, rough * env.z, true);
 		e = p.rgb + e * p.w;
 	}
+	if (gi_sky.a < 1.0) { float o = so_lag(max(dot(nn, v), 1e-4), gi_sky.a, rough * rough); e = e * o + gi_sky.rgb * (1.0 - o); }
 	vec3 eo = e * spec_occ(r, max(dot(nn, v), 1e-4), rough, gn, oc.x, oc.y, oc.z);
 	if (rr.a > 2.5) eo = mix(eo, rr.rgb, clamp(rr.a - 3.0, 0.0, 1.0));
 	else if (rr.a > 0.5) eo = mix(eo, rr.a > 1.5 ? e : rr.rgb, 1.0 - smoothstep(0.7 * rtr.y, rtr.y, rough));
@@ -926,7 +930,7 @@ vec3 ambient_env(vec3 n, vec3 v, vec3 base_rgb, vec3 albedo, vec3 f0, float roug
 	if (model == 2) spec += shade_b.z * env_lobe(q.gn, v, shade_b.w, gn, oc, sr, vec4(0.0)) * env_ef(vec3(0.02), 1.0, ms_lut(max(dot(q.gn, v), 1e-4), shade_b.w), vec3(1.0));
 	if (model == 7) spec *= 0.35;
 	vec3 rgb = albedo * max(kd, vec3(0.0)) * irr * dao * (1.0 - x.trans) + spec;
-	if (model == 5) rgb += albedo * shade_a.rgb * (use_gi ? gi_irr : env_irr(-n)) * dao;
+	if (model == 5) rgb += albedo * shade_a.rgb * (gi_origin.w < -0.5 && use_gi ? gi_sky.rgb + gi_sky.a * env_irr(-n) : use_gi ? gi_irr : env_irr(-n)) * dao;
 	if (x.trans > 0.0) rgb += x.trans * transmitted(n, v, rough, base_rgb, ef, x);
 	float sm = vmax3(x.sheen_c);
 	if (sm > 0.0) rgb = rgb * (1.0 - sm * sheen_e(n_v, x.sheen_r)) + x.sheen_c * sheen_e(n_v, x.sheen_r) * irr * dao;
@@ -980,7 +984,8 @@ vec4 rt_refl(vec3 rp, vec3 n, vec3 gn, vec3 v, float rough) {
 	vec3 sd = normalize(to_sun.xyz);
 	if (dot(hn, sd) > 0.0 && dot(sun_rgb.rgb, vec3(1.0)) > 0.0 && gi_visible(p, sd, 1e4)) e += light_term(hn, -d, sd, sun_rgb.rgb, alb, f0, hr, vec3(1.0), vec3(1.0));
 	vec3 ind = vec3(0.0);
-	if (gi.x > 0.5) ind = gi_irradiance(p, hn, -d, gi_origin, gi_step, gi_dims);
+	if (gi.x > 0.5 && gi_origin.w < -0.5) { vec4 g = gi_rings(p, hn, -d, gi_origin, gi_step, gi_dims); ind = g.rgb + g.a * env_irr(hn); }
+	else if (gi.x > 0.5) ind = gi_irradiance(p, hn, -d, gi_origin, gi_step, gi_dims);
 	else if (env.x > 0.5 || probe_n.x > 0.5) ind = env_irr(hn);
 	else ind = mix(mix(ground.rgb, zenith.rgb, hn.y * 0.5 + 0.5), horizon.rgb, 0.5 * (1.0 - abs(hn.y))) * screen.w;
 	vec3 r2 = normalize(mix(reflect(d, hn), hn, hr * hr));
@@ -1061,6 +1066,57 @@ void main() {
 	vec2 uy = in_world.xz * tri.x;
 	vec2 uz = in_world.xy * tri.x;
 	vec2 ut = in_world.xz * tri.z;
+	vec2 rl_uv = uy;
+	vec2 rl_gx = sp_dx.xz * tri.x;
+	vec2 rl_gy = sp_dy.xz * tri.x;
+	int rl_ax = 1;
+	float rl_in = 0.0;
+#ifndef SURF_LITE
+	if (tp && rel.x + rel.y > 0.0) {
+		vec3 vd = eye.xyz - in_world;
+		float rl_d = length(vd);
+		vd /= max(rl_d, 1e-4);
+		rl_ax = sp_w.x > sp_w.y ? (sp_w.x > sp_w.z ? 0 : 2) : (sp_w.y > sp_w.z ? 1 : 2);
+		vec2 vt = rl_ax == 0 ? vd.zy : rl_ax == 1 ? vd.xz : vd.xy;
+		vec2 lt = rl_ax == 0 ? to_sun.zy : rl_ax == 1 ? to_sun.xz : to_sun.xy;
+		float ln = to_sun[rl_ax] * sign(gw[rl_ax]);
+		if (rl_ax != 1) { rl_uv = rl_ax == 0 ? ux : uz; rl_gx = (rl_ax == 0 ? sp_dx.zy : sp_dx.xy) * tri.x; rl_gy = (rl_ax == 0 ? sp_dy.zy : sp_dy.xy) * tri.x; }
+		rl_in = (1.0 - smoothstep(3.0, 9.0, rl_d)) * smoothstep(0.6, 0.9, sp_w[rl_ax]);
+		float dp = rel.x * (1.0 - smoothstep(12.0, 20.0, rl_d)) * smoothstep(0.7, 0.95, sp_w[rl_ax]);
+		if (dp > 0.0) {
+			float vn = abs(vd[rl_ax]);
+			vec2 way = -vt / max(vn, 0.3) * dp;
+			int ns = int(mix(20.0, 7.0, vn) * (1.0 - 0.5 * smoothstep(5.0, 14.0, rl_d)) + 0.5);
+			float ds = 1.0 / float(ns);
+			float lay = 1.0;
+			vec2 q0 = rl_uv;
+			vec2 rp = q0;
+			float h = atsg(tex_mr, rp, rl_gx, rl_gy).a;
+			float ph = h;
+			for (int i = 0; i < 24; i++) {
+				if (i >= ns || h >= lay) break;
+				ph = h;
+				lay -= ds;
+				rp += way * ds;
+				h = atsg(tex_mr, rp, rl_gx, rl_gy).a;
+			}
+			float ra = max(h - lay, 0.0);
+			float rb = max(lay + ds - ph, 0.0);
+			float back = lay < 1.0 ? ra / max(ra + rb, 1e-4) : 0.0;
+			rp -= way * ds * back;
+			lay += ds * back;
+			vec2 off = rp - q0;
+			rl_uv = rp;
+			if (rl_ax == 0) ux += off; else if (rl_ax == 1) uy += off; else uz += off;
+			if (ln > 0.03) {
+				vec2 up = lt / max(ln, 0.2) * dp;
+				float hid = 0.0;
+				for (int i = 1; i < 6; i++) { float s = (1.0 - lay) * float(i) * 0.19; hid = max(hid, (atsg(tex_mr, rp + up * s, rl_gx, rl_gy).a - lay - s) * (1.3 - float(i) * 0.17)); }
+				rel_sun = 1.0 - clamp(hid * 7.0, 0.0, 1.0) * smoothstep(0.0, rel.x * 0.5, dp);
+			}
+		}
+	}
+#endif
 	vec4 tint;
 	if (tp) {
 		vec4 tb = vec4(0.0);
@@ -1072,13 +1128,29 @@ void main() {
 		tint = base * vc * smp(tex_base, buv);
 	}
 	if (model == 2) tint.rgb *= eye_ring(buv);
+	vec3 rl_n = vec3(0.0);
+#ifndef SURF_LITE
+	if (rl_in > 0.0 && rel.y > 0.0) {
+		vec2 du = rl_uv * 7.3 + 0.37;
+		vec2 dn = (atsg(tex_normal, du, rl_gx * 7.3, rl_gy * 7.3).xy * 2.0 - 1.0) * params.z * rel.y * rl_in;
+		rl_n = rl_ax == 0 ? vec3(0.0, dn.y, dn.x) : rl_ax == 1 ? vec3(dn.x, 0.0, dn.y) : vec3(dn.xy, 0.0);
+		tint.rgb *= 1.0 + (atsg(tex_mr, du, rl_gx * 7.3, rl_gy * 7.3).a - 0.5) * rel.y * rl_in * 0.7;
+	}
+	if (!sp && rel.z > 0.0) { vec2 mq = in_world.xz + in_world.y * vec2(0.71, -0.53); tint.rgb *= mix(vec3(1.0), mix(vec3(0.8, 0.82, 0.86), vec3(1.16, 1.13, 1.08), at_n(mq * 0.13 + 17.0) * 0.6 + at_n(mq * 0.71 - 5.0) * 0.4), rel.z); }
+	vec4 sp_o[4];
+	float rl_h = sp && rel.w > 0.5 ? atsg(tex_mr, uy, rl_gx, rl_gy).a : 0.0;
+#endif
 	vec4 spf = vec4(0.0);
 	float spb = 1.0;
 	if (sp) {
 		vec4 w = in_col * smoothstep(sp_p.x - 0.1, sp_p.x + 0.1, gw.y);
 		if (at_on) { float en = at_n(in_world.xz * 1.3) + at_n(in_world.xz * 4.7) * 0.5 - 0.75; w = clamp(w + en * w * (1.0 - w) * 2.4, 0.0, 1.0); }
 		float wb = max(1.0 - (w.x + w.y + w.z + w.w), 0.0);
+#ifdef SURF_LITE
 		float eb = wb > 0.001 ? wb + dot(tint.rgb, vec3(0.333)) * 0.5 : -1.0;
+#else
+		float eb = wb > 0.001 ? wb + (rel.w > 0.5 ? rl_h * 0.7 : dot(tint.rgb, vec3(0.333)) * 0.5) : -1.0;
+#endif
 		float mx = eb;
 		vec4 e = vec4(-1.0);
 		vec3 sa[4];
@@ -1087,7 +1159,12 @@ void main() {
 			if (sp_s[k] > 0.0 && w[k] > 0.001) {
 				vec3 tx = atst(tex_ext_s, sp_s[k], sp_a[k]).rgb;
 				sa[k] = sp_tint(k).rgb * vc.rgb * mix(tx, vec3(dot(tx, vec3(0.2126, 0.7152, 0.0722))), sp_p.z);
+#ifdef SURF_LITE
 				e[k] = w[k] + dot(sa[k], vec3(0.333)) * 0.5;
+#else
+				sp_o[k] = sp_m[k] < 0.0 ? vec4(-1.0) : atst(tex_ext_l, sp_s[k], sp_m[k]);
+				e[k] = w[k] + (rel.w > 0.5 && sp_o[k].r >= 0.0 ? sp_o[k].a * 0.7 : dot(sa[k], vec3(0.333)) * 0.5);
+#endif
 				mx = max(mx, e[k]);
 			}
 		}
@@ -1200,12 +1277,13 @@ void main() {
 #ifdef SURF_LITE
 			sm += mr * spf[k];
 #else
-			sm += (sp_m[k] < 0.0 ? mr : atst(tex_ext_l, sp_s[k], sp_m[k])) * spf[k];
+			sm += (sp_m[k] < 0.0 ? mr : sp_o[k]) * spf[k];
 #endif
 		}
 		n = normalize(sn);
 		mr = sm;
 	}
+	if (rl_in > 0.0) n = normalize(n + rl_n);
 #ifdef SURF_BAKE
 	out_rgba = vec4(tint.rgb, 1.0);
 	out_nd = vec4(n, gl_FragCoord.z);
@@ -1318,7 +1396,7 @@ void main() {
 		rough = min(max(rough, 0.0525) + max(dn.x, max(dn.y, dn.z)) + clamp(0.25 * (1.0 / max(tl, 0.25) - 1.03), 0.0, 0.1) * params.z, 1.0);
 	}
 	float occm = 1.0 + params.w * ((tp ? mr.r : smp(tex_occlusion, xuv(uv_sets.w, xm_occ, xo1.zw)).r) - 1.0);
-	uvec2 sgq = ssgi.x > 0.5 && alpha.x < 1.5 ? ssgi_px[int(gl_FragCoord.y) * int(ssgi.y) + int(gl_FragCoord.x)] : uvec2(0u, packHalf2x16(vec2(0.0, -1.0)));
+	uvec2 sgq = ssgi.x > 0.5 && ssgi.x < 1.5 && alpha.x < 1.5 ? ssgi_px[int(gl_FragCoord.y) * int(ssgi.y) + int(gl_FragCoord.x)] : uvec2(0u, packHalf2x16(vec2(0.0, -1.0)));
 	vec4 sg = vec4(unpackHalf2x16(sgq.x), unpackHalf2x16(sgq.y));
 	float aos = sg.w >= 0.0 ? mix(1.0, sg.w, ssgi.w) : (eye.w > 0.5 ? texture(tex_ao, gl_FragCoord.xy * screen.xy).r : 1.0);
 	if (model == 5) aos = mix(aos, 1.0, shade_b.x);
@@ -1454,7 +1532,7 @@ void main() {
 	vec3 gn = normalize(in_nrm);
 	if (!gl_FrontFacing && alpha.z > 0.5) gn = -gn;
 	vec3 rp = in_world + gn * 2e-3;
-	float sv = (gi.y > 0.5 && to_sun.w > 0.5 ? ((model == 5 || dot(gn, l) > 0.0) && gi_visible(rp, l, 1e4) ? 1.0 : 0.0) : sun_visibility(in_world, model == 5 && dot(gn, l) < 0.0 ? -gn : gn)) * cst * cast_vis(in_world, 0);
+	float sv = (gi.y > 0.5 && to_sun.w > 0.5 ? ((model == 5 || dot(gn, l) > 0.0) && gi_visible(rp, l, 1e4) ? 1.0 : 0.0) : sun_visibility(in_world, model == 5 && dot(gn, l) < 0.0 ? -gn : gn)) * cst * cast_vis(in_world, 0) * rel_sun;
 	rgb += model == 7 ? fiber_term(n, v, l, sun_rgb.rgb * sun_under(in_world), albedo, kd, sv) : mat_term(n, v, l, sun_rgb.rgb * sun_under(in_world), albedo, f0_spec, rough, ms, kd, sv, q, x);
 	if (screen.z > 0.5) {
 		int cx = clamp(int(gl_FragCoord.x * screen.x * cluster.x), 0, int(cluster.x) - 1);
@@ -1510,7 +1588,12 @@ void main() {
 	sss_d *= uv_sets2.w;
 	vec3 direct = rgb;
 	bool use_gi = gi.x > 0.5;
-	vec3 gi_irr = use_gi ? gi_irradiance(in_world, n, v, gi_origin, gi_step, gi_dims) : vec3(0.0);
+	vec3 gi_irr = vec3(0.0);
+	if (use_gi && gi_origin.w < -0.5) {
+		if (ssgi.x > 1.5 && alpha.x < 1.5) { uvec2 hq = ssgi_px[int(gl_FragCoord.y) * int(ssgi.y) + int(gl_FragCoord.x)]; gi_sky = vec4(unpackHalf2x16(hq.x), unpackHalf2x16(hq.y)); }
+		else gi_sky = gi_rings(in_world, n, v, gi_origin, gi_step, gi_dims); 		gi_irr = gi_sky.rgb + gi_sky.a * env_irr(n);
+	}
+	else if (use_gi) gi_irr = gi_irradiance(in_world, n, v, gi_origin, gi_step, gi_dims);
 	float dao = use_gi ? (gi.z > 0.5 ? occ : 1.0) : occ;
 	float wdz = 0.0;
 	vec3 sea_lit = vec3(0.0);

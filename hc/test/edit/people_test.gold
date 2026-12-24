@@ -1,0 +1,46 @@
+use std
+into people_test.amni
+```amni
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import gfx.gltf;
+import edit.scene;
+import edit.lang;
+import edit.kits;
+import edit.people;
+import edit.view;
+let STEP = 3.0; let W = 1280; let H = 800;
+var FAILS = 0; var CAM edit::Cam; var SEL = -1;
+fn check(ok bool, what const byte[:]) { if ok { print("PASS ", what); } else { print("FAIL ", what); FAILS += 1; } }
+fn go(t const byte[:]) bool { var ok = true; for l in split(t, '\n') { if l.len > 0 && (!lang::exec(l, CAM, SEL) || lang::ERR.len > 0) { print("  ", l, " -> ", lang::ERR[..]); lang::ERR.clear(); ok = false; } } ok }
+fn aim(a float3, b float3) { CAM = edit::Cam { eye: a, target: b, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: W as f32, h: H as f32 }; }
+fn put(e edit::Ent) real { let a = gfx::time(); edit::set(e); editview::camera(CAM); editview::sync(); let ms = (gfx::time() - a) * 1000.0; people::hold(editview::ROW[SEL], people::body_of(SEL), CAM.eye); ms }
+fn sum(b int) real { let y = people::BODIES[b]; let n = people::BASES[y.base].vn; var s = 0.0; for k in n { let o = (y.v0 + k) * 26; s += gltf::verts[o] as real * (1 + k % 7) as real + gltf::verts[o + 1] as real * (1 + k % 11) as real + gltf::verts[o + 2] as real * (1 + k % 5) as real; } s }
+fn dots(face bool) {
+	let e0 = edit::E[edit::idx(SEL)]; let b = people::body_of(SEL); var good = 0; var bad = 0; var hid = 0; var slow = 0.0; var all = 0.0; var many = 0;
+	for g in people::GRIPS.len {
+		let q = people::GRIPS[g]; let near = q.bone[..] == "eye" || q.bone[..] == "neck"; if near != face { continue; } let _a = put(e0); if !people::SHOWN[g] { hid += 1; continue; }
+		var line byte[>..] = []; line.append(str("  ", q.key[..], if q.twin { " twin" } else { "" })); var best = 0.0; var wrong = false; var deep = false;
+		for way in 4 {
+			let dx = if way == 0 { STEP } else if way == 1 { -STEP } else { 0.0 }; let dy = if way == 2 { STEP } else if way == 3 { -STEP } else { 0.0 };
+			let _b = put(e0); let x0, y0 = edit::project(CAM, edit::r3(people::SPOTS[g])); people::grab(e0, b, g, CAM); let e1 = people::pull(e0, dx, dy); if dy != 0.0 && people::JN == 1 && e1.props[..] != e0.props[..] { deep = true; } let ms = put(e1); slow = max(slow, ms); all += ms; many += 1;
+			let x1, y1 = edit::project(CAM, edit::r3(people::SPOTS[g])); let f = ((x1 - x0) * dx + (y1 - y0) * dy) / (dx * dx + dy * dy); best = max(best, f); wrong = wrong || f < -0.1 || f > 1.7 || f != f; line.append(" "); edit::short(line, round(f * 100.0));
+		}
+		if (best > 0.4 || deep) && !wrong { good += 1; } else { bad += 1; } line.append("  mm:"); for v in people::REACH { line.append(" "); edit::short(line, round(v * 1000.0)); } print(line[..], if (best > 0.4 || deep) && !wrong { "" } else { "  <-- weak" });
+	}
+	print("  slowest drag step ", slow, " ms, average ", all / many as real, ", with nothing to do ", put(edit::E[edit::idx(SEL)])); let _z = put(e0); check(good > 0 && bad == 0, str(if face { "face" } else { "body" }, " dots follow the mouse: ", good, " good ", bad, " weak ", hid, " hidden from this side")[..]);
+}
+fn main() {
+	if !gfx::open_headless(64, 64) { print("people_test skipped (no device)"); return; }
+	people::ready(); editview::sky(); editview::size(W, H); var all byte[>..] = []; kits::casts(all); let names = split(all[..], ' '); var young = 0; var odd = 0;
+	for n in names { let r = kits::cast(n); if edit::of(r, "age", 0, 0.0) < 25.0 { young += 1; } if r.len == 0 { odd += 1; } } check(names.len >= 14 && young == 0 && odd == 0, str(names.len, " cast members, every one an adult")[..]);
+	aim(float3 { 0.18, 1.62, 0.82 }, float3 { 0.0, 1.58, 0.0 }); check(go("+ person Mara @0,0,0 ^0"), "adding a person by name"); SEL = edit::E[edit::find_name("Mara")].id; editview::camera(CAM); editview::sync(); let b = people::body_of(SEL); let art = editview::kit("holo.glb"); if b < 0 && file_mtime(art[..]) < 0 { print("people_test ", if FAILS == 0 { "ok" } else { "FAILED" }, " (the cast models are not in this copy, so the body checks were skipped)"); editview::reset(); gfx::close(); return; } check(b >= 0, "the person has a body"); check(people::called(edit::E[edit::idx(SEL)])[..] == "mara", "the cast name is found from the name"); if b < 0 { return; }
+	let _p = put(edit::E[edit::idx(SEL)]); dots(true); aim(float3 { 0.7, 1.1, 2.9 }, float3 { 0.0, 0.9, 0.0 }); let _q = put(edit::E[edit::idx(SEL)]); dots(false);
+	let e0 = edit::E[edit::idx(SEL)]; let s0 = sum(people::body_of(SEL)); var e1 = people::surprise(e0, 4242); let _r = put(e1); let s1 = sum(people::body_of(SEL)); check(s1 != s0 && s1 == s1, "a random person differs and stays finite"); let _s = put(people::plain(e1)); let s2 = sum(people::body_of(SEL)); check(abs(s2 - s0) < 1.0e-3, "starting over restores the same shape");
+	for g in people::GRIPS.len { people::grab(e0, people::body_of(SEL), g, CAM); let _t = put(people::pull(e0, 5000.0, -5000.0)); let s = sum(people::body_of(SEL)); if s != s { check(false, str("a wild drag broke ", people::GRIPS[g].key[..])[..]); } } let _u = put(e0); check(abs(sum(people::body_of(SEL)) - s0) < 1.0e-3, "wild drags stay in range and undo cleanly");
+	editview::reset(); gfx::close(); print("people_test ", if FAILS == 0 { "ok" } else { "FAILED" }); if FAILS > 0 { exit(1); }
+}
+```

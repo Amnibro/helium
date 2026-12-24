@@ -1,5 +1,6 @@
 layout(local_size_x = 64) in;
 layout(std430, set = 0, binding = 0) readonly buffer Rays { vec4 rays[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Pick { int pick[]; };
 layout(std430, set = 1, binding = 0) buffer Irr { vec4 probe_irr[]; };
 layout(std430, set = 1, binding = 1) buffer Dist { vec2 probe_dist[]; };
 layout(set = 2, binding = 0) uniform Gi { vec4 origin; vec4 step; vec4 dims; vec4 rot0; vec4 rot1; vec4 rot2; vec4 params; vec4 to_sun; vec4 sun_rgb; vec4 zenith; vec4 horizon; vec4 ground; vec4 light_pos[16]; vec4 light_rgb[16]; vec4 light_dir[16]; vec4 env; vec4 env_rot; vec4 fast; };
@@ -22,12 +23,19 @@ vec3 gi_dir(int r, int n) {
 }
 void main() {
 	int id = int(gl_GlobalInvocationID.x);
-	int np = int(dims.x * dims.y * dims.z);
+	bool rings = origin.w < -0.5;
+	int np = rings ? int(fast.w) : int(dims.x * dims.y * dims.z);
 	int nr = int(dims.w);
 	int per = GI_IRR * GI_IRR + GI_DIST * GI_DIST;
 	if (id >= np * per) return;
-	int pi = id / per;
-	int k = id - pi * per;
+	int slot = id / per;
+	int k = id - slot * per;
+	int pi = rings ? pick[slot] & 65535 : slot;
+	float age = rings ? float(pick[slot] >> 16) : 1e6;
+	float far = params.z;
+	if (rings) { int ring = pi / int(dims.x * dims.y * dims.z); far = step.x * 2.6; for (int i = 0; i < 4; i++) { if (i >= ring) break; far *= step.y; } }
+	float open = 0.0;
+	float back = 0.0;
 	bool irr = k < GI_IRR * GI_IRR;
 	int res = irr ? GI_IRR : GI_DIST;
 	int tx = irr ? k : k - GI_IRR * GI_IRR;
@@ -37,13 +45,14 @@ void main() {
 	float ws = 0.0;
 	for (int r = 0; r < 1024; r++) {
 		if (r >= nr) break;
-		vec4 ray = rays[pi * nr + r];
+		vec4 ray = rays[slot * nr + r];
 		vec3 rd = gi_dir(r, nr);
 		float c = max(dot(dir, rd), 0.0);
-		if (irr) { sum += ray.rgb * c; ws += c; }
-		else { float w = pow(c, 50.0); float t = min(abs(ray.w), params.z); ds += vec2(t, t * t) * w; ws += w; }
+		if (ray.w < 0.0) back += 1.0;
+		if (irr) { sum += ray.rgb * c; ws += c; if (ray.w > 9e3) open += c; }
+		else { float w = pow(c, 50.0); float t = min(abs(ray.w), far); ds += vec2(t, t * t) * w; ws += w; }
 	}
-	float h = params.y > 0.0 ? min(params.y, fast.x) : 0.0;
-	if (irr) { vec3 v = ws > 0.0 ? sum / ws : vec3(0.0); int o = pi * GI_IRR * GI_IRR + tx; vec3 old = probe_irr[o].rgb; float rel = length(v - old) / max(max(length(v), length(old)), 1e-4); float hh = fast.y > 0.0 && rel > fast.y && h > 0.0 ? min(h, fast.z) : h; probe_irr[o] = vec4(mix(v, old, hh), 1.0); }
-	else { vec2 v = ws > 0.0 ? ds / ws : vec2(params.z, params.z * params.z); int o = pi * GI_DIST * GI_DIST + tx; probe_dist[o] = mix(v, probe_dist[o], h); }
+	float h = params.y > 0.0 ? min(min(params.y, fast.x), age / (age + 1.0)) : 0.0;
+	if (irr) { vec3 v = ws > 0.0 ? sum / ws : vec3(0.0); int o = pi * GI_IRR * GI_IRR + tx; vec3 old = probe_irr[o].rgb; float was = probe_irr[o].a; if (rings && was < 0.0) h = 0.0; float rel = length(v - old) / max(max(length(v), length(old)), 1e-4); float hh = fast.y > 0.0 && rel > fast.y && h > 0.0 ? min(h, fast.z) : h; probe_irr[o] = rings ? (back > 0.25 * float(nr) ? vec4(0.0, 0.0, 0.0, -1.0) : vec4(mix(v, old, hh), mix(ws > 0.0 ? open / ws : 1.0, was, h))) : vec4(mix(v, old, hh), 1.0); }
+	else { vec2 v = ws > 0.0 ? ds / ws : vec2(far, far * far); int o = pi * GI_DIST * GI_DIST + tx; probe_dist[o] = mix(v, probe_dist[o], h); }
 }

@@ -1,0 +1,72 @@
+use std
+into gen.amni
+```amni
+namespace gen;
+import std;
+import math;
+import edit.scene;
+struct Room { x int, z int, w int, h int, far int }
+var R = 7; var W = 0; var H = 0; var C = 2.0; var TALL = 2.7; var O float3; var OX bool[>..] = []; var OZ bool[>..] = [];
+fn roll(n int) int { R = (R * 1103515245 + 12345) % 2147483648; (R / 65536) % max(n, 1) }
+fn three(out byte[>..]&, x real, y real, z real) { edit::short(out, x); out.push(44); edit::short(out, y); out.push(44); edit::short(out, z); }
+fn part(out byte[>..]&, what const byte[:], x real, y real, z real, sx real, sy real, sz real, more const byte[:]) { out.append(str("+ ", what, " @")); three(out, x, y, z); if sx > 0.0 { out.append(" *"); three(out, sx, sy, sz); } if more.len > 0 { out.push(32); out.append(more); } out.push(10); }
+fn spot(out byte[>..]&, names byte[>..]&, name const byte[:], x real, z real) { part(out, str("group ", name)[..], x, O.y as real, z, 0.0, 0.0, 0.0, ""); if names.len > 0 { names.push(32); } names.append(name); }
+fn setup(o const byte[:], cell real) { C = edit::of(o, "cell", 0, cell); TALL = edit::of(o, "tall", 0, 2.7); R = (edit::of(o, "seed", 0, 1.0) * 7919.0) as int + 17; for _k in 7 { let _r = roll(7); } O = edit::vec(o, "at", float3 { 0.0, 0.0, 0.0 }); }
+fn px(x real) real { O.x as real + (x - W as real * 0.5) * C }
+fn pz(z real) real { O.z as real + (z - H as real * 0.5) * C }
+fn fence(out byte[>..]&) {
+	let t = 0.3; let y = O.y as real + TALL * 0.5;
+	for j in H + 1 { var a = -1; for x in W + 1 { let on = x < W && OZ[j * W + x]; if on && a < 0 { a = x; } if !on && a >= 0 { part(out, "wall", px((a + x) as real * 0.5), y, pz(j as real), (x - a) as real * C + t, TALL, t, ""); a = -1; } } }
+	for i in W + 1 { var a = -1; for z in H + 1 { let on = z < H && OX[z * (W + 1) + i]; if on && a < 0 { a = z; } if !on && a >= 0 { part(out, "wall", px(i as real), y - 0.005, pz((a + z) as real * 0.5), t, TALL - 0.01, (z - a) as real * C - t, ""); a = -1; } } }
+}
+fn drop(out byte[>..]&, items const byte[:], k int, x real, z real) { var n = 1; for c in items { if c == 44 { n += 1; } } var w byte[>..] = []; var j = 0; for c in items { if c == 44 { j += 1; } else if j == k % n { w.push(c); } } if w.len > 0 { part(out, w[..], x, O.y as real + (if w[..] == "lamp" { TALL - 0.5 } else { 1.0 }), z, 0.0, 0.0, 0.0, ""); } }
+fn maze(out byte[>..]&, names byte[>..]&, w int, h int, o const byte[:]) {
+	setup(o, 3.4); W = clamp(w, 2, 41); H = clamp(h, 2, 41); OX.clear(); OX.resize((W + 1) * H, true); OZ.clear(); OZ.resize(W * (H + 1), true); var seen bool[>..] = []; seen.resize(W * H, false); var stack int[>..] = []; let s0 = (H - 1) * W + W / 2; stack.push(s0); seen[s0] = true; var first = true;
+	while stack.len > 0 { let c = stack[stack.len - 1]; let x = c % W; let z = c / W; var ways int[>..] = []; for d in 4 { let nx = x + [1, -1, 0, 0][d]; let nz = z + [0, 0, 1, -1][d]; if nx >= 0 && nz >= 0 && nx < W && nz < H && !seen[nz * W + nx] { ways.push(d); } } if ways.len == 0 { stack.pop(); continue; } let d = if first { ways[ways.len - 1] } else { ways[roll(ways.len)] }; first = false; open(x, z, d); let n = c + [1, -1, W, -W][d]; seen[n] = true; stack.push(n); }
+	for _k in ((W * H) as real * edit::of(o, "loops", 0, 0.07)) as int { let x = roll(W - 1); let z = roll(H - 1); open(x, z, if roll(2) == 0 { 0 } else { 2 }); }
+	part(out, "floor", O.x as real, O.y as real - 0.1, O.z as real, W as real * C + 0.3, 0.2, H as real * C + 0.3, ""); fence(out);
+	var far int[>..] = []; far.resize(W * H, -1); far[s0] = 0; var q int[>..] = []; q.push(s0); var k = 0; while k < q.len { let c = q[k]; k += 1; for d in 4 { if shut(c % W, c / W, d) { continue; } let n = c + [1, -1, W, -W][d]; if far[n] < 0 { far[n] = far[c] + 1; q.push(n); } } }
+	let last = q[q.len - 1]; var ends int[>..] = []; k = q.len - 2; while k > 0 { var ways = 0; for d in 4 { if !shut(q[k] % W, q[k] / W, d) { ways += 1; } } if ways == 1 && ends.len < 9 { ends.push(q[k]); } k -= 1; }
+	k = q.len - 2; while k > 0 && ends.len < min(9, W * H - 2) { var have = false; for e in ends { have = have || e == q[k]; } if !have { ends.push(q[k]); } k -= 1; }
+	spot(out, names, "Start", px((s0 % W) as real + 0.5), pz((s0 / W) as real + 0.5)); spot(out, names, "End", px((last % W) as real + 0.5), pz((last / W) as real + 0.5)); for e, j in ends { spot(out, names, str("Dead", j + 1)[..], px((e % W) as real + 0.5), pz((e / W) as real + 0.5)); }
+	var items = edit::val(o, "put"); if items.len > 0 { var n = 0; for c, j in q { var have = c == s0 || c == last; for e in ends { have = have || e == c; } if !have && j % 3 == 1 { drop(out, items[..], n, px((c % W) as real + 0.5), pz((c / W) as real + 0.5)); n += 1; } } }
+}
+fn open(x int, z int, d int) { if d == 0 { OX[z * (W + 1) + x + 1] = false; } else if d == 1 { OX[z * (W + 1) + x] = false; } else if d == 2 { OZ[(z + 1) * W + x] = false; } else { OZ[z * W + x] = false; } }
+fn shut(x int, z int, d int) bool { if d == 0 { OX[z * (W + 1) + x + 1] } else if d == 1 { OX[z * (W + 1) + x] } else if d == 2 { OZ[(z + 1) * W + x] } else { OZ[z * W + x] } }
+fn dungeon(out byte[>..]&, names byte[>..]&, n int, o const byte[:]) {
+	setup(o, 1.7); let want = clamp(n, 2, 24); W = 21 + want * 5; H = W; var on bool[>..] = []; on.resize(W * H, false); var rooms Room[>..] = []; var tries = 0;
+	while rooms.len < want && tries < 7000 { tries += 1; let w = 5 + roll(4); let h = 5 + roll(4); let near_ = rooms.len > 0 && tries % 70 != 0; let b = if near_ { rooms[roll(rooms.len)] } else { Room { x: W / 2 - 3, z: H / 2 - 3, w: 1, h: 1, far: 0 } }; let x = clamp(b.x + roll(31) - 15, 1, W - w - 1); let z = clamp(b.z + roll(31) - 15, 1, H - h - 1); var ok = true; for r in rooms { ok = ok && (x + w + 2 <= r.x || r.x + r.w + 2 <= x || z + h + 2 <= r.z || r.z + r.h + 2 <= z); } if !ok { continue; }
+		if rooms.len > 0 { var best = 0; for r, k in rooms { if abs(r.x + r.w / 2 - x - w / 2) + abs(r.z + r.h / 2 - z - h / 2) < abs(rooms[best].x + rooms[best].w / 2 - x - w / 2) + abs(rooms[best].z + rooms[best].h / 2 - z - h / 2) { best = k; } } let r = rooms[best]; let ax = x + w / 2; let az = z + h / 2; let bx = r.x + r.w / 2; let bz = r.z + r.h / 2; for q in min(ax, bx)..max(ax, bx) + 2 { on[az * W + q] = true; on[(az + 1) * W + q] = true; } for q in min(az, bz)..max(az, bz) + 2 { on[q * W + bx] = true; on[q * W + bx + 1] = true; } }
+		for zz in z..z + h { for xx in x..x + w { on[zz * W + xx] = true; } } rooms.push(Room { x: x, z: z, w: w, h: h, far: -1 }); }
+	var far int[>..] = []; far.resize(W * H, -1); var q int[>..] = []; let s0 = (rooms[0].z + rooms[0].h / 2) * W + rooms[0].x + rooms[0].w / 2; q.push(s0); far[s0] = 0; var k = 0; while k < q.len { let c = q[k]; k += 1; for d in 4 { let m = c + [1, -1, W, -W][d]; if m >= 0 && m < W * H && on[m] && far[m] < 0 { far[m] = far[c] + 1; q.push(m); } } }
+	for r, j in rooms { rooms[j].far = far[(r.z + r.h / 2) * W + r.x + r.w / 2]; } for a in rooms.len { for b in a + 1..rooms.len { if rooms[b].far < rooms[a].far { let t = rooms[a]; rooms[a] = rooms[b]; rooms[b] = t; } } }
+	let mx = rooms[0].x as real + rooms[0].w as real * 0.5; let mz = rooms[0].z as real + rooms[0].h as real * 0.5; O.x += ((W as real * 0.5 - mx) * C) as f32; O.z += ((H as real * 0.5 - mz) * C) as f32;
+	OX.clear(); OX.resize((W + 1) * H, false); OZ.clear(); OZ.resize(W * (H + 1), false); for z in H { for x in W { if !on[z * W + x] { continue; } OX[z * (W + 1) + x] = x == 0 || !on[z * W + x - 1]; OX[z * (W + 1) + x + 1] = x == W - 1 || !on[z * W + x + 1]; OZ[z * W + x] = z == 0 || !on[(z - 1) * W + x]; OZ[(z + 1) * W + x] = z == H - 1 || !on[(z + 1) * W + x]; } }
+	for z in H { var x = 0; while x < W { if !on[z * W + x] { x += 1; continue; } var b = x; while b < W && on[z * W + b] { b += 1; } var e = z + 1; var more = true; while more && e < H { for i in x..b { more = more && on[e * W + i]; } if more { e += 1; } } for j in z..e { for i in x..b { on[j * W + i] = false; } } part(out, "floor", px((x + b) as real * 0.5), O.y as real - 0.1, pz((z + e) as real * 0.5), (b - x) as real * C, 0.2, (e - z) as real * C, ""); if edit::has(o, "ceil") { part(out, "floor", px((x + b) as real * 0.5), O.y as real + TALL + 0.1, pz((z + e) as real * 0.5), (b - x) as real * C, 0.2, (e - z) as real * C, ""); } x = b; } }
+	fence(out); for r, j in rooms { let x = px(r.x as real + r.w as real * 0.5); let z = pz(r.z as real + r.h as real * 0.5); if j == 0 { spot(out, names, "Start", x, z); } if j == rooms.len - 1 { spot(out, names, "End", x, z); } spot(out, names, str("Room", j + 1)[..], x, z); }
+	var items = edit::val(o, "put"); if items.len > 0 { for r, j in rooms { if j > 0 { for i in 2 { drop(out, items[..], j * 2 + i, px(r.x as real + 1.0 + roll(r.w * 10 - 20) as real * 0.1), pz(r.z as real + 1.0 + roll(r.h * 10 - 20) as real * 0.1)); } } } }
+}
+fn house(out byte[>..]&, me const byte[:], x real, z real, yaw real, w real, d real, lit bool) {
+	let h = 2.7; let up = d * 0.42; let t = 0.25; let door = 1.3; let on = str(">", me); let a = atan2(up, d * 0.5); let deg = a * 57.29577951308232; let run = sqrt(up * up + d * d * 0.25) + 0.5; let side = w * 0.5 - door * 0.5;
+	out.append(str("+ group ", me, " @")); three(out, x, O.y as real, z); out.append(" ^"); edit::short(out, yaw); out.push(10);
+	part(out, "floor", 0.0, 0.04, 0.0, w, 0.1, d, on[..]); part(out, "floor", 0.0, 0.03, d * 0.5 + 0.6, 1.9, 0.12, 1.2, on[..]); part(out, "wall", 0.0, h * 0.5, -d * 0.5, w, h, t, on[..]); part(out, "wall", 0.0, (h + 2.2) * 0.5, d * 0.5, door, h - 2.2, t, on[..]);
+	for k in 2 { let s = k as real * 2.0 - 1.0; let wx = s * (door + side) * 0.5;
+		part(out, "wall", s * w * 0.5, h * 0.5, 0.0, t, h, d, on[..]); part(out, "wall", wx, h * 0.5, d * 0.5, side, h, t, on[..]); part(out, "gable", 0.0, h + up * 0.5, s * d * 0.25, w, up, d * 0.5, str(if k == 0 { "^180 " } else { "" }, on[..])[..]);
+		var tilt byte[>..] = []; tilt.push(94); edit::short(tilt, s * deg); tilt.append(",0,0 "); tilt.append(on[..]); part(out, "roof", 0.0, h + up * 0.5 - sin(a) * 0.25 + cos(a) * 0.08, s * (d * 0.25 + cos(a) * 0.25 + sin(a) * 0.08), w + 0.9, 0.16, run, tilt[..]);
+		for j in 2 { part(out, "beam", s * w * 0.5, h * 0.5, (j as real - 0.5) * d, 0.3, h, 0.3, on[..]); } part(out, "beam", 0.0, h, s * d * 0.5, w + 0.3, 0.2, 0.32, on[..]); part(out, "beam", s * (door * 0.5 + 0.06), 1.1, d * 0.5, 0.14, 2.2, 0.34, on[..]);
+		if side > 1.2 { part(out, "pane", wx, 1.5, d * 0.5, 0.8, 0.8, t + 0.06, on[..]); for j in 2 { part(out, "beam", wx, 1.05 + j as real * 0.9, d * 0.5, 1.0, 0.1, t + 0.14, on[..]); part(out, "beam", wx + (j as real - 0.5) * 0.9, 1.5, d * 0.5, 0.1, 0.9, t + 0.13, on[..]); } } part(out, "pane", s * w * 0.5, 1.5, 0.0, t + 0.06, 0.8, 0.9, on[..]); for j in 2 { part(out, "beam", s * w * 0.5, 1.05 + j as real * 0.9, 0.0, t + 0.14, 0.1, 1.1, on[..]); } }
+	part(out, "beam", 0.0, 2.25, d * 0.5, door + 0.26, 0.14, 0.34, on[..]); part(out, "beam", 0.0, h + up + 0.1, 0.0, w + 0.9, 0.16, 0.22, on[..]); part(out, "wall", w * 0.3, h + up * 0.9, -d * 0.2, 0.6, 1.8, 0.6, on[..]); if lit { part(out, "light", 0.0, 2.1, 0.0, 0.0, 0.0, 0.0, str("#fa5 power:5 range:7 ", on[..])[..]); }
+}
+fn town(out byte[>..]&, names byte[>..]&, n0 int, r0 real, o const byte[:]) {
+	setup(o, 2.0); let n = clamp(n0, 1, 21); let r = max(r0, n as real * 9.5 / 6.283185307179586); let x0 = O.x as real; let z0 = O.z as real; let y = O.y as real + 0.02;
+	part(out, "floor", x0, y, z0, 13.0, 0.06, 13.0, "^45"); part(out, "floor", x0, y - 0.005, z0 - r * 0.9, 3.0, 0.06, r * 1.8, ""); part(out, "floor", x0, y - 0.005, z0 + r * 0.9, 3.0, 0.06, r * 1.8, "");
+	for k in n { let a = (k as real + (if n % 2 == 0 { 0.5 } else { 0.0 })) * 360.0 / n as real + (roll(9) - 4) as real; let s = sin(a * 0.017453292519943295); let c = cos(a * 0.017453292519943295); let far = r + (roll(30) as real) * 0.1; let w = 6.4 + roll(20) as real * 0.1; let d = 5.0 + roll(14) as real * 0.1; let me = str("House", k + 1); house(out, me[..], x0 + s * far, z0 + c * far, a + 180.0, w, d, k < 3); if names.len > 0 { names.push(32); } names.append(me[..]); var turn byte[>..] = []; turn.push(94); edit::short(turn, a); part(out, "floor", x0 + s * (far - d * 0.5) * 0.5, y - 0.01, z0 + c * (far - d * 0.5) * 0.5, 1.9, 0.06, far - d * 0.5 - 1.0, turn[..]); part(out, "crate", x0 + s * (far - d * 0.5 - 0.7) + c * 2.6, O.y as real + 0.5, z0 + c * (far - d * 0.5 - 0.7) - s * 2.6, 0.9, 0.9, 0.9, turn[..]); }
+	part(out, "post Well", x0, O.y as real + 0.45, z0, 1.9, 0.9, 1.9, ""); part(out, "cylinder WellWater", x0, O.y as real + 0.9, z0, 1.5, 0.03, 1.5, "#0b1a22 rough:.05 ghost"); for k in 2 { let s = k as real * 2.0 - 1.0; part(out, "beam", x0 + s * 0.85, O.y as real + 1.4, z0, 0.14, 1.9, 0.14, ""); part(out, "roof", x0, O.y as real + 2.5, z0 + s * 0.45, 2.3, 0.1, 1.15, if k == 0 { "^-35,0,0" } else { "^35,0,0" }); }
+	for k in 4 { let s = [1.0, 1.0, -1.0, -1.0][k] * 5.7; let c = [1.0, -1.0, 1.0, -1.0][k] * 5.7; part(out, "beam", x0 + s, O.y as real + 1.4, z0 + c, 0.15, 2.8, 0.15, ""); part(out, "pane", x0 + s, O.y as real + 2.95, z0 + c, 0.34, 0.4, 0.34, "glow:7"); part(out, "light", x0 + s, O.y as real + 3.3, z0 + c, 0.0, 0.0, 0.0, "#fa5 power:9 range:12"); } spot(out, names, "Plaza", x0, z0 + 4.0);
+}
+fn make(out byte[>..]&, names byte[>..]&, what const byte[:], o const byte[:]) bool {
+	let a, b = edit::token(o, 0); let c, d = edit::token(o, b); let n = edit::num(o[a..b], 0.0) as int; var m = n; for k in a..b { if o[k] == 120 { m = edit::num(o[k + 1..b], 0.0) as int; let head = edit::num(o[a..k], 7.0) as int; if what == "maze" { maze(out, names, head, m, o); return true; } } }
+	if what == "maze" { maze(out, names, if n > 0 { n } else { 9 }, if n > 0 { n } else { 9 }, o); return true; } if what == "dungeon" { dungeon(out, names, if n > 0 { n } else { 7 }, o); return true; } if what == "town" { town(out, names, if n > 0 { n } else { 7 }, edit::num(o[c..d], 19.0), o); return true; }
+	if what == "house" { setup(o, 2.0); let me = if b > a && edit::kind_of(o[a..b]) < 0 && find(o[a..b], ":") < 0 { o[a..b] } else { "House" }; let u = edit::unique(me); house(out, u[..], O.x as real, O.z as real, edit::of(o, "turn", 0, 0.0), edit::of(o, "wide", 0, 7.0), edit::of(o, "deep", 0, 5.5), true); names.append(u[..]); return true; } false
+}
+```

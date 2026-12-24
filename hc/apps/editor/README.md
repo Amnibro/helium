@@ -10,7 +10,7 @@ A game editor and engine in one window. You build with the mouse, your AI agent 
 hc hc/apps/editor/editor.amni
 ```
 
-Pick a starter game (platformer, shooter, racer, island or blank), press **F5** to play and **Escape** to stop. Your scene goes back to how it was when play ends.
+Pick a starter game, press **F5** to play and **Escape** to stop. Your scene goes back to how it was when play ends.
 
 Forge listens for agents on `http://127.0.0.1:41770/mcp`, on this computer only. To connect Claude Code:
 
@@ -19,6 +19,52 @@ claude mcp add --transport http forge http://127.0.0.1:41770/mcp
 ```
 
 The agent gets one tool named `forge`. **Pause agents** in the window stops it at any time.
+
+## Start from a finished game
+
+`new` builds a complete game that already plays, wins and loses:
+
+```text
+new village theme=snow houses=9
+auto 60x3
+```
+
+| Game | You |
+| --- | --- |
+| `platformer` | jump across gaps and past enemies to the goal |
+| `village` | talk your way through a stolen lantern story with several endings |
+| `mystery` | question people, gather clues and name the thief |
+| `heist` | sneak past guards, take the star and choose what to do with it |
+| `shooter` | shoot down every drone in the arena |
+| `survival` | feed the fire until dawn |
+| `defense` | build turrets and hold the keep |
+| `racer` | drive laps against the clock |
+| `runner` | dodge and jump until the time is up |
+| `puzzle` | push crates onto plates to open the way |
+| `maze` | find the key and the way out |
+| `island` | explore and collect every gem |
+
+The reply lists the knobs each game has, such as `steps=5 foes=1 lives=3`. Eight themes change the surfaces, plants, sky and light together: meadow, dusk, autumn, snow, desert, night, volcanic and neon.
+
+`levels platformer theme=dusk | maze size=11 | shooter` writes three games that lead into each other. End a part with `?score>=9 >Name` to send good players another way. Levels you have edited are never overwritten.
+
+`auto 60x3` lets a robot player try the game three times and reports wins, stuck spots and story parts nobody reached. The robot is a quick check and does not win every game on every try.
+
+`gen maze 9x9`, `gen dungeon 7`, `gen town 7`, `gen house`, `gen car` and `gen blaster` add a finished place or thing to any scene.
+
+## Tell a story that branches
+
+![A villager offers a quest](docs/story.jpg)
+
+```text
++ npc Mara @2,0,0 #7a4fa3 talk:Mara
+beat Mara Mara: Will you help? | I will ;quest=Lamp >Brave | ?gold>=20 Take this ;gold-20;win="Friend" >Paid | Goodbye
+beat Brave Mara: The camp is north of here. | On my way
+beat Paid Mara: You are too kind.
+quest Lamp Bring the lamp ?lamp>0 ;gold+5
+```
+
+A beat is something said followed by choices. A choice can need a condition, change the game and lead to another beat. Quests appear on screen and finish by themselves. `story` finds dead ends and beats nothing leads to, and the **Story** view shows the whole tree. Games can be saved and loaded with `save=slot` and `load=slot`.
 
 ## Build a scene in text
 
@@ -55,19 +101,48 @@ sky hour:18.7
 | `def coin torus #ffc21a spin:90 touch:score+1;kill` then `+ coin @2,1,0` | Makes a reusable part |
 | `ls`, `look`, `shot` | Lists the scene, says what is on screen, takes a picture |
 | `sim 3 W+Space,1` | Plays three seconds with those keys and reports what happened |
+| `+ door D @0,0,-5`, `+ key K @3,1,0` | Adds a ready-made part that already works |
 | `ship`, `ship web` | Makes a finished game folder |
 | `help motion` | Shows the exact words for a topic |
 
 ## What is inside
 
-- **Picture:** physically based materials, scanned surfaces, bounced light indoors, soft shadows, reflections, volumetric haze, clouds, water, bloom, auto exposure and smooth edges. Quality adjusts to the computer in games and can be set with `sky quality:0` to `3`.
-- **World:** terrain with grass, sand, rock and snow, scattered trees and rocks that switch to simple versions far away, weather and time of day.
-- **People:** a rigged explorer who walks, runs and jumps, plus any animated glTF model.
+- **Picture:** physically based materials, 43 scanned or painted surfaces with real depth, bounced light indoors and outdoors, soft shadows, reflections, volumetric haze, clouds, water, bloom, auto exposure and smooth edges. Quality adjusts to the computer in games and can be set with `sky quality:0` to `3`.
+- **World:** terrain with grass, sand, rock and snow, scattered trees and rocks that switch to simple versions far away, weather and time of day. `top:snow` and `top:mossy` settle on anything that faces up.
+- **People:** 14 dressed adults who stand, walk and run, each made from sliders you can change. See below.
 - **Physics:** weights, hinges, ropes, cars, triggers and characters.
 - **Game rules:** touch, hit, key, timer and score events with actions, health, enemies that chase or patrol, path finding, dialog, menus, sound and particles.
 - **Files:** drop in glTF or GLB models, WAV or OGG sounds and pictures. Save a model again in Amni-CAD or Blender and it updates in the scene.
 
+## People
+
+`+ person Mara` adds one of the cast by name: Mara, Theo, Priya, Dmitri, Kenji, June and eight more. Change anyone with words such as `hair:#333 height:1.8 weight:.4 smile:.5`. `help people` lists every word.
+
+In the window select a person and press **Shape**. The Look, Face and Body tabs hold the sliders. Drag the blue dots on the person to pull a jaw, cheek, shoulder or hip straight to where you want it. **Surprise me** makes a new person and **Start over** goes back to the cast member. Each drag is one undo.
+
+The cast needs `dex.glb` and `holo.glb` in the `kit` folder. Without them everyone appears as the explorer, and games play the same.
+
 ## Fewer tokens for agents
+
+A finished game costs an agent one line and a short reply. This table counts that line, a robot playtest request and the reply against the same finished game written out in Forge's own text:
+
+| Game | Things | Template | Written out | Difference |
+| --- | --- | --- | --- | --- |
+| Platformer | 40 | 61 | 1,658 | 27 times fewer |
+| Village | 360 | 56 | 14,438 | 257 times fewer |
+| Mystery | 62 | 40 | 1,730 | 43 times fewer |
+| Heist | 114 | 52 | 4,384 | 84 times fewer |
+| Shooter | 83 | 45 | 3,159 | 70 times fewer |
+| Survival | 33 | 56 | 1,261 | 22 times fewer |
+| Defense | 30 | 60 | 1,180 | 19 times fewer |
+| Racer | 158 | 56 | 6,014 | 107 times fewer |
+| Runner | 20 | 54 | 682 | 12 times fewer |
+| Puzzle | 36 | 43 | 1,378 | 32 times fewer |
+| Maze | 91 | 53 | 3,720 | 70 times fewer |
+| Island | 25 | 50 | 884 | 17 times fewer |
+| All twelve | | 626 | 40,488 | 64 times fewer |
+
+Counted with the Qwen tokenizer. Granite gives 59 times fewer for all twelve.
 
 The camp above and its sunset change, written for Forge and as a Blender Python script that uses the same models and surfaces:
 
@@ -76,21 +151,18 @@ The camp above and its sunset change, written for Forge and as a Blender Python 
 | Qwen | 241 | 2,148 | 8.9 times fewer |
 | Granite | 211 | 2,467 | 11.7 times fewer |
 
-The `forge` tool description adds about 420 tokens once per session. A normal reply such as `+9 ~1` is about 5.
+The `forge` tool description adds about 700 tokens once per session. A normal reply such as `+9 ~1` is about 5.
 
 ## Frame times
 
-Best milliseconds per frame in the editor on a Radeon RX 9060 XT. 16.7 is 60 frames a second.
+Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 16.7 is 60 frames a second.
 
 | Starter game | 1280 x 800 | 1920 x 1080 |
 | --- | --- | --- |
-| Platformer | 12.0 | 16.9 |
-| Shooter | 8.5 | 10.5 |
-| Racer | 11.5 | 17.5 |
-| Island | 14.0 | 19.5 |
+@TIMES@
 
-The web versions of all four games run at 60 frames a second in Chrome on the same card at 1280 x 720.
+The snowy village runs at 60 frames a second in Chrome on the same card at 1280 x 720.
 
 ## Checks
 
-`hc/test/edit/edit_test.amni` covers the scene core and `hc/test/edit/play_test.amni` covers the language, play mode and events. Both exit with 0 when everything passes. Asset sources are in `kit/CREDITS.txt`.
+The tests are in `hc/test/edit`: `edit_test` covers the scene core, `play_test` the language, play mode and events, `story_test` branching, quests and saves, `kit_test` the games, themes, parts and levels, and `people_test` the cast, sliders and dots. `hc/test/gfx/gi_rings_check` covers outdoor bounced light. Each exits with 0 when everything passes. Asset sources are in `kit/CREDITS.txt`.

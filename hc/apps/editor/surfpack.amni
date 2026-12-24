@@ -1,0 +1,122 @@
+import std;
+import os;
+import math;
+import gfx.gltf;
+import noise.noise;
+import gfx.codec_png;
+struct Px { h real, c double3, rough real, metal real }
+struct Cell { d real, e real, id u64, x real, y real }
+var N = 1024;
+fn word(k int) byte[>..] { var out byte[>..] = []; if k < arg_count() { arg(k, out); } out }
+fn hash(s int, x int, y int) u64 { noise::hash3(s as! u64, x, y, 7) }
+fn part(h u64, k int) real { ((h >> (k * 13) as! u64) & 8191) as real / 8191.0 }
+fn sat(x real) real { clamp(x, 0.0, 1.0) }
+fn ease(a real, b real, x real) real { let t = sat((x - a) / (b - a)); t * t * (3.0 - 2.0 * t) }
+fn lerp(a real, b real, t real) real { a + (b - a) * t }
+fn tone(a double3, b double3, t real) double3 { a + (b - a) * sat(t) }
+fn fr(x real) real { x - floor(x) }
+fn grad2(s int, ix int, iy int, fx int, fy int, dx real, dy real) real { let a = part(hash(s, (ix % fx + fx) % fx, (iy % fy + fy) % fy), 0) * 6.283185307179586; cos(a) * dx + sin(a) * dy }
+fn gn(s int, fx int, fy int, u real, v real) real { let x = u * fx as real; let y = v * fy as real; let ix = floor(x) as int; let iy = floor(y) as int; let a = x - ix as real; let b = y - iy as real; let p = a * a * a * (a * (a * 6.0 - 15.0) + 10.0); let q = b * b * b * (b * (b * 6.0 - 15.0) + 10.0); lerp(lerp(grad2(s, ix, iy, fx, fy, a, b), grad2(s, ix + 1, iy, fx, fy, a - 1.0, b), p), lerp(grad2(s, ix, iy + 1, fx, fy, a, b - 1.0), grad2(s, ix + 1, iy + 1, fx, fy, a - 1.0, b - 1.0), p), q) * 1.5 }
+fn fb(s int, f int, oct int, u real, v real) real { var a = 0.0; var w = 0.5; var k = f; for o in oct { a += gn(s + o * 17, k, k, u, v) * w; w *= 0.5; k *= 2; } a }
+fn vor(s int, fx int, fy int, u real, v real, jit real) Cell {
+	let x = u * fx as real; let y = v * fy as real; let ix = floor(x) as int; let iy = floor(y) as int; var c = Cell { 9.0, 9.0, 0, 0.0, 0.0 };
+	for j in -2..3 { for i in -2..3 { let h = hash(s, ((ix + i) % fx + fx) % fx, ((iy + j) % fy + fy) % fy); let dx = (ix + i) as real + 0.5 + (part(h, 0) - 0.5) * jit - x; let dy = (iy + j) as real + 0.5 + (part(h, 1) - 0.5) * jit - y; let d = sqrt(dx * dx + dy * dy); if d < c.d { c.e = c.d; c.d = d; c.id = h; c.x = dx; c.y = dy; } else if d < c.e { c.e = d; } } }
+	c
+}
+fn slab(cols int, rows int, off real, gap real, round_ real, u real, v real) Cell {
+	let y = v * rows as real; let r = floor(y) as int; let x = u * cols as real + (if r % 2 == 1 { off } else { 0.0 }); let k = ((floor(x) as int) % cols + cols) % cols; let a = fr(x); let b = fr(y); let asp = rows as real / cols as real;
+	let ex = min(a, 1.0 - a) * asp; let ey = min(b, 1.0 - b); let d = if ex < round_ && ey < round_ { round_ - sqrt((round_ - ex) * (round_ - ex) + (round_ - ey) * (round_ - ey)) } else { min(ex, ey) }; Cell { d - gap, ey, hash(77, k, r), a, b }
+}
+fn rgb(r int, g int, b int) double3 { double3 { r as real / 255.0, g as real / 255.0, b as real / 255.0 } }
+fn brick(u real, v real) Px {
+	let w = fb(3, 24, 3, u, v); let c = slab(4, 12, 0.5, 0.055 + w * 0.05, 0.13, u, v); let t = ease(0.0, 0.1, c.d); let a = part(c.id, 0); let grit = fb(9, 90, 3, u, v); let pc = vor(31, 60, 60, u, v, 1.0); let pit = ease(0.17, 0.05, pc.d) * ease(0.72, 0.9, part(pc.id, 2));
+	var col = tone(rgb(142, 66, 46), rgb(176, 98, 68), a); col = tone(col, rgb(96, 50, 42), ease(0.76, 0.95, part(c.id, 1)) * 0.8); col = tone(col, rgb(190, 138, 104), ease(0.05, 0.5, fb(12, 7, 4, u, v)) * 0.4); col = col * (1.0 + grit * 0.35 - pit * 0.4); let mort = rgb(168, 158, 142) * (0.92 + grit * 0.5 + fb(5, 5, 3, u, v) * 0.25);
+	Px { lerp(0.12 + grit * 0.2, 0.78 + (part(c.id, 2) - 0.5) * 0.2 + grit * 0.12 + w * 0.12 - pit * 0.35, t), tone(mort, col, t), 0.86 + grit * 0.12, 0.0 }
+}
+fn rooftile(u real, v real) Px {
+	let rows = 7; let cols = 7; let y = v * rows as real; let r = floor(y) as int; let b = fr(y); let x = u * cols as real + (if r % 2 == 1 { 0.5 } else { 0.0 }); let a = fr(x); let id = hash(5, (floor(x) as int) % cols, r); let arch = sin(a * 3.141592653589793); let lip = ease(0.0, 0.05, b) * (1.0 - ease(0.97, 1.0, b)); let gap = ease(0.0, 0.05, min(a, 1.0 - a)); let n = fb(8, 40, 4, u, v); let st = ease(0.02, 0.4, fb(21, 5, 5, u, v));
+	var col = tone(rgb(150, 72, 48), rgb(188, 104, 70), part(id, 0)); col = tone(col, rgb(104, 58, 48), ease(0.7, 1.0, part(id, 1)) * 0.7); col = tone(col, rgb(122, 120, 92), st * 0.5); col = col * (1.0 + n * 0.4) * lerp(0.6, 1.0, lip * gap);
+	Px { (0.25 + b * 0.45 + arch * 0.28) * lerp(0.5, 1.0, gap) * lerp(0.4, 1.0, lip) + n * 0.05, col, 0.8 + n * 0.15 + st * 0.1, 0.0 }
+}
+fn concrete(u real, v real) Px {
+	let big = fb(4, 3, 5, u, v); let n = fb(7, 60, 4, u, v); let p = vor(13, 40, 40, u, v, 1.0); let hole = ease(0.3, 0.1, p.d / (0.25 + part(p.id, 1))) * ease(0.8, 0.86, part(p.id, 0)); let seam = min(min(u, 1.0 - u), min(v, 1.0 - v)); let s = 1.0 - ease(0.002, 0.007, seam); let run = ease(0.1, 0.5, gn(19, 24, 3, u, v)) * 0.3;
+	let col = tone(rgb(142, 139, 133), rgb(172, 168, 160), big + 0.5) * (1.0 + n * 0.2 - hole * 0.4 - s * 0.35 - run * 0.3); Px { 0.75 + big * 0.12 + n * 0.07 - hole * 0.5 - s * 0.55, col, 0.82 - big * 0.2 + n * 0.1, 0.0 }
+}
+fn plaster(u real, v real) Px {
+	let wx = u + fb(2, 4, 3, u, v) * 0.09; let wy = v + fb(6, 4, 3, u, v) * 0.09; let ridge = 1.0 - abs(gn(8, 14, 9, wx, wy)) * 2.2; let n = fb(11, 70, 3, u, v); let big = fb(15, 3, 4, u, v); Px { 0.55 + ridge * 0.22 + n * 0.12 + big * 0.1, tone(rgb(206, 196, 178), rgb(232, 225, 210), 0.5 + big + ridge * 0.2) * (1.0 + n * 0.07), 0.88 + n * 0.08, 0.0 }
+}
+fn marble(u real, v real) Px {
+	let wx = u + fb(2, 3, 5, u, v) * 0.35; let wy = v + fb(6, 3, 5, u, v) * 0.35; let a = 1.0 - ease(0.0, 0.09, abs(fb(9, 3, 4, wx, wy))); let b = 1.0 - ease(0.0, 0.04, abs(fb(14, 7, 4, wx, wy))); let cloud = fb(20, 3, 5, wx, wy); var col = tone(rgb(236, 233, 228), rgb(205, 203, 202), 0.4 + cloud * 1.2); col = tone(col, rgb(112, 114, 122), a * 0.7); col = tone(col, rgb(160, 146, 126), b * 0.4); Px { 0.9 - a * 0.02, col, 0.11 + a * 0.07 + fb(30, 40, 3, u, v) * 0.05, 0.0 }
+}
+fn asphalt(u real, v real) Px {
+	let c = vor(3, 110, 110, u, v, 1.0); let g = vor(8, 60, 60, u, v, 1.0); let w = fb(4, 6, 5, u, v); let crack = vor(12, 4, 4, u + w * 0.12, v + fb(41, 6, 5, u, v) * 0.12, 1.0); let k = (1.0 - ease(0.004, 0.02, crack.e - crack.d)) * ease(-0.1, 0.2, fb(50, 3, 2, u, v)); let st = ease(0.55, 0.2, c.d); let big = ease(0.5, 0.25, g.d) * ease(0.6, 0.7, part(g.id, 0)); let col = tone(rgb(46, 46, 48), tone(rgb(78, 77, 76), rgb(126, 122, 116), part(c.id, 0) * part(c.id, 1)), st) * (1.0 + w * 0.35) * (1.0 - k * 0.6); Px { 0.45 + st * 0.25 + big * 0.2 + w * 0.08 - k * 0.45, tone(col, rgb(128, 124, 118), big * 0.35), 0.9 - big * 0.12, 0.0 }
+}
+fn tiles(u real, v real) Px {
+	let c = slab(4, 4, 0.0, 0.022, 0.07, u, v); let t = ease(0.0, 0.045, c.d); let n = fb(6, 50, 3, u, v); let wave = fb(17, 9, 3, u, v); let col = tone(rgb(226, 227, 224), rgb(204, 212, 214), part(c.id, 0)) * (1.0 + wave * 0.06); Px { lerp(0.2 + n * 0.15, 0.85 + (part(c.id, 1) - 0.5) * 0.08 + wave * 0.05, t), tone(rgb(142, 136, 126) * (1.0 + n * 0.4), col, t), lerp(0.92, 0.09 + abs(wave) * 0.08, t), 0.0 }
+}
+fn paving(u real, v real) Px {
+	let w1 = fb(2, 9, 4, u, v) * 0.045; let w2 = fb(5, 9, 4, u, v) * 0.045; let c = vor(23, 5, 5, u + w1, v + w2, 0.85); let t = ease(0.05, 0.16, c.e - c.d); let n = fb(8, 34, 5, u, v); let big = fb(3, 6, 4, u, v); var col = tone(rgb(120, 112, 102), rgb(168, 158, 142), part(c.id, 0)); col = tone(col, rgb(136, 118, 100), part(c.id, 1) * 0.6) * (1.0 + n * 0.45 + big * 0.2); let moss = ease(0.0, 0.3, fb(44, 5, 4, u, v)); let grout = tone(rgb(92, 82, 68), rgb(74, 88, 44), moss) * (1.0 + n * 0.8); Px { lerp(0.12 + n * 0.12 + moss * 0.1, 0.72 + (part(c.id, 2) - 0.5) * 0.22 + n * 0.2, t), tone(grout, col, t), 0.85 + n * 0.12, 0.0 }
+}
+fn steel(u real, v real) Px {
+	let c = slab(2, 2, 0.0, 0.006, 0.02, u, v); let t = ease(0.0, 0.012, c.d); let line = gn(4, 6, 460, u, v) * 0.6 + gn(9, 14, 230, u, v) * 0.4; let dirt = ease(0.0, 0.5, fb(16, 4, 5, u, v)); let rx = min(c.x, 1.0 - c.x) - 0.06; let ry = min(c.y, 1.0 - c.y) - 0.06; let riv = ease(0.024, 0.014, sqrt(rx * rx + ry * ry)); let col = tone(rgb(176, 179, 184), rgb(150, 150, 150), dirt * 0.7) * (1.0 + line * 0.1); Px { lerp(0.25, 0.6 + line * 0.02 + riv * 0.4, t), col * lerp(0.45, 1.0, t), 0.3 + line * 0.12 + dirt * 0.22, 1.0 }
+}
+fn rust(u real, v real) Px {
+	let w = fb(3, 5, 6, u, v); let n = fb(9, 50, 4, u, v); let paint = ease(0.02, 0.07, w + n * 0.12 - 0.06); let edge = 1.0 - ease(0.0, 0.05, abs(w + n * 0.12 - 0.045)); var col = tone(rgb(84, 46, 30), rgb(142, 84, 50), 0.5 + fb(14, 18, 5, u, v) * 1.6); col = tone(col, rgb(62, 36, 28), ease(0.1, 0.5, fb(27, 9, 4, u, v))) * (1.0 + n * 0.6); let coat = rgb(92, 118, 122) * (1.0 + fb(33, 4, 4, u, v) * 0.3); Px { lerp(0.4 + n * 0.3, 0.72, paint) + edge * 0.08, tone(col, coat, paint), lerp(0.93, 0.5, paint), 0.0 }
+}
+fn plate(u real, v real) Px {
+	let k = 10.0; let x = u * k; let y = v * k; let odd = (floor(x) as int + floor(y) as int) % 2; let a = fr(x) - 0.5; let b = fr(y) - 0.5; let p = if odd == 0 { a + b } else { a - b }; let q = if odd == 0 { a - b } else { a + b }; let d = abs(p) * 0.72 + q * q * 7.0 * 0.5 + abs(q) * 1.6; let t = ease(0.44, 0.32, d); let n = fb(6, 60, 3, u, v); let wear = fb(12, 5, 4, u, v); Px { 0.25 + t * 0.6 + n * 0.03, rgb(158, 160, 163) * (0.82 + t * 0.2 + n * 0.12 + wear * 0.15), 0.46 - t * 0.17 + n * 0.12 + wear * 0.15, 1.0 }
+}
+fn panel(u real, v real) Px {
+	var x0 = 0.0; var y0 = 0.0; var x1 = 1.0; var y1 = 1.0; var h = hash(91, 0, 0); for d in 5 { let c = 0.3 + part(h, 0) * 0.4; if d > 2 && part(h, 1) < 0.35 { break; } if x1 - x0 > y1 - y0 { let m = round(lerp(x0, x1, c) * 32.0) / 32.0; if u < m { x1 = m; h = hash(d, h as! int, 1); } else { x0 = m; h = hash(d, h as! int, 2); } } else { let m = round(lerp(y0, y1, c) * 32.0) / 32.0; if v < m { y1 = m; h = hash(d, h as! int, 3); } else { y0 = m; h = hash(d, h as! int, 4); } } }
+	let e = min(min(u - x0, x1 - u), min(v - y0, y1 - v)); let t = ease(0.002, 0.006, e); let inner = ease(0.018, 0.021, e) * (if part(h, 2) > 0.55 { 1.0 } else { 0.0 }); let vent = if part(h, 3) > 0.8 && e > 0.022 { ease(0.3, 0.5, abs(fr(v * 48.0) - 0.5) * 2.0) } else { 1.0 }; let n = fb(8, 60, 3, u, v); let dirt = ease(0.0, 0.5, fb(18, 5, 5, u, v)) * 0.3 + (1.0 - ease(0.0, 0.03, e)) * 0.2; var col = tone(rgb(176, 180, 184), rgb(212, 214, 214), part(h, 0)); if part(h, 1) > 0.95 { col = rgb(196, 98, 42); } else if part(h, 1) > 0.8 { col = rgb(84, 90, 98); }
+	Px { lerp(0.15, 0.6 + part(h, 2) * 0.16 - inner * 0.12, t) * lerp(0.55, 1.0, vent), col * (1.0 - dirt) * (1.0 + n * 0.06) * lerp(0.3, 1.0, t) * lerp(0.4, 1.0, vent), 0.42 + dirt * 0.5 + n * 0.08, 0.15 }
+}
+fn carpet(u real, v real) Px {
+	let k = 120.0; let c = vor(3, 120, 120, u, v, 0.55); let tuft = ease(0.62, 0.1, c.d); let lay = fb(7, 6, 5, u, v); let fuzz = gn(9, 420, 420, u, v); Px { 0.3 + tuft * 0.5 + lay * 0.15 + fuzz * 0.12, rgb(198, 194, 190) * (0.55 + tuft * 0.38 + lay * 0.25 + fuzz * 0.12 + (part(c.id, 0) - 0.5) * 0.12), 1.0, 0.0 }
+}
+fn parquet(u real, v real) Px {
+	let k = 8.0; let x = u * k; let y = v * k; let ix = floor(x) as int; let iy = floor(y) as int; let m = ((ix - iy) % 8 + 8) % 8; let across = m < 4; let s = if across { m } else { m - 4 }; let a = if across { fr(x) + s as real } else { fr(y) + 3.0 - s as real }; let b = if across { fr(y) } else { fr(x) }; let id = if across { hash(3, ((ix - s) % 8 + 8) % 8, iy % 8) } else { hash(4, ix % 8, ((iy - 3 + s) % 8 + 8) % 8) }; let e = min(min(a, 4.0 - a), min(b, 1.0 - b)); let t = ease(0.012, 0.04, e);
+	let gu = a / 4.0 + part(id, 1); let gv = b * 0.25 + part(id, 2); let bend = fb(5, 3, 3, fr(gu), fr(gv)) * 0.05; let grain = gn(8, 5, 90, fr(gu), fr(gv + bend)); let fine = gn(12, 16, 340, fr(gu), fr(gv + bend)); var col = tone(rgb(132, 84, 48), rgb(182, 126, 78), part(id, 0)); col = col * (1.0 + grain * 0.3 + fine * 0.18); Px { lerp(0.3, 0.8 + (part(id, 2) - 0.5) * 0.06 + grain * 0.03 + fine * 0.03, t), col * lerp(0.35, 1.0, t), 0.34 + grain * 0.1 + fine * 0.06, 0.0 }
+}
+fn thatch(u real, v real) Px {
+	let w = fb(4, 6, 3, u, v) * 0.03; let a = gn(3, 150, 7, fr(u + w), v); let b = gn(7, 300, 12, fr(u + w * 0.6), v); let row = fr(v * 4.0 + gn(9, 24, 4, u, v) * 0.16); let cut = ease(0.0, 0.1, row); let id = part(hash(6, floor(fr(u + w) * 300.0) as int, floor(v * 9.0) as int), 0); Px { 0.2 + row * 0.4 * cut + a * 0.25 + b * 0.18, tone(rgb(124, 98, 58), rgb(198, 170, 112), id * 0.6 + 0.2 + a * 0.6) * (0.62 + cut * 0.35 + b * 0.35), 0.95, 0.0 }
+}
+fn hex(u real, v real) Px {
+	let k = 8.0; let x = u * k; let y = v * k; let sy = 0.8660254037844386; var best = 9.0; var second = 9.0; var id u64 = 0; for j in -1..3 { for i in -1..3 { let r = floor(y) as int + j - 1; let q = floor(x) as int + i - 1; let dx = (q as real + 0.5 + (if (r + 80) % 2 == 1 { 0.5 } else { 0.0 }) - x) * 1.0; let dy = (r as real + 0.5 - y) * sy; let ax = abs(dx); let ay = abs(dy); let d = max(ax, ax * 0.5 + ay * sy); if d < best { second = best; best = d; id = hash(8, (q % 8 + 8) % 8, (r % 8 + 8) % 8); } else if d < second { second = d; } } }
+	let t = ease(0.0, 0.06, 0.462 - best); let n = fb(9, 50, 3, u, v); let col = tone(rgb(58, 84, 96), rgb(116, 150, 158), part(id, 0)) * (1.0 + n * 0.15); Px { lerp(0.2 + n * 0.1, 0.8 + (part(id, 1) - 0.5) * 0.1, t), tone(rgb(188, 182, 170) * (1.0 + n * 0.3), col, t), lerp(0.9, 0.2 + abs(n) * 0.2, t), 0.0 }
+}
+fn hedge(u real, v real) Px {
+	var o = Px { 0.05, rgb(18, 26, 10), 0.8, 0.0 }; for l in 5 { let f = 17 + l * 2; let c = vor(30 + l * 7, f, f, u, v, 1.0); let a = part(c.id, 2) * 6.283185307179586; let p = c.x * cos(a) + c.y * sin(a); let q = c.y * cos(a) - c.x * sin(a); let len_ = 0.62; let wide = 0.3 * (1.0 - (p / len_) * (p / len_)); if abs(p) < len_ && abs(q) < wide { let lift = 0.15 + l as real * 0.16 + (0.3 - abs(q)) * 0.22 + p * 0.09; if lift > o.h { let vein = ease(0.0, 0.05, abs(q)); let tn = part(c.id, 3); o = Px { lift, tone(rgb(44, 74, 24), rgb(112, 142, 50), tn * 0.8 + l as real * 0.06) * (0.55 + l as real * 0.11) * lerp(1.2, 1.0, vein), 0.52 + tn * 0.12, 0.0 }; } } } o
+}
+fn cracked(u real, v real) Px {
+	let w1 = fb(2, 8, 4, u, v) * 0.07; let w2 = fb(5, 8, 4, u, v) * 0.07; let c = vor(23, 7, 7, u + w1, v + w2, 0.95); let s = vor(37, 19, 19, u + w1, v + w2, 0.9); let t = ease(0.015, 0.1, c.e - c.d); let q = ease(0.0, 0.06, s.e - s.d); let n = fb(8, 40, 5, u, v); let big = fb(3, 4, 4, u, v); let curl = ease(0.0, 0.5, c.d) * 0.12; Px { lerp(0.05, 0.68 + curl + n * 0.1, t) * lerp(0.86, 1.0, q), tone(rgb(150, 118, 86), rgb(192, 160, 120), 0.5 + big + (part(c.id, 0) - 0.5) * 0.5) * (1.0 + n * 0.3) * lerp(0.35, 1.0, t) * lerp(0.82, 1.0, q), 0.95, 0.0 }
+}
+fn wallpaper(u real, v real) Px { let k = 4.0; let y = v * k; let x = u * k + (if (floor(y) as int) % 2 == 1 { 0.5 } else { 0.0 }); let a = fr(x) - 0.5; let b = fr(y) - 0.5; let r = sqrt(a * a + b * b); let g = atan2(b, a); let pet = 0.27 + 0.1 * cos(g * 6.0); let f = ease(0.02, 0.0, abs(r - pet)) + ease(0.09, 0.075, r) + ease(0.018, 0.0, abs(r - 0.43)); let n = gn(4, 300, 300, u, v); Px { 0.5 + sat(f) * 0.25 + n * 0.06, tone(rgb(214, 204, 184), rgb(146, 122, 82), sat(f)) * (1.0 + n * 0.05 + fb(9, 3, 4, u, v) * 0.1), 0.72 - sat(f) * 0.3, 0.0 } }
+fn sample(k int, u real, v real) Px { if k == 0 { brick(u, v) } else if k == 1 { rooftile(u, v) } else if k == 2 { concrete(u, v) } else if k == 3 { plaster(u, v) } else if k == 4 { marble(u, v) } else if k == 5 { asphalt(u, v) } else if k == 6 { tiles(u, v) } else if k == 7 { paving(u, v) } else if k == 8 { steel(u, v) } else if k == 9 { rust(u, v) } else if k == 10 { plate(u, v) } else if k == 11 { panel(u, v) } else if k == 12 { carpet(u, v) } else if k == 13 { parquet(u, v) } else if k == 14 { thatch(u, v) } else if k == 15 { hex(u, v) } else if k == 16 { hedge(u, v) } else if k == 17 { cracked(u, v) } else { wallpaper(u, v) } }
+const NAMES = ["brick", "rooftile", "concrete", "plaster", "marble", "asphalt", "tiles", "paving", "steel", "rust", "plate", "panel", "carpet", "parquet", "thatch", "hex", "hedge", "cracked", "wallpaper"];
+fn b8(x real) byte { round(clamp(x, 0.0, 1.0) * 255.0) as int as byte }
+fn blur(a const real[:], n int, r int, out real[>..]&) { var t real[>..] = []; t.resize(n * n, 0.0); out.clear(); out.resize(n * n, 0.0); let w = 1.0 / (2 * r + 1) as real; for y in n { var s = 0.0; for i in -r..r + 1 { s += a[y * n + (i + n) % n]; } for x in n { t[y * n + x] = s * w; s += a[y * n + (x + r + 1) % n] - a[y * n + (x - r + n) % n]; } } for x in n { var s = 0.0; for i in -r..r + 1 { s += t[((i + n) % n) * n + x]; } for y in n { out[y * n + x] = s * w; s += t[((y + r + 1) % n) * n + x] - t[((y - r + n) % n) * n + x]; } } }
+fn save(name const byte[:], tail const byte[:], px const byte[:]) { let p = str(name, tail); var raw byte[>..] = []; codec_png::encode(N, N, 4, px, raw); if !write_file(p[..], raw[..]) { print("cannot save ", p[..]); exit(1); } }
+fn make(k int, out const byte[:], deep real) {
+	var h real[>..] = []; h.resize(N * N, 0.0); var c byte[>..] = []; c.resize(N * N * 4, 255); var o byte[>..] = []; o.resize(N * N * 4, 255); var lo = 9.0; var hi = -9.0;
+	for y in N { for x in N { let p = sample(k, (x as real + 0.5) / N as real, (y as real + 0.5) / N as real); let i = y * N + x; h[i] = p.h; lo = min(lo, p.h); hi = max(hi, p.h); c[i * 4] = b8(p.c.x); c[i * 4 + 1] = b8(p.c.y); c[i * 4 + 2] = b8(p.c.z); o[i * 4 + 1] = b8(p.rough); o[i * 4 + 2] = b8(p.metal); } }
+	for i in N * N { h[i] = (h[i] - lo) / (hi - lo); } var a real[>..] = []; var b real[>..] = []; blur(h[..], N, 4, a); blur(h[..], N, 24, b); var m byte[>..] = []; m.resize(N * N * 4, 255); let g = deep * N as real * 0.5;
+	for y in N { for x in N { let i = y * N + x; let dx = (h[y * N + (x + 1) % N] - h[y * N + (x + N - 1) % N]) * g; let dy = (h[((y + 1) % N) * N + x] - h[((y + N - 1) % N) * N + x]) * g; let l = 1.0 / sqrt(dx * dx + dy * dy + 1.0); m[i * 4] = b8(0.5 - dx * l * 0.5); m[i * 4 + 1] = b8(0.5 - dy * l * 0.5); m[i * 4 + 2] = b8(0.5 + l * 0.5); o[i * 4] = b8(1.0 - max(a[i] - h[i], 0.0) * 1.7 - max(b[i] - h[i], 0.0) * 0.8); o[i * 4 + 3] = b8(h[i]); } }
+	save(out, "_c.png", c[..]); save(out, "_n.png", m[..]); save(out, "_a.png", o[..]); print(NAMES[k], " depth ", deep);
+}
+fn fft(re real[:]&, im real[:]&, n int, inv bool) {
+	var j = 0; for i in 1..n { var b = n >> 1; while j & b > 0 { j = j ^ b; b = b >> 1; } j = j | b; if i < j { let a = re[i]; re[i] = re[j]; re[j] = a; let c = im[i]; im[i] = im[j]; im[j] = c; } }
+	var l = 2; while l <= n { let w = (if inv { 6.283185307179586 } else { -6.283185307179586 }) / l as real; let q = l / 2; for k in q { let cr = cos(w * k as real); let ci = sin(w * k as real); var i = k; while i < n { let xr = re[i + q] * cr - im[i + q] * ci; let xi = re[i + q] * ci + im[i + q] * cr; re[i + q] = re[i] - xr; im[i + q] = im[i] - xi; re[i] += xr; im[i] += xi; i += l; } } l *= 2; }
+}
+fn fft2(re real[>..]&, im real[>..]&, n int, inv bool) { for y in n { fft(re[y * n..(y + 1) * n], im[y * n..(y + 1) * n], n, inv); } var a real[>..] = []; var b real[>..] = []; a.resize(n, 0.0); b.resize(n, 0.0); for x in n { for y in n { a[y] = re[y * n + x]; b[y] = im[y * n + x]; } fft(a[..], b[..], n, inv); for y in n { re[y * n + x] = a[y]; im[y * n + x] = b[y]; } } }
+fn relief(nf const byte[:], af const byte[:], out const byte[:]) {
+	let a = gltf::add_texture_file(nf); let b = gltf::add_texture_file(af); if a < 0 || b < 0 { print("cannot read ", nf); exit(1); } let ia = gltf::images[gltf::textures[a].image]; let ib = gltf::images[gltf::textures[b].image]; N = ia.width; if ia.height != N || ib.width != N || ib.height != N || N & (N - 1) != 0 { print(nf, " must be a square power of two matching its partner"); exit(1); }
+	var px real[>..] = []; var py real[>..] = []; for i in N * N { let q = ia.pixels.first + i * 4; let nx = gltf::pixels[q] as real / 127.5 - 1.0; let ny = gltf::pixels[q + 1] as real / 127.5 - 1.0; let nz = max(gltf::pixels[q + 2] as real / 127.5 - 1.0, 0.2); px.push(0.0 - nx / nz); py.push(0.0 - ny / nz); }
+	var curl double2 = double2 { 0.0, 0.0 }; for y in N { for x in N { let i = y * N + x; let cy = px[((y + 1) % N) * N + x] - px[((y + N - 1) % N) * N + x]; let cx = py[y * N + (x + 1) % N] - py[y * N + (x + N - 1) % N]; curl.x += (cy - cx) * (cy - cx); curl.y += (cy + cx) * (cy + cx); } } let flip = curl.y < curl.x; if flip { for i in N * N { py[i] = 0.0 - py[i]; } }
+	var qx real[>..] = []; var qy real[>..] = []; qx.resize(N * N, 0.0); qy.resize(N * N, 0.0); fft2(px, qx, N, false); fft2(py, qy, N, false); let tau = 6.283185307179586 / N as real; for y in N { for x in N { let i = y * N + x; let u = (if x > N / 2 { x - N } else { x }) as real * tau; let v = (if y > N / 2 { y - N } else { y }) as real * tau; let d = u * u + v * v; let k = d / (d + 0.0009) / max(d, 1.0e-12); let hr = (qx[i] * u + qy[i] * v) * k; let hi = (0.0 - px[i] * u - py[i] * v) * k; px[i] = if d == 0.0 { 0.0 } else { hr }; qx[i] = if d == 0.0 { 0.0 } else { hi }; } } fft2(px, qx, N, true);
+	var bins int[4096]; var lo = 1.0e30; var hi = -1.0e30; for i in N * N { px[i] = px[i] / (N * N) as real; lo = min(lo, px[i]); hi = max(hi, px[i]); } for i in N * N { bins[clamp(((px[i] - lo) / (hi - lo) * 4095.0) as int, 0, 4095)] += 1; } var p0 = lo; var p1 = hi; var acc = 0; for k in 4096 { let was = acc; acc += bins[k]; if was * 100 < N * N && acc * 100 >= N * N { p0 = lo + (hi - lo) * k as real / 4095.0; } if was * 200 < N * N * 199 && acc * 200 >= N * N * 199 { p1 = lo + (hi - lo) * k as real / 4095.0; } }
+	var o byte[>..] = []; o.append(gltf::pixels[ib.pixels.first..ib.pixels.first + N * N * 4]); for i in N * N { o[i * 4 + 3] = b8((px[i] - p0) / (p1 - p0)); } save(out, "_a.png", o[..]); print(out, " depth ", (p1 - p0) / N as real, " flipped ", flip, " curl ", curl.x, " ", curl.y);
+}
+fn main() {
+	var mode = word(1); if mode[..] == "relief" { var a = word(2); var b = word(3); var c = word(4); relief(a[..], b[..], c[..]); return; } var name = word(2); var out = word(3); var dw = word(4); let deep, ok = parse_flt(dw[..]); for k in NAMES.len { if NAMES[k] == name[..] && ok { make(k, out[..], deep); return; } } print("surfpack make name out depth | surfpack relief normal.webp orm.webp out"); exit(1);
+}

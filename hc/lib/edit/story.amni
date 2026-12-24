@@ -1,0 +1,37 @@
+import std;
+import edit.scene;
+import edit.view;
+import edit.lang;
+namespace story;
+struct Seg { ca int, cb int, ta int, tb int, aa int, ab int, na int, nb int }
+struct Flow { from int, to int, label byte[..48] }
+fn cut(t const byte[:], a0 int, b0 int) int, int { var a = a0; var b = b0; while a < b && t[a] <= 32 { a += 1; } while b > a && t[b - 1] <= 32 { b -= 1; } return a, b; }
+fn piece(t const byte[:], a0 int, b0 int) Seg {
+	var a, b = cut(t, a0, b0); var s = Seg { ca: a, cb: a, ta: a, tb: a, aa: a, ab: a, na: a, nb: a };
+	if a < b && t[a] == 63 { var k = a + 1; while k < b && t[k] != 32 { k += 1; } s.ca = a + 1; s.cb = k; let a1, b1 = cut(t, k, b); a = a1; b = b1; }
+	var w = b; while w > a && t[w - 1] != 32 { w -= 1; } if w < b - 1 && t[w] == 62 && lang::letter(t[w + 1]) { s.na = w + 1; s.nb = b; let a2, b2 = cut(t, a, w); a = a2; b = b2; }
+	var m = a; var q = false; while m < b && (q || t[m] != 59 || m > a && t[m - 1] != 32) { if t[m] == 34 { q = !q; } m += 1; } if m < b { let a3, b3 = cut(t, m + 1, b); s.aa = a3; s.ab = b3; }
+	let a4, b4 = cut(t, a, m); s.ta = a4; s.tb = b4; if s.cb == s.ca { var x = b4; while x > a4 && t[x - 1] != 32 { x -= 1; } if x < b4 - 1 && t[x] == 63 && (lang::letter(t[x + 1]) || t[x + 1] == 40) { s.ca = x + 1; s.cb = b4; let a5, b5 = cut(t, a4, x); s.ta = a5; s.tb = b5; } } s
+}
+fn segs(t const byte[:]) Seg[>..] { var out Seg[>..] = []; var a = 0; var q = false; for k in t.len + 1 { if k < t.len && t[k] == 34 { q = !q; } if k == t.len || t[k] == 124 && !q { out.push(piece(t, a, k)); a = k + 1; } } out }
+fn spoken(ss const Seg[:]) int { for s, k in ss { if s.tb > s.ta { return k; } } 0 }
+fn who(t const byte[:], s Seg) int { for k in s.ta..min(s.tb - 1, s.ta + 24) { if t[k] == 58 && t[k + 1] == 32 { return k; } } -1 }
+fn words(t const byte[:], a int, b int) byte[>..] { var out byte[>..] = []; for k in a..b { if t[k] != 34 { out.push(t[k]); } } out }
+fn level(name const byte[:]) bool { var p = editview::full(str(name, ".forge")[..]); file_mtime(p[..]) >= 0 }
+fn beat(name const byte[:]) int { let i = edit::find_note(name); if i >= 0 && edit::E[i].kind == edit::BEAT { i } else { -1 } }
+fn calls(p const byte[:], key const byte[:], out byte[..64][>..]&) { var at = 0; while at < p.len { let r = find(p[at..], key); if r < 0 { return; } var a = at + r + key.len; let own = at + r == 0 || !lang::letter(p[at + r - 1]) && p[at + r - 1] != 46; var b = a; while b < p.len && (lang::letter(p[b]) || p[b] >= 48 && p[b] <= 57) { b += 1; } if own && b > a { var n byte[..64]; n = p[a..min(b, a + 64)]; out.push(n); } at = max(b, a); } }
+fn later(name const byte[:]) bool { for e in edit::E { var out byte[..64][>..] = []; calls(e.props[..], "quest=", out); if e.kind == edit::QUEST { for s in segs(e.props[..]) { if s.nb > s.na { var n byte[..64]; n = e.props[s.na..s.nb]; out.push(n); } } } for n in out { if n[..] == name { return true; } } } false }
+fn flows() Flow[>..] {
+	var out Flow[>..] = []; for e in edit::E {
+		if e.kind == edit::BEAT || e.kind == edit::QUEST { for s, k in segs(e.props[..]) { if s.nb == s.na { continue; } let to = if e.name[..] == "Next" { -1 } else { edit::find_note(e.props[s.na..s.nb]) }; var f = Flow { from: e.id, to: if to >= 0 { edit::E[to].id } else { -1 }, label: "" }; let t = if k == 0 { "" } else { e.props[s.ta..s.tb] }; f.label = t[..min(t.len, 48)]; out.push(f); } }
+		var names byte[..64][>..] = []; calls(e.props[..], "talk=", names); calls(e.props[..], "talk:", names); calls(e.props[..], "quest=", names); for n in names { let to = edit::find_note(n[..]); out.push(Flow { from: e.id, to: if to >= 0 { edit::E[to].id } else { -1 }, label: "" }); }
+	} out
+}
+fn ends(p const byte[:]) bool { for w in ["win", "lose", "level="] { var at = 0; while at < p.len { let r = find(p[at..], w); if r < 0 { break; } let k = at + r; if k > 0 && (p[k - 1] == 59 || p[k - 1] == 32 && k > 1 && p[k - 2] == 59) { return true; } at = k + 1; } } false }
+fn check(out byte[>..]&) {
+	let fs = flows(); var seen int[>..] = []; var beats = 0; var quests = 0; var close = 0; for e in edit::E { if e.kind == edit::BEAT { beats += 1; } if e.kind == edit::QUEST { quests += 1; } if e.kind != edit::BEAT || e.name[..] == "Next" || e.kind == edit::QUEST && !later(e.name[..]) { seen.push(e.id); } if e.kind == edit::BEAT && ends(e.props[..]) { close += 1; } }
+	var k = 0; while k < seen.len { for f in fs { if f.from == seen[k] && f.to >= 0 { var have = false; for s in seen { have = have || s == f.to; } if !have { seen.push(f.to); } } } k += 1; }
+	out.append(str(beats, if beats == 1 { " beat, " } else { " beats, " }, quests, if quests == 1 { " quest, " } else { " quests, " }, close, if close == 1 { " ending\n" } else { " endings\n" }));
+	for e in edit::E { if e.kind == edit::BEAT { var have = false; for s in seen { have = have || s == e.id; } if !have { out.append(str("nothing leads to ", e.name[..], "\n")); } } if e.kind == edit::BEAT || e.kind == edit::QUEST { for s in segs(e.props[..]) { if s.nb > s.na && !(if e.name[..] == "Next" { level(e.props[s.na..s.nb]) } else { edit::find_note(e.props[s.na..s.nb]) >= 0 }) { out.append(str(e.name[..], " leads to ", e.props[s.na..s.nb], ", which does not exist\n")); } } } var maps byte[..64][>..] = []; calls(e.props[..], "level=", maps); for m in maps { if !level(m[..]) { out.append(str(e.name[..], " opens level ", m[..], ", which does not exist\n")); } } var names byte[..64][>..] = []; calls(e.props[..], "talk=", names); calls(e.props[..], "talk:", names); for n in names { if beat(n[..]) < 0 { out.append(str(e.name[..], " talks with ", n[..], ", which does not exist\n")); } } }
+}
+fn tree(out byte[>..]&) { for e in edit::E { if e.kind != edit::BEAT && e.kind != edit::QUEST { continue; } out.append(str(e.name[..], if e.kind == edit::QUEST { " (quest)" } else { "" })); for s, k in segs(e.props[..]) { if s.nb == s.na && (k == 0 || s.tb == s.ta) { continue; } out.append(str(if k == 0 { " > " } else { "\n  " }, if s.cb > s.ca { str("?", e.props[s.ca..s.cb], " ") } else { str("") }, if k > 0 { str(e.props[s.ta..s.tb], " ") } else { str("") }, if s.nb > s.na && k > 0 { "> " } else { "" }, if s.nb > s.na { e.props[s.na..s.nb] } else { "(end)" })); } out.push(10); } }

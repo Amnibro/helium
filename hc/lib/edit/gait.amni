@@ -7,7 +7,7 @@ import gfx.motion;
 import gfx.scene3d;
 namespace gait;
 let ROLES = 18;
-struct Rig { asset int, ok bool, node int[18], q linalg::Quat[18], r linalg::Quat[18], drop linalg::Quat[2], thigh real, shin real, unit real }
+struct Rig { asset int, ok bool, node int[18], q linalg::Quat[18], r linalg::Quat[18], drop linalg::Quat[2], fold linalg::Quat[2], thigh real, shin real, unit real }
 var RIGS Rig[>..] = [];
 fn conj(q linalg::Quat) linalg::Quat { linalg::Quat { -q.x, -q.y, -q.z, q.w } }
 fn has_any(t const byte[:], ws const byte[:][:]) bool { for w in ws { if contains(t, w) { return true; } } false }
@@ -23,14 +23,15 @@ fn mag(v float3) real { sqrt(v.x as real * v.x as real + v.y as real * v.y as re
 fn arc(a float3, b float3) linalg::Quat { let c = float3 { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; linalg::qnorm(linalg::Quat { c.x, c.y, c.z, (1.0 + a.x as real * b.x as real + a.y as real * b.y as real + a.z as real * b.z as real) as f32 }) }
 fn rig(asset int) int {
 	for g, k in RIGS { if g.asset == asset { return if g.ok { k } else { -1 }; } }
-	let one = linalg::quat_identity(); var g = Rig { asset: asset, ok: false, node: [-1; 18], q: [one; 18], r: [one; 18], drop: [one; 2], thigh: 0.45, shin: 0.45, unit: 1.0 }; let a = gltf::assets[asset];
+	let one = linalg::quat_identity(); var g = Rig { asset: asset, ok: false, node: [-1; 18], q: [one; 18], r: [one; 18], drop: [one; 2], fold: [one; 2], thigh: 0.45, shin: 0.45, unit: 1.0 }; let a = gltf::assets[asset];
 	if a.skins.count > 0 { motion::rest(asset); motion::update(asset, gfx::mat4_identity);
 		for k in a.nodes.count { let i = a.nodes.first + k; if gltf::nodes[i].mesh >= 0 { continue; } let w = role(gltf::text_of(gltf::nodes[i].name), motion::world[i].c3.x as real); if w >= 0 && g.node[w] < 0 { g.node[w] = i; } }
 		g.ok = true; for w in [0, 1, 2, 3, 4, 5, 6] { g.ok = g.ok && g.node[w] >= 0; }
 		for w in ROLES { let i = g.node[w]; if i < 0 { continue; } g.r[w] = gltf::nodes[i].r; var q = one; var p = gltf::nodes[i].parent; var hop = 0; while p >= 0 && hop < 100 { q = linalg::qmul(gltf::nodes[p].r, q); p = gltf::nodes[p].parent; hop += 1; } g.q[w] = q; }
-		if g.ok { let up = gltf::nodes[g.node[0]].parent; if up >= 0 { let c = motion::world[up].c1; g.unit = max(mag(float3 { c.x, c.y, c.z }), 0.0001); } g.thigh = mag(at(g.node[3]) - at(g.node[1])); g.shin = mag(at(g.node[5]) - at(g.node[3])); for s in 2 { if g.node[9 + s] >= 0 && g.node[11 + s] >= 0 { g.drop[s] = arc(linalg::unit3(at(g.node[11 + s]) - at(g.node[9 + s])), linalg::unit3(float3 { if s == 0 { 0.13 } else { -0.13 }, -1.0, 0.03 })); } } } }
+		if g.ok { let up = gltf::nodes[g.node[0]].parent; if up >= 0 { let c = motion::world[up].c1; g.unit = max(mag(float3 { c.x, c.y, c.z }), 0.0001); } g.thigh = mag(at(g.node[3]) - at(g.node[1])); g.shin = mag(at(g.node[5]) - at(g.node[3])); for s in 2 { if g.node[9 + s] >= 0 && g.node[11 + s] >= 0 { g.drop[s] = arc(linalg::unit3(at(g.node[11 + s]) - at(g.node[9 + s])), linalg::unit3(float3 { if s == 0 { 0.13 } else { -0.13 }, -1.0, 0.03 })); if g.node[13 + s] >= 0 { g.fold[s] = arc(linalg::unit3(at(g.node[13 + s]) - at(g.node[11 + s])), linalg::unit3(at(g.node[11 + s]) - at(g.node[9 + s]))); } } } } }
 	RIGS.push(g); if g.ok { RIGS.len - 1 } else { -1 }
 }
+fn forget(asset int) { for g, k in RIGS { if g.asset == asset { RIGS[k] = RIGS[RIGS.len - 1]; RIGS.pop(); return; } } }
 fn bump(x real, c real, w real) real { var d = x - c; d = d - floor(d + 0.5); exp(-(d / w) * (d / w)) }
 fn mix(a real, b real, t real) real { a + (b - a) * t }
 fn turn(item int, g const Rig&, w int, r linalg::Quat) { let i = g.node[w]; if i < 0 { return; } let n = gltf::nodes[i]; s3d::node_ov.push(s3d::NodeOv { item: item, node: i, t: n.t, r: linalg::qmul(linalg::qmul(conj(g.q[w]), linalg::qmul(r, g.q[w])), g.r[w]), sc: n.s }); }
@@ -42,7 +43,7 @@ fn pose(item int, k int, phase real, v real, air real, t real) {
 		let foot = mix(0.0, mix(-17.0, -7.0, run) * bump(f, 0.98, 0.09) + mix(37.0, 47.0, run) * bump(f, 0.57, 0.12), go) * (1.0 - air) + air * 27.0; turn(item, g, 1 + s, spin(0, -hip)); turn(item, g, 3 + s, spin(0, knee)); turn(item, g, 5 + s, spin(0, foot + hip - knee));
 		low = max(low, g.thigh * cos(hip * tau / 360.0) + g.shin * cos((hip - knee) * tau / 360.0));
 		let swing = -mix(19.0, 41.0, run) * cos(f * tau) * go + (1.0 - go) * breath * 0.7; let out = air * 27.0 * (if s == 0 { 1.0 } else { -1.0 }); let elbow = mix(mix(11.0, 17.0, go), 83.0, run * go) + 9.0 * go * max(cos((f + 0.5) * tau), 0.0) + air * 34.0; let d = linalg::qmul(spin(2, out), linalg::qmul(spin(0, -swing), g.drop[s])); turn(item, g, 9 + s, d);
-		let ax = linalg::qrotate(conj(g.drop[s]), float3 { 1.0, 0.0, 0.0 }); turn(item, g, 11 + s, linalg::qaxis(ax, (-elbow * tau / 360.0) as f32)); }
+		let ax = linalg::qrotate(conj(g.drop[s]), float3 { 1.0, 0.0, 0.0 }); turn(item, g, 11 + s, linalg::qmul(linalg::qaxis(ax, (-elbow * tau / 360.0) as f32), g.fold[s])); }
 	let c = cos(phase * tau) * go; let n = gltf::nodes[g.node[0]]; let dy = low - g.thigh - g.shin + run * go * 0.03 * (1.0 - cos(phase * 2.0 * tau)) + breath * 0.002; let lift = linalg::qrotate(conj(g.q[0]), float3 { (sin(phase * tau) * 0.017 * go * (1.0 - run) / g.unit) as f32, (dy / g.unit) as f32, 0.0 });
 	s3d::node_ov.push(s3d::NodeOv { item: item, node: g.node[0], t: n.t + lift, r: linalg::qmul(linalg::qmul(conj(g.q[0]), linalg::qmul(linalg::qmul(spin(1, -c * 7.0), spin(2, sin(phase * tau) * 2.7 * go)), g.q[0])), g.r[0]), sc: n.s });
 	turn(item, g, 15, linalg::qmul(spin(1, c * 7.0), spin(0, mix(1.0, mix(3.0, 11.0, run), go) + breath * 0.4))); turn(item, g, 16, linalg::qmul(spin(1, c * mix(5.0, 9.0, run)), spin(0, breath * 0.7 + air * 5.0))); turn(item, g, 17, linalg::qmul(spin(1, -c * mix(5.0, 9.0, run)), spin(0, -mix(1.0, mix(3.0, 9.0, run), go) + sin(t * 0.7) * 0.7)));

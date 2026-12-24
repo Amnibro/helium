@@ -1,0 +1,40 @@
+knobs houses=7 thieves=3 reward=50 price=20 seed=7 theme=meadow
+sky [sky] view:follow dist:5
++ terrain Land *260,1,260 [land] height:24 bumps:4 seed:[seed] flat:47 lush:1
++ scatter Trees *250,1,250 use:[tree] count:170 flat:50 seed:4
++ scatter Firs *250,1,250 use:[fir] count:140 flat:54 seed:5 vary:.35
+def wall cube [wall]
+def gable wedge [wall]
+def floor cube [floor]
+def roof cube [roof]
+def beam cube [wood]
+def pane cube [glow] glow:1.2 rough:.1 ghost
+gen town [houses] 19 seed:[seed]
++ player Hero @0,0,9 player:5 hp:7 key.F:spawn=bolt;sfx=shoot
++ npc Mara @1.5,0,3 #7a4fa3 talk:Mara
++ npc Tobin @-7,0,-4 #3f7a4a talk:Tobin
+def mad !talk chase:,2.7,40 touch:player.hurt=1;player.push=0,3,6;sfx=hit
+rep [thieves] + foe Thief @{cos(i*360/[thieves]+40)*5},0,{-37+sin(i*360/[thieves]+40)*4} #3a3a44 !chase !touch wander:1,2 hp:2
++ foe Rook @0,0,-40 ^180 #7a1f1f !chase !touch talk:Rook hp:4 dead:lantern=1;say="You took the lantern";fx=pop;kill
+rep 3 + cone Tent @{i*5-5},1.3,-44 *3.7,2.6,3.7 #8a7a5c tex:fabric
++ fx Fire @0,.1,-36 fx:fire
++ light Blaze @0,1.4,-36 #f83 power:14 range:14
+var gold [price-10]
+beat Mara Mara: Thieves took the lantern that lights our road. Will you bring it back? | ?lantern>0 I have it here >Return | ?Lantern.on<1&lantern<1 I will ;quest=Lantern >Brave | ?Lantern.on<1&lantern<1 What does it pay? >Pay | Goodbye
+beat Brave Mara: Their camp is north past the last house. Rook leads them. Tobin the hunter knows him. | On my way
+beat Pay Mara: [reward] gold when the road is lit again. | Deal ;quest=Lantern >Brave | Not for that
+quest Lantern Get the lantern from the camp in the north ?lantern>0 ;say="Take it to Mara" >Home
+quest Home Bring the lantern to Mara ?Return.seen>0
+beat Tobin Tobin: Rook was my friend once. He would sell that lantern for [price] gold. | ?gold<[price]&Tobin.seen<3 I am short on gold ;gold+10 >Loan | Why did he leave? >Past | Thank you
+beat Loan Tobin: Take ten of mine. Tell him I said to come home. | I will ;word=1
+beat Past Tobin: We had a bad winter and the village shut its doors to him. | I will tell him you asked ;word=1 | That is sad
+beat Rook ?lantern>0 >Gone | Rook: You walked in here alone. Talk fast. | Hand over the lantern or fight ;Rook.be=mad;Thief*.be=mad;say="Press F to fight" | ?gold>=[price] I will buy it for [price] gold ;gold-[price];lantern=1 >Sold | ?word>0 Tobin wants you to come home >Home2 | Let me join you >Join | Leave
+beat Sold Rook: Fair coin. Now go before I change my mind. | Leave
+beat Gone Rook: We have nothing more to say. | Leave
+beat Home2 Rook: Tobin said that? Then take the lantern. We are done with stealing. | Come with me ;lantern=1;peace=1;Thief*.kill;fx=magic
+beat Join Rook: Then the road stays dark and the night is ours. | So be it ;win="Shadow of the road" | On second thought no
+beat Return Mara: The road is bright again! ?peace>0 >Peace | Take the [reward] gold ;gold+[reward];win="Keeper of the lantern with {gold} gold" | Give the gold to the poor ;win="Friend of the village"
+beat Peace Mara: And Rook came home with you. No one has ever done that. | Welcome him back ;win="The one who brought everyone home"
++ text Gold at:2,3 size:28 #fd7 text:"Gold {gold}"
++ text Health at:98,3 size:21 #e44 bar:player.hp,7 text:Health
++ text Hint at:50,96 size:21 text:"WASD move, E talk, F throw a spark"

@@ -8,12 +8,15 @@ import math;
 import json;
 import gfx;
 import gfx.linalg;
-let CUBE = 0; let SPHERE = 1; let PLANE = 2; let LIGHT = 3; let MODEL = 4; let CYLINDER = 5; let CONE = 6; let CAPSULE = 7; let TORUS = 8; let SPOT = 9; let AREA = 10; let WORLD = 11; let TERRAIN = 12; let WATER = 13; let FX = 14; let SOUND = 15; let DECAL = 16; let TEXT = 17; let GROUP = 18; let CAMERA = 19; let SCATTER = 20; let RULE = 21; let DEF = 22; let PLANT = 23;
-let KINDS = ["cube", "sphere", "plane", "light", "model", "cylinder", "cone", "capsule", "torus", "spot", "area", "world", "terrain", "water", "fx", "sound", "decal", "text", "group", "camera", "scatter", "rule", "def", "plant"];
+let CUBE = 0; let SPHERE = 1; let PLANE = 2; let LIGHT = 3; let MODEL = 4; let CYLINDER = 5; let CONE = 6; let CAPSULE = 7; let TORUS = 8; let SPOT = 9; let AREA = 10; let WORLD = 11; let TERRAIN = 12; let WATER = 13; let FX = 14; let SOUND = 15; let DECAL = 16; let TEXT = 17; let GROUP = 18; let CAMERA = 19; let SCATTER = 20; let RULE = 21; let DEF = 22; let PLANT = 23; let BEAT = 24; let QUEST = 25; let WEDGE = 26;
+let KINDS = ["cube", "sphere", "plane", "light", "model", "cylinder", "cone", "capsule", "torus", "spot", "area", "world", "terrain", "water", "fx", "sound", "decal", "text", "group", "camera", "scatter", "rule", "def", "plant", "beat", "quest", "wedge"];
 struct Ent { id int, parent int, kind int, name byte[..64], t float3, r linalg::Quat, s float3, color float3, asset byte[..240], props byte[..480] }
 fn kind_name(k int) const byte[:] { KINDS[clamp(k, 0, KINDS.len - 1)] }
 fn kind_of(name const byte[:]) int { for k in KINDS.len { if KINDS[k] == name { return k; } } -1 }
-fn solid(k int) bool { k <= PLANE || k >= CYLINDER && k <= TORUS }
+fn solid(k int) bool { k <= PLANE || k >= CYLINDER && k <= TORUS || k == WEDGE }
+fn short(out byte[>..]&, v real) { let n = round(v * 1000.0) as int; if n < 0 { out.push(45); } let a = abs(n); let f = a % 1000; if a >= 1000 || f == 0 { out.append(str(a / 1000)); } if f > 0 { out.push(46); out.push((48 + f / 100) as byte); if f % 100 > 0 { out.push((48 + f / 10 % 10) as byte); } if f % 10 > 0 { out.push((48 + f % 10) as byte); } } }
+fn trio(out byte[>..]&, v float3) { short(out, v.x as real); out.push(44); short(out, v.y as real); out.push(44); short(out, v.z as real); }
+fn note(k int) bool { k == DEF || k == BEAT || k == QUEST }
 fn lamp(k int) bool { k == LIGHT || k == SPOT || k == AREA }
 fn token(p const byte[:], at int) int, int { var a = at; while a < p.len && p[a] == 32 { a += 1; } var b = a; var q = false; while b < p.len && (q || p[b] != 32) { if p[b] == 34 { q = !q; } b += 1; } return a, b; }
 fn span(p const byte[:], key const byte[:]) int, int { var at = 0; while at < p.len { let a, b = token(p, at); if a == b { break; } if starts_with(p[a..b], key) && (b - a == key.len || p[a + key.len] == 58) { return a, b; } at = b; } return -1, -1; }
@@ -30,10 +33,14 @@ fn put(e Ent&, key const byte[:], tok const byte[:]) bool {
 	if out.len > 480 { return false; }
 	e.props = out[..]; true
 }
+fn putn(e Ent&, key const byte[:], v real, def real) bool { var t byte[>..] = []; if abs(v - def) > 1.0e-4 { t.append(str(key, ":")); short(t, v); } put(e, key, t[..]) }
 fn euler(d float3) linalg::Quat { let k = 0.017453292519943295 as f32; linalg::qnorm(linalg::qmul(linalg::qaxis(float3 { 0.0, 0.0, 1.0 }, d.z * k), linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, d.y * k), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, d.x * k)))) }
 fn degrees(q linalg::Quat) float3 { let m = linalg::compose(float3 { 0.0, 0.0, 0.0 }, q, float3 { 1.0, 1.0, 1.0 }); let k = 57.29577951308232; let x = atan2(m.c1.z as real, m.c2.z as real) * k; let y = asin(clamp(-m.c0.z as real, -1.0, 1.0)) * k; let z = atan2(m.c0.y as real, m.c0.x as real) * k; if abs(x) > 179.9 && abs(z) > 179.9 { return float3 { 0.0, ((if y >= 0.0 { 180.0 } else { -180.0 }) - y) as f32, 0.0 }; } float3 { x as f32, y as f32, z as f32 } }
-fn find_name(name const byte[:]) int { for i in E.len { if E[i].name[..] == name { return i; } } -1 }
-fn unique(name const byte[:]) byte[>..] { var out byte[>..] = []; for c in name { out.push(if c == 32 { 95 } else { c }); } if find_name(out[..]) < 0 { return out; } var stem = out.len; while stem > 1 && out[stem - 1] >= 48 && out[stem - 1] <= 57 { stem -= 1; } var n = 2; while true { var t byte[>..] = []; t.append(str(out[..min(stem, 57)], n)); if find_name(t[..]) < 0 { return t; } n += 1; } out }
+fn tale(k int) bool { k == BEAT || k == QUEST }
+fn find_note(name const byte[:]) int { for i in E.len { if tale(E[i].kind) && E[i].name[..] == name { return i; } } -1 }
+fn find_name(name const byte[:]) int { for i in E.len { if E[i].name[..] == name && !tale(E[i].kind) { return i; } } find_note(name) }
+fn taken(name const byte[:]) bool { let i = find_name(name); i >= 0 && !tale(E[i].kind) }
+fn unique(name const byte[:]) byte[>..] { var out byte[>..] = []; for c in name { out.push(if c == 32 { 95 } else { c }); } if !taken(out[..]) { return out; } var stem = out.len; while stem > 1 && out[stem - 1] >= 48 && out[stem - 1] <= 57 { stem -= 1; } var n = 2; while true { var t byte[>..] = []; t.append(str(out[..min(stem, 57)], n)); if !taken(t[..]) { return t; } n += 1; } out }
 fn shape(kind int, name const byte[:]) Ent { var e = ent(kind, name); e.t = float3 { 0.0, if lamp(kind) { 3.0 } else if solid(kind) && kind != PLANE { 0.5 } else { 0.0 }, 0.0 }; e.color = if lamp(kind) { float3 { 1.0, 0.9, 0.7 } } else if kind == TERRAIN { float3 { 0.29, 0.42, 0.196 } } else { float3 { 0.75, 0.75, 0.78 } }; e }
 fn cut(p const byte[:]) int { var k = p.len - 1; while k >= 0 && p[k] != '/' { k -= 1; } k }
 fn folder(p const byte[:]) byte[>..] { var out byte[>..] = []; let k = cut(p); out.append(if k < 0 { "." } else if k == 0 { "/" } else { p[..k] }); out }
@@ -42,12 +49,12 @@ struct Op { kind int, at int, before Ent, after Ent }
 struct R3 { x real, y real, z real }
 struct Cam { eye float3, target float3, up float3, fov_y f32, w f32, h f32 }
 var E Ent[>..] = [];
-var NEXT = 1; var SLOT int[>..] = []; struct Box { asset byte[..240], lo float3, hi float3 } var BOXES Box[>..] = [];
+var NEXT = 1; var SLOT int[>..] = []; struct Box { asset byte[..240], lo float3, hi float3 } var BOXES Box[>..] = []; struct Fit { id int, tall f32 } var FITS Fit[>..] = [];
 var OPS Op[>..] = []; var SA int[>..] = []; var SB int[>..] = []; var CUR = 0; var TX = 0; var DRAG = false;
 fn reset() { E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
 fn idx(id int) int { if id < 0 { return -1; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { return SLOT[id]; } for i in E.len { while SLOT.len <= E[i].id { SLOT.push(0); } SLOT[E[i].id] = i; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { SLOT[id] } else { -1 } }
 fn box(i int) float3, float3 {
-	let k = E[i].kind; for b in BOXES { if k == MODEL && b.asset[..] == E[i].asset[..] { return b.lo, b.hi; } }
+	let k = E[i].kind; for b in BOXES { if k == MODEL && b.asset[..] == E[i].asset[..] { var top = b.hi; for f in FITS { if f.id == E[i].id { top.y = f.tall; } } return b.lo, top; } }
 	let r f32 = if solid(k) || k == MODEL { 0.5 } else if k == WORLD || k == TERRAIN || k == WATER || k == RULE || k == DEF || k == SCATTER || k == TEXT { 0.0 } else { 0.25 };
 	let y f32 = if k == PLANE { 0.0 } else if k == TORUS { 0.125 } else { r }; let x f32 = if k == CAPSULE { 0.25 } else { r };
 	return float3 { -x, -y, -x }, float3 { x, y, x };

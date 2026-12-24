@@ -1,0 +1,33 @@
+import std;
+import os;
+import edit.scene;
+import edit.view;
+import edit.lang;
+import edit.play;
+import edit.story;
+import edit.agent;
+var FAILS = 0;
+var CAM = edit::Cam { eye: float3 { 7.0, 5.0, 9.0 }, target: float3 { 0.0, 0.5, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1280.0, h: 800.0 };
+var SEL = -1;
+fn check(ok bool, what const byte[:]) { print(if ok { "PASS " } else { "FAIL " }, what); FAILS += if ok { 0 } else { 1 }; }
+fn go(t const byte[:]) bool { var ok = true; for l in split(t, '\n') { if l.len > 0 && (!lang::exec(l, CAM, SEL) || lang::ERR.len > 0) { print("  ", l, " -> ", lang::ERR[..]); lang::ERR.clear(); ok = false; } } ok }
+fn sim(t const byte[:]) byte[>..] { var o byte[>..] = []; play::sim(o, t); o }
+fn has(t const byte[:], w const byte[:]) bool { let ok = contains(t, w); if !ok { print("  wanted ", w, " in:\n", t); } ok }
+fn worded(n const byte[:]) const byte[:] { let i = edit::find_name(n); if i < 0 { "" } else { edit::E[i].props[..] } }
+fn main() {
+	play::SHUT = true;
+	check(go("clear\n+ plane Ground *77 #575\n+ capsule Hero @0,1,4 player:4 hp:3\n+ capsule Mira @0,1,0 talk:Hello #a4f\ndef calm wander:.5,1 #888 when:near<5;be=mad\ndef mad chase:Hero,4,40 #f22 start:say=\"Grrr {foe+1}\";foe+1\n+ capsule Wolf @19,1,-19 hp:3 be:calm\nbeat Hello Mira: Welcome, traveler; you have {gold} gold. | Who are you? ;met=1 >Who | ?gold>=3 Buy a lantern ;gold-3;lamp=1;quest=Night >Thanks | ?gold<3 Beg ;gold+1 | Goodbye\nbeat Who Mira: I keep the light. >Hello\nbeat Thanks Mira: Keep it close.\nquest Rich Find 3 gold {gold}/3 ?gold>=3 ;score+10\nquest Night Reach the gate ?gate>=1 ;score+5 >Home\nquest Home Go home ?home>=1 ;win=The valley is safe"), "story lines are understood");
+	var t byte[>..] = []; lang::listing(t, ""); check(has(t[..], "beat Hello Mira: Welcome") && has(t[..], "quest Night Reach"), "listing keeps the story"); let p = "/tmp/forge-story-test.forge"; let s1 = lang::save_file(p); let s2 = lang::load_file(p); var u byte[>..] = []; lang::listing(u, ""); let s3 = lang::save_file(p); let s4 = lang::load_file(p); var u2 byte[>..] = []; lang::listing(u2, ""); check(s1 && s2 && s3 && s4 && t.len == u.len && u2[..] == u[..], "a saved story loads the same");
+	var c byte[>..] = []; story::check(c); check(has(c[..], "3 beats, 3 quests, 0 endings") && !contains(c[..], "nothing leads"), "the story check counts beats and quests");
+	play::start(CAM, ""); var a = sim(".2"); check(lang::get("Rich.on") == 1.0 && lang::get("Night.on") == 0.0, "only the first quest starts"); check(play::NEXT_TO < 0, "nobody is close yet");
+	a = sim(".6 >Mira"); check(play::NEXT_TO >= 0, "talk is offered up close"); a = sim(".1 E"); check(has(a[..], "Welcome, traveler; you have 0 gold.\n1 Who are you?\n2 Beg\n3 Goodbye"), "choices follow their conditions");
+	a = sim(".1 1"); check(has(a[..], "I keep the light.") && lang::get("met") == 1.0, "a choice acts and leads on"); a = sim(".1 Space"); check(has(a[..], "Welcome") && lang::get("Hello.seen") == 2.0, "a plain beat goes on"); a = sim(".1 2"); check(play::TALK < 0 && lang::get("gold") == 1.0, "a choice with no next beat closes the talk");
+	lang::put("gold", 4.0); a = sim(".1"); check(lang::get("Rich.done") == 1.0 && lang::get("score") == 10.0, "a quest finishes and pays"); a = sim(".1 E,.1 2"); check(has(a[..], "Keep it close") && lang::get("gold") == 1.0 && lang::get("Night.on") == 1.0, "a choice starts a quest"); a = sim(".1 Space"); check(play::TALK < 0, "the talk ends");
+	check(has(worded("Wolf"), "be:calm") && has(worded("Wolf"), "wander"), "a mood adds its words"); play::run("Wolf.go=2,1,4", edit::E[edit::find_name("Hero")].id, -1); a = sim(".2"); check(has(worded("Wolf"), "chase:Hero") && !contains(worded("Wolf"), "wander") && has(worded("Wolf"), "hp:3") && lang::get("foe") == 1.0, "a mood swaps for another"); check(lang::get("Wolf.mad") == 1.0 && lang::get("Wolf.calm") == 0.0, "moods can be asked about");
+	lang::put("gate", 1.0); a = sim(".2"); check(lang::get("Home.on") == 1.0 && lang::get("score") == 15.0, "quests chain"); lang::put("home", 1.0); a = sim(".2"); check(play::OVER && play::WON && has(play::END[..], "The valley is safe"), "the last quest wins the game"); a = sim(".1 Return"); check(!play::OVER && lang::get("score") == 0.0 && lang::get("Rich.on") == 1.0, "play again starts over"); play::stop(); check(has(worded("Wolf"), "be:calm") && !contains(worded("Wolf"), "wander") && lang::VARS.len == 0, "stopping restores the scene");
+	check(go("clear\n+ plane Ground *77\n+ capsule Hero @0,1,0 player:4 key.G:\"?n>=2;big=1;else;?n>=1;mid=1;else;low=1\" key.H:once;one+1\n+ rule Go start:?lives<1;lives=3\nbeat Root ;visits+1 >Fork\nbeat Fork | ?visits>1 >Again | >First\nbeat First First time.\nbeat Again Not the first.\nbeat Lost Nobody gets here. >Nowhere"), "branches are understood"); c.clear(); story::check(c); check(has(c[..], "nothing leads to Lost") && has(c[..], "Lost leads to Nowhere, which does not exist") && has(c[..], "nothing leads to Root"), "the story check finds dead ends");
+	play::start(CAM, ""); a = sim(".1 G"); check(lang::get("low") == 1.0 && lang::get("mid") == 0.0, "else runs when nothing holds"); lang::put("n", 1.0); a = sim(".1 G"); check(lang::get("mid") == 1.0 && lang::get("big") == 0.0 && lang::get("low") == 1.0, "else chains"); a = sim(".1 H,.1 H"); check(lang::get("one") == 1.0, "once happens once");
+	play::talk("Root", -1); check(has(play::TXT[..], "First time"), "a beat with no words picks a way"); a = sim(".1 Space"); play::talk("Root", -1); check(has(play::TXT[..], "Not the first"), "the way changes with what happened"); a = sim(".1 Space"); play::stop();
+	check(go("clear\n+ plane Ground *77\n+ capsule Hero @0,1,0 player:4 key.J:save key.K:load key.L:level=/tmp/forge-story-two key.R:restart\n+ cube Gem @0,1,-3 ghost touch:gems+1;kill"), "a small game to save"); editview::BASE.clear(); editview::BASE.append("/tmp"); play::start(CAM, "/tmp/forge-story-one.forge"); a = sim("1 >Gem"); check(lang::get("gems") == 1.0 && edit::find_name("Gem") < 0, "the gem is taken"); a = sim(".1 J"); lang::put("gems", 9.0); a = sim(".1 K,.1"); check(lang::get("gems") == 1.0 && edit::find_name("Gem") < 0 && edit::find_name("Hero") >= 0, "a saved game comes back"); a = sim(".1 R,.1"); check(edit::find_name("Gem") >= 0, "restart brings the level back"); play::stop(); delete_file("/tmp/slot.save");
+	print(if FAILS == 0 { "story: ok" } else { "story: FAILED" }); exit(if FAILS == 0 { 0 } else { 1 });
+}

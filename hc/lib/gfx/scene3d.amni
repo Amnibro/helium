@@ -84,7 +84,7 @@ struct FrameU {
 	probe_n float4, probe_pos float4[8], probe_lo float4[8], probe_hi float4[8], ssgi float4, decal float4, caust float4, caust_w float4, caust_box float4, caust_abs float4, rtr float4, vsm_rot gfx::mat4, vsm_zrow float4, vsm float4, vsm_x float4, rain float4, ripples_u float4[8]
 }
 struct GiU { origin float4, step float4, dims float4, rot0 float4, rot1 float4, rot2 float4, params float4, to_sun float4, sun_rgb float4, zenith float4, horizon float4, ground float4, light_pos float4[16], light_rgb float4[16], light_dir float4[16], env float4, env_rot float4, fast float4 }
-struct SurfaceU { base float4, emissive float4, params float4, alpha float4, uv_sets float4, uv_sets2 float4, tri float4, top_tint float4, xm_base float4, xm_mr float4, xm_nrm float4, xm_occ float4, xm_emi float4, xo0 float4, xo1 float4, xo2 float4, sheen float4, misc float4, shade_a float4, shade_b float4, shade_c float4, xm_det float4, xo_det float4, top_lay float4, sp_a float4, sp_m float4, sp_n float4, sp_s float4, sp_p float4, sp_t0 float4, sp_t1 float4, sp_t2 float4, sp_t3 float4 }
+struct SurfaceU { base float4, emissive float4, params float4, alpha float4, uv_sets float4, uv_sets2 float4, tri float4, top_tint float4, xm_base float4, xm_mr float4, xm_nrm float4, xm_occ float4, xm_emi float4, xo0 float4, xo1 float4, xo2 float4, sheen float4, misc float4, shade_a float4, shade_b float4, shade_c float4, xm_det float4, xo_det float4, top_lay float4, sp_a float4, sp_m float4, sp_n float4, sp_s float4, sp_p float4, sp_t0 float4, sp_t1 float4, sp_t2 float4, sp_t3 float4, rel float4 }
 struct ExtU { ior float4, spec float4, coat float4, trans float4, atten float4, aniso float4, irid float4, tm float4[13], to float4[13] }
 struct CutU { base float4, alpha float4, uv_sets float4, xm float4, xo float4 }
 struct CutViewU { base float4, alpha float4, uv_sets float4, xm float4, xo float4, view gfx::mat4 }
@@ -110,6 +110,7 @@ struct QuadG { p float4[4], c float4[4], prm float4 }
 struct QuadViewU { view_proj gfx::mat4, right float4, up float4 }
 struct SsrU { lens float4, jit float4, tune float4, edge float4, inv_view gfx::mat4, prev_vp gfx::mat4 }
 struct SsgiU { lens float4, jit float4, tune float4, edge float4, inv_view gfx::mat4, prev_vp gfx::mat4, misc float4 }
+struct GiHalfU { lens float4, jit float4, origin float4, step float4, dims float4, inv_view gfx::mat4 }
 struct SsgiAU { size float4, tune float4, jit float4 }
 struct SsgiUpU { size float4, tune float4 }
 struct HizU { hz float4 }
@@ -172,6 +173,8 @@ var ssgi_valid = false;
 var pipe_ssgi_trace gfx::Pipeline;
 var pipe_ssgi_accum gfx::Pipeline;
 var pipe_ssgi_up gfx::ComputePipeline;
+var pipe_gi_half gfx::Pipeline;
+var gi_half = true;
 var motion_blur f32 = 0.0;
 var mb_samples = 15;
 var mb_soft_z f32 = 0.02;
@@ -201,6 +204,26 @@ var gi_hysteresis f32 = 0.97;
 var gi_bias f32 = 0.3;
 var gi_max_dist f32 = 0.0;
 var gi_updates_per_frame = 1;
+var gi_cascades = 0;
+var sky_fill f32 = 1.0;
+var gi_near f32 = 1.5;
+var gi_ratio f32 = 3.5;
+var gi_slice = 768;
+var gi_small f32 = 0.7;
+var gi_eye float3 = float3 { 0.0, 0.0, 0.0 };
+var gi_mode = 0;
+var gi_next = 0;
+var gi_last = 0;
+var gi_soon = false;
+var gi_at int[>..] = [];
+var gi_cells int[>..] = [];
+var gi_age int[>..] = [];
+var gi_list int[>..] = [];
+var gi_words i32[>..] = [];
+var gi_pick_buf gfx::Buffer;
+var gi_proxy = dictionary<int, int> {};
+var gi_blockers float4[>..] = [];
+var gi_leaf float3 = float3 { 0.05, 0.08, 0.025 };
 var gi_interval = 1;
 var shadow_reach f32 = 0.0;
 var gi_built = false;
@@ -1245,6 +1268,7 @@ fn init(w int, h int, ow int, oh int) bool {
 	pipe_ssgi_trace = gfx::pipeline(scr, embed_shader("shaders/ssgi_trace.frag"));
 	pipe_ssgi_accum = gfx::pipeline(scr, embed_shader("shaders/ssgi_accum.frag"));
 	pipe_ssgi_up = gfx::compute_pipeline(embed_shader("shaders/ssgi_up.comp"));
+	pipe_gi_half = gfx::pipeline(scr, embed_shader("shaders/gi_half.frag"));
 	pipe_fog = gfx::pipeline(scr, embed_shader("shaders/fog.frag"));
 	pipe_fog_up = gfx::pipeline(scr, embed_shader("shaders/fog_up.frag"));
 	pipe_sea = gfx::pipeline(scr, embed_shader("shaders/underwater.frag"));
@@ -2907,10 +2931,9 @@ fn fill_frame() {
 	let live = gi_built && rt::ready;
 	frame_u.gi = f4(if live && gi_on && gi_have { 1.0 } else { 0.0 }, if live && rt_shadows { 1.0 } else { 0.0 }, if gi_ao { 1.0 } else { 0.0 }, if temporal_on() { 1.0 } else { 0.0 });
 	frame_u.rtr = f4(if live && rt_reflect { 1.0 } else { 0.0 }, rt_rough, rt_reach, if temporal_on() { (frames % 64) as f32 } else { 0.0 });
-	frame_u.gi_origin = x4(linalg::v3(gi_lo.x + gi_step.x * 0.5, gi_lo.y + gi_step.y * 0.5, gi_lo.z + gi_step.z * 0.5), if gi_rt_visibility { 1.0 } else { 0.0 });
-	frame_u.gi_step = x4(gi_step, gi_bias);
+	gi_place();
 	frame_u.gi_dims = f4(gi_dims[0] as f32, gi_dims[1] as f32, gi_dims[2] as f32, gi_rays as f32);
-	frame_u.env = f4(if !envmap::on { 0.0 } else if envmap::physical { 2.0 } else { 1.0 }, envmap::intensity, envmap::spec_lod(), envmap::irr_lod());
+	frame_u.env = f4(if !envmap::on { 0.0 } else if envmap::physical { 2.0 } else { 1.0 }, envmap::intensity * sky_fill, envmap::spec_lod(), envmap::irr_lod());
 	frame_u.env_rot = f4(linalg::f(cos(envmap::rotation as real)), linalg::f(sin(envmap::rotation as real)), envmap::blur * envmap::spec_lod(), if spec_aa { 1.0 } else { 0.0 });
 	frame_u.vp = view_proj;
 	frame_u.cluster = f4(clusters::CX as f32, clusters::CY as f32, clusters::CZ as f32, world_time);
@@ -2977,7 +3000,42 @@ fn image_avg(image int) float3 {
 	img_avg[image] = float4 { a.x, a.y, a.z, 1.0 };
 	a
 }
-fn gi_takes(b Batch) bool { b.mode != gltf::ALPHA_BLEND && b.joint_base < 0 && b.inst < 0 && gltf::prims[b.prim].targets == 0 && !bmat(b).no_gi }
+fn gi_takes(b Batch) bool { b.mode != gltf::ALPHA_BLEND && b.joint_base < 0 && b.inst < 0 && gltf::prims[b.prim].targets == 0 && !bmat(b).no_gi && (gi_cascades == 0 || gi_wide(b) > gi_small) }
+fn gi_wide(b Batch) f32 { let e = gltf::prims[b.prim].hi - gltf::prims[b.prim].lo; let m = b.model; max(abs((m.c0.x * e.x) as real) + abs((m.c1.x * e.y) as real) + abs((m.c2.x * e.z) as real), max(abs((m.c0.y * e.x) as real) + abs((m.c1.y * e.y) as real) + abs((m.c2.y * e.z) as real), abs((m.c0.z * e.x) as real) + abs((m.c1.z * e.y) as real) + abs((m.c2.z * e.z) as real))) as f32 }
+fn gi_geo(prim int) int { let h = gi_proxy.get(prim); guard h else { return prim; } h }
+fn gi_size(c int) f32 { var s = gi_near; for _i in c { s = s * gi_ratio; } s }
+fn gi_snap(v f32) f32 { let q = gi_near as real / 8.0; ((floor(v as real / q) + 0.5) * q) as f32 }
+fn gi_place() {
+	frame_u.gi_origin = if gi_cascades > 0 { x4(gi_eye, 0.0 - gi_cascades as f32) } else { x4(linalg::v3(gi_lo.x + gi_step.x * 0.5, gi_lo.y + gi_step.y * 0.5, gi_lo.z + gi_step.z * 0.5), if gi_rt_visibility { 1.0 } else { 0.0 }) };
+	frame_u.gi_step = if gi_cascades > 0 { f4(gi_near, gi_ratio, 0.0, gi_bias) } else { x4(gi_step, gi_bias) };
+}
+fn gi_slot(p float3, c int) int { let s = gi_size(c) as real; let x = floor(p.x as real / s) as int; let y = floor(p.y as real / s) as int; let z = floor(p.z as real / s) as int; ((c * gi_dims[2] + (z + gi_dims[2] * 65536) % gi_dims[2]) * gi_dims[1] + (y + gi_dims[1] * 65536) % gi_dims[1]) * gi_dims[0] + (x + gi_dims[0] * 65536) % gi_dims[0] }
+fn gi_picks() int {
+	let nx = gi_dims[0]; let ny = gi_dims[1]; let nz = gi_dims[2]; let n3 = nx * ny * nz; let np = n3 * gi_cascades;
+	if gi_cells.len != np { gi_cells.clear(); gi_cells.resize(np, -1); gi_age.clear(); gi_age.resize(np, 0); gi_at.clear(); gi_at.resize(gi_cascades * 3, -1000000); gi_next = 0; }
+	gi_list.clear();
+	for c in gi_cascades {
+		let s = gi_size(c) as real;
+		let bx = floor(gi_eye.x as real / s) as int - nx / 2; let by = floor(gi_eye.y as real / s) as int - ny / 2; let bz = floor(gi_eye.z as real / s) as int - nz / 2;
+		if gi_at[c * 3] == bx && gi_at[c * 3 + 1] == by && gi_at[c * 3 + 2] == bz { continue; }
+		gi_at[c * 3] = bx; gi_at[c * 3 + 1] = by; gi_at[c * 3 + 2] = bz;
+		for z in nz { let cz = bz + z; let mz = (cz + nz * 65536) % nz; for y in ny { let cy = by + y; let my = (cy + ny * 65536) % ny; for x in nx {
+			let cx = bx + x; let slot = ((c * nz + mz) * ny + my) * nx + (cx + nx * 65536) % nx; let key = ((cz + 1000000) * 2000003 + cy + 1000000) * 2000003 + cx + 1000000;
+			if gi_cells[slot] != key { gi_cells[slot] = key; gi_age[slot] = 0; gi_list.push(slot); }
+		} } }
+	}
+	let from = gi_next; for j in np { if gi_list.len >= gi_slice { break; } let k = (from + j) % np; if gi_age[k] > 0 && gi_age[k] < 8 { gi_list.push(k); gi_next = (k + 1) % np; } }
+	let want = min(gi_slice / 3, np); var seen = 0;
+	while gi_list.len < want && seen < np { let k = gi_next; gi_next = (gi_next + 1) % np; seen += 1; if gi_age[k] >= 8 { gi_list.push(k); } }
+	gi_words.clear();
+	for k in gi_list { gi_words.push((k + gi_age[k] * 65536) as i32); gi_age[k] = min(gi_age[k] + 1, 255); }
+	gfx::update_buffer(gi_pick_buf, 0, bytes_of(gi_words)[..gi_words.len * 4]);
+	gi_list.len
+}
+fn gi_canopy(q float4) {
+	let up = float3 { q.x, q.y + q.w, q.z }; let dn = float3 { q.x, q.y - q.w * 0.7, q.z }; let ring = [float3 { q.x + q.w, q.y, q.z }, float3 { q.x, q.y, q.z + q.w }, float3 { q.x - q.w, q.y, q.z }, float3 { q.x, q.y, q.z - q.w }];
+	for k in 4 { let a = ring[k]; let b = ring[(k + 1) % 4]; rt::add(b, a, up, gi_leaf, 0.0, 0.9, float3 { 0.0, 0.0, 0.0 }); rt::add(a, b, dn, gi_leaf, 0.0, 0.9, float3 { 0.0, 0.0, 0.0 }); }
+}
 fn gi_key(b Batch) int { (b.item * 1048576 + b.node) * 1048576 + b.prim }
 fn gi_pos(prim int, model gfx::mat4, at int) float3 {
 	let pr = gltf::prims[prim];
@@ -2996,12 +3054,12 @@ fn gi_track() {
 	for b in batch {
 		if !gi_takes(b) { continue; }
 		let h = gi_src.get(gi_key(b));
-		guard h else { gi_built = false; return; }
+		guard h else { if gi_cascades > 0 { gi_soon = true; continue; } gi_built = false; return; }
 		let s int = h;
 		if gi_src_prim[s] != b.prim { gi_built = false; return; }
 		gi_src_seen[s] = gi_stamp;
 		if gi_src_live[s] && gi_same(gi_src_model[s], b.model) { continue; }
-		for k in gi_src_cnt[s] { rt::set_tri(gi_src_first[s] + k, gi_pos(b.prim, b.model, 3 * k), gi_pos(b.prim, b.model, 3 * k + 1), gi_pos(b.prim, b.model, 3 * k + 2)); }
+		let g = gi_geo(b.prim); for k in gi_src_cnt[s] { rt::set_tri(gi_src_first[s] + k, gi_pos(g, b.model, 3 * k), gi_pos(g, b.model, 3 * k + 1), gi_pos(g, b.model, 3 * k + 2)); }
 		gi_src_model[s] = b.model;
 		gi_src_live[s] = true;
 		dirty = true;
@@ -3018,10 +3076,10 @@ fn gi_track() {
 	}
 	if !dirty { return; }
 	rt::refit();
-	if rt::root_area() > 2.0 * rt::built_area { gi_built = false; return; }
+	if rt::root_area() > 2.0 * rt::built_area { if gi_cascades > 0 { gi_soon = true; } else { gi_built = false; return; } }
 	rt::update();
 	gi_refits += 1;
-	gi_moved = 17;
+	gi_moved = if gi_cascades > 0 { 70 } else { 17 };
 	gi_refit_ms = ((clock_ns() - t0) as real) / 1000000.0;
 }
 fn gi_scene() {
@@ -3030,8 +3088,8 @@ fn gi_scene() {
 	gi_src.clear(); gi_src_first.clear(); gi_src_cnt.clear(); gi_src_prim.clear(); gi_src_seen.clear(); gi_src_live.clear(); gi_src_model.clear();
 	for b in batch {
 		if !gi_takes(b) { continue; }
-		let pr = gltf::prims[b.prim];
-		let m = bmat(b);
+		let geo = gi_geo(b.prim); let pr = gltf::prims[geo];
+		let m = if geo == b.prim { bmat(b) } else { gltf::materials[pr.material] };
 		gi_src.insert(gi_key(b), gi_src_first.len);
 		gi_src_first.push(rt::count()); gi_src_cnt.push(pr.icount / 3); gi_src_prim.push(b.prim); gi_src_seen.push(0); gi_src_live.push(true); gi_src_model.push(b.model);
 		let tex = if m.base_tex.texture >= 0 && gltf::textures[m.base_tex.texture].image >= 0 { image_avg(gltf::textures[m.base_tex.texture].image) } else { float3 { 1.0, 1.0, 1.0 } };
@@ -3046,16 +3104,17 @@ fn gi_scene() {
 			var vc = float3 { 0.0, 0.0, 0.0 };
 			for c in 3 {
 				let vb = (pr.vfirst + gltf::indices[pr.ifirst + t + c] as int) * gltf::VERTEX_FLOATS;
-				q[c] = gi_pos(b.prim, b.model, t + c);
+				q[c] = gi_pos(geo, b.model, t + c);
 				vc = vc + linalg::v3(gltf::verts[vb + gltf::AT_COL], gltf::verts[vb + gltf::AT_COL + 1], gltf::verts[vb + gltf::AT_COL + 2]) * (1.0 / 3.0);
 			}
 			rt::add(q[0], q[1], q[2], linalg::v3(rgb.x * vc.x, rgb.y * vc.y, rgb.z * vc.z), mt, rg, glow);
 			t += 3;
 		}
 	}
+	if gi_cascades > 0 { for q in gi_blockers { gi_canopy(q); } }
 	rt::build();
 	rt::upload();
-	gi_rebuilds += 1;
+	gi_rebuilds += 1; gi_last = frames; gi_soon = false; for k in gi_age.len { gi_age[k] = min(gi_age[k], 2); }
 	gi_build_ms = ((clock_ns() - t0) as real) / 1000000.0;
 	if rt::ready {
 		let lo = if gi_box { gi_box_lo } else { linalg::v3(rt::nodes[0], rt::nodes[1], rt::nodes[2]) };
@@ -3063,16 +3122,17 @@ fn gi_scene() {
 		gi_lo = lo;
 		gi_step = linalg::v3((hi.x - lo.x) / gi_dims[0] as f32, (hi.y - lo.y) / gi_dims[1] as f32, (hi.z - lo.z) / gi_dims[2] as f32);
 	}
-	let np = gi_dims[0] * gi_dims[1] * gi_dims[2];
-	if gi_have && (np != gi_np || gi_rays != gi_nr) { gfx::release(gi_irr); gfx::release(gi_dist); gfx::release(gi_rays_buf); gi_have = false; }
+	let np = gi_dims[0] * gi_dims[1] * gi_dims[2] * max(gi_cascades, 1);
+	if gi_have && (np != gi_np || gi_rays != gi_nr || gi_mode != gi_cascades) { gfx::release(gi_irr); gfx::release(gi_dist); gfx::release(gi_rays_buf); if gi_mode > 0 { gfx::release(gi_pick_buf); } gi_have = false; }
 	if !gi_have && rt::ready {
 		let u = gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ | gfx::BUFFER_COMPUTE_WRITE;
-		gi_irr = gfx::buffer(u, np * 64 * 16, []);
+		if gi_cascades > 0 { var blank f32[>..] = []; blank.resize(np * 256, -1.0); gi_irr = gfx::buffer(u, bytes_of(blank)[..blank.len * 4]); gi_pick_buf = gfx::buffer(gfx::BUFFER_STORAGE | gfx::BUFFER_COMPUTE_READ, np * 4, []); gi_cells.clear(); } else { gi_irr = gfx::buffer(u, np * 64 * 16, []); }
+		gi_mode = gi_cascades;
 		gi_dist = gfx::buffer(u, np * 256 * 8, []);
 		gi_rays_buf = gfx::buffer(u, np * gi_rays * 16, []);
 		gi_have = true;
 	}
-	gi_np = np; gi_nr = gi_rays; gi_updates = 0;
+	gi_np = np; gi_nr = gi_rays; if gi_cascades == 0 || gi_cells.len != np { gi_updates = 0; }
 	gi_built = true;
 }
 fn gi_rot(k int) GiU {
@@ -3092,14 +3152,18 @@ fn gi_rot(k int) GiU {
 fn gi_pass() {
 	if !(gi_on || rt_shadows || rt_reflect) { return; }
 	if !gi_built || rt_shadows || rt_reflect || gi_updates <= 8 || gi_interval <= 1 || frames % gi_interval == 0 { gi_track(); }
+	if gi_soon && frames - gi_last > 70 { gi_built = false; }
 	if !gi_built { gi_scene(); }
 	if !gi_on || !gi_have || !rt::ready { return; }
 	if gi_updates > 8 && gi_interval > 1 && frames % gi_interval != 0 { return; }
 	let np = gi_np; let nr = gi_nr;
 	let maxd = if gi_max_dist > 0.0 { gi_max_dist } else { 1.5 * linalg::f(sqrt((gi_step.x * gi_step.x + gi_step.y * gi_step.y + gi_step.z * gi_step.z) as real)) };
-	for u in gi_updates_per_frame {
+	var some = 0;
+	if gi_cascades > 0 { gi_eye = float3 { gi_snap(view.eye.x), gi_snap(view.eye.y), gi_snap(view.eye.z) }; gi_place(); some = gi_picks(); }
+	let work = if gi_cascades > 0 { some } else { np };
+	for u in if gi_cascades > 0 { 1 } else { gi_updates_per_frame } {
 		var g = gi_rot(gi_updates);
-		g.origin = frame_u.gi_origin; g.step = x4(gi_step, gi_bias); g.dims = f4(gi_dims[0] as f32, gi_dims[1] as f32, gi_dims[2] as f32, nr as f32);
+		g.origin = frame_u.gi_origin; g.step = frame_u.gi_step; g.fast.w = some as f32; g.dims = f4(gi_dims[0] as f32, gi_dims[1] as f32, gi_dims[2] as f32, nr as f32);
 		g.env = frame_u.env; g.env_rot = frame_u.env_rot;
 		g.to_sun = frame_u.to_sun; g.sun_rgb = frame_u.sun_rgb; g.zenith = frame_u.zenith; g.horizon = frame_u.horizon; g.ground = frame_u.ground;
 		for k in GI_LIGHTS {
@@ -3114,17 +3178,19 @@ fn gi_pass() {
 		gfx::bind_storage_buffer(gfx::COMPUTE, 1, rt::tri_buf);
 		gfx::bind_storage_buffer(gfx::COMPUTE, 2, gi_irr);
 		gfx::bind_storage_buffer(gfx::COMPUTE, 3, gi_dist);
+		gfx::bind_storage_buffer(gfx::COMPUTE, 4, if gi_cascades > 0 { gi_pick_buf } else { gi_dummy });
 		gfx::uniforms(gfx::COMPUTE, 0, g);
-		gfx::dispatch((np * nr + 63) / 64, 1, 1);
+		gfx::dispatch((work * nr + 63) / 64, 1, 1);
 		gfx::end_compute();
 		g.params = f4(0.0, if gi_updates > 0 { gi_hysteresis } else { 0.0 }, maxd, 0.0);
-		g.fast = if gi_adaptive { f4(if gi_moved > 0 { 0.85 } else { 1.0 }, 0.35, 0.6, 0.0) } else { f4(1.0, 0.0, 1.0, 0.0) };
+		g.fast = if gi_cascades > 0 { f4(if gi_moved > 0 { 0.85 } else { 0.95 }, 0.7, 0.8, some as f32) } else if gi_adaptive { f4(if gi_moved > 0 { 0.85 } else { 1.0 }, 0.35, 0.6, 0.0) } else { f4(1.0, 0.0, 1.0, 0.0) };
 		if gi_moved > 0 { gi_moved -= 1; }
 		guard gfx::begin_compute([gi_irr, gi_dist]) else { return; }
 		gfx::bind(pipe_gi_update);
 		gfx::bind_storage_buffer(gfx::COMPUTE, 0, gi_rays_buf);
+		gfx::bind_storage_buffer(gfx::COMPUTE, 1, if gi_cascades > 0 { gi_pick_buf } else { gi_dummy });
 		gfx::uniforms(gfx::COMPUTE, 0, g);
-		gfx::dispatch((np * 320 + 63) / 64, 1, 1);
+		gfx::dispatch((work * 320 + 63) / 64, 1, 1);
 		gfx::end_compute();
 		gi_updates += 1;
 	}
@@ -3794,14 +3860,14 @@ fn ao_pass() {
 	var water = sea_wet();
 	sss_live = false;
 	for bi in batch.len { let b .= batch[bi]; if b.trans && b.vis && bmat(b).shading == 4 { water = true; } if sss_on && !capturing && sss_draws(b) { sss_live = true; } }
-	if !depth_wanted && !water && !sss_live && !look.ssao && !mv && !cs && !ssr_on && !ssgi_live() && !fog_on && dof_aperture <= 0.0 && !(fx::ready() && fx::wants_depth()) { return; }
+	if !depth_wanted && !water && !sss_live && !look.ssao && !mv && !cs && !ssr_on && !ssgi_live() && !gi_thin() && !fog_on && dof_aperture <= 0.0 && !(fx::ready() && fx::wants_depth()) { return; }
 	nd_ran = true;
-	let gia = gi_on && gi_ao && gi_built && gi_have;
+	let gia = gi_on && gi_ao && gi_built && gi_have && gi_cascades == 0;
 	let gt = look.ssao && (ao_mode == 1 || gia);
 	let ar = if gia { min(gi_step.x, min(gi_step.y, gi_step.z)) } else { look.ao_radius };
 	let ap = if gia { 1.0 } else { look.ao_power };
 	let want_mt = mv || ssr_on || ssgi_live();
-	let ld = gt || cs || ssr_on || ssgi_live() || sss_live;
+	let ld = gt || cs || ssr_on || ssgi_live() || sss_live || gi_thin();
 	if want_mt || ld { make_motion(); }
 	if ld { ensure_lin_depth(); }
 	mt_ran = want_mt;
@@ -3987,6 +4053,37 @@ fn ssr_pass() {
 	frame_u.refl = f4(if ssr_have { 1.0 } else { 0.0 }, if spec_occlusion { if bent_ran { 2.0 } else { 1.0 } } else { 0.0 }, ssr_rough, height as f32 / (2.0 * ty));
 }
 fn ssgi_live() bool { ssgi_on && !gi_on && !capturing }
+fn gi_thin() bool { gi_half && gi_on && gi_cascades > 0 && gi_built && gi_have && !capturing && MSAA == 1 }
+fn px_up(c gfx::Texture, z gfx::Texture) {
+	guard gfx::begin_compute([ssgi_buf]) else { return; }
+	gfx::bind(pipe_ssgi_up);
+	gfx::bind_texture(gfx::COMPUTE, 0, c, smp_point);
+	gfx::bind_texture(gfx::COMPUTE, 1, z, smp_point);
+	gfx::bind_texture(gfx::COMPUTE, 2, lin_depth, smp_point);
+	gfx::bind_texture(gfx::COMPUTE, 3, nd, smp_point);
+	gfx::uniforms(gfx::COMPUTE, 0, SsgiUpU { size: f4(width as f32, height as f32, 0.0, 0.0), tune: f4(0.05, 0.0, 0.0, 0.0) });
+	gfx::dispatch((width + 63) / 64, height, 1);
+	gfx::end_compute();
+}
+fn gi_half_pass() {
+	if !gi_thin() || !nd_ran || !rt::ready { return; }
+	make_ssgi();
+	let ty = linalg::f(tan((view.fov_y * 0.5) as real));
+	guard gfx::begin_pass(gfx::PassDesc { color: [ssgi_hc[0], ssgi_hz[0], none(), none()], .. }) else { return; }
+	gfx::bind(pipe_gi_half);
+	gfx::bind_texture(gfx::FRAGMENT, 0, lin_depth, smp_point);
+	gfx::bind_texture(gfx::FRAGMENT, 1, nd, smp_point);
+	gfx::bind_storage_buffer(gfx::FRAGMENT, 0, rt::node_buf);
+	gfx::bind_storage_buffer(gfx::FRAGMENT, 1, rt::tri_buf);
+	gfx::bind_storage_buffer(gfx::FRAGMENT, 2, gi_irr);
+	gfx::bind_storage_buffer(gfx::FRAGMENT, 3, gi_dist);
+	gfx::uniforms(gfx::FRAGMENT, 0, GiHalfU { lens: f4(ty * width as f32 / height as f32, ty, 0.0, 0.0), jit: f4(jitter.x, jitter.y, width as f32, height as f32), origin: frame_u.gi_origin, step: frame_u.gi_step, dims: frame_u.gi_dims, inv_view: linalg::inverse(view_mat) });
+	gfx::draw(3);
+	gfx::end_pass();
+	px_up(ssgi_hc[0], ssgi_hz[0]);
+	ssgi_valid = false;
+	frame_u.ssgi = f4(2.0, width as f32, 0.0, 0.0);
+}
 fn ssgi_pass() {
 	frame_u.ssgi = f4(0.0, 0.0, 0.0, 0.0);
 	if !ssgi_live() || !nd_ran || hiz.len == 0 || !mt_ran { ssgi_valid = false; return; }
@@ -4016,15 +4113,7 @@ fn ssgi_pass() {
 	gfx::draw(3);
 	gfx::end_pass();
 	ssgi_cur = into;
-	guard gfx::begin_compute([ssgi_buf]) else { return; }
-	gfx::bind(pipe_ssgi_up);
-	gfx::bind_texture(gfx::COMPUTE, 0, ssgi_hc[ssgi_cur], smp_point);
-	gfx::bind_texture(gfx::COMPUTE, 1, ssgi_hz[ssgi_cur], smp_point);
-	gfx::bind_texture(gfx::COMPUTE, 2, lin_depth, smp_point);
-	gfx::bind_texture(gfx::COMPUTE, 3, nd, smp_point);
-	gfx::uniforms(gfx::COMPUTE, 0, SsgiUpU { size: f4(width as f32, height as f32, 0.0, 0.0), tune: f4(0.05, 0.0, 0.0, 0.0) });
-	gfx::dispatch((width + 63) / 64, height, 1);
-	gfx::end_compute();
+	px_up(ssgi_hc[ssgi_cur], ssgi_hz[ssgi_cur]);
 	ssgi_valid = true;
 	frame_u.ssgi = f4(1.0, width as f32, ssgi_intensity, clamp(ssgi_ao, 0.0, 1.0));
 }
@@ -4073,7 +4162,7 @@ fn surface_of(m gltf::Material) SurfaceU {
 		sp_m: f4(ext_layer(m.sp_mr[0], 0, -1), ext_layer(m.sp_mr[1], 0, -1), ext_layer(m.sp_mr[2], 0, -1), ext_layer(m.sp_mr[3], 0, -1)),
 		sp_n: f4(ext_layer(m.sp_normal[0], 0, 1), ext_layer(m.sp_normal[1], 0, 1), ext_layer(m.sp_normal[2], 0, 1), ext_layer(m.sp_normal[3], 0, 1)),
 		sp_s: f4(if m.sp_base[0].texture < 0 { 0.0 } else { m.sp_scale.x }, if m.sp_base[1].texture < 0 { 0.0 } else { m.sp_scale.y }, if m.sp_base[2].texture < 0 { 0.0 } else { m.sp_scale.z }, if m.sp_base[3].texture < 0 { 0.0 } else { m.sp_scale.w }),
-		sp_p: f4(m.sp_flat, m.sp_depth, m.sp_desat, (if m.sp_vtint { 1.0 } else { 0.0 }) + (if m.sp_detile { 2.0 } else { 0.0 })), sp_t0: m.sp_tint[0], sp_t1: m.sp_tint[1], sp_t2: m.sp_tint[2], sp_t3: m.sp_tint[3]
+		sp_p: f4(m.sp_flat, m.sp_depth, m.sp_desat, (if m.sp_vtint { 1.0 } else { 0.0 }) + (if m.sp_detile { 2.0 } else { 0.0 })), sp_t0: m.sp_tint[0], sp_t1: m.sp_tint[1], sp_t2: m.sp_tint[2], sp_t3: m.sp_tint[3], rel: f4(m.relief, m.fine, m.patchy, if m.sp_height { 1.0 } else { 0.0 })
 	}
 }
 
@@ -4729,7 +4818,7 @@ fn render_begin() bool {
 	cloud_pass(); passlog::mark("cloud");
 	contact_pass(); passlog::mark(if joint_contact { "ao_blur_contact" } else { "contact" });
 	ssr_pass(); passlog::mark("ssr");
-	ssgi_pass(); passlog::mark("ssgi");
+	ssgi_pass(); gi_half_pass(); passlog::mark("ssgi");
 	if fx::ready() && fx_dt > 0.0 { shelter_pass(); fx::simulate(fx_dt, nd, nd_ran, view_mat, view_proj_nj); } passlog::mark("shelter");
 	quad_upload(); passlog::mark("quad_upload");
 	sss_pass(); passlog::mark("sss");
