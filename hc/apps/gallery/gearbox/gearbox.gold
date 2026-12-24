@@ -1,0 +1,153 @@
+use std
+into gearbox.he
+```amni
+use os
+use math
+use binary
+use gfx
+use gfx.hwrt
+use gfx.codec_png
+use gfx.pathtrace
+var P f32[>..]
+var K u32[>..]
+var N real[>..]
+var ID int[>..]
+var CAD = false
+var T_TURN = 0
+var T_MR = 0
+var T_BOX = 0
+var EDGE = 0
+var LOOK = 0
+num(name const byte[:], d real) real:
+	t byte[>..] ~= []; env(name, t)
+	if t.len == 0: return d
+	v ~= 0.0; f ~= 0.0; sg ~= 1.0
+	for c t { if c == '-' { sg = -1.0 } else if c == '.' { f = 1.0 } else if f > 0.0 { f /= 10.0; v += (c - '0') as real * f } else { v = v * 10.0 + (c - '0') as real } }
+	v * sg
+load(path const byte[:]) bool:
+	d byte[>..] ~= []; P.clear(); K.clear(); N.clear(); ID.clear()
+	if !read_file(path, d): print(str("missing ", path)); return false
+	n, good := binary::read_u32le(d[..], 80)
+	if !good: return false
+	for i n as int: for j 9 { v, a := binary::read_u32le(d[..], 84 + i * 50 + 12 + j * 4); P.push((binary::f32_from_bits(v) as real / 25.4) as f32); K.push(if v == 0x80000000 { 0 as u32 } else { v }) }
+	cn := K.len / 3; sz ~= 1; while sz < cn * 2 { sz *= 2 }
+	tab int[>..] ~= []; tab.resize(sz, -1); ids ~= 0; rep int[>..] ~= []; ID.resize(cn, 0)
+	for c cn:
+		h ~= ((K[c * 3] as int * 73856093) ^ (K[c * 3 + 1] as int * 19349663) ^ (K[c * 3 + 2] as int * 83492791)) & (sz - 1)
+		h = (h ^ (h >> 13)) & (sz - 1)
+		while tab[h] >= 0 && !(K[rep[tab[h]] * 3] == K[c * 3] && K[rep[tab[h]] * 3 + 1] == K[c * 3 + 1] && K[rep[tab[h]] * 3 + 2] == K[c * 3 + 2]): h = (h + 1) & (sz - 1)
+		if tab[h] < 0: tab[h] = ids; ids++; rep.push(c)
+		ID[c] = tab[h]
+	fn3 real[>..] ~= []; fa real[>..] ~= []
+	for t cn / 3:
+		b := t * 9; ax := P[b + 3] as real - P[b] as real; ay := P[b + 4] as real - P[b + 1] as real; az := P[b + 5] as real - P[b + 2] as real; bx := P[b + 6] as real - P[b] as real; by := P[b + 7] as real - P[b + 1] as real; bz := P[b + 8] as real - P[b + 2] as real
+		x := ay * bz - az * by; y := az * bx - ax * bz; z := ax * by - ay * bx; l := max(sqrt(x * x + y * y + z * z), 1e-20); fn3.append([x / l, y / l, z / l]); fa.push(l)
+	st int[>..] ~= []; st.resize(ids + 1, 0); for c cn { st[ID[c] + 1] += 1 } for i ids { st[i + 1] += st[i] }
+	at int[>..] ~= []; at.append(st[..]); li int[>..] ~= []; li.resize(cn, 0); for c cn { li[at[ID[c]]] = c / 3; at[ID[c]] += 1 }
+	for c cn:
+		f := c / 3 * 3; x ~= 0.0; y ~= 0.0; z ~= 0.0
+		for q st[ID[c]]..st[ID[c] + 1]: g := li[q] * 3; if fn3[g] * fn3[f] + fn3[g + 1] * fn3[f + 1] + fn3[g + 2] * fn3[f + 2] > 0.93 { w := fa[li[q]]; x += fn3[g] * w; y += fn3[g + 1] * w; z += fn3[g + 2] * w }
+		l := sqrt(x * x + y * y + z * z); if l > 0.0 { N.append([x / l, y / l, z / l]) } else { N.append([fn3[f], fn3[f + 1], fn3[f + 2]]) }
+	if CAD: edges(fn3[..], fa[..], ids)
+	true
+stick(a const real[:], b const real[:], r real):
+	dx := b[0] - a[0]; dy := b[1] - a[1]; dz := b[2] - a[2]; l := sqrt(dx * dx + dy * dy + dz * dz)
+	if l < 1e-7: return
+	ux := dx / l; uy := dy / l; uz := dz / l; hx := if abs(uz) < 0.9 { -uy } else { 0.0 }; hy := if abs(uz) < 0.9 { ux } else { -uz }; hz := if abs(uz) < 0.9 { 0.0 } else { uy }; hl := sqrt(hx * hx + hy * hy + hz * hz); sx := hx / hl; sy := hy / hl; sz := hz / hl; vx := uy * sz - uz * sy; vy := uz * sx - ux * sz; vz := ux * sy - uy * sx
+	z9 := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; uv := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; cl := [1.0, 1.0, 1.0, 1.0]
+	for k 3:
+		t0 := k as real * 2.0943951; t1 := (k + 1) as real * 2.0943951; c0 := cos(t0) * r; s0 := sin(t0) * r; c1 := cos(t1) * r; s1 := sin(t1) * r
+		p := [a[0] + sx * c0 + vx * s0, a[1] + sy * c0 + vy * s0, a[2] + sz * c0 + vz * s0]; q := [a[0] + sx * c1 + vx * s1, a[1] + sy * c1 + vy * s1, a[2] + sz * c1 + vz * s1]
+		pathtrace::tri([p[0], p[1], p[2], q[0], q[1], q[2], q[0] + dx, q[1] + dy, q[2] + dz][..], z9[..], uv[..], cl[..], EDGE); pathtrace::tri([p[0], p[1], p[2], q[0] + dx, q[1] + dy, q[2] + dz, p[0] + dx, p[1] + dy, p[2] + dz][..], z9[..], uv[..], cl[..], EDGE)
+slim(f int, fa const real[:]) bool:
+	b := f * 9; m ~= 0.0; for i 3 { j := (i + 1) % 3; dx := P[b + i * 3] as real - P[b + j * 3] as real; dy := P[b + i * 3 + 1] as real - P[b + j * 3 + 1] as real; dz := P[b + i * 3 + 2] as real - P[b + j * 3 + 2] as real; m = max(m, dx * dx + dy * dy + dz * dz) }
+	fa[f] < sqrt(m) * 0.000015
+edges(fn3 const real[:], fa const real[:], ids int):
+	cn := ID.len; sz ~= 1; while sz < cn * 2 { sz *= 2 }
+	tab int[>..] ~= []; tab.resize(sz, -1); ka int[>..] ~= []; kf int[>..] ~= []
+	for c cn:
+		d := if c % 3 == 2 { c - 2 } else { c + 1 }; a := min(ID[c], ID[d]); b := max(ID[c], ID[d]); key := a * ids + b; h ~= ((key * 2654435761) >> 11) & (sz - 1)
+		while tab[h] >= 0 && ka[tab[h]] != key: h = (h + 1) & (sz - 1)
+		if tab[h] < 0: tab[h] = ka.len; ka.push(key); kf.push(c / 3); continue
+		g := kf[tab[h]] * 3; f := c / 3 * 3
+		if fn3[g] * fn3[f] + fn3[g + 1] * fn3[f + 1] + fn3[g + 2] * fn3[f + 2] < 0.88 && !slim(c / 3, fa) && !slim(kf[tab[h]], fa): stick([P[c * 3] as real, P[c * 3 + 1] as real, P[c * 3 + 2] as real][..], [P[d * 3] as real, P[d * 3 + 1] as real, P[d * 3 + 2] as real][..], num("ER", 0.006))
+put(p const real[:], n const real[:], m int, cx real, cy real, mill real):
+	uv real[>..] ~= []; top := n[2] > 0.999 && n[5] > 0.999 && n[8] > 0.999
+	if CAD:
+		x := (n[0] + n[3] + n[6]) / 3.0; y := (n[1] + n[4] + n[7]) / 3.0; z := (n[2] + n[5] + n[8]) / 3.0; s := 0.36 + 0.5 * max(z * 0.8 - x * 0.36 - y * 0.48, 0.0) + 0.17 * max(x * 0.8 - y * 0.6, 0.0); uz := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+		pathtrace::tri(p, n, uz[..], [s, s, s, 1.0][..], m); return
+	if top:
+		e ~= 0.0; for i 3 { j := (i + 1) % 3; dx := p[i * 3] - p[j * 3]; dy := p[i * 3 + 1] - p[j * 3 + 1]; e = max(e, dx * dx + dy * dy) }
+		if e > 0.0049:
+			q real[>..] ~= []; for i 3 { j := (i + 1) % 3; for c 3 { q.push((p[i * 3 + c] + p[j * 3 + c]) * 0.5) } }
+			up := [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+			put([p[0], p[1], p[2], q[0], q[1], q[2], q[6], q[7], q[8]][..], up[..], m, cx, cy, mill); put([q[0], q[1], q[2], p[3], p[4], p[5], q[3], q[4], q[5]][..], up[..], m, cx, cy, mill); put([q[6], q[7], q[8], q[3], q[4], q[5], p[6], p[7], p[8]][..], up[..], m, cx, cy, mill); put([q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8]][..], up[..], m, cx, cy, mill); return
+		if mill > 0.0:
+			lane := floor(((p[1] + p[4] + p[7]) / 3.0 + 20.0) / mill); yc := (lane + 0.5) * mill - 20.0; r := mill * 0.62
+			for i 3: dy := p[i * 3 + 1] - yc; uv.append([(p[i * 3] + sqrt(max(r * r - dy * dy, 0.0001))) / 3.072 + lane * 0.37, dy])
+		else:
+			a0 ~= 0.0; for i 3 { dx := p[i * 3] - cx; dy := p[i * 3 + 1] - cy; a ~= atan2(dy, dx); if i == 0 { a0 = a } else { if a - a0 > 3.14159265 { a -= 6.2831853 } if a - a0 < -3.14159265 { a += 6.2831853 } } uv.append([sqrt(dx * dx + dy * dy) / 3.072 + cx * 0.13, a]) }
+	else:
+		tx := -(n[1] + n[4] + n[7]); ty := n[0] + n[3] + n[6]; tl := max(sqrt(tx * tx + ty * ty), 1e-9)
+		for i 3: uv.append([p[i * 3 + 2] / 3.072, (p[i * 3] * tx + p[i * 3 + 1] * ty) / tl])
+	pathtrace::tri(p, n, uv[..], [1.0, 1.0, 1.0, 1.0][..], m)
+body(name const byte[:], top int, side int, spots const real[:], mill real) bool:
+	if !load(str("gb/", name, ".stl")): return false
+	for t P.len / 9:
+		p real[>..] ~= []; for j 9 { p.push(P[t * 9 + j] as real) }
+		mx := (p[0] + p[3] + p[6]) / 3.0; my := (p[1] + p[4] + p[7]) / 3.0; b ~= 0; bd ~= 1e9
+		for s spots.len / 2: dx := mx - spots[s * 2]; dy := my - spots[s * 2 + 1]; if dx * dx + dy * dy < bd { bd = dx * dx + dy * dy; b = s }
+		put(p[..], N[t * 9..t * 9 + 9], if N[t * 9 + 2] > 0.999 { top } else { side }, spots[b * 2], spots[b * 2 + 1], mill)
+	print(str(name, ": ", P.len / 9, " triangles")); true
+tex():
+	s ~= 77177 as uint; h real[>..] ~= []; px byte[>..] ~= []; mr byte[>..] ~= []; lp ~= 0.0; band ~= 0.5; bt ~= 0.5
+	for i 2048:
+		s = (s * 1103515245 + 12345) & 0x7FFFFFFF; r := (s >> 8 & 1023) as real / 1023.0; if i % 37 == 0 { bt = r } band += (bt - band) * 0.07
+		lp += (r - lp) * 0.7; h.push(lp * (0.4 + 0.9 * band))
+	for i 2048:
+		d := (h[(i + 1) % 2048] - h[(i + 2047) % 2048]) * 0.5; x := min(max(d * 0.55, -0.7), 0.7); z := sqrt(1.0 - x * x); g := 0.72 + 0.28 * h[i]
+		px.append([(x * 127.0 + 128.0) as! int as! byte, 128 as byte, (z * 127.0 + 128.0) as! int as! byte, 255 as byte]); mr.append([255 as byte, (min(g, 1.0) * 255.0) as! int as! byte, 255 as byte, 255 as byte])
+	T_TURN = pathtrace::image(2048, 1, px[..]); T_MR = pathtrace::image(2048, 1, mr[..])
+	bx byte[>..] ~= []
+	for y 64: for x 64: u := (x as real + 0.5) / 32.0 - 1.0; v := (y as real + 0.5) / 32.0 - 1.0; f := (1.0 - pow(abs(u), 5.0)) * (1.0 - pow(abs(v), 5.0)) * (0.55 + 0.45 * (1.0 - v) * 0.5); b := (pow(max(f, 0.0), 1.0 / 2.2) * 255.0) as! int as! byte; bx.append([b, b, b, 255 as byte])
+	T_BOX = pathtrace::image(64, 64, bx[..])
+card(c const real[:], u const real[:], v const real[:], glow const real[:]):
+	m := pathtrace::mat(pathtrace::Mat { base: [0.0, 0.0, 0.0, 1.0], glow: [glow[0], glow[1], glow[2]], spec: 0.0, te: T_BOX }); z9 := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; cl := [1.0, 1.0, 1.0, 1.0]; q real[>..] ~= []
+	for s [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0] { q.push(s) }
+	w real[>..] ~= []; for i 4 { for k 3 { w.push(c[k] + u[k] * q[i * 2] + v[k] * q[i * 2 + 1]) } }
+	pathtrace::tri([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8]][..], z9[..], [0.0, 0.0, 1.0, 0.0, 1.0, 1.0][..], cl[..], m); pathtrace::tri([w[0], w[1], w[2], w[6], w[7], w[8], w[9], w[10], w[11]][..], z9[..], [0.0, 0.0, 1.0, 1.0, 0.0, 1.0][..], cl[..], m)
+floor_at(z real, m int):
+	r := 60.0; z9 := [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]; uv := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; cl := [1.0, 1.0, 1.0, 1.0]
+	pathtrace::tri([-r, -r, z, r, -r, z, r, r, z][..], z9[..], uv[..], cl[..], m); pathtrace::tri([-r, -r, z, r, r, z, -r, r, z][..], z9[..], uv[..], cl[..], m)
+metal(r real, g real, b real, rough real, ns real) int: pathtrace::mat(pathtrace::Mat { base: [r, g, b, 1.0], metal: 1.0, rough: rough, tn: T_TURN, tmr: T_MR, ns: ns })
+shoot(path const byte[:], w int, h int, spp int, ex real) bool:
+	acc := pathtrace::render(w, h, spp)
+	if acc.len == 0: print("render failed"); return false
+	px byte[>..] ~= []
+	for i w * h:
+		c := max(acc[i * 8 + 5] as real, 1.0)
+		for ch 3: x := acc[i * 8 + ch] as real / c * ex; y := if CAD { min(max(x, 0.0), 1.0) } else { min(max(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0), 1.0) }; s := if y <= 0.0031308 { 12.92 * y } else { 1.055 * pow(y, 1.0 / 2.4) - 0.055 }; px.push((s * 255.0 + 0.5) as! int as! byte)
+	print(str(path, " worst dispatch ", pathtrace::MAXMS as! int, " ms, bad ", pathtrace::bad(acc[..]))); codec_png::write(path, w, h, 3, px[..])
+main():
+	if !gfx::open_headless(64, 64): print("no graphics device"); return
+	CAD = num("CAD", 0.0) > 0.5; w := num("PW", 875.0) as! int; h := num("PH", 600.0) as! int; spp := num("SPP", 96.0) as! int
+	pathtrace::clear(); pathtrace::SUN = [0.0, 0.0, 0.0]; pathtrace::DEPTH = if CAD { 2 } else { 9 }; pathtrace::UP = [0.0, 0.0, 1.0]; dim := if CAD { 0.0 } else { 0.11 }; pathtrace::ZEN = [dim, dim * 1.1, dim * 1.25]; pathtrace::HOR = pathtrace::ZEN; pathtrace::GND = pathtrace::ZEN
+	yaw := num("YAW", -28.0) * 0.0174532925; pit := num("PIT", 47.0) * 0.0174532925; dist := num("DIST", 17.0); tx := num("TX", 0.0); ty := num("TY", 0.0); tz := num("TZ", 0.2)
+	pathtrace::TGT = [tx, ty, tz]; pathtrace::EYE = [tx + dist * cos(pit) * sin(yaw), ty - dist * cos(pit) * cos(yaw), tz + dist * sin(pit)]; pathtrace::FOV = num("FOV", 0.37)
+	o := [0.0, 0.0]; pl real[>..] ~= []; a := 0.0833 * 33.0 / 2.0; for k 3 { pl.append([a * cos(k as real * 2.0943951), a * sin(k as real * 2.0943951)]) }
+	bo real[>..] ~= []; br := 0.0833 * 26.0 + 1.25 * 0.0833 + 0.72 - 0.36; for k 8 { t := (22.5 + 45.0 * k as real) * 0.0174532925; bo.append([br * cos(t), br * sin(t)]) }
+	good ~= true
+	if CAD:
+		m := pathtrace::mat(pathtrace::Mat { base: [0.58, 0.67, 0.78, 1.0], unlit: true }); EDGE = pathtrace::mat(pathtrace::Mat { base: [0.025, 0.045, 0.08, 1.0], unlit: true }); fl := pathtrace::mat(pathtrace::Mat { base: [0.8, 0.85, 0.91, 1.0], unlit: true }); gr := pathtrace::mat(pathtrace::Mat { base: [0.62, 0.7, 0.8, 1.0], unlit: true })
+		floor_at(-0.61, fl); e := EDGE; EDGE = gr; for i 41 { v := (i - 20) as real; stick([v, -20.0, -0.61][..], [v, 20.0, -0.61][..], 0.009); stick([-20.0, v, -0.61][..], [20.0, v, -0.61][..], 0.009) } EDGE = e
+		for nm ["base", "carrier", "ring", "sun", "planet", "races", "cage", "screws", "pins", "shaft"]: good = good && body(nm, m, m, o[..], 0.0)
+		for k 27 { q := k / 9; t := ((k % 9) * 40 + q * 13) as real * 0.0174532925; pathtrace::sphere(pl[q * 2] + 0.315 * cos(t), pl[q * 2 + 1] + 0.315 * sin(t), 0.62, 0.056, 3, pathtrace::mat(pathtrace::Mat { base: [0.4, 0.46, 0.54, 1.0], unlit: true })) }
+	else:
+		tex(); fl := pathtrace::mat(pathtrace::Mat { base: [0.022, 0.026, 0.034, 1.0], rough: 0.42 })
+		steel := metal(0.58, 0.575, 0.565, 0.17, 1.0); steel2 := metal(0.55, 0.55, 0.55, 0.23, 0.5); bronze := metal(0.80, 0.50, 0.26, 0.17, 0.9); bronze2 := metal(0.76, 0.46, 0.235, 0.2, 0.45); chrome := metal(0.68, 0.69, 0.70, 0.07, 0.12); black := metal(0.075, 0.08, 0.09, 0.26, 0.35); anod := metal(0.085, 0.1, 0.125, 0.3, 0.8); anod2 := metal(0.08, 0.095, 0.12, 0.33, 0.35); brass := metal(0.88, 0.66, 0.30, 0.2, 0.3)
+		floor_at(-0.61, fl); good = body("base", anod, anod2, o[..], 0.9) && body("carrier", steel2, steel2, o[..], 0.0) && body("ring", steel, steel2, o[..], 0.0) && body("sun", steel, steel2, o[..], 0.0) && body("planet", bronze, bronze2, pl[..], 0.0) && body("races", chrome, chrome, pl[..], 0.0) && body("cage", brass, brass, pl[..], 0.0) && body("screws", black, black, bo[..], 0.0) && body("pins", steel, chrome, pl[..], 0.0) && body("shaft", steel, chrome, o[..], 0.0)
+		ball := pathtrace::mat(pathtrace::Mat { base: [0.72, 0.73, 0.74, 1.0], metal: 1.0, rough: 0.035 }); for k 27 { q := k / 9; t := ((k % 9) * 40 + q * 13) as real * 0.0174532925; pathtrace::sphere(pl[q * 2] + 0.315 * cos(t), pl[q * 2 + 1] + 0.315 * sin(t), 0.62, 0.056, 5, ball) }
+		card([-3.5, 10.0, 11.0][..], [7.0, 0.0, 0.0][..], [0.0, 3.0, -3.2][..], [1.9, 1.95, 2.1][..]); card([4.0, 13.0, 10.0][..], [1.4, 0.0, 0.0][..], [0.0, 3.0, -4.0][..], [4.2, 4.3, 4.6][..]); card([-13.0, -1.0, 7.0][..], [0.0, 5.0, 0.0][..], [1.4, 0.0, 3.4][..], [3.3, 2.7, 2.1][..]); card([12.0, 3.0, 6.0][..], [0.0, 7.0, 0.0][..], [-1.2, 0.0, 3.4][..], [2.5, 3.1, 4.2][..]); card([5.0, -14.0, 3.4][..], [7.0, 2.6, 0.0][..], [0.0, 0.0, 2.6][..], [2.7, 2.6, 2.5][..])
+	print(str(pathtrace::POS.len / 9, " triangles in the scene")); out byte[>..] ~= []; env("OUT", out)
+	good = good && shoot(if out.len > 0 { out[..] } else { "gearbox.png" }, w, h, spp, num("EX", 1.0)); print(if good { "gearbox: ok" } else { "gearbox: FAILED" }); hwrt::done()
+```
