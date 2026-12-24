@@ -1535,8 +1535,23 @@ stroke_polyline(c Context, points const float2[:], line_thickness f32, color Col
 stroke_polygon(c Context, points const float2[:], line_thickness f32, color Color):
 	k := canvas(c, "ui::stroke_polygon")
 	if k >= 0 && points_ok(points, "ui::stroke_polygon") && thick_ok(line_thickness, "ui::stroke_polygon") && points.len > 0: poly_b(CT[k], CT[k].current, COMMAND_POLYGON, points, line_thickness, color)
+EDGE Rect ~= Rect{0.0, 0.0, 0.0, 0.0}
+RIM Rect ~= Rect{0.0, 0.0, 0.0, 0.0}
+edges(area Rect, full Rect): EDGE = area; RIM = full
+fill_edge(u UC&, r Rect, ro f32, col Color) bool:
+	if RIM.h - EDGE.h < 1.0 && RIM.w - EDGE.w < 1.0: return false
+	old := cbget(u, u.current).clip; a := unify(old, r.x, r.y, r.x + r.w, r.y + r.h); foot := EDGE.y + EDGE.h; side := EDGE.x + EDGE.w
+	if a.w <= 0.0 || a.h <= 0.0 || col.a == 0: return false
+	up := a.y <= EDGE.y + 0.6 && ro < 7.0; down := a.y + a.h >= foot - 0.6
+	if !up && !down: return false
+	x0 := if a.x <= EDGE.x + 0.6 { RIM.x } else { a.x }; x1 := if a.x + a.w >= side - 0.6 { RIM.x + RIM.w } else { a.x + a.w }
+	y0 := if up { RIM.y } else { a.y }; y1 := if down { RIM.y + RIM.h } else { a.y + a.h }
+	bx := mn(r.x, x0); by := if up { mn(r.y, y0) } else { r.y }; ex := mx(r.x + r.w, x1); ey := if down { mx(r.y + r.h, y1) } else { r.y + r.h }
+	push_scissor_b(u, u.current, Rect{x0, y0, x1 - x0, y1 - y0}); fill_rect_b(u, u.current, Rect{bx, by, ex - bx, ey - by}, ro, col); push_scissor_b(u, u.current, old)
+	true
 fill_rect(c Context, r Rect, rounding f32, color Color):
 	k := canvas(c, "ui::fill_rect")
+	if k >= 0 && rcoords_ok(r, "ui::fill_rect") && fill_edge(CT[k], r, max(0.0, min(rounding, min(r.w, r.h) * 0.5)), color): return
 	if k >= 0 && rcoords_ok(r, "ui::fill_rect") && thick_ok(rounding, "ui::fill_rect"): fill_rect_b(CT[k], CT[k].current, r, max(0.0, min(rounding, min(r.w, r.h) * 0.5)), color)
 fill_rect_multi_color(c Context, r Rect, left Color, top Color, right Color, bottom Color):
 	k := canvas(c, "ui::fill_rect_multi_color")
