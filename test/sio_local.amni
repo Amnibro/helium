@@ -1,0 +1,22 @@
+import std;
+import net.sio;
+fn main() {
+	let app = net::sio_local();
+	let desk = net::sio_local();
+	print(net::sio_pump(app) == net::SIO_OPEN, " ", net::sio_emit(app, "hello", "{\"a\":1}"));
+	let id = net::sio_call(app, "ask", "{\"q\":\"x y\"}");
+	net::sio_join(app, desk);
+	let name byte[>..] = [];
+	let args byte[>..] = [];
+	print(net::sio_event(desk, name, args), " ", name[..], " ", args[..]);
+	print(net::sio_event(desk, name, args) == id, " ", name[..], " ", args.len);
+	print(net::sio_event(desk, name, args));
+	net::sio_reply(desk, id, "{\"ok\":true}");
+	net::sio_emit(desk, "news", "[1,2]");
+	net::sio_join(app, desk);
+	let out byte[>..] = [];
+	print(net::sio_ack(app, id, out), " ", out[..]);
+	print(net::sio_event(app, name, args), " ", name[..], " ", args[..]);
+	net::sio_close(app);
+	print(net::sio_pump(app) == net::SIO_CLOSED, " ", net::sio_emit(app, "late", ""));
+}

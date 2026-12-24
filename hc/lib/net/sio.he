@@ -9,7 +9,7 @@ SIO_ERR := -1
 SIO_CONNECTING := 1
 SIO_OPEN := 2
 SIO_CLOSED := 3
-struct Sio { w Ws = Ws{}, st int = 0, auth byte[>..] = [], sid byte[>..] = [], pi real = 25.0, pt real = 20.0, last real = 0.0, next int = 1, evn byte[>..][>..] = [], evd byte[>..][>..] = [], evid int[>..] = [], ei int = 0, ackid int[>..] = [], ackd byte[>..][>..] = [], err byte[>..] = [], poll bool = false, base byte[>..] = [], hdrs byte[>..] = [], esid byte[>..] = [], outq byte[>..] = [], hq Http[>..] = [], getting bool = false, posting bool = false }
+struct Sio { w Ws = Ws{}, st int = 0, auth byte[>..] = [], sid byte[>..] = [], pi real = 25.0, pt real = 20.0, last real = 0.0, next int = 1, evn byte[>..][>..] = [], evd byte[>..][>..] = [], evid int[>..] = [], ei int = 0, ackid int[>..] = [], ackd byte[>..][>..] = [], err byte[>..] = [], poll bool = false, base byte[>..] = [], hdrs byte[>..] = [], esid byte[>..] = [], outq byte[>..] = [], hq Http[>..] = [], getting bool = false, posting bool = false, local bool = false }
 sio_open(base const byte[:], auth_json const byte[:]) Sio: sio_open_with(base, auth_json, "")
 sio_open_with(base const byte[:], auth_json const byte[:], headers const byte[:]) Sio: sio_open_mode(base, auth_json, headers, false)
 sio_open_mode(base const byte[:], auth_json const byte[:], headers const byte[:], polling bool) Sio:
@@ -31,7 +31,7 @@ go_poll(s Sio&):
 	while s.hq.len < 2: s.hq.push(Http{})
 	s.poll = true; s.esid.clear(); s.hq[0] = http_start("GET", poll_url(s), s.hdrs, ""); s.getting = true; s.last = clock()
 tx(s Sio&, pkt const byte[:]):
-	if !s.poll: ws_send(s.w, pkt, false); return
+	if !s.poll && !s.local: ws_send(s.w, pkt, false); return
 	if s.outq.len > 0: s.outq.push(0x1e)
 	s.outq.append(pkt)
 poll_pump(s Sio&) int:
@@ -55,7 +55,7 @@ poll_pump(s Sio&) int:
 		h byte[>..] ~= []; h.append(s.hdrs[..]); h.append("Content-Type: text/plain;charset=UTF-8\r\n"); s.hq[1] = http_start("POST", poll_url(s), h, s.outq); s.outq.clear(); s.posting = true
 	SIO_OPEN
 sio_fail(s Sio&, why const byte[:]) int:
-	if s.st >= 0: s.err.clear(); s.err.append(why); s.st = -1; if s.poll { tls_close(s.hq[0].c); tls_close(s.hq[1].c) } else { ws_close(s.w, 1000) }
+	if s.st >= 0: s.err.clear(); s.err.append(why); s.st = -1; if s.poll { tls_close(s.hq[0].c); tls_close(s.hq[1].c) } else if !s.local { ws_close(s.w, 1000) }
 	SIO_ERR
 num_at(d const byte[:], i0 int) int, int:
 	i ~= i0; v ~= -1
@@ -96,6 +96,7 @@ on_packet(s Sio&, m const byte[:]) int:
 sio_pump(s Sio&) int:
 	if s.st < 0: return SIO_ERR
 	if s.st >= 4: return SIO_CLOSED
+	if s.local: return SIO_OPEN
 	if s.poll:
 		if poll_pump(s) == SIO_ERR: return SIO_ERR
 		if s.st >= 4: return SIO_CLOSED
@@ -138,6 +139,11 @@ sio_close(s Sio&):
 	if s.st == 3: tx(s, "41")
 	if s.poll && s.outq.len > 0 && s.esid.len > 0: h byte[>..] ~= []; h.append(s.hdrs[..]); h.append("Content-Type: text/plain;charset=UTF-8\r\n"); f ~= http_fetch("POST", poll_url(s), h, s.outq, 3000)
 	if s.poll: tls_close(s.hq[0].c); tls_close(s.hq[1].c)
-	else: ws_close(s.w, 1000)
+	else if !s.local: ws_close(s.w, 1000)
 	if s.st >= 0 { s.st = 4 }
+sio_local() Sio: Sio{st: 3, local: true}
+sio_pass(a Sio&, b Sio&):
+	for pkt split(a.outq[..], 0x1e as byte): if pkt.len > 0 { on_packet(b, pkt) }
+	a.outq.clear()
+sio_join(a Sio&, b Sio&): sio_pass(a, b); sio_pass(b, a)
 sio_fd(s const Sio&) int: if !s.poll { s.w.c.fd } else if s.posting && s.hq[1].c.fd >= 0 { s.hq[1].c.fd } else { s.hq[0].c.fd }
