@@ -8,8 +8,8 @@ import math;
 import json;
 import gfx;
 import gfx.linalg;
-let CUBE = 0; let SPHERE = 1; let PLANE = 2; let LIGHT = 3; let MODEL = 4; let CYLINDER = 5; let CONE = 6; let CAPSULE = 7; let TORUS = 8; let SPOT = 9; let AREA = 10; let WORLD = 11; let TERRAIN = 12; let WATER = 13; let FX = 14; let SOUND = 15; let DECAL = 16; let TEXT = 17; let GROUP = 18; let CAMERA = 19; let SCATTER = 20; let RULE = 21; let DEF = 22; let PLANT = 23; let BEAT = 24; let QUEST = 25; let WEDGE = 26;
-let KINDS = ["cube", "sphere", "plane", "light", "model", "cylinder", "cone", "capsule", "torus", "spot", "area", "world", "terrain", "water", "fx", "sound", "decal", "text", "group", "camera", "scatter", "rule", "def", "plant", "beat", "quest", "wedge"];
+let CUBE = 0; let SPHERE = 1; let PLANE = 2; let LIGHT = 3; let MODEL = 4; let CYLINDER = 5; let CONE = 6; let CAPSULE = 7; let TORUS = 8; let SPOT = 9; let AREA = 10; let WORLD = 11; let TERRAIN = 12; let WATER = 13; let FX = 14; let SOUND = 15; let DECAL = 16; let TEXT = 17; let GROUP = 18; let CAMERA = 19; let SCATTER = 20; let RULE = 21; let DEF = 22; let PLANT = 23; let BEAT = 24; let QUEST = 25; let WEDGE = 26; let BUILD = 27;
+let KINDS = ["cube", "sphere", "plane", "light", "model", "cylinder", "cone", "capsule", "torus", "spot", "area", "world", "terrain", "water", "fx", "sound", "decal", "text", "group", "camera", "scatter", "rule", "def", "plant", "beat", "quest", "wedge", "build"];
 struct Ent { id int, parent int, kind int, name byte[..64], t float3, r linalg::Quat, s float3, color float3, asset byte[..240], props byte[..480] }
 fn kind_name(k int) const byte[:] { KINDS[clamp(k, 0, KINDS.len - 1)] }
 fn kind_of(name const byte[:]) int { for k in KINDS.len { if KINDS[k] == name { return k; } } -1 }
@@ -42,6 +42,9 @@ fn find_name(name const byte[:]) int { for i in E.len { if E[i].name[..] == name
 fn taken(name const byte[:]) bool { let i = find_name(name); i >= 0 && !tale(E[i].kind) }
 fn unique(name const byte[:]) byte[>..] { var out byte[>..] = []; for c in name { out.push(if c == 32 { 95 } else { c }); } if !taken(out[..]) { return out; } var stem = out.len; while stem > 1 && out[stem - 1] >= 48 && out[stem - 1] <= 57 { stem -= 1; } var n = 2; while true { var t byte[>..] = []; t.append(str(out[..min(stem, 57)], n)); if !taken(t[..]) { return t; } n += 1; } out }
 fn shape(kind int, name const byte[:]) Ent { var e = ent(kind, name); e.t = float3 { 0.0, if lamp(kind) { 3.0 } else if solid(kind) && kind != PLANE { 0.5 } else { 0.0 }, 0.0 }; e.color = if lamp(kind) { float3 { 1.0, 0.9, 0.7 } } else if kind == TERRAIN { float3 { 0.29, 0.42, 0.196 } } else { float3 { 0.75, 0.75, 0.78 } }; e }
+fn linear(v real) f32 { (if v <= 0.04045 { v / 12.92 } else { pow((v + 0.055) / 1.055, 2.4) }) as f32 }
+fn hex(c byte) int { if c >= 48 && c <= 57 { c as int - 48 } else if c >= 97 && c <= 102 { c as int - 87 } else if c >= 65 && c <= 70 { c as int - 55 } else { -1 } }
+fn color(t const byte[:], c float3&) bool { for h in t { if hex(h) < 0 { return false; } } if t.len != 3 && t.len != 6 { return false; } var v = [0.0, 0.0, 0.0]; for k in 3 { v[k] = (if t.len == 3 { hex(t[k]) * 17 } else { hex(t[k * 2]) * 16 + hex(t[k * 2 + 1]) }) as real / 255.0; } c = float3 { linear(v[0]), linear(v[1]), linear(v[2]) }; true }
 fn cut(p const byte[:]) int { var k = p.len - 1; while k >= 0 && p[k] != '/' { k -= 1; } k }
 fn folder(p const byte[:]) byte[>..] { var out byte[>..] = []; let k = cut(p); out.append(if k < 0 { "." } else if k == 0 { "/" } else { p[..k] }); out }
 fn leaf(p const byte[:]) byte[>..] { var out byte[>..] = []; out.append(p[cut(p) + 1..]); out }
@@ -54,7 +57,7 @@ var OPS Op[>..] = []; var SA int[>..] = []; var SB int[>..] = []; var CUR = 0; v
 fn reset() { E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
 fn idx(id int) int { if id < 0 { return -1; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { return SLOT[id]; } for i in E.len { while SLOT.len <= E[i].id { SLOT.push(0); } SLOT[E[i].id] = i; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { SLOT[id] } else { -1 } }
 fn box(i int) float3, float3 {
-	let k = E[i].kind; for b in BOXES { if k == MODEL && b.asset[..] == E[i].asset[..] { var top = b.hi; for f in FITS { if f.id == E[i].id { top.y = f.tall; } } return b.lo, top; } }
+	let k = E[i].kind; var tag byte[>..] = []; if k == BUILD { tag.append(str("~", E[i].id)); } for b in BOXES { if tag.len > 0 && b.asset[..] == tag[..] { return b.lo, b.hi; } if k == MODEL && b.asset[..] == E[i].asset[..] { var top = b.hi; for f in FITS { if f.id == E[i].id { top.y = f.tall; } } return b.lo, top; } }
 	let r f32 = if solid(k) || k == MODEL { 0.5 } else if k == WORLD || k == TERRAIN || k == WATER || k == RULE || k == DEF || k == SCATTER || k == TEXT { 0.0 } else { 0.25 };
 	let y f32 = if k == PLANE { 0.0 } else if k == TORUS { 0.125 } else { r }; let x f32 = if k == CAPSULE { 0.25 } else { r };
 	return float3 { -x, -y, -x }, float3 { x, y, x };
