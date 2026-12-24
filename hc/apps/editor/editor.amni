@@ -8,6 +8,7 @@ import gfx.sdf_font;
 import ui;
 import edit.scene;
 import edit.view;
+import edit.agent;
 let W = 1280; let H = 800;
 let MOVE = 0; let TURN = 1; let SIZE = 2;
 var CAM = edit::Cam { eye: float3 { 7.0, 5.0, 9.0 }, target: float3 { 0.0, 0.5, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1280.0, h: 800.0 };
@@ -53,7 +54,7 @@ fn draw_gizmo(target gfx::Texture, hot int) {
 	}
 	sdf_draw(target, W, H, vs);
 }
-fn add_shape(kind int, name const byte[:]) { var e = edit::ent(kind, name); e.t = float3 { 0.0, if kind == edit::PLANE { 0.0 } else { 0.5 }, 0.0 }; e.color = if kind == edit::LIGHT { float3 { 1.0, 0.9, 0.7 } } else { float3 { 0.75, 0.75, 0.78 } }; if kind == edit::LIGHT { e.t.y = 3.0; } SEL = edit::add(e); DIRTY = true; }
+fn add_shape(kind int, name const byte[:]) { SEL = edit::add(edit::shape(kind, name)); DIRTY = true; }
 fn demo() {
 	edit::reset();
 	var g = edit::ent(edit::PLANE, "Ground"); g.s = float3 { 20.0, 1.0, 20.0 }; g.color = float3 { 0.45, 0.47, 0.42 }; let _g = edit::add(g);
@@ -65,9 +66,8 @@ fn demo() {
 	edit::OPS.clear(); edit::SA.clear(); edit::SB.clear(); edit::CUR = 0;
 }
 fn depth(id int) int { var d = 0; var p = edit::E[edit::idx(id)].parent; while p >= 0 && d < 32 { d += 1; let i = edit::idx(p); if i < 0 { break; } p = edit::E[i].parent; } d }
-fn kind_name(k int) const byte[:] { if k == edit::CUBE { "cube" } else if k == edit::SPHERE { "sphere" } else if k == edit::PLANE { "plane" } else { "light" } }
-fn save_doc() { var t byte[>..] = []; edit::save(t); if write_file(PATH[..], t[..]) { STATUS.clear(); STATUS.append(str("Saved ", PATH[..])); } else { STATUS.clear(); STATUS.append(str("Could not save ", PATH[..])); } }
-fn load_doc() bool { var t byte[>..] = []; if !read_file(PATH[..], t) { return false; } let ok = edit::load(t[..]); DIRTY = true; SEL = -1; ok }
+fn save_doc() { let ok = edit::save_file(PATH[..]); STATUS.clear(); STATUS.append(str(if ok { "Saved " } else { "Could not save " }, PATH[..])); }
+fn load_doc() bool { let ok = edit::load_file(PATH[..]); DIRTY = true; SEL = -1; ok }
 fn prop(c ui::Context, label const byte[:], v f32&, lo f32, hi f32, step f32) bool { ui::property_float(c, label, lo, v, hi, step, step * 0.5) }
 fn panels(c ui::Context) {
 	if ui::begin(c, "Outliner", ui::rect(8, 40, 250, 420), (ui::WINDOW_BORDER | ui::WINDOW_TITLE | ui::WINDOW_MOVABLE | ui::WINDOW_SCALABLE) as int) {
@@ -80,7 +80,7 @@ fn panels(c ui::Context) {
 		for e in edit::E {
 			var on = e.id == SEL;
 			var ind byte[>..] = []; for d in depth(e.id) { ind.append("    "); }
-			if ui::selectable_label(c, str(ind[..], e.name[..], "  (", kind_name(e.kind), ")")[..], ui::TEXT_LEFT as int, on) { SEL = if on { e.id } else { -1 }; }
+			if ui::selectable_label(c, str(ind[..], e.name[..], "  (", edit::kind_name(e.kind), ")")[..], ui::TEXT_LEFT as int, on) { SEL = if on { e.id } else { -1 }; }
 		}
 	}
 	ui::end(c);
@@ -124,6 +124,7 @@ fn panels(c ui::Context) {
 		ui::label(c, STATUS[..], ui::TEXT_LEFT as int);
 	}
 	ui::end(c);
+	forge::panel(c);
 }
 fn apply_drag(mx real, my real) {
 	let p = pivot(); let a = axis_of(AXIS);
@@ -184,10 +185,12 @@ fn frame(c ui::Context, target gfx::Texture, interactive bool) {
 fn main() {
 	if arg_count() > 1 { arg(1, PATH); } else { PATH.append("scene.json"); }
 	var shot byte[>..] = []; let headless = env("EDIT_SHOT", shot);
-	if headless { if !gfx::open_headless(64, 64) { print("editor: no GPU device"); exit(1); } } else if !gfx::open("Helium Editor", W, H) { print("editor: cannot open a window: ", gfx::error()[..]); exit(1); }
+	var serve byte[>..] = []; let server = env("FORGE_HEADLESS", serve); var port byte[>..] = []; var portn = 41770; if env("FORGE_PORT", port) { let n, ok = parse_int(port[..]); if ok { portn = n; } }
+	if headless || server { if !gfx::open_headless(64, 64) { print("editor: no GPU device"); exit(1); } } else if !gfx::open("Helium Forge", W, H) { print("forge: cannot open a window: ", gfx::error()[..]); exit(1); }
+	var dir = edit::folder(PATH[..]); editview::BASE.append(dir[..]);
 	if !load_doc() { demo(); }
 	if headless { SEL = edit::E[edit::E.len - 2].id; }
-	s3d::sky = s3d::Sky { zenith: float3 { 0.3, 0.45, 0.75 }, horizon: float3 { 0.7, 0.75, 0.8 }, ground: float3 { 0.25, 0.24, 0.22 }, ambient: 1.0, draw: true };
+	editview::sky();
 	s3d::init(W, H);
 	let c = ui::create(16.0);
 	if headless {
@@ -195,7 +198,12 @@ fn main() {
 		for k in 3 { frame(c, t, false); }
 		let _s = gfx::save_png(t, shot[..]);
 		print("editor: shot saved to ", shot[..]);
-	} else { while gfx::frame() { frame(c, gfx::screen(), true); gfx::present(); } }
+	} else {
+		if portn > 0 && !forge::start(PATH[..], portn) { print("editor: agent port busy"); }
+		forge::HEADLESS = server;
+		if server { while gfx::frame() && !forge::QUIT { forge::pump(CAM, SEL); sleep(0.007); } }
+		else { while gfx::frame() { forge::pump(CAM, SEL); frame(c, gfx::screen(), true); } }
+	}
 	editview::reset();
 	gfx::close();
 }

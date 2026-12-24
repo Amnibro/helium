@@ -219,6 +219,7 @@ var IXB = false
 var CRT = 0
 var CRB = 0
 var QUIT = false
+var SHOWN = false
 var BGF = false
 var FGF = false
 var KEYS bool[>..] = []
@@ -474,7 +475,9 @@ driver() byte[>..]:
 set_title(title const byte[:]): if WIN != 0 { s_wtitle(WIN, cz(title, 512)) }
 quit(): QUIT = true
 present():
+	if SHOWN: return
 	c := cmd(); if c == 0: return
+	SHOWN = true
 	U8S[0] = 0; I4[0] = 0; I4[1] = 0
 	if !s_swap(c, WIN, pu(0), p4(0), p4(1)): sdl_fail("acquiring the window's image"); return
 	sw := I4[0] as u32; sh := I4[1] as u32; sw0 := U8S[0]
@@ -508,6 +511,7 @@ frame_raw() bool:
 	if !need("frame"): return false
 	if PASS != 0 || CPASS != 0: misuse(str("frame() inside a ", pname(), " pass: end the pass first")); return false
 	if WIN != 0 && FRAMES > 0 && (FLAGS & 64 == 0 || CMD != 0): present()
+	SHOWN = false
 	if WIN != 0 { submit() } else { submit_paced() } for k 512 { PK[k] = false; RK[k] = false } for k 16 { PADP[k] = false } PBTN = 0; RBTN = 0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; BGF = false; FGF = false; EVS.clear(); DROPS.clear(); resized ~= false; ep := ffi::ptr(EVB[..])
 	while s_poll(ep):
 		t ~= u32at(EVB[..], 0); if t == 521 || t == 523 { p := ffi::cstr(s_platform()); if p == "Android" || p == "iOS" { t = if t == 521 { 260 } else { 262 } } }

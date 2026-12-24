@@ -1,0 +1,42 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import edit.scene;
+import edit.view;
+let W = 1280; let H = 800;
+var CAM = edit::Cam { eye: float3 { 0.0, 5.0, 9.0 }, target: float3 { 0.0, 0.5, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1280.0, h: 800.0 };
+fn update(dt f32) {
+	for i in edit::E.len {
+		var e = edit::E[i];
+		if starts_with(e.name[..], "Player") {
+			let v = 4.0 * dt;
+			if gfx::key_down("W") { e.t.z -= v; } if gfx::key_down("S") { e.t.z += v; } if gfx::key_down("A") { e.t.x -= v; } if gfx::key_down("D") { e.t.x += v; }
+			CAM.target = e.t; CAM.eye = float3 { e.t.x, e.t.y + 4.0, e.t.z + 7.0 };
+		}
+		if starts_with(e.name[..], "Spin") { e.r = linalg::qnorm(linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, dt), e.r)); }
+		edit::E[i] = e;
+	}
+}
+fn draw(target gfx::Texture) { editview::camera(CAM); editview::sync(); s3d::render(target); }
+fn main() {
+	var path byte[>..] = []; if arg_count() > 1 { arg(1, path); } else { path.append("scene.json"); }
+	var shot byte[>..] = []; let _e = env("FORGE_SHOT", shot); let headless = shot.len > 0;
+	if headless { if !gfx::open_headless(64, 64) { print("game: no GPU device"); exit(1); } } else if !gfx::open("Forge Game", W, H) { print("game: cannot open a window: ", gfx::error()[..]); exit(1); }
+	if !edit::load_file(path[..]) { print("game: cannot load ", path[..]); exit(1); }
+	var dir = edit::folder(path[..]); editview::BASE.append(dir[..]);
+	editview::sky(); s3d::init(W, H);
+	if headless {
+		let t = gfx::render_target(W, H, gfx::RGBA8);
+		for k in 60 { update(1.0 / 60.0); }
+		for k in 3 { draw(t); gfx::flush(); }
+		if !gfx::save_png(t, shot[..]) { exit(1); }
+	} else {
+		var last = time_ns();
+		while gfx::frame() { let n = time_ns(); update(min((n - last) as real * 1.0e-9, 0.05) as f32); last = n; draw(gfx::screen()); }
+	}
+	editview::reset();
+	gfx::close();
+}

@@ -1,11 +1,20 @@
 namespace edit;
 import std;
+import os;
 import math;
 import json;
 import gfx;
 import gfx.linalg;
-let CUBE = 0; let SPHERE = 1; let PLANE = 2; let LIGHT = 3;
-struct Ent { id int, parent int, kind int, name byte[..64], t float3, r linalg::Quat, s float3, color float3 }
+let CUBE = 0; let SPHERE = 1; let PLANE = 2; let LIGHT = 3; let MODEL = 4;
+struct Ent { id int, parent int, kind int, name byte[..64], t float3, r linalg::Quat, s float3, color float3, asset byte[..240] }
+fn kind_name(k int) const byte[:] { if k == CUBE { "cube" } else if k == SPHERE { "sphere" } else if k == PLANE { "plane" } else if k == MODEL { "model" } else { "light" } }
+fn kind_of(name const byte[:]) int { for k in 5 { if kind_name(k) == name { return k; } } -1 }
+fn shape(kind int, name const byte[:]) Ent { var e = ent(kind, name); e.t = float3 { 0.0, if kind == PLANE || kind == MODEL { 0.0 } else if kind == LIGHT { 3.0 } else { 0.5 }, 0.0 }; e.color = if kind == LIGHT { float3 { 1.0, 0.9, 0.7 } } else { float3 { 0.75, 0.75, 0.78 } }; e }
+fn cut(p const byte[:]) int { var k = p.len - 1; while k >= 0 && p[k] != '/' { k -= 1; } k }
+fn folder(p const byte[:]) byte[>..] { var out byte[>..] = []; let k = cut(p); out.append(if k < 0 { "." } else if k == 0 { "/" } else { p[..k] }); out }
+fn leaf(p const byte[:]) byte[>..] { var out byte[>..] = []; out.append(p[cut(p) + 1..]); out }
+fn save_file(path const byte[:]) bool { var t byte[>..] = []; save(t); write_file(path, t[..]) }
+fn load_file(path const byte[:]) bool { var t byte[>..] = []; if !read_file(path, t) { return false; } load(t[..]) }
 struct Op { kind int, at int, before Ent, after Ent }
 struct R3 { x real, y real, z real }
 struct Cam { eye float3, target float3, up float3, fov_y f32, w f32, h f32 }
@@ -14,7 +23,7 @@ var NEXT = 1;
 var OPS Op[>..] = []; var SA int[>..] = []; var SB int[>..] = []; var CUR = 0; var TX = 0; var DRAG = false;
 fn reset() { E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
 fn idx(id int) int { for i in E.len { if E[i].id == id { return i; } } -1 }
-fn ent(kind int, name const byte[:]) Ent { var e = Ent { id: 0, parent: -1, kind: kind, name: "", t: float3 { 0.0, 0.0, 0.0 }, r: linalg::quat_identity(), s: float3 { 1.0, 1.0, 1.0 }, color: float3 { 0.8, 0.8, 0.8 } }; e.name = name[..min(name.len, 64)]; e }
+fn ent(kind int, name const byte[:]) Ent { var e = Ent { id: 0, parent: -1, kind: kind, name: "", t: float3 { 0.0, 0.0, 0.0 }, r: linalg::quat_identity(), s: float3 { 1.0, 1.0, 1.0 }, color: float3 { 0.8, 0.8, 0.8 }, asset: "" }; e.name = name[..min(name.len, 64)]; e }
 fn del(i int) { var k = i; while k + 1 < E.len { E[k] = E[k + 1]; k += 1; } E.pop(); }
 fn ins(i int, e Ent) { E.push(e); var k = E.len - 1; while k > i { E[k] = E[k - 1]; k -= 1; } E[i] = e; }
 fn begin() { if TX == 0 { while SA.len > CUR { SA.pop(); SB.pop(); } let keep = if CUR > 0 { SB[CUR - 1] } else { 0 }; while OPS.len > keep { OPS.pop(); } SA.push(OPS.len); SB.push(OPS.len); } TX += 1; }
@@ -82,6 +91,7 @@ fn save(out byte[>..]&) {
 		if i > 0 { out.push(44); }
 		out.append(str("\n{\"id\":", e.id, ",\"parent\":", e.parent, ",\"kind\":", e.kind, ",\"name\":"));
 		json::format_string(out, e.name[..]);
+		out.append(",\"asset\":"); json::format_string(out, e.asset[..]);
 		out.append(",\"t\":"); nums(out, [e.t.x, e.t.y, e.t.z]);
 		out.append(",\"r\":"); nums(out, [e.r.x, e.r.y, e.r.z, e.r.w]);
 		out.append(",\"s\":"); nums(out, [e.s.x, e.s.y, e.s.z]);
@@ -110,6 +120,7 @@ fn load(text const byte[:]) bool {
 		e.r = linalg::Quat { fl(d, n, "r", 0), fl(d, n, "r", 1), fl(d, n, "r", 2), fl(d, n, "r", 3) };
 		e.s = float3 { fl(d, n, "s", 0), fl(d, n, "s", 1), fl(d, n, "s", 2) };
 		e.color = float3 { fl(d, n, "color", 0), fl(d, n, "color", 1), fl(d, n, "color", 2) };
+		let am = json::member(d, n, "asset"); if am >= 0 { let av, aok = json::as_string(d, am); if aok { e.asset = av[..min(av.len, 240)]; } }
 		E.push(e); NEXT = max(NEXT, e.id + 1);
 		k += 1;
 	}
