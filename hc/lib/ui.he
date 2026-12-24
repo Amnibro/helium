@@ -274,7 +274,7 @@ struct FontConfig { oversample_h byte = 1, oversample_v byte = 1, pixel_snap boo
 struct FontInfo { height f32, ascent f32, descent f32, glyph_count i32, fallback_codepoint u32 }
 struct FontGlyph { codepoint u32, xadvance f32, x0 f32, y0 f32, x1 f32, y1 f32, w f32, h f32, u0 f32, v0 f32, u1 f32, v1 f32 }
 struct Mouse { pos float2, prev float2, delta float2, scroll_delta float2, grab bool, grabbed bool, ungrab bool }
-struct Command { kind i32, x i32, y i32, w i32, h i32, line_thickness i32, rounding i32, points int2[4], a_min f32, a_max f32, color Color, background Color, left Color, top Color, right Color, bottom Color, first i32, count i32, image Image, font Font, height f32 }
+struct Command { kind i32, x i32, y i32, w i32, h i32, line_thickness i32, rounding i32, points int2[4], a_min f32, a_max f32, color Color, background Color, left Color, top Color, right Color, bottom Color, first i32, count i32, image Image, font Font, height f32, flip f32 }
 struct ConvertConfig { global_alpha f32 = 1.0, line_aa bool = true, shape_aa bool = true, circle_segment_count i32 = 22, arc_segment_count i32 = 22, curve_segment_count i32 = 22 }
 struct Vertex { pos float2, uv float2, color Color }
 struct DrawCommand { elem_count u32, clip_rect Rect, texture u32 }
@@ -1017,7 +1017,7 @@ style_from(s Style&, t const Color[:]):
 cbget(u UC&, bi int) CB: if bi < 0 { u.ov } else { u.ws[bi].buf }
 cbset(u UC&, bi int, b CB): if bi < 0 { u.ov = b } else { u.ws[bi].buf = b }
 cpush(u UC&, bi int, kind i32) int:
-	n := u.cm.len; u.cm.push(Cm{Command{kind: kind, ..}, n + 1})
+	n := u.cm.len; u.cm.push(Cm{Command{kind: kind, flip: u.flip, ..}, n + 1})
 	b ~= cbget(u, bi); b.last = n; b.end = n + 1; cbset(u, bi, b); n
 clipped(u UC&, bi int, r Rect) bool: b := cbget(u, bi); b.uc && !risect(r, b.clip)
 clipped_img(u UC&, bi int, r Rect) bool: b := cbget(u, bi); b.uc && (b.clip.w == 0.0 || b.clip.h == 0.0 || !risect(r, b.clip))
@@ -1659,8 +1659,8 @@ command_text_into(c Context, out byte[:]) int:
 	k := ctx_get(c, "ui::command_text"); if k < 0 || !outside(CT[k], "ui::command_text"): return 0
 	np ~= 0; nt ~= 0; walk(CT[k], [], [], out, np, nt); nt
 struct CF { r f32, g f32, b f32, a f32 }
-struct DLC { n u32, clip Rect, tex u32 }
-struct DLS { cfg ConvertConfig, null_tex u32, nuv float2, clip Rect, cmds DLC[>..], path float2[>..], circ float2[12] }
+struct DLC { n u32, clip Rect, tex u32, flip f32 }
+struct DLS { cfg ConvertConfig, null_tex u32, nuv float2, clip Rect, flip f32, cmds DLC[>..], path float2[>..], circ float2[12] }
 var DL = DLS{..}
 nk_sin(x f32) f32: S0 + x * (S1 + x * (S2 + x * (S3 + x * (S4 + x * (S5 + x * (S6 + x * S7))))))
 nk_cos(x f32) f32: C0 + x * (C1 + x * (C2 + x * (C3 + x * (C4 + x * (C5 + x * (C6 + x * (C7 + x * C8)))))))
@@ -1670,11 +1670,11 @@ cfv(c Color) CF: CF{c.r as f32 * INV255, c.g as f32 * INV255, c.b as f32 * INV25
 cb8(x f32) byte: (sat(sat(x)) * 255.0) as! u8
 vtx(u UC&, p float2, uv float2, c CF): u.vx.push(Vertex{p, uv, Color{cb8(c.r), cb8(c.g), cb8(c.b), cb8(c.a)}})
 galpha(a byte) byte: (a as f32 * DL.cfg.global_alpha) as! u8
-dl_push_cmd(clip Rect, tex u32): DL.cmds.push(DLC{0, clip, tex}); DL.clip = clip
+dl_push_cmd(clip Rect, tex u32): DL.cmds.push(DLC{0, clip, tex, DL.flip}); DL.clip = clip
 dl_add_clip(r Rect):
 	if DL.cmds.len == 0: dl_push_cmd(r, DL.null_tex); return
 	let p .= DL.cmds[DL.cmds.len - 1]
-	if p.n == 0: p.clip = r
+	if p.n == 0: p.clip = r; p.flip = DL.flip
 	dl_push_cmd(r, DL.cmds[DL.cmds.len - 1].tex)
 dl_push_image(tex u32):
 	if DL.cmds.len == 0: dl_push_cmd(NULL_RECT, tex); return
@@ -1835,10 +1835,10 @@ turn_over(u UC&, m Command, from int):
 	ki := m.kind; r := cxy(m)
 	if ki == COMMAND_TEXT:
 		f0 := m.first as int; k := fidx(m.font.id); let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]
-		shift := u.flip - 2.0 * r.x - nk_text_width(a, f, m.height, u.tx[f0..f0 + m.count as int], FNT[k].strong)
+		shift := m.flip - 2.0 * r.x - nk_text_width(a, f, m.height, u.tx[f0..f0 + m.count as int], FNT[k].strong)
 		for i from..u.vx.len { u.vx[i].pos.x += shift }
 		return
-	for i from..u.vx.len { u.vx[i].pos.x = u.flip - u.vx[i].pos.x }
+	for i from..u.vx.len { u.vx[i].pos.x = m.flip - u.vx[i].pos.x }
 	if ki == COMMAND_IMAGE:
 		for q (u.vx.len - from) / 4:
 			for s 2 { i := from + q * 4 + s * 2; t := u.vx[i].uv.x; u.vx[i].uv.x = u.vx[i + 1].uv.x; u.vx[i + 1].uv.x = t }
@@ -1846,7 +1846,7 @@ convert_cmds(u UC&):
 	cg := DL.cfg; c ~= first_cmd(u)
 	while c >= 0:
 		m := u.cm[c].c; ki := m.kind; from := u.vx.len
-		if ki == COMMAND_SCISSOR: dl_add_clip(cxy(m))
+		if ki == COMMAND_SCISSOR: DL.flip = m.flip; dl_add_clip(cxy(m))
 		else if ki == COMMAND_LINE:
 			if m.color.a != 0:
 				if cg.line_aa: line_to(cpt(m.points[0])); line_to(cpt(m.points[1]))
@@ -1889,7 +1889,7 @@ convert_cmds(u UC&):
 		else if ki == COMMAND_TEXT: f0 := m.first as int; f1 := f0 + m.count as int; add_text(u, m.font.id, cxy(m), u.tx[f0..f1], m.height, m.color)
 		else if ki == COMMAND_IMAGE: add_image(u, m.image, cxy(m), m.color)
 		else if ki == COMMAND_MESH: add_mesh(u, m.first as int, m.count as int, m.points[0].x as int, m.points[0].y as int)
-		if u.flip > 0.0 && u.vx.len > from: turn_over(u, m, from)
+		if m.flip > 0.0 && u.vx.len > from: turn_over(u, m, from)
 		c = next_cmd(u, c)
 circle_init(): for i 12 { a := (i as f32 / 12.0) * 2.0 * NKPI; DL.circ[i] = float2{nk_cos(a), nk_sin(a)} }
 convert_raw(c Context, config const ConvertConfig&) int:
@@ -1900,11 +1900,11 @@ convert_raw(c Context, config const ConvertConfig&) int:
 	if !(g.global_alpha >= 0.0 && g.global_alpha <= 1.0) || g.circle_segment_count < 3 || g.arc_segment_count < 3 || g.curve_segment_count < 3 || g.circle_segment_count > 1024 || g.arc_segment_count > 1024 || g.curve_segment_count > 1024:
 		misuse(str("ui::convert: a global alpha of ", pg(g.global_alpha as real), " (0 to 1) and segment counts of ", g.circle_segment_count, ", ", g.arc_segment_count, ", ", g.curve_segment_count, " (3 to 1024)")); return CONVERT_INVALID_PARAM
 	ai := gfx::tfind(TATL, u.atlas)
-	DL.cfg = g; DL.null_tex = ATL[ai].tex; DL.nuv = ATL[ai].nuv; DL.clip = NULL_RECT; DL.cmds.clear(); DL.path.clear(); circle_init()
+	DL.cfg = g; DL.null_tex = ATL[ai].tex; DL.nuv = ATL[ai].nuv; DL.clip = NULL_RECT; DL.flip = u.flip; DL.cmds.clear(); DL.path.clear(); circle_init()
 	u.vx.clear(); u.ixs.clear(); u.dc.clear()
 	convert_cmds(u)
 	if u.scale != 1.0: for i u.vx.len { u.vx[i].pos = float2{u.vx[i].pos.x * u.scale, u.vx[i].pos.y * u.scale} }
-	for d DL.cmds: if d.n != 0 { u.dc.push(DrawCommand{d.n, Rect{(if u.flip > 0.0 { u.flip - d.clip.x - d.clip.w } else { d.clip.x }) * u.scale, d.clip.y * u.scale, d.clip.w * u.scale, d.clip.h * u.scale}, d.tex}) }
+	for d DL.cmds: if d.n != 0 { u.dc.push(DrawCommand{d.n, Rect{(if d.flip > 0.0 { d.flip - d.clip.x - d.clip.w } else { d.clip.x }) * u.scale, d.clip.y * u.scale, d.clip.w * u.scale, d.clip.h * u.scale}, d.tex}) }
 	u.converted = true; CONVERT_SUCCESS
 vertices_into(c Context, out Vertex[:]) int: k := ctx_get(c, "ui::vertices"); if k < 0 || !CT[k].converted { 0 } else { copy_out(CT[k].vx[..], out) }
 indices_into(c Context, out u32[:]) int: k := ctx_get(c, "ui::indices"); if k < 0 || !CT[k].converted { 0 } else { copy_out(CT[k].ixs[..], out) }
