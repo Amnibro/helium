@@ -159,7 +159,18 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 
 | Starter game | 1280 x 800 | 1920 x 1080 |
 | --- | --- | --- |
-@TIMES@
+| Platformer | 8.7 | 17.9 |
+| Village | 14.9 | 20.4 |
+| Mystery | 15.7 | 24.0 |
+| Heist | 14.3 | 25.2 |
+| Shooter | 8.1 | 10.8 |
+| Survival | 22.5 | 29.3 |
+| Defense | 12.4 | 12.6 |
+| Racer | 16.7 | 25.9 |
+| Runner | 15.7 | 19.2 |
+| Puzzle | 8.5 | 11.9 |
+| Maze | 17.7 | 28.5 |
+| Island | 17.0 | 22.6 |
 
 The snowy village runs at 60 frames a second in Chrome on the same card at 1280 x 720.
 
