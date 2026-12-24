@@ -1663,7 +1663,10 @@ recursive lvdecl(n int):
 	v := rv(n); t := LVS[v].ty; s := lslot(v); a := nv(); ir(I_SLOT, 8, a, -1, -1, s)
 	if x.b < 0: lzero(a, tsz(t)); if ndef(t) { ldefault(a, t) } return
 	init := kid(x.b, 0)
-	if TY[t].k == TY_REF && TY[t].c < 0: stw(a, 0, lrefv(init), 3); return
+	if TY[t].k == TY_REF && TY[t].c < 0:
+		th := STMP.len; stw(a, 0, lrefv(init), 3); i ~= th
+		while i < STMP.len { own_drop(tmpa(STMP[i]), STMP[i + 1]); i += 2 }
+		STMP.resize(th); return
 	if NRMI == 0 { nb byte[>..] ~= []; NRMI = if env("HC_NORM", nb) { 2 } else { 1 } } if NRMI == 1 && lrom(v, init, t): return
 	own := ND[init].k as int == N_ID && rk(init) == R_LOCAL && TY[LVS[rv(init)].ty].k != TY_REF
 	if !(!own && needs_drop(t) && !is_vimg(t) && is_lplace(init) && deref(fin(init)) == t && lcopy_into(a, init, t)) { MVM = init; MVS = 1; lstore(a, init, t); MVM = -1; lmove_src(init) }

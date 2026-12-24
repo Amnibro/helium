@@ -249,6 +249,7 @@ COMMAND_POLYGON_FILLED i32 := 14
 COMMAND_POLYLINE i32 := 15
 COMMAND_TEXT i32 := 16
 COMMAND_IMAGE i32 := 17
+COMMAND_MESH i32 := 18
 CONVERT_SUCCESS i32 := 0
 CONVERT_INVALID_PARAM i32 := 1
 CONVERT_COMMAND_BUFFER_FULL i32 := 2
@@ -738,7 +739,7 @@ struct Tbl { seq u32, size u32, keys u32[>..], values u32[>..], next int = -1, p
 struct Win { seq u32, name u32, ns byte[>..], flags u32, bounds Rect, sx u32, sy u32, buf CB, lay int = -1, sht f32, prop Prop, pop Pop, ed Ed, scrolled u32, wdis bool, tables int = -1, tcount u32, next int = -1, prev int = -1, parent int = -1 }
 struct Cm { c Command, nx int }
 struct Scope { kind int, open bool, by byte[>..], sx u32, sy u32, view ListView, lv_sv u32, lv_ptr Ptr, lv_th int }
-struct UC { id u32, atlas u32, owns bool, scale f32, sc Scope[>..], in_input bool, drawn bool, converted bool, vx Vertex[>..], ixs u32[>..], dc DrawCommand[>..], ratios f32[>..], paste byte[>..], copy byte[>..], copied bool, cursors Cursor[7], styles Style[>..], inp Inp, st Style, font u32, curs int[7], cact int, cvis bool, dt f32, seq u32, build bool, lws u32, bb i32, fstk u32[>..], bbstk i32[>..], begin int, end int, active int, current int, count u32, ov CB, ws Win[>..], wfree int[>..], ps Pan[>..], pfree int[>..], ts Tbl[>..], tfree int[>..], cm Cm[>..], pt int2[>..], tx byte[>..], te TE, flip f32 = 0.0 }
+struct UC { id u32, ms Vertex[>..], mi u32[>..], atlas u32, owns bool, scale f32, sc Scope[>..], in_input bool, drawn bool, converted bool, vx Vertex[>..], ixs u32[>..], dc DrawCommand[>..], ratios f32[>..], paste byte[>..], copy byte[>..], copied bool, cursors Cursor[7], styles Style[>..], inp Inp, st Style, font u32, curs int[7], cact int, cvis bool, dt f32, seq u32, build bool, lws u32, bb i32, fstk u32[>..], bbstk i32[>..], begin int, end int, active int, current int, count u32, ov CB, ws Win[>..], wfree int[>..], ps Pan[>..], pfree int[>..], ts Tbl[>..], tfree int[>..], cm Cm[>..], pt int2[>..], tx byte[>..], te TE, flip f32 = 0.0 }
 var TCTX = gfx::Tab{[], [], [], []}
 var CT UC[>..] = []
 mx(a f32, b f32) f32: if a < b { b } else { a }
@@ -1338,7 +1339,7 @@ end_nk(u UC&):
 	if pi < 0 || u.ps[pi].ty == PAN_WINDOW && u.ws[u.current].flags & WIN_HIDDEN != 0: u.current = -1; return
 	panel_end(u); u.pfree.push(pi); u.current = -1
 clear_nk(u UC&):
-	u.cm.clear(); u.pt.clear(); u.tx.clear(); u.build = false; u.lws = 0; u.cact = u.curs[0]; u.ov = CB{..}
+	u.cm.clear(); u.pt.clear(); u.tx.clear(); u.ms.clear(); u.mi.clear(); u.build = false; u.lws = 0; u.cact = u.curs[0]; u.ov = CB{..}
 	it ~= u.begin
 	while it >= 0:
 		let wi .= u.ws[it]
@@ -1549,6 +1550,14 @@ fill_arc(c Context, cx f32, cy f32, radius f32, a_min f32, a_max f32, color Colo
 fill_triangle(c Context, x0 f32, y0 f32, x1 f32, y1 f32, x2 f32, y2 f32, color Color):
 	k := canvas(c, "ui::fill_triangle")
 	if k >= 0 && coords_ok("ui::fill_triangle", [x0, y0, x1, y1, x2, y2]): fill_triangle_b(CT[k], CT[k].current, x0, y0, x1, y1, x2, y2, color)
+fill_mesh(c Context, points const Vertex[:], indices const u32[:]):
+	k := canvas(c, "ui::fill_mesh"); if k < 0 || points.len == 0 || indices.len < 3: return
+	if indices.len % 3 != 0: misuse(str("ui::fill_mesh: ", indices.len, " indices, where three make a triangle")); return
+	for i indices: if i as int >= points.len: misuse(str("ui::fill_mesh: index ", i, " of ", points.len, " points")); return
+	for p points: if !coords_ok("ui::fill_mesh", [p.pos.x, p.pos.y]): return
+	let u .= CT[k]; n := cpush(u, u.current, COMMAND_MESH); let m .= u.cm[n].c
+	m.first = u.ms.len as i32; m.count = points.len as i32; m.points[0] = int2{u.mi.len as i32, indices.len as i32}
+	u.ms.append(points); u.mi.append(indices)
 fill_polygon(c Context, points const float2[:], color Color):
 	k := canvas(c, "ui::fill_polygon")
 	if k >= 0 && points_ok(points, "ui::fill_polygon") && points.len > 0: poly_b(CT[k], CT[k].current, COMMAND_POLYGON_FILLED, points, 0.0, color)
@@ -1755,6 +1764,13 @@ fill_poly(u UC&, pts const float2[:], col0 Color, aa bool):
 		for p pts: vtx(u, p, uv, col)
 		for i 2..pc: ids.push(ix as! u32); ids.push((ix + i - 1) as! u32); ids.push((ix + i) as! u32)
 	dl_elems(u, ids[..])
+add_mesh(u UC&, first int, count int, at int, ids int):
+	if DL.cmds.len == 0: dl_add_clip(NULL_RECT)
+	if DL.cmds[DL.cmds.len - 1].tex != DL.null_tex: dl_push_image(DL.null_tex)
+	base := u.vx.len as! u32
+	for i count: v ~= u.ms[first + i]; v.uv = DL.nuv; v.color.a = galpha(v.color.a); u.vx.push(v)
+	for i ids: u.ixs.push(base + u.mi[at + i])
+	DL.cmds[DL.cmds.len - 1].n += ids as! u32
 path_fill(u UC&, col Color): fill_poly(u, DL.path[..], col, DL.cfg.shape_aa); DL.path.clear()
 path_stroke(u UC&, col Color, closed bool, th f32): stroke_poly(u, DL.path[..], col, closed, th, DL.cfg.line_aa); DL.path.clear()
 arc_fast(c float2, r f32, a0 int, a1 int):
@@ -1871,6 +1887,7 @@ convert_cmds(u UC&):
 			else: path_stroke(u, m.color, ki == COMMAND_POLYGON, m.line_thickness as f32)
 		else if ki == COMMAND_TEXT: f0 := m.first as int; f1 := f0 + m.count as int; add_text(u, m.font.id, cxy(m), u.tx[f0..f1], m.height, m.color)
 		else if ki == COMMAND_IMAGE: add_image(u, m.image, cxy(m), m.color)
+		else if ki == COMMAND_MESH: add_mesh(u, m.first as int, m.count as int, m.points[0].x as int, m.points[0].y as int)
 		if u.flip > 0.0 && u.vx.len > from: turn_over(u, m, from)
 		c = next_cmd(u, c)
 circle_init(): for i 12 { a := (i as f32 / 12.0) * 2.0 * NKPI; DL.circ[i] = float2{nk_cos(a), nk_sin(a)} }
