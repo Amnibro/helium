@@ -61,8 +61,9 @@ Honest notes:
 
 ## Editor app
 
-`hc/apps/editor/editor.amni [scene.json]`: outliner (add cube, sphere, plane, light; click to
+The full guide is in `hc/apps/editor/README.md`. `hc/apps/editor/editor.amni [scene.forge]`: outliner (add shapes, models, lights, terrain, people and effects; click to
 select, indented by parent), details (name, location, scale, colour, unparent, delete), toolbar
 (save, undo, redo, move/rotate/scale, snap). Viewport: left click selects or drags a gizmo
 handle, right drag orbits, middle drag pans, wheel zooms; W/E/R modes, Ctrl+Z/Ctrl+Y, Ctrl+S,
-Delete, F to focus. Scenes save as JSON (`edit::save`/`edit::load`).
+Delete, F to focus. Scenes save as `.forge` text (`lang::load_file`); older JSON scenes still open
+(`edit::save`/`edit::load`).

@@ -17,187 +17,133 @@ import proc;
 import ui;
 import edit.scene;
 import edit.view;
+import edit.lang;
+import edit.play;
+import edit.kits;
 struct Line { t byte[..120] }
 struct Job { pid int, out int, err int, conn int, t0 real, kind int }
+struct Seen { i int, x real, y real, size real, far real, behind int }
 var SRV net::Httpd; var ON = false; var PAUSED = false; var QUIT = false; var HEADLESS = false; var PORT = 41770;
 var FEED Line[>..] = []; var ROOT byte[>..] = []; var DOC byte[>..] = []; var BIN byte[>..] = []; var LIB byte[>..] = []; var HC byte[>..] = [];
-var SHOT gfx::Texture; var SHOT_READY = false; var JOB Job; var JOB_ID byte[>..] = []; var GAME = 0;
+var SHOT gfx::Texture; var SW = 0; var SH = 0; var JOB Job; var JOB_ID byte[>..] = []; var JOB_TEXT byte[>..] = []; var GAME = 0; var DIRTY = false; var CALLS = 0;
 fn now() real { time_ns() as real * 1.0e-9 }
-fn note(s const byte[:]) { var l = Line { t: "" }; l.t = s[..min(s.len, 120)]; FEED.push(l); if FEED.len > 9 { for i in FEED.len - 1 { FEED[i] = FEED[i + 1]; } FEED.pop(); } print("forge: ", s); }
-fn start(doc const byte[:], port int) bool {
+fn folder(p const byte[:]) { let k = proc::spawn(["mkdir", "-p", p], ""); if k > 0 { let _c, _d = proc::wait(k, true); } }
+fn note(s const byte[:]) { var l = Line { t: "" }; l.t = s[..min(s.len, 120)]; FEED.push(l); if FEED.len > 100 { for i in FEED.len - 1 { FEED[i] = FEED[i + 1]; } FEED.pop(); } }
+fn open_doc(doc const byte[:]) {
 	var dir = edit::folder(doc); var full = proc::realpath(dir[..]); ROOT.clear(); ROOT.append(full[..]); if ROOT.len == 0 { ROOT.append(dir[..]); }
-	var leaf = edit::leaf(doc); DOC.clear(); DOC.append(str(ROOT[..], "/", leaf[..]));
-	PORT = port; BIN.clear(); BIN.append(str("/tmp/forge-game-", port));
-	LIB.clear(); let _l = env("HC_LIB", LIB); HC.clear(); if !env("FORGE_HC", HC) { HC.append("hc"); }
+	var leaf = edit::leaf(doc); DOC.clear(); DOC.append(str(ROOT[..], "/", leaf[..])); editview::BASE.clear(); editview::BASE.append(ROOT[..]);
+}
+fn start(port int) bool {
+	PORT = port; BIN.clear(); BIN.append(str("/tmp/forge-game-", port)); LIB.clear(); let _l = env("HC_LIB", LIB); HC.clear(); if !env("FORGE_HC", HC) { HC.append("hc"); }
 	var cfg = net::HttpdCfg {}; cfg.idle_ms = 300000; SRV = net::httpd_listen(net::addr("127.0.0.1", port), cfg); ON = SRV.fd >= 0; ON
 }
-fn num(d json::Doc&, n int, def real) real { if n < 0 { return def; } let v, ok = json::as_f64(d, n); if ok { v } else { def } }
-fn whole(d json::Doc&, n int, key const byte[:], def int) int { num(d, json::member(d, n, key), def as real) as int }
 fn txt(d json::Doc&, n int, key const byte[:]) byte[>..] { var out byte[>..] = []; let m = json::member(d, n, key); if m >= 0 { let s, ok = json::as_string(d, m); if ok { out.append(s); } } out }
-fn flag(d json::Doc&, n int, key const byte[:]) bool { var b byte[>..] = []; let m = json::member(d, n, key); if m >= 0 { json::format_node(b, d, m); } b[..] == "true" }
-fn vec(d json::Doc&, n int, key const byte[:], def float3) float3 {
-	let a = json::member(d, n, key); if a < 0 { return def; }
-	if json::element(d, a, 0) < 0 { let v = num(d, a, def.x as real) as f32; return float3 { v, v, v }; }
-	float3 { num(d, json::element(d, a, 0), def.x as real) as f32, num(d, json::element(d, a, 1), def.y as real) as f32, num(d, json::element(d, a, 2), def.z as real) as f32 }
+fn inside(p const byte[:]) bool { p.len > 0 && !contains(p, "..") && !starts_with(p, "/") && !contains(p, "~") }
+fn into(out byte[>..]&, name const byte[:], ext const byte[:]) { out.clear(); out.append(str(ROOT[..], "/", name)); if !contains(name, ".") { out.append(ext); } }
+fn code() bool { var to byte[>..] = []; to.append(str(ROOT[..], "/main.amni")); var src byte[>..] = []; if file_mtime(to[..]) > 0 { return false; } read_file(str(LIB[..], "/../apps/editor/game.amni")[..], src) && write_file(to[..], src[..]) }
+fn fresh(kit const byte[:], cam edit::Cam&, sel int&) bool { for n in kits::NAMES { if n == kit { edit::begin(); while edit::E.len > 0 { edit::remove(edit::E[edit::E.len - 1].id); } for l in split(kits::text(kit), '\n') { if l.len > 0 { let _o = lang::exec(l, cam, sel); } } edit::commit(); sel = -1; cam.eye = float3 { 9.0, 7.0, 14.0 }; cam.target = float3 { 0.0, 0.5, 0.0 }; return true; } } false }
+fn shoot(cam0 edit::Cam, path const byte[:], wide int) bool {
+	var cam = cam0; let w = cam.w as int; let h = cam.h as int; if SW != w || SH != h { SHOT = gfx::render_target(w, h, gfx::RGBA8); SW = w; SH = h; }
+	editview::camera(cam); editview::sync(); for k in 3 { s3d::render(SHOT); gfx::flush(); } play::hud(SHOT, cam); gfx::flush(); if wide >= w { return gfx::save_png(SHOT, path); }
+	var g = gfx::grab(SHOT); let q = wide * h / w; var px byte[>..] = []; px.resize(wide * q * 4, 0); for y in q { let y0 = y * h / q; let y1 = max((y + 1) * h / q, y0 + 1); for x in wide { let x0 = x * w / wide; let x1 = max((x + 1) * w / wide, x0 + 1); for c in 4 { var s = 0; for j in y0..y1 { for i in x0..x1 { s += g.px[(j * w + i) * 4 + c] as int; } } px[(y * wide + x) * 4 + c] = (s / ((y1 - y0) * (x1 - x0))) as byte; } } } g.px = copy(px); g.w = wide; g.h = q; gfx::save_shot(g, path)
 }
-fn fields(d json::Doc&, n int, e0 edit::Ent) edit::Ent {
-	var e = e0; var nm = txt(d, n, "name"); if nm.len > 0 { e.name = nm[..min(nm.len, 64)]; }
-	var a = txt(d, n, "asset"); if a.len > 0 { e.asset = a[..min(a.len, 240)]; }
-	e.t = vec(d, n, "position", e.t); e.s = vec(d, n, "scale", e.s); e.color = vec(d, n, "color", e.color);
-	if json::member(d, n, "rotate") >= 0 {
-		let r = vec(d, n, "rotate", float3 { 0.0, 0.0, 0.0 }); let k = 0.017453292519943295 as f32;
-		e.r = linalg::qnorm(linalg::qmul(linalg::qaxis(float3 { 0.0, 0.0, 1.0 }, r.z * k), linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, r.y * k), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, r.x * k))));
-	}
-	e
-}
-fn new_game() bool {
-	var to byte[>..] = []; to.append(str(ROOT[..], "/main.amni")); var src byte[>..] = [];
-	if file_mtime(to[..]) > 0 { return false; }
-	if !read_file(str(LIB[..], "/../apps/editor/game.amni")[..], src) { return false; }
-	write_file(to[..], src[..])
-}
-fn one(d json::Doc&, n int, cam edit::Cam&, sel int&, open bool&, out byte[>..]&) bool {
-	var op = txt(d, n, "op"); let id = whole(d, n, "id", -1);
-	let edits = op[..] == "add" || op[..] == "set" || op[..] == "remove" || op[..] == "parent" || op[..] == "clear";
-	if edits && !open { edit::begin(); open = true; }
-	if open && (op[..] == "undo" || op[..] == "redo" || op[..] == "load") { edit::commit(); open = false; }
-	var ok = true; var shown = id;
-	if op[..] == "add" {
-		var kn = txt(d, n, "kind"); let k = edit::kind_of(kn[..]);
-		if k < 0 { ok = false; } else { var e = fields(d, n, edit::shape(k, edit::kind_name(k))); let p = whole(d, n, "parent", -1); e.parent = if edit::idx(p) >= 0 { p } else { -1 }; sel = edit::add(e); shown = sel; }
-	} else if op[..] == "set" { let i = edit::idx(id); if i < 0 { ok = false; } else { edit::set(fields(d, n, edit::E[i])); sel = id; } }
-	else if op[..] == "remove" { ok = edit::idx(id) >= 0; if ok { edit::remove(id); } }
-	else if op[..] == "parent" { ok = edit::reparent(id, whole(d, n, "parent", -1)); if ok { sel = id; } }
-	else if op[..] == "clear" { while edit::E.len > 0 { edit::remove(edit::E[edit::E.len - 1].id); } }
-	else if op[..] == "select" { ok = edit::idx(id) >= 0; if ok { sel = id; } }
-	else if op[..] == "camera" { cam.eye = vec(d, n, "eye", cam.eye); cam.target = vec(d, n, "target", cam.target); }
-	else if op[..] == "undo" { ok = edit::undo(); }
-	else if op[..] == "redo" { ok = edit::redo(); }
-	else if op[..] == "save" { ok = edit::save_file(DOC[..]); }
-	else if op[..] == "load" { ok = edit::load_file(DOC[..]); }
-	else if op[..] == "new_game" { ok = new_game(); }
-	else if op[..] == "quit" { ok = HEADLESS; QUIT = HEADLESS; }
-	else { ok = false; }
-	if edit::idx(sel) < 0 { sel = -1; }
-	out.append(str(op[..], if shown >= 0 { str(" #", shown) } else { str("") }, if ok { " ok" } else { " failed" }, "; "));
-	ok
-}
-fn state(out byte[>..]&, cam edit::Cam, sel int) {
-	out.append("{\"project\":"); json::format_string(out, ROOT[..]);
-	out.append(str(",\"paused\":", if PAUSED { "true" } else { "false" }, ",\"selected\":", sel, ",\"camera\":{\"eye\":"));
-	edit::nums(out, [cam.eye.x, cam.eye.y, cam.eye.z]); out.append(",\"target\":"); edit::nums(out, [cam.target.x, cam.target.y, cam.target.z]);
-	var t byte[>..] = []; edit::save(t); out.append("},\"scene\":"); out.append(t[..]); out.push(125);
-}
-fn shoot(cam edit::Cam, path const byte[:]) bool {
-	if !SHOT_READY { SHOT = gfx::render_target(cam.w as int, cam.h as int, gfx::RGBA8); SHOT_READY = true; }
-	editview::camera(cam); editview::sync();
-	for k in 3 { s3d::render(SHOT); gfx::flush(); }
-	gfx::save_png(SHOT, path)
+fn percent(out byte[>..]&, v real) { out.append(str(round(v) as int)); }
+fn look(out byte[>..]&, cam edit::Cam, pat const byte[:]) {
+	var got Seen[>..] = []; let f, _s, _u = edit::basis(cam);
+	for i in edit::E.len { let e = edit::E[i]; if e.kind == edit::DEF || e.kind == edit::WORLD || e.kind == edit::RULE || e.kind == edit::TERRAIN || e.kind == edit::SCATTER || edit::has(e.props[..], "hide") || pat.len > 0 && !lang::fits(i, pat) { continue; }
+		let m = edit::world(e.id); let lo, hi = edit::box(i); let p = edit::r3(linalg::point(m, (lo + hi) * 0.5 as f32)); let d = edit::rsub(p, edit::r3(cam.eye)); let z = edit::rdot(d, f); if z < 0.1 || e.kind == edit::TEXT && edit::has(e.props[..], "at") { continue; } let x, y = edit::project(cam, p); if x < 0.0 || y < 0.0 || x > cam.w as real || y > cam.h as real { continue; }
+		let big = max((hi.x - lo.x) as real * play::mag(float3 { m.c0.x, m.c0.y, m.c0.z }), max((hi.y - lo.y) as real * play::mag(float3 { m.c1.x, m.c1.y, m.c1.z }), (hi.z - lo.z) as real * play::mag(float3 { m.c2.x, m.c2.y, m.c2.z }))); let hit = edit::pick(cam, x, y); got.push(Seen { i: i, x: x / cam.w as real * 100.0, y: y / cam.h as real * 100.0, size: big / (2.0 * z * tan(cam.fov_y as real * 0.5)) * 100.0, far: sqrt(edit::rdot(d, d)), behind: if hit >= 0 && !edit::under(hit, e.id) && !edit::under(e.id, hit) { edit::idx(hit) } else { -1 } }); }
+	for a in got.len { var b = a; for k in a + 1..got.len { if got[k].far < got[b].far { b = k; } } let t = got[a]; got[a] = got[b]; got[b] = t; }
+	out.append("cam "); lang::trio(out, cam.eye); out.append(" to "); lang::trio(out, cam.target); out.append("\nname x%,y% size% meters\n"); for k in min(got.len, 28) { let q = got[k]; out.append(edit::E[q.i].name[..]); out.push(32); percent(out, q.x); out.push(44); percent(out, q.y); out.push(32); percent(out, q.size); out.push(32); percent(out, q.far); if q.behind >= 0 { out.append(str(" behind ", edit::E[q.behind].name[..])); } out.push(10); } if got.len > 28 { out.append(str("+", got.len - 28, " more\n")); } if got.len == 0 { out.append("nothing in view\n"); }
 }
 fn send(conn int, status int, body const byte[:]) { let _ok = net::httpd_respond(SRV, conn, status, "Content-Type: application/json\r\n", body); }
 fn result(conn int, id const byte[:], payload const byte[:]) { var b byte[>..] = []; b.append("{\"jsonrpc\":\"2.0\",\"id\":"); b.append(id); b.append(",\"result\":"); b.append(payload); b.push(125); send(conn, 200, b[..]); }
 fn answer(conn int, id const byte[:], text const byte[:], png const byte[:], err bool) {
-	var p byte[>..] = []; p.append("{\"content\":[{\"type\":\"text\",\"text\":"); json::format_string(p, text); p.push(125);
-	var raw byte[>..] = [];
+	var p byte[>..] = []; p.append("{\"content\":[{\"type\":\"text\",\"text\":"); json::format_string(p, trim(text)); p.push(125); var raw byte[>..] = [];
 	if png.len > 0 && read_file(png, raw) { var b64 byte[>..] = []; base64::encode(b64, raw[..]); p.append(",{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\""); p.append(b64[..]); p.append("\"}"); }
-	p.append(str("],\"isError\":", if err { "true" } else { "false" }, "}")); result(conn, id, p[..]);
+	p.append("]"); if err { p.append(",\"isError\":true"); } p.push(125); result(conn, id, p[..]);
 }
-fn launch(argv const byte[:][:], shot const byte[:], conn int, kind int) bool {
-	var envs byte[>..] = []; envs.append(str("FORGE_SHOT=", shot));
-	let pid, o, e = proc::spawn_pipes(argv, ROOT[..], [envs[..]]);
-	if pid <= 0 { return false; }
-	JOB = Job { pid: pid, out: o, err: e, conn: conn, t0: now(), kind: kind }; true
+fn launch(argv const byte[:][:], conn int, kind int) bool { var envs byte[>..] = []; envs.append("FORGE_JOB=1"); let pid, o, e = proc::spawn_pipes(argv, ROOT[..], [envs[..]]); if pid <= 0 { return false; } JOB = Job { pid: pid, out: o, err: e, conn: conn, t0: now(), kind: kind }; true }
+fn source() byte[>..] { var f byte[>..] = []; if file_mtime(str(ROOT[..], "/main.amni")[..]) > 0 { f.append(str(ROOT[..], "/main.amni")); } else { f.append(str(LIB[..], "/../apps/editor/game.amni")); } f }
+fn title() byte[>..] { var l = edit::leaf(DOC[..]); var out byte[>..] = []; for c in l { if c == 46 { break; } out.push(c); } if out[..] == "scene" { out = edit::leaf(ROOT[..]); } out }
+fn job(v const byte[:], w const byte[:], conn int, err byte[>..]&) bool {
+	if JOB.pid > 0 { err.append("a build is already running\n"); return false; } if (v == "run" || v == "ship") && !play::ON && !lang::save_file(DOC[..]) { err.append("could not save the scene\n"); return false; }
+	if v == "check" { if !inside(w) { err.append("check needs a file inside the project\n"); return false; } let ok = if ends_with(w, ".gold") { launch(["gold", "build", w], conn, 1) } else { launch([HC[..], "check", w], conn, 1) }; if !ok { err.append("could not start the compiler, set FORGE_HC\n"); } return ok; }
+	var src = source(); var ok = false; if v == "run" { if GAME > 0 { let _k = proc::kill(GAME, 9); let _c, _d = proc::wait(GAME, true); GAME = 0; } ok = launch([HC[..], "build", src[..], "-o", BIN[..]], conn, 2); }
+	else { let web = w == "web"; var dir byte[>..] = []; var name = title(); dir.append(str(ROOT[..], "/ship")); dir.append(if web { "/web" } else { "/desktop" }); folder(dir[..]); if !web { dir.push(47); dir.append(name[..]); } else { dir.append("/app.wasm"); } ok = if web { launch([HC[..], "build", "--web", "-DGS_WEB_MOVE=1", src[..], "-o", dir[..]], conn, 4) } else { launch([HC[..], "build", src[..], "-o", dir[..]], conn, 3) }; }
+	if !ok { err.append("could not start the compiler, set FORGE_HC\n"); } ok
 }
-fn job(d json::Doc&, args int, conn int, id const byte[:], play bool) {
-	if JOB.pid > 0 { answer(conn, id, "A build is already running.", "", true); return; }
-	var file = txt(d, args, "file");
-	if contains(file[..], "..") || starts_with(file[..], "/") { answer(conn, id, "file must be a path inside the project.", "", true); return; }
-	if file.len == 0 && file_mtime(str(ROOT[..], "/main.amni")[..]) > 0 { file.append("main.amni"); }
-	if file.len == 0 && play { file.append(str(LIB[..], "/../apps/editor/game.amni")); }
-	if file.len == 0 { answer(conn, id, "No main.amni yet. Run forge_apply with op new_game.", "", true); return; }
-	let shot = flag(d, args, "shot"); JOB_ID.clear(); JOB_ID.append(id);
-	if GAME > 0 && play && !shot { let _k = proc::kill(GAME, 9); let _c, _d = proc::wait(GAME, true); GAME = 0; }
-	if play && !edit::save_file(DOC[..]) { answer(conn, id, "Could not save the scene before play.", "", true); return; }
-	let gold = ends_with(file[..], ".gold");
-	if play && gold { answer(conn, id, "Play takes the built .amni or .he file.", "", true); return; }
-	let ok = if play { launch([HC[..], "build", file[..], "-o", BIN[..]], "", conn, if shot { 3 } else { 2 }) } else if gold { launch(["gold", "build", file[..]], "", conn, 1) } else { launch([HC[..], "check", file[..]], "", conn, 1) };
-	if !ok { answer(conn, id, "Could not start the compiler. Set FORGE_HC.", "", true); }
-	note(str(if play { "play " } else { "build " }, file[..])[..]);
+fn uris(f const byte[:], raw const byte[:], out byte[..240][>..]&) {
+	let js = if ends_with(f, ".glb") && raw.len > 20 { raw[20..min(raw.len, 20 + (raw[12] as int | raw[13] as int << 8 | raw[14] as int << 16))] } else if ends_with(f, ".gltf") { raw } else { raw[0..0] }; let dir = f[..f.len - edit::leaf(f).len]; var at = 0;
+	while true { let q = find(js[at..], "\"uri\""); if q < 0 { break; } var a = at + q + 5; while a < js.len && js[a] != 34 { a += 1; } a += 1; let e = if a < js.len { find(js[a..], "\"") } else { -1 }; if e < 0 { break; } at = a + e; let u = str(dir, js[a..at]); var old = u.len > 240 || starts_with(js[a..at], "data:") || !inside(js[a..at]); for w in out { old = old || w[..] == u[..]; } if !old { var m byte[..240]; m = u[..]; out.push(m); } }
+}
+fn gather(t const byte[:], files byte[..240][>..]&) {
+	var a = 0; for k in t.len + 1 { let c = if k < t.len { t[k] } else { 32 }; if c <= 32 || c == 34 || c == 58 || c == 59 || c == 61 || c == 44 { let w = t[a..k]; a = k + 1; if w.len > 4 && w.len <= 240 && (lang::is_file(w) || ends_with(w, ".forge")) && inside(w) && (file_mtime(str(ROOT[..], "/", w)[..]) > 0 || editview::kit(w).len == 0) { var old = false; for f in files { old = old || f[..] == w; } if !old { var n byte[..240]; n = w; files.push(n); var more byte[>..] = []; if (ends_with(w, ".forge") || ends_with(w, ".gltf") || ends_with(w, ".glb")) && read_file(str(ROOT[..], "/", w)[..], more) { if ends_with(w, ".forge") { gather(more[..], files); } else { uris(w, more[..], files); } } } } } }
+}
+fn stocked(base const byte[:], list byte[>..]&, n int&, size int&) {
+	editview::sync(); var want byte[..240][>..] = []; for u in editview::USED { want.push(u); } var k = 0; folder(str(base, "/kit")[..]);
+	while k < want.len { let f = want[k]; k += 1; var raw byte[>..] = []; if !read_file(str(editview::KIT[..], f[..])[..], raw) { continue; } uris(f[..], raw[..], want);
+		if write_file(str(base, "/kit/", f[..])[..], raw[..]) { n += 1; size += raw.len; if list.len > 0 { list.push(44); } json::format_string(list, str("kit/", f[..])[..]); } }
+}
+fn pack(web bool) byte[>..] {
+	var out byte[>..] = []; var files byte[..240][>..] = []; var leaf = edit::leaf(DOC[..]); var one byte[..240]; one = "scene.forge"; files.push(one); var all byte[>..] = []; let _r = read_file(DOC[..], all); gather(all[..], files); let base = str(ROOT[..], if web { "/ship/web" } else { "/ship/desktop" }); var n = 0; var size = 0; var list byte[>..] = [];
+	for f, k in files { var raw byte[>..] = []; let from = if k == 0 { leaf[..] } else { f[..] }; if !read_file(str(ROOT[..], "/", from)[..], raw) { out.append(str("missing ", f[..], "\n")); continue; } if contains(f[..], "/") { var d = edit::folder(str(base[..], "/", f[..])[..]); folder(d[..]); } if write_file(str(base[..], "/", f[..])[..], raw[..]) { n += 1; size += raw.len; if list.len > 0 { list.push(44); } json::format_string(list, f[..]); } }
+	stocked(base[..], list, n, size);
+	if web { var name = title(); let _w = write_file(str(base[..], "/index.html")[..], str("<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>", name[..], "</title><style>html,body{margin:0;height:100%;background:#000}canvas{width:100vw;height:100vh;display:block}</style><canvas data-helium></canvas><script type=\"module\">import{start}from'./helium.js';const f={};await Promise.all([", list[..], "].map(async k=>{f[k]=f['./'+k]=new Uint8Array(await(await fetch(k)).arrayBuffer())}));f['forge.web']=new Uint8Array(1);start({wasm:'app.wasm',files:f})</script>")[..]); }
+	out.append(str("shipped to ", base[..], " with ", n, if n == 1 { " file" } else { " files" }, if web { ", serve that folder" } else { "" })); out
 }
 fn poll_job() {
-	if JOB.pid <= 0 { return; }
-	let c0, done = proc::wait(JOB.pid, false); var code = c0;
-	if !done { if now() - JOB.t0 < 177.0 { return; } let _k = proc::kill(JOB.pid, 9); let _c, _d = proc::wait(JOB.pid, true); code = 124; }
-	var log byte[>..] = []; while proc::read_fd(JOB.out, log) > 0 {} while proc::read_fd(JOB.err, log) > 0 {}
-	proc::close_fd(JOB.out); proc::close_fd(JOB.err);
-	let kind = JOB.kind; let conn = JOB.conn; JOB.pid = 0;
-	let tail = log[max(0, log.len - 7000)..];
-	var shot byte[>..] = []; shot.append(str(BIN[..], ".png"));
-	if kind == 3 && code == 0 && launch([BIN[..], DOC[..]], shot[..], conn, 4) { return; }
-	if kind == 2 && code == 0 { GAME = proc::spawn([BIN[..], DOC[..]], ROOT[..]); answer(conn, JOB_ID[..], if GAME > 0 { "Game window opened." } else { "Built but the game did not start." }, "", GAME <= 0); return; }
-	var text byte[>..] = []; text.append(str(if code == 0 { "ok" } else { "failed with code " }, if code == 0 { str("") } else { str(code) }, "\n", tail));
-	answer(conn, JOB_ID[..], text[..], if kind == 4 && code == 0 { shot[..] } else { "" }, code != 0);
+	if JOB.pid <= 0 { return; } let c0, done = proc::wait(JOB.pid, false); var code_ = c0;
+	if !done { if now() - JOB.t0 < 277.0 { return; } let _k = proc::kill(JOB.pid, 9); let _c, _d = proc::wait(JOB.pid, true); code_ = 124; }
+	var log byte[>..] = []; while proc::read_fd(JOB.out, log) > 0 {} while proc::read_fd(JOB.err, log) > 0 {} proc::close_fd(JOB.out); proc::close_fd(JOB.err);
+	let kind = JOB.kind; let conn = JOB.conn; JOB.pid = 0; var text byte[>..] = []; text.append(JOB_TEXT[..]);
+	if code_ != 0 { text.append(str("build failed ", code_, "\n", log[max(0, log.len - 1700)..])); } else if kind == 1 { text.append("ok"); } else if kind == 2 { GAME = proc::spawn([BIN[..], DOC[..], editview::KIT[..]], ROOT[..]); text.append(if GAME > 0 { "game window opened" } else { "built but did not start" }); } else { var t = pack(kind == 4); text.append(t[..]); }
+	var l byte[>..] = []; for c in text { if c == 10 { break; } l.push(c); } note(l[..]); if conn >= 0 { answer(conn, JOB_ID[..], text[..], "", code_ != 0); }
 }
-fn tool(out byte[>..]&, name const byte[:], about const byte[:], props const byte[:]) {
-	out.append(str("{\"name\":\"", name, "\",\"description\":")); json::format_string(out, about); out.append(",\"inputSchema\":{\"type\":\"object\",\"properties\":{"); out.append(props); out.append("}}}");
-}
-fn tools(out byte[>..]&) {
-	out.append("{\"tools\":[");
-	tool(out, "forge_state", "Read the live scene, camera and selection of the Forge window the user is watching.", ""); out.push(44);
-	tool(out, "forge_apply", "Edit the live scene. One call is one undo step. Ops: {op:add,kind:cube|sphere|plane|light|model,name,position:[x,y,z],rotate:[deg x,y,z],scale:n or [x,y,z],color:[r,g,b from 0 to 1],asset:.glb or .gltf path relative to the project,parent:id}; {op:set,id,same fields}; {op:remove,id}; {op:parent,id,parent}; {op:select,id}; {op:camera,eye,target}; {op:undo}; {op:redo}; {op:save}; {op:load}; {op:clear}; {op:new_game} writes a starter main.amni. Y is up and units are meters. Amni-CAD and Blender GLB exports drop in as is and reload when the file changes. In the starter game an entity named Player moves with WASD and names starting with Spin rotate.", "\"ops\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}},\"review\":{\"type\":\"boolean\",\"description\":\"return a picture\"}"); out.push(44);
-	tool(out, "forge_screenshot", "Picture of the scene from the user's camera or from eye and target.", "\"eye\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},\"target\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}}"); out.push(44);
-	tool(out, "forge_build", "Check game code in the project with the Helium compiler (.gold files are built with Gold). Returns compiler output.", "\"file\":{\"type\":\"string\"}"); out.push(44);
-	tool(out, "forge_play", "Save the scene, build the game and run it in a window for the user. shot:true runs it offscreen for one second of game time and returns a picture.", "\"file\":{\"type\":\"string\"},\"shot\":{\"type\":\"boolean\"}");
-	out.append("]}");
-}
-fn call(conn int, id const byte[:], d json::Doc&, params int, cam edit::Cam&, sel int&) {
-	var name = txt(d, params, "name"); let args = json::member(d, params, "arguments");
-	var text byte[>..] = []; var png byte[>..] = []; png.append(str(BIN[..], "-view.png"));
-	if name[..] == "forge_state" { state(text, cam, sel); answer(conn, id, text[..], "", false); }
-	else if name[..] == "forge_screenshot" { var c = cam; c.eye = vec(d, args, "eye", c.eye); c.target = vec(d, args, "target", c.target); let ok = shoot(c, png[..]); note("screenshot"); answer(conn, id, if ok { "view" } else { "screenshot failed" }, if ok { png[..] } else { "" }, !ok); }
-	else if PAUSED { answer(conn, id, "The user paused agent edits in the Forge window.", "", true); }
-	else if name[..] == "forge_apply" {
-		let ops = json::member(d, args, "ops"); var k = 0; var bad = 0; var open = false;
-		while ops >= 0 { let n = json::element(d, ops, k); if n < 0 { break; } if !one(d, n, cam, sel, open, text) { bad += 1; } k += 1; }
-		if open { edit::commit(); }
-		note(text[..]); let review = flag(d, args, "review") && shoot(cam, png[..]);
-		answer(conn, id, text[..], if review { png[..] } else { "" }, bad > 0 || k == 0);
+let ABOUT = "Live Helium Forge game editor the user is watching. `do` holds one command per line; names are unique.\n+ kind [Name] words (new) | = Name words (change) | - Name | copy Name New words | rep 5 or 4x3 + kind Name @{i*2},0,{z*2} | def name kind words, then + name | sky words | clear | cam x,y,z x,y,z | cam Name | ls [Name] | look (what is on screen) | shot [Name] (picture, costs more) | sim 3 W+Space,1 >Coin (plays seconds with keys or walks to a thing, reports events) | play | stop | undo | save | load f | new platformer|shooter|racer|island|blank | run | ship [web] | help topic\nwords: @x,y,z *size ^yaw or ^x,y,z #rgb >Parent /RestOn file.glb key:value !key removes\nkinds: person (walks, runs, #rgb jacket) cube sphere plane cylinder cone capsule torus model plant light spot area world terrain water scatter fx sound decal text group camera rule\nName* and tag:x match many. Meters, degrees, Y up, forward is -z.\nuse:/plant: tree fir pine fern rock boulder flower log; terrain lush:1 grows grass\nlook metal rough glow glass tex:mossy|cobble|cliff|rock|planks|grass|soil|sand|snow|wood|fabric; physics body:kg hinge rope car; motion spin bob path follow; player:5 chase patrol hp; events touch hit key.F when:score>=5 every:2 with actions like score+1;fx=pop;sfx=coin;kill;spawn=def;win. help look|light|physics|motion|character|world|make|effects|screen|events|actions gives exact forms.";
+let ACTIONS = "actions, separated by ; and run on me unless a target. comes first (Name.kill, coin*.show, it.hurt=1, player.go=Start): name+1 -1 =5 *2 variables; ?score>=5 go on only if true; wait=2; kill hide show toggle; spawn=def @x,y,z; fx=pop|boom|sparks|magic; sfx=coin|jump|hit|boom|win|lose|shoot|click|file.wav; say=\"Hi {score}\"; push=x,y,z hurt=1 heal=1 explode=4 go=Name|x,y,z set=\"words\" anim=clip cam=Name slow=.5 tell=name win=text lose=text restart level=file.forge. Numbers take expressions with time, player.hp, me.x, it.y, sin(deg) rnd(a,b) min max mod floor.\n";
+fn read_only(v const byte[:]) bool { v == "ls" || v == "look" || v == "shot" || v == "help" || v == "check" }
+fn view_cam(cam edit::Cam) edit::Cam { if play::ON { var c = play::CAM; c.w = cam.w; c.h = cam.h; c } else { cam } }
+fn run(text const byte[:], conn int, id const byte[:], cam edit::Cam&, sel int&) {
+	var out byte[>..] = []; var err byte[>..] = []; var png byte[>..] = []; var open = false; var waits = false; var n = 0; CALLS += 1; lang::NOTE.clear(); lang::ERR.clear(); lang::ADDED = 0; lang::CHANGED = 0; lang::GONE = 0;
+	for raw in split(text, '\n') {
+		n += 1; let l = trim(raw); if l.len == 0 { continue; } let a, b = edit::token(l, 0); let v = l[a..b]; let rest = trim(l[b..]); if waits { err.append("run, ship and check must come last\n"); break; }
+		if PAUSED && !read_only(v) { err.append("the user paused agent edits\n"); break; }
+		let own = read_only(v) || v == "undo" || v == "redo" || v == "save" || v == "load" || v == "new" || v == "code" || v == "sim" || v == "play" || v == "stop" || v == "run" || v == "ship" || v == "quit" || v == "wait";
+		if !own { if !open { edit::begin(); open = true; } if !lang::exec(l, cam, sel) || lang::ERR.len > 0 { err.append(str(n, ": ", lang::ERR[..], "\n")); lang::ERR.clear(); } DIRTY = true; continue; }
+		if open && !read_only(v) { edit::commit(); open = false; }
+		if v == "ls" { lang::listing(out, rest); } else if v == "look" { look(out, view_cam(cam), rest); }
+		else if v == "help" { if rest == "actions" { out.append(ACTIONS); } else { lang::help(out, rest); if rest == "events" { out.append("\nsee help actions"); } out.push(10); } }
+		else if v == "shot" { var c = view_cam(cam); let i = edit::find_name(rest); var wide = 640; if i >= 0 { lang::frame_on(c, edit::E[i].id); } else if rest.len > 0 { wide = clamp(edit::num(rest, 640.0) as int, 160, 1280); } png.clear(); png.append(str(BIN[..], "-view.png")); if !shoot(c, png[..], wide) { err.append("no picture\n"); png.clear(); } }
+		else if v == "undo" || v == "redo" { if play::ON { err.append("stop first\n"); } else { for k in clamp(edit::num(rest, 1.0) as int, 1, 100) { if !(if v == "undo" { edit::undo() } else { edit::redo() }) { break; } } } }
+		else if v == "save" { if play::ON { err.append("stop first\n"); } else { if rest.len > 0 && inside(rest) { into(DOC, rest, ".forge"); } if lang::save_file(DOC[..]) { DIRTY = false; var f = edit::leaf(DOC[..]); out.append(str("saved ", f[..], "\n")); } else { err.append("could not save\n"); } } }
+		else if v == "load" { if play::ON { play::stop(); } var p byte[>..] = []; into(p, rest, ".forge"); if inside(rest) && file_mtime(p[..]) > 0 { let ok = lang::load_file(p[..]); if !ok { err.append(str(lang::ERR[..], "\n")); lang::ERR.clear(); } DOC.clear(); DOC.append(p[..]); sel = -1; DIRTY = false; } else { err.append(str("no file ", rest, "\n")); } }
+		else if v == "new" { if play::ON { play::stop(); } if !fresh(if rest.len == 0 { "blank" } else { rest }, cam, sel) { err.append("new platformer|shooter|racer|island|blank\n"); } if lang::ERR.len > 0 { err.append(str(lang::ERR[..], "\n")); lang::ERR.clear(); } DIRTY = true; }
+		else if v == "code" { out.append(if code() { "wrote main.amni\n" } else { "main.amni is already there\n" }); }
+		else if v == "play" { if !play::ON { play::start(cam, DOC[..]); } play::HELD = HEADLESS; }
+		else if v == "sim" { if !play::ON { play::start(cam, DOC[..]); play::HELD = true; } let was = play::HELD; play::HELD = true; play::sim(out, rest); play::HELD = was; }
+		else if v == "stop" { play::stop(); if edit::idx(sel) < 0 { sel = -1; } }
+		else if v == "quit" { if HEADLESS { QUIT = true; } else { err.append("only the user closes the window\n"); } }
+		else { JOB_ID.clear(); JOB_ID.append(id); waits = job(v, rest, conn, err); }
 	}
-	else if name[..] == "forge_build" || name[..] == "forge_play" { job(d, args, conn, id, name[..] == "forge_play"); }
-	else { answer(conn, id, "Unknown tool.", "", true); }
+	if open { edit::commit(); } if edit::idx(sel) < 0 { sel = -1; }
+	var top byte[>..] = []; if lang::ADDED > 0 { top.append(str("+", lang::ADDED, " ")); } if lang::CHANGED > 0 { top.append(str("~", lang::CHANGED, " ")); } if lang::GONE > 0 { top.append(str("-", lang::GONE, " ")); } if lang::NOTE.len > 0 { top.append(lang::NOTE[..]); } while top.len > 0 && top[top.len - 1] == 32 { top.pop(); } if top.len > 0 { top.push(10); } let bad = err.len > 0; top.append(err[..]); top.append(out[..]); if top.len == 0 { top.append("ok"); }
+	var first byte[>..] = []; first.append("> "); for c in trim(text) { if c == 10 { first.append(" ..."); break; } if first.len < 90 { first.push(c); } } note(first[..]); if bad { var e1 byte[>..] = []; for c in err { if c == 10 { break; } e1.push(c); } note(e1[..]); }
+	if waits { JOB_TEXT.clear(); JOB_TEXT.append(top[..if lang::ADDED + lang::CHANGED + lang::GONE > 0 || bad { top.len } else { 0 }]); if conn < 0 { note("building"); } } else if conn >= 0 { answer(conn, id, top[..], png[..], bad); } else { var one byte[>..] = []; for c in top { if c == 10 { if one.len > 0 { note(one[..]); } one.clear(); } else { one.push(c); } } if one.len > 0 { note(one[..]); } }
 }
+fn tools(out byte[>..]&) { out.append("{\"tools\":[{\"name\":\"forge\",\"description\":"); json::format_string(out, ABOUT); out.append(",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"do\":{\"type\":\"string\"}},\"required\":[\"do\"]}}]}"); }
 fn local(o const byte[:]) bool { o.len == 0 || o == "http://127.0.0.1" || o == "http://localhost" || starts_with(o, "http://127.0.0.1:") || starts_with(o, "http://localhost:") }
 fn handle(ev net::HttpdEv&, cam edit::Cam&, sel int&) {
 	var origin = net::httpd_header(ev.req, "Origin"); var host = net::httpd_header(ev.req, "Host");
 	if !local(origin[..]) || !(starts_with(host[..], "127.0.0.1:") || starts_with(host[..], "localhost:")) { send(ev.conn, 403, "{}"); return; }
 	if ev.req.method[..] != "POST" || ev.req.path[..] != "/mcp" { send(ev.conn, 405, "{}"); return; }
-	var d = json::Doc {}; let root, _err = json::parse(ev.req.body[..], d);
-	if root < 0 { send(ev.conn, 400, "{}"); return; }
+	var d = json::Doc {}; let root, _err = json::parse(ev.req.body[..], d); if root < 0 { send(ev.conn, 400, "{}"); return; }
 	let idn = json::member(d, root, "id"); if idn < 0 { send(ev.conn, 202, ""); return; }
-	var id byte[>..] = []; json::format_node(id, d, idn);
-	var method = txt(d, root, "method"); let params = json::member(d, root, "params");
-	if method[..] == "initialize" { result(ev.conn, id[..], "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge\",\"version\":\"0.1.0\"}}"); }
-	else if method[..] == "ping" { result(ev.conn, id[..], "{}"); }
-	else if method[..] == "tools/list" { var t byte[>..] = []; tools(t); result(ev.conn, id[..], t[..]); }
-	else if method[..] == "tools/call" { call(ev.conn, id[..], d, params, cam, sel); }
+	var id byte[>..] = []; json::format_node(id, d, idn); var method = txt(d, root, "method"); let params = json::member(d, root, "params");
+	if method[..] == "initialize" { result(ev.conn, id[..], "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"forge\",\"version\":\"2.0.0\"}}"); }
+	else if method[..] == "ping" { result(ev.conn, id[..], "{}"); } else if method[..] == "tools/list" { var t byte[>..] = []; tools(t); result(ev.conn, id[..], t[..]); }
+	else if method[..] == "tools/call" { var name = txt(d, params, "name"); let args = json::member(d, params, "arguments"); var t = txt(d, args, "do"); if name[..] != "forge" || t.len == 0 { answer(ev.conn, id[..], "call forge with do", "", true); } else { run(t[..], ev.conn, id[..], cam, sel); } }
 	else { var b byte[>..] = []; b.append("{\"jsonrpc\":\"2.0\",\"id\":"); b.append(id[..]); b.append(",\"error\":{\"code\":-32601,\"message\":\"unknown method\"}}"); send(ev.conn, 200, b[..]); }
 }
-fn pump(cam edit::Cam&, sel int&) {
-	if !ON { return; }
-	var ev = default<net::HttpdEv>();
-	for k in 3 {
-		net::httpd_tick(SRV, 0);
-		while net::httpd_next(SRV, ev) { if ev.kind == net::HD_REQUEST { handle(ev, cam, sel); } }
-	}
-	poll_job();
-}
-fn panel(c ui::Context) {
-	if ui::begin(c, "Agent", ui::rect(8, 470, 372, 322), (ui::WINDOW_BORDER | ui::WINDOW_TITLE | ui::WINDOW_MOVABLE | ui::WINDOW_SCALABLE) as int) {
-		ui::layout_row_dynamic(c, 22.0, 1);
-		ui::label(c, str(if ON { "Agents: http://127.0.0.1:" } else { "Agent link off, port busy: " }, PORT, "/mcp")[..], ui::TEXT_LEFT as int);
-		var p = PAUSED; let _s = ui::checkbox_label(c, "Pause agent edits", p); PAUSED = p;
-		for l in FEED { ui::label(c, l.t[..], ui::TEXT_LEFT as int); }
-	}
-	ui::end(c);
-}
+fn pump(cam edit::Cam&, sel int&) { if ON { var ev = default<net::HttpdEv>(); for k in 3 { net::httpd_tick(SRV, 0); while net::httpd_next(SRV, ev) { if ev.kind == net::HD_REQUEST { handle(ev, cam, sel); } } } } poll_job(); }
 ```

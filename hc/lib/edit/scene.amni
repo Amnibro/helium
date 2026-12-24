@@ -1,29 +1,55 @@
-namespace edit;
 import std;
 import os;
 import math;
 import json;
 import gfx;
 import gfx.linalg;
-let CUBE = 0; let SPHERE = 1; let PLANE = 2; let LIGHT = 3; let MODEL = 4;
-struct Ent { id int, parent int, kind int, name byte[..64], t float3, r linalg::Quat, s float3, color float3, asset byte[..240] }
-fn kind_name(k int) const byte[:] { if k == CUBE { "cube" } else if k == SPHERE { "sphere" } else if k == PLANE { "plane" } else if k == MODEL { "model" } else { "light" } }
-fn kind_of(name const byte[:]) int { for k in 5 { if kind_name(k) == name { return k; } } -1 }
-fn shape(kind int, name const byte[:]) Ent { var e = ent(kind, name); e.t = float3 { 0.0, if kind == PLANE || kind == MODEL { 0.0 } else if kind == LIGHT { 3.0 } else { 0.5 }, 0.0 }; e.color = if kind == LIGHT { float3 { 1.0, 0.9, 0.7 } } else { float3 { 0.75, 0.75, 0.78 } }; e }
+namespace edit;
+let CUBE = 0; let SPHERE = 1; let PLANE = 2; let LIGHT = 3; let MODEL = 4; let CYLINDER = 5; let CONE = 6; let CAPSULE = 7; let TORUS = 8; let SPOT = 9; let AREA = 10; let WORLD = 11; let TERRAIN = 12; let WATER = 13; let FX = 14; let SOUND = 15; let DECAL = 16; let TEXT = 17; let GROUP = 18; let CAMERA = 19; let SCATTER = 20; let RULE = 21; let DEF = 22; let PLANT = 23;
+let KINDS = ["cube", "sphere", "plane", "light", "model", "cylinder", "cone", "capsule", "torus", "spot", "area", "world", "terrain", "water", "fx", "sound", "decal", "text", "group", "camera", "scatter", "rule", "def", "plant"];
+struct Ent { id int, parent int, kind int, name byte[..64], t float3, r linalg::Quat, s float3, color float3, asset byte[..240], props byte[..480] }
+fn kind_name(k int) const byte[:] { KINDS[clamp(k, 0, KINDS.len - 1)] }
+fn kind_of(name const byte[:]) int { for k in KINDS.len { if KINDS[k] == name { return k; } } -1 }
+fn solid(k int) bool { k <= PLANE || k >= CYLINDER && k <= TORUS }
+fn lamp(k int) bool { k == LIGHT || k == SPOT || k == AREA }
+fn token(p const byte[:], at int) int, int { var a = at; while a < p.len && p[a] == 32 { a += 1; } var b = a; var q = false; while b < p.len && (q || p[b] != 32) { if p[b] == 34 { q = !q; } b += 1; } return a, b; }
+fn span(p const byte[:], key const byte[:]) int, int { var at = 0; while at < p.len { let a, b = token(p, at); if a == b { break; } if starts_with(p[a..b], key) && (b - a == key.len || p[a + key.len] == 58) { return a, b; } at = b; } return -1, -1; }
+fn has(p const byte[:], key const byte[:]) bool { let a, _b = span(p, key); a >= 0 }
+fn val(p const byte[:], key const byte[:]) byte[>..] { var out byte[>..] = []; let a, b = span(p, key); if a >= 0 { for k in min(a + key.len + 1, b)..b { if p[k] != 34 { out.push(p[k]); } } } out }
+fn num(t const byte[:], def real) real { let v, ok = parse_flt(t); if ok { v } else { def } }
+fn list(t const byte[:], k int, def real) real { var n = 0; var a = 0; for i in t.len + 1 { if i == t.len || t[i] == 44 { if n == k { return num(t[a..i], def); } n += 1; a = i + 1; } } def }
+fn of(p const byte[:], key const byte[:], k int, def real) real { var t = val(p, key); list(t[..], k, def) }
+fn vec(p const byte[:], key const byte[:], def float3) float3 { float3 { of(p, key, 0, def.x as real) as f32, of(p, key, 1, def.y as real) as f32, of(p, key, 2, def.z as real) as f32 } }
+fn put(e Ent&, key const byte[:], tok const byte[:]) bool {
+	var out byte[>..] = []; var at = 0; let a, _b = span(e.props[..], key);
+	while at < e.props.len { let c, d = token(e.props[..], at); if c == d { break; } if c != a { if out.len > 0 { out.push(32); } out.append(e.props[c..d]); } at = d; }
+	if tok.len > 0 { if out.len > 0 { out.push(32); } out.append(tok); }
+	if out.len > 480 { return false; }
+	e.props = out[..]; true
+}
+fn euler(d float3) linalg::Quat { let k = 0.017453292519943295 as f32; linalg::qnorm(linalg::qmul(linalg::qaxis(float3 { 0.0, 0.0, 1.0 }, d.z * k), linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, d.y * k), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, d.x * k)))) }
+fn degrees(q linalg::Quat) float3 { let m = linalg::compose(float3 { 0.0, 0.0, 0.0 }, q, float3 { 1.0, 1.0, 1.0 }); let k = 57.29577951308232; let x = atan2(m.c1.z as real, m.c2.z as real) * k; let y = asin(clamp(-m.c0.z as real, -1.0, 1.0)) * k; let z = atan2(m.c0.y as real, m.c0.x as real) * k; if abs(x) > 179.9 && abs(z) > 179.9 { return float3 { 0.0, ((if y >= 0.0 { 180.0 } else { -180.0 }) - y) as f32, 0.0 }; } float3 { x as f32, y as f32, z as f32 } }
+fn find_name(name const byte[:]) int { for i in E.len { if E[i].name[..] == name { return i; } } -1 }
+fn unique(name const byte[:]) byte[>..] { var out byte[>..] = []; for c in name { out.push(if c == 32 { 95 } else { c }); } if find_name(out[..]) < 0 { return out; } var stem = out.len; while stem > 1 && out[stem - 1] >= 48 && out[stem - 1] <= 57 { stem -= 1; } var n = 2; while true { var t byte[>..] = []; t.append(str(out[..min(stem, 57)], n)); if find_name(t[..]) < 0 { return t; } n += 1; } out }
+fn shape(kind int, name const byte[:]) Ent { var e = ent(kind, name); e.t = float3 { 0.0, if lamp(kind) { 3.0 } else if solid(kind) && kind != PLANE { 0.5 } else { 0.0 }, 0.0 }; e.color = if lamp(kind) { float3 { 1.0, 0.9, 0.7 } } else if kind == TERRAIN { float3 { 0.29, 0.42, 0.196 } } else { float3 { 0.75, 0.75, 0.78 } }; e }
 fn cut(p const byte[:]) int { var k = p.len - 1; while k >= 0 && p[k] != '/' { k -= 1; } k }
 fn folder(p const byte[:]) byte[>..] { var out byte[>..] = []; let k = cut(p); out.append(if k < 0 { "." } else if k == 0 { "/" } else { p[..k] }); out }
 fn leaf(p const byte[:]) byte[>..] { var out byte[>..] = []; out.append(p[cut(p) + 1..]); out }
-fn save_file(path const byte[:]) bool { var t byte[>..] = []; save(t); write_file(path, t[..]) }
-fn load_file(path const byte[:]) bool { var t byte[>..] = []; if !read_file(path, t) { return false; } load(t[..]) }
 struct Op { kind int, at int, before Ent, after Ent }
 struct R3 { x real, y real, z real }
 struct Cam { eye float3, target float3, up float3, fov_y f32, w f32, h f32 }
 var E Ent[>..] = [];
-var NEXT = 1;
+var NEXT = 1; var SLOT int[>..] = []; struct Box { asset byte[..240], lo float3, hi float3 } var BOXES Box[>..] = [];
 var OPS Op[>..] = []; var SA int[>..] = []; var SB int[>..] = []; var CUR = 0; var TX = 0; var DRAG = false;
 fn reset() { E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
-fn idx(id int) int { for i in E.len { if E[i].id == id { return i; } } -1 }
-fn ent(kind int, name const byte[:]) Ent { var e = Ent { id: 0, parent: -1, kind: kind, name: "", t: float3 { 0.0, 0.0, 0.0 }, r: linalg::quat_identity(), s: float3 { 1.0, 1.0, 1.0 }, color: float3 { 0.8, 0.8, 0.8 }, asset: "" }; e.name = name[..min(name.len, 64)]; e }
+fn idx(id int) int { if id < 0 { return -1; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { return SLOT[id]; } for i in E.len { while SLOT.len <= E[i].id { SLOT.push(0); } SLOT[E[i].id] = i; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { SLOT[id] } else { -1 } }
+fn box(i int) float3, float3 {
+	let k = E[i].kind; for b in BOXES { if k == MODEL && b.asset[..] == E[i].asset[..] { return b.lo, b.hi; } }
+	let r f32 = if solid(k) || k == MODEL { 0.5 } else if k == WORLD || k == TERRAIN || k == WATER || k == RULE || k == DEF || k == SCATTER || k == TEXT { 0.0 } else { 0.25 };
+	let y f32 = if k == PLANE { 0.0 } else if k == TORUS { 0.125 } else { r }; let x f32 = if k == CAPSULE { 0.25 } else { r };
+	return float3 { -x, -y, -x }, float3 { x, y, x };
+}
+fn ent(kind int, name const byte[:]) Ent { var e = Ent { id: 0, parent: -1, kind: kind, name: "", t: float3 { 0.0, 0.0, 0.0 }, r: linalg::quat_identity(), s: float3 { 1.0, 1.0, 1.0 }, color: float3 { 0.8, 0.8, 0.8 }, asset: "", props: "" }; e.name = name[..min(name.len, 64)]; e }
 fn del(i int) { var k = i; while k + 1 < E.len { E[k] = E[k + 1]; k += 1; } E.pop(); }
 fn ins(i int, e Ent) { E.push(e); var k = E.len - 1; while k > i { E[k] = E[k - 1]; k -= 1; } E[i] = e; }
 fn begin() { if TX == 0 { while SA.len > CUR { SA.pop(); SB.pop(); } let keep = if CUR > 0 { SB[CUR - 1] } else { 0 }; while OPS.len > keep { OPS.pop(); } SA.push(OPS.len); SB.push(OPS.len); } TX += 1; }
@@ -74,15 +100,14 @@ fn quat_of(m gfx::mat4) linalg::Quat {
 	else { let s = sqrt(1.0 + m22 - m00 - m11) * 2.0; w = (m10 - m01) / s; x = (m02 + m20) / s; y = (m12 + m21) / s; z = 0.25 * s; }
 	linalg::qnorm(linalg::Quat { x as f32, y as f32, z as f32, w as f32 })
 }
-fn reparent(id int, np int) bool {
-	let i = idx(id); if i < 0 || np >= 0 && (idx(np) < 0 || under(np, id)) { return false; }
-	let w = world(id); let pw = if np >= 0 { world(np) } else { gfx::mat4_identity };
+fn placed(e0 Ent, np int, w gfx::mat4) Ent {
+	let pw = if np >= 0 { world(np) } else { gfx::mat4_identity };
 	let l = gfx::mul(linalg::inverse(pw), w);
 	let sx = linalg::length3(float3 { l.c0.x, l.c0.y, l.c0.z }); let sy = linalg::length3(float3 { l.c1.x, l.c1.y, l.c1.z }); let sz = linalg::length3(float3 { l.c2.x, l.c2.y, l.c2.z });
 	var rm = l; rm.c0 = float4 { l.c0.x / sx, l.c0.y / sx, l.c0.z / sx, 0.0 }; rm.c1 = float4 { l.c1.x / sy, l.c1.y / sy, l.c1.z / sy, 0.0 }; rm.c2 = float4 { l.c2.x / sz, l.c2.y / sz, l.c2.z / sz, 0.0 };
-	var e = E[i]; e.parent = np; e.t = float3 { l.c3.x, l.c3.y, l.c3.z }; e.s = float3 { sx, sy, sz }; e.r = quat_of(rm);
-	set(e); true
+	var e = e0; e.parent = np; e.t = float3 { l.c3.x, l.c3.y, l.c3.z }; e.s = float3 { sx, sy, sz }; e.r = quat_of(rm); e
 }
+fn reparent(id int, np int) bool { let i = idx(id); if i < 0 || np >= 0 && (idx(np) < 0 || under(np, id)) { return false; } set(placed(E[i], np, world(id))); true }
 fn nums(out byte[>..]&, v const f32[:]) { out.push(91); for k in v.len { if k > 0 { out.push(44); } json::format_number(out, v[k] as real); } out.push(93); }
 fn save(out byte[>..]&) {
 	out.clear(); out.append("{\"entities\":[");
@@ -92,6 +117,7 @@ fn save(out byte[>..]&) {
 		out.append(str("\n{\"id\":", e.id, ",\"parent\":", e.parent, ",\"kind\":", e.kind, ",\"name\":"));
 		json::format_string(out, e.name[..]);
 		out.append(",\"asset\":"); json::format_string(out, e.asset[..]);
+		out.append(",\"props\":"); json::format_string(out, e.props[..]);
 		out.append(",\"t\":"); nums(out, [e.t.x, e.t.y, e.t.z]);
 		out.append(",\"r\":"); nums(out, [e.r.x, e.r.y, e.r.z, e.r.w]);
 		out.append(",\"s\":"); nums(out, [e.s.x, e.s.y, e.s.z]);
@@ -121,6 +147,7 @@ fn load(text const byte[:]) bool {
 		e.s = float3 { fl(d, n, "s", 0), fl(d, n, "s", 1), fl(d, n, "s", 2) };
 		e.color = float3 { fl(d, n, "color", 0), fl(d, n, "color", 1), fl(d, n, "color", 2) };
 		let am = json::member(d, n, "asset"); if am >= 0 { let av, aok = json::as_string(d, am); if aok { e.asset = av[..min(av.len, 240)]; } }
+		let pm = json::member(d, n, "props"); if pm >= 0 { let pv, pok = json::as_string(d, pm); if pok { e.props = pv[..min(pv.len, 480)]; } }
 		E.push(e); NEXT = max(NEXT, e.id + 1);
 		k += 1;
 	}
@@ -151,19 +178,19 @@ fn hit(i int, o R3, d R3) real {
 	let inv = linalg::inverse(world(E[i].id));
 	let lo = xform(inv, o, 1.0); let ld = xform(inv, d, 0.0);
 	let k = E[i].kind;
-	if k == CUBE {
+	if k != SPHERE && k != PLANE {
+		let lob, hib = box(i); if hib.x <= lob.x { return -1.0; }
 		var t0 = -1.0e30; var t1 = 1.0e30;
-		let os = [lo.x, lo.y, lo.z]; let ds = [ld.x, ld.y, ld.z];
+		let os = [lo.x, lo.y, lo.z]; let ds = [ld.x, ld.y, ld.z]; let la = [lob.x as real, lob.y as real, lob.z as real]; let ha = [hib.x as real, hib.y as real, hib.z as real];
 		for a in 3 {
-			if abs(ds[a]) < 1.0e-12 { if abs(os[a]) > 0.5 { return -1.0; } continue; }
-			var ta = (-0.5 - os[a]) / ds[a]; var tb = (0.5 - os[a]) / ds[a];
+			if abs(ds[a]) < 1.0e-12 { if os[a] < la[a] || os[a] > ha[a] { return -1.0; } continue; }
+			var ta = (la[a] - os[a]) / ds[a]; var tb = (ha[a] - os[a]) / ds[a];
 			if ta > tb { let q = ta; ta = tb; tb = q; }
 			t0 = max(t0, ta); t1 = min(t1, tb);
 		}
 		if t0 > t1 || t1 < 0.0 { -1.0 } else if t0 >= 0.0 { t0 } else { t1 }
-	} else if k == SPHERE || k == LIGHT {
-		let r = if k == LIGHT { 0.25 } else { 0.5 };
-		let a = rdot(ld, ld); let b = rdot(lo, ld); let cc = rdot(lo, lo) - r * r;
+	} else if k == SPHERE {
+		let a = rdot(ld, ld); let b = rdot(lo, ld); let cc = rdot(lo, lo) - 0.25;
 		let disc = b * b - a * cc;
 		if disc < 0.0 { return -1.0; }
 		let sq = sqrt(disc); let ta = (-b - sq) / a; let tb = (-b + sq) / a;

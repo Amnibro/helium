@@ -1,0 +1,293 @@
+use std
+into play.amni
+```amni
+namespace play;
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.sdf_font;
+import gfx.fx;
+import physics;
+import physics.mover;
+import nav.mesh;
+import nav.crowd;
+import audio;
+import codec_vorbis;
+import edit.scene;
+import edit.view;
+import edit.lang;
+struct Act { id int, key uint, live bool, dyn bool, body physics::Body, t0 float3, r0 linalg::Quat, born real, next real, was bool, crowd int, leg int, wait real, at float3 }
+struct Pair { a int, b int, seen int }
+struct Later { at real, me int, it int, t byte[..480] }
+struct Clip { name byte[..240], s audio::Sound, ok bool }
+struct Hum { id int, v audio::Voice }
+struct Say { t byte[..120], until real }
+let STEP = 0.016666666666666666;
+var MOUSE = true; var ON = false; var HELD = false; var OVER = false; var SHUT = false; var T = 0.0; var ACC = 0.0; var RATE = 1.0; var TICK = 0; var W physics::World; var ACTS Act[>..] = []; var PAIRS Pair[>..] = []; var QUEUE Later[>..] = []; var LOG byte[..120][>..] = []; var SAYS Say[>..] = []; var CLIPS Clip[>..] = []; var HUMS Hum[>..] = []; var LOUD = false; var TRIED = false;
+var KE edit::Ent[>..] = []; var KO edit::Op[>..] = []; var KA int[>..] = []; var KB int[>..] = []; var KC = 0; var KN = 1; var DOC byte[>..] = []; var LEVEL byte[>..] = [];
+var ME = -1; var MV mover::Mover; var YAW = 0.0; var PITCH = 0.3; var TURN = 0.0; var CAM_ID = -1; var CAM edit::Cam; var EYE float3; var AIM = -1; var STEER = 0.0; var HOME float3; var NAV = false; var SPAWNED = 0;
+var IN_X = 0.0; var IN_Z = 0.0; var IN_JUMP = false; var IN_RUN = false;
+fn z3() float3 { float3 { 0.0, 0.0, 0.0 } }
+fn mag(v float3) real { sqrt((v.x * v.x + v.y * v.y + v.z * v.z) as real) }
+fn props(i int) const byte[:] { edit::E[i].props[..] }
+fn log(t const byte[:]) { var s = str((T * 10.0) as int / 10, ".", (T * 10.0) as int % 10, "s ", t); var l byte[..120]; l = s[..min(s.len, 120)]; if LOG.len < 200 { LOG.push(l); } }
+fn say(t const byte[:]) { var s = Say { t: "", until: T + 3.0 }; s.t = t[..min(t.len, 120)]; SAYS.push(s); if SAYS.len > 3 { for i in SAYS.len - 1 { SAYS[i] = SAYS[i + 1]; } SAYS.pop(); } log(str("say ", t)[..]); }
+fn moves(i int) bool { for k in ["body", "spin", "bob", "path", "follow", "player", "chase", "patrol", "wander", "car", "face"] { if edit::has(props(i), k) { return true; } } false }
+fn carrier(i int) int { var p = edit::idx(edit::E[i].parent); var n = 0; while p >= 0 && n < 32 { if moves(p) { return p; } p = edit::idx(edit::E[p].parent); n += 1; } -1 }
+fn blocks(i int) bool { let k = edit::E[i].kind; let p = props(i); if edit::has(p, "ghost") || edit::has(p, "hide") || edit::has(p, "player") && !edit::has(p, "car") || edit::has(p, "chase") || edit::has(p, "patrol") || edit::has(p, "wander") { return false; } if edit::has(p, "solid") || edit::has(p, "body") || edit::has(p, "car") { return true; } if edit::has(p, "touch") || edit::has(p, "leave") { return false; } edit::solid(k) || k == edit::MODEL || k == edit::TERRAIN || k == edit::PLANT && !edit::has(p, "sway") }
+fn mix(a uint, b real) uint { (a ^ ((b * 4096.0) as int) as uint) * 0x100000001b3 }
+fn key_of(i int) uint { let e = edit::E[i]; let b = edit::val(e.props[..], "body"); var h = mix(mix(mix(mix(7, e.s.x as real), e.s.y as real), e.s.z as real), if blocks(i) { 3.0 } else { 5.0 }); for c in b { h = mix(h, c as real); } if edit::has(e.props[..], "body") { h = mix(h, 11.0); } h }
+fn shape_on(b physics::Body, sd physics::ShapeDef, i int, at gfx::mat4, s float3, dyn bool) physics::Shape {
+	let e = edit::E[i]; let q = edit::placed(e, -1, at); let f = physics::Transform { p: q.t, q: physics::Quat { q.r.x, q.r.y, q.r.z, q.r.w } }; let h = s * 0.5 as f32; let m = linalg::compose(q.t, q.r, s);
+	if e.kind == edit::CUBE { return physics::create_box_shape(b, sd, h, f); }
+	if e.kind == edit::PLANE { return physics::create_box_shape(b, sd, float3 { h.x, 0.05, h.z }, physics::Transform { p: linalg::point(m, float3 { 0.0, (-0.05 / max(s.y as real, 0.001)) as f32, 0.0 }), q: f.q }); }
+	if e.kind == edit::SPHERE { return physics::create_sphere_shape(b, sd, physics::Sphere { center: q.t, radius: max(h.x, max(h.y, h.z)) }); }
+	if e.kind == edit::CAPSULE { let r = 0.25 as f32 * max(s.x, s.z); let y = max(h.y - r, 0.001 as f32) / max(s.y, 0.001 as f32); return physics::create_capsule_shape(b, sd, physics::Capsule { center1: linalg::point(m, float3 { 0.0, -y, 0.0 }), center2: linalg::point(m, float3 { 0.0, y, 0.0 }), radius: r }); }
+	if e.kind == edit::PLANT { var w = edit::val(e.props[..], "plant"); let tall f32 = if w[..] == "" || w[..] == "tree" || w[..] == "pine" { 3.0 } else if w[..] == "cactus" { 1.4 } else { 0.4 }; let r = (if tall > 2.0 { 0.17 } else { 0.27 }) as f32; return physics::create_capsule_shape(b, sd, physics::Capsule { center1: linalg::point(m, float3 { 0.0, r, 0.0 }), center2: linalg::point(m, float3 { 0.0, max(tall - r, r + 0.01 as f32), 0.0 }), radius: r * s.x }); }
+	if (e.kind == edit::CYLINDER || e.kind == edit::CONE || e.kind == edit::TORUS && dyn) { var ps float3[>..] = []; let y f32 = if e.kind == edit::TORUS { 0.125 } else { 0.5 }; for k in 16 { let a = k as real * 0.39269908169872414; let c = (cos(a) * 0.5) as f32; let d = (sin(a) * 0.5) as f32; ps.push(linalg::point(m, float3 { c, -y, d })); if e.kind != edit::CONE { ps.push(linalg::point(m, float3 { c, y, d })); } } if e.kind == edit::CONE { ps.push(linalg::point(m, float3 { 0.0, y, 0.0 })); } return physics::create_hull_shape(b, sd, physics::create_hull(ps[..])); }
+	let a = editview::asset(e);
+	if dyn { let lo, hi = edit::box(i); let c = (lo + hi) * 0.5 as f32; let g = (hi - lo) * 0.5 as f32; return physics::create_box_shape(b, sd, float3 { max(g.x * s.x, 0.01 as f32), max(g.y * s.y, 0.01 as f32), max(g.z * s.z, 0.01 as f32) }, physics::Transform { p: linalg::point(m, c), q: f.q }); }
+	var vs float3[>..] = []; var ix i32[>..] = []; editview::tris(a, m, vs, ix); physics::create_mesh_shape(b, sd, physics::create_mesh(vs[..], ix[..]))
+}
+fn parts(b physics::Body, sd physics::ShapeDef, i int, root gfx::mat4) { let inv = linalg::inverse(root); for k in edit::E.len { if k != i && edit::under(edit::E[k].id, edit::E[i].id) && blocks(k) && carrier(k) == i && !edit::has(props(k), "body") { let q = edit::placed(edit::E[k], -1, edit::world(edit::E[k].id)); let _s = shape_on(b, sd, k, gfx::mul(inv, linalg::compose(q.t, q.r, float3 { 1.0, 1.0, 1.0 })), q.s, true); } } }
+fn make(k int, i int) {
+	if ACTS[k].live { physics::destroy(ACTS[k].body); ACTS[k].live = false; } ACTS[k].dyn = false;
+	let c = carrier(i); if !blocks(i) || c >= 0 && !edit::has(props(i), "body") { return; }
+	let p = props(i); let q = edit::placed(edit::E[i], -1, edit::world(edit::E[i].id)); let dyn = edit::has(p, "body") || edit::has(p, "car"); var d = physics::BodyDef {}; d.body_type = if dyn { 2 } else if moves(i) { 1 } else { 0 }; d.position = q.t; d.rotation = physics::Quat { q.r.x, q.r.y, q.r.z, q.r.w }; d.user_data = edit::E[i].id as uint; d.gravity_scale = edit::of(p, "float", 0, 1.0) as f32; d.angular_damping = 0.1; d.is_bullet = edit::has(p, "push"); d.linear_velocity = z3();
+	let b = physics::create_body(W, d); var sd = physics::ShapeDef {}; sd.user_data = edit::E[i].id as uint; sd.material.friction = edit::of(p, "slip", 0, 0.6) as f32; sd.material.restitution = edit::of(p, "bounce", 0, 0.0) as f32; sd.material.rolling_resistance = if edit::E[i].kind == edit::SPHERE { 0.02 } else { 0.0 }; sd.enable_hit_events = edit::has(p, "hit"); sd.filter.category_bits = if edit::has(p, "car") { 2 } else { 1 }; sd.density = 1.0;
+	let one = linalg::compose(z3(), linalg::quat_identity(), float3 { 1.0, 1.0, 1.0 }); let root = linalg::compose(q.t, q.r, float3 { 1.0, 1.0, 1.0 });
+	if dyn { let s = shape_on(b, sd, i, one, q.s, true); parts(b, sd, i, root); let m = physics::mass(b) as real; for s2 in physics::shapes(b) { physics::destroy(s2); } let _s = s; sd.density = (edit::of(p, "body", 0, if edit::has(p, "car") { 1200.0 } else { 10.0 }) / max(m, 1.0e-6)) as f32; }
+	let _t = shape_on(b, sd, i, one, q.s, dyn); if dyn || moves(i) { parts(b, sd, i, root); }
+	ACTS[k].body = b; ACTS[k].live = true; ACTS[k].dyn = dyn;
+}
+fn settle(i int, m gfx::mat4) { let s = edit::E[i].s; edit::E[i] = edit::placed(edit::E[i], edit::E[i].parent, m); edit::E[i].s = s; }
+fn act(id int) int { for k in ACTS.len { if ACTS[k].id == id { return k; } } -1 }
+fn adopt() {
+	var k = 0; while k < ACTS.len { if edit::idx(ACTS[k].id) < 0 { if ACTS[k].live { physics::destroy(ACTS[k].body); } ACTS[k] = ACTS[ACTS.len - 1]; ACTS.pop(); } else { k += 1; } }
+	var seen bool[>..] = []; seen.resize(edit::NEXT + 1, false); for a in ACTS { seen[a.id] = true; }
+	var fresh int[>..] = []; for e in edit::E { if e.kind != edit::DEF && !seen[e.id] { fresh.push(e.id); } }
+	for id in fresh { let i = edit::idx(id); let e = edit::E[i]; let m = edit::world(id); ACTS.push(Act { id: id, key: key_of(i), live: false, dyn: false, body: physics::Body { 0 }, t0: e.t, r0: e.r, born: T, next: T, was: false, crowd: -1, leg: 0, wait: 0.0, at: float3 { m.c3.x, m.c3.y, m.c3.z } }); make(ACTS.len - 1, i); if edit::has(e.props[..], "player") && edit::idx(ME) < 0 { possess(i); } }
+	for id in fresh { let k2 = act(id); let i = edit::idx(id); if k2 < 0 || i < 0 { continue; } if ACTS[k2].dyn { joints(k2, i); let v = edit::vec(props(i), "push", z3()); if mag(v) > 0.0 { physics::set_linear_velocity(ACTS[k2].body, linalg::direction(linalg::compose(z3(), edit::placed(edit::E[i], -1, edit::world(id)).r, float3 { 1.0, 1.0, 1.0 }), v)); } } if edit::has(props(i), "start") { fire(id, "start", -1); } }
+	for a in ACTS.len { let i = edit::idx(ACTS[a].id); if i < 0 { continue; } let key = key_of(i); if key != ACTS[a].key { ACTS[a].key = key; make(a, i); if ACTS[a].dyn { joints(a, i); } } }
+}
+fn axis_q(t const byte[:]) physics::Quat { let h = 0.70710678 as f32; if t == "x" { physics::Quat { 0.0, h, 0.0, h } } else if t == "y" { physics::Quat { -h, 0.0, 0.0, h } } else { physics::Quat { 0.0, 0.0, 0.0, 1.0 } } }
+fn part(t const byte[:], k int) byte[>..] { var out byte[>..] = []; var n = 0; for c in t { if c == 44 { n += 1; } else if n == k { out.push(c); } } out }
+fn joints(k int, i int) {
+	for kind in ["hinge", "rope", "ball", "weld", "slide"] {
+		if !edit::has(props(i), kind) { continue; } var v = edit::val(props(i), kind); var o = part(v[..], 0); var ax = part(v[..], 1); let oi = edit::find_name(o[..]); let m = edit::world(edit::E[i].id); let pin = linalg::point(m, edit::vec(props(i), "pin", z3()));
+		var other = physics::Body { 0 }; let ok = if oi >= 0 { act(edit::E[oi].id) } else { -1 }; if ok >= 0 && ACTS[ok].live { other = ACTS[ok].body; } else { var d = physics::BodyDef {}; d.position = if oi >= 0 { ACTS[ok].at } else { pin }; other = physics::create_body(W, d); }
+		let b = ACTS[k].body; var jd = physics::joint_def(other, b, physics::Transform { p: pin, q: axis_q(ax[..]) }); jd.collide_connected = kind == "rope";
+		if kind == "hinge" { let sp = edit::list(v[..], 2, 0.0); var j = physics::RevoluteJointDef {}; j.base = jd; if sp != 0.0 { j.enable_motor = true; j.motor_speed = (sp * 0.017453292519943295) as f32; j.max_motor_torque = physics::mass(b) * 200.0; } let _j = physics::create_revolute_joint(W, j); }
+		else if kind == "ball" { var j = physics::SphericalJointDef {}; j.base = jd; let _j = physics::create_spherical_joint(W, j); }
+		else if kind == "weld" { var j = physics::WeldJointDef {}; j.base = jd; let _j = physics::create_weld_joint(W, j); }
+		else if kind == "slide" { let r = 0.70710678 as f32; var j = physics::PrismaticJointDef {}; j.base = physics::joint_def(other, b, physics::Transform { p: pin, q: if ax[..] == "y" { physics::Quat { 0.0, 0.0, r, r } } else if ax[..] == "z" { physics::Quat { 0.0, -r, 0.0, r } } else { physics::Quat { 0.0, 0.0, 0.0, 1.0 } } }); j.enable_limit = contains(v[..], ","); j.lower_translation = edit::list(v[..], 2, -1.0) as f32; j.upper_translation = edit::list(v[..], 3, 1.0) as f32; let _j = physics::create_prismatic_joint(W, j); }
+		else { let a = if oi >= 0 { let w = edit::world(edit::E[oi].id); float3 { w.c3.x, w.c3.y, w.c3.z } } else { pin + float3 { 0.0, edit::list(v[..], 1, 2.0) as f32, 0.0 } }; if oi < 0 { physics::set_transform(other, a, physics::Quat { 0.0, 0.0, 0.0, 1.0 }); } var j = physics::DistanceJointDef {}; let fa = physics::joint_def(other, b, a); let fb = physics::joint_def(other, b, pin); j.base = fb; j.base.frame_a = fa.frame_a; j.base.collide_connected = true; let l = edit::list(v[..], 1, mag(a - pin)) as f32; j.length = l; j.enable_limit = true; j.min_length = 0.01; j.max_length = l; j.enable_spring = true; j.hertz = 0.0; let _j = physics::create_distance_joint(W, j); }
+	}
+}
+fn facing(i int, yaw real) linalg::Quat { linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, (if edit::E[i].kind == edit::MODEL { 3.141592653589793 - yaw } else { -yaw }) as f32) }
+fn heading(i int) real { if edit::E[i].id == ME { return YAW; } let q = edit::placed(edit::E[i], -1, edit::world(edit::E[i].id)).r; let d = linalg::direction(linalg::compose(z3(), q, float3 { 1.0, 1.0, 1.0 }), float3 { 0.0, 0.0, if edit::E[i].kind == edit::MODEL { 1.0 } else { -1.0 } }); atan2(d.x as real, -d.z as real) }
+fn possess(i int) {
+	let e = edit::E[i]; ME = e.id; lang::PC = e.id; let q = edit::placed(e, -1, edit::world(e.id)); let lo, hi = edit::box(i); var s = mover::settings(); let p = e.props[..];
+	s.height = max((hi.y - lo.y) * q.s.y, 0.5 as f32); s.radius = clamp(min((hi.x - lo.x) * q.s.x, (hi.z - lo.z) * q.s.z) * 0.5, (if edit::E[i].kind == edit::MODEL { 0.27 } else { 0.1 }) as f32, s.height * 0.49); s.max_speed = edit::of(p, "player", 0, 4.7) as f32; s.jump_speed = edit::of(p, "jump", 0, 5.2) as f32; s.gravity = -gravity() as f32; s.air_steer = 0.4;
+	HOME = float3 { q.t.x, q.t.y + lo.y * q.s.y, q.t.z }; MV = mover::new(HOME, s); if edit::has(p, "face") {} YAW = heading_from(i); TURN = YAW;
+}
+fn heading_from(i int) real { let keep = ME; ME = -1; let h = heading(i); ME = keep; h }
+fn gravity() real { for e in edit::E { if e.kind == edit::WORLD { return edit::of(e.props[..], "gravity", 0, -9.8); } } -9.8 }
+fn noise_(k int) real { let n = sin(k as real * 12.9898) * 43758.5453; (n - floor(n)) * 2.0 - 1.0 }
+fn tone(n const byte[:], out f32[>..]&) {
+	let r = 48000.0; let dur = if n == "win" { 0.9 } else if n == "lose" { 0.8 } else if n == "boom" { 1.1 } else if n == "coin" { 0.35 } else if n == "click" { 0.05 } else { 0.25 }; var ph = 0.0; var low = 0.0;
+	for k in (dur * r) as int { let t = k as real / r; let u = t / dur;
+		let f = if n == "coin" { if t < 0.07 { 988.0 } else { 1319.0 } } else if n == "jump" { 260.0 + 520.0 * u } else if n == "win" { [523.0, 659.0, 784.0, 1047.0][min((u * 4.0) as int, 3)] } else if n == "lose" { [392.0, 330.0, 277.0, 196.0][min((u * 4.0) as int, 3)] } else if n == "shoot" { 1100.0 * exp(-u * 4.0) + 90.0 } else if n == "click" { 1700.0 } else if n == "boom" { 90.0 * exp(-u * 2.0) + 30.0 } else { 170.0 * exp(-u * 3.0) + 60.0 };
+		ph += f / r * 6.283185307179586; low += (noise_(k) - low) * (if n == "boom" { 0.07 } else { 0.3 }); let body = sin(ph) * 0.7 + sin(ph * 2.0) * 0.2 + sin(ph * 3.0) * 0.1; let dirt = if n == "boom" { 1.7 } else if n == "hit" || n == "shoot" { 0.7 } else { 0.0 }; let env = min(t * 400.0, 1.0) * exp(-u * (if n == "win" || n == "lose" { 1.7 } else { 4.5 })) * min((1.0 - u) * 20.0, 1.0); out.push(((body * (1.0 - dirt * 0.4) + low * dirt) * env * 0.5) as f32); }
+}
+fn le(b const byte[:], at int, n int) int { var v = 0; for k in n { v += (b[at + k] as int) << (8 * k); } v }
+fn wav(b const byte[:], out f32[>..]&) int, int {
+	if b.len < 44 || b[..4] != "RIFF" { return 0, 0; } var at = 12; var ch = 1; var rate = 48000; var bits = 16; var kind = 1;
+	while at + 8 <= b.len { let n = le(b, at + 4, 4); let d = at + 8; if b[at..at + 4] == "fmt " { kind = le(b, d, 2); ch = le(b, d + 2, 2); rate = le(b, d + 4, 4); bits = le(b, d + 14, 2); } else if b[at..at + 4] == "data" { let w = max(bits / 8, 1); for k in min(n, b.len - d) / w { let v = le(b, d + k * w, w); out.push(if kind == 3 && w == 4 { bits_f32(v as u32) } else if w == 1 { (v - 128) as f32 / 128.0 } else { let top = 1 << (bits - 1); (if v >= top { v - top * 2 } else { v }) as f32 / top as f32 }); } } at = d + n + n % 2; }
+	return ch, rate;
+}
+fn bits_f32(v u32) f32 { let e = ((v >> 23) & 255) as int; let m = (v & 0x7fffff) as real / 8388608.0; let s = if v >> 31 > 0 { -1.0 } else { 1.0 }; if e == 0 { 0.0 } else { (s * (1.0 + m) * pow(2.0, (e - 127) as real)) as f32 } }
+fn clip(n const byte[:]) int {
+	if !TRIED { TRIED = true; LOUD = !SHUT && audio::open(); } if !LOUD { return -1; } for k in CLIPS.len { if CLIPS[k].name[..] == n { return if CLIPS[k].ok { k } else { -1 }; } }
+	var pcm f32[>..] = []; var ch = 1; var rate = 48000; if contains(n, ".") { var p = editview::full(n); var raw byte[>..] = []; if read_file(p[..], raw) { if codec_vorbis::is_vorbis(raw[..]) { let c, r, _o = codec_vorbis::decode(raw[..], pcm); ch = c; rate = r; } else { let c, r = wav(raw[..], pcm); ch = c; rate = r; } } } else { tone(n, pcm); }
+	var c = Clip { name: "", s: audio::Sound { 0 }, ok: pcm.len > 0 && ch > 0 }; c.name = n[..min(n.len, 240)]; if c.ok { c.s = audio::create_sound(pcm[..], rate, ch); } CLIPS.push(c); if c.ok { CLIPS.len - 1 } else { -1 }
+}
+fn sfx(n const byte[:], id int, vol real) { log(str("sfx ", n)[..]); let c = clip(n); if c < 0 { return; } if edit::idx(id) >= 0 { let m = edit::world(id); let _v = audio::play3d(CLIPS[c].s, m.c3.x as real, m.c3.y as real, m.c3.z as real, vol as f32, 1.0, false, 3.0, 100.0); } else { let _v = audio::play(CLIPS[c].s, vol as f32); } }
+fn hums() {
+	var k = 0; while k < HUMS.len { let i = edit::idx(HUMS[k].id); if i < 0 || edit::has(props(i), "hide") { audio::stop(HUMS[k].v); HUMS[k] = HUMS[HUMS.len - 1]; HUMS.pop(); } else { k += 1; } }
+	for i in edit::E.len { let e = edit::E[i]; if e.kind != edit::SOUND || edit::has(e.props[..], "hide") || e.asset.len == 0 { continue; } var on = false; for h in HUMS { on = on || h.id == e.id; } if on { continue; } let c = clip(e.asset[..]); if c < 0 { continue; } let vol = edit::of(e.props[..], "vol", 0, 1.0) as f32; let again = edit::has(e.props[..], "loop") || edit::has(e.props[..], "music"); let m = edit::world(e.id); HUMS.push(Hum { id: e.id, v: if edit::has(e.props[..], "music") { audio::play(CLIPS[c].s, vol, 0.0, 1.0, again) } else { audio::play3d(CLIPS[c].s, m.c3.x as real, m.c3.y as real, m.c3.z as real, vol, 1.0, again, 2.0, edit::of(e.props[..], "range", 0, 50.0)) } }); }
+}
+fn build_nav() {
+	NAV = false; var any = false; for i in edit::E.len { let p = props(i); any = any || edit::has(p, "chase") || edit::has(p, "patrol") || edit::has(p, "wander"); } if !any { return; }
+	nav::clear(); crowd::clear(); var lo = 1.0e30; var hi = -1.0e30; var n = 0;
+	for i in edit::E.len { if !blocks(i) || moves(i) || carrier(i) >= 0 { continue; } var vs float3[>..] = []; var ix i32[>..] = []; let e = edit::E[i]; editview::tris(editview::asset(e), edit::world(e.id), vs, ix); for v in vs { lo = min(lo, min(v.x, v.z) as real); hi = max(hi, max(v.x, v.z) as real); } for t in ix.len / 3 { nav::add(vs[ix[t * 3] as int], vs[ix[t * 3 + 1] as int], vs[ix[t * 3 + 2] as int]); n += 1; } }
+	if n == 0 { return; } nav::cs = clamp((hi - lo) / 320.0, 0.1, 1.0) as f32; nav::ch = max(nav::cs * 0.5, 0.05 as f32); nav::radius = 0.35; nav::height = 1.7; nav::step = max(0.35 as f32, nav::ch * 2.0); NAV = nav::build();
+}
+fn start(cam edit::Cam, doc const byte[:]) {
+	if ON { return; } DOC.clear(); DOC.append(doc); KE.clear(); KE.append(edit::E[..]); KO.clear(); KO.append(edit::OPS[..]); KA.clear(); KA.append(edit::SA[..]); KB.clear(); KB.append(edit::SB[..]); KC = edit::CUR; KN = edit::NEXT; CAM = cam; ON = true; begin();
+}
+fn begin() {
+	lang::VARS.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); LOG.clear(); SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); } }
+	var d = physics::WorldDef {}; d.gravity = float3 { 0.0, gravity() as f32, 0.0 }; d.hit_event_threshold = 1.5; W = physics::create_world(d); editview::STILL = false; editview::sync(); editview::STILL = true;
+	for m in editview::SPOTS { var b = physics::BodyDef {}; b.position = float3 { m.c3.x, m.c3.y, m.c3.z }; let s = mag(float3 { m.c1.x, m.c1.y, m.c1.z }) as f32; let _s = physics::create_capsule_shape(physics::create_body(W, b), physics::ShapeDef {}, physics::Capsule { center1: float3 { 0.0, 0.2, 0.0 }, center2: float3 { 0.0, s * 3.0, 0.0 }, radius: s * 0.17 }); }
+	build_nav(); adopt(); if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0);
+}
+fn wipe() { for h in HUMS { audio::stop(h.v); } HUMS.clear(); physics::destroy(W); ACTS.clear(); }
+fn stop() { if !ON { return; } wipe(); ON = false; editview::STILL = false; HELD = false; if LOUD { audio::stop_all(); } edit::reset(); edit::E.append(KE[..]); edit::OPS.append(KO[..]); edit::SA.append(KA[..]); edit::SB.append(KB[..]); edit::CUR = KC; edit::NEXT = KN; editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
+fn again(file const byte[:]) { wipe(); edit::reset(); if file.len == 0 { edit::E.append(KE[..]); edit::NEXT = KN; } else { var p = editview::full(file); if !lang::load_file(p[..]) { log(str("cannot load ", file)[..]); edit::reset(); edit::E.append(KE[..]); edit::NEXT = KN; } } begin(); }
+fn kill(id int) { var i = edit::E.len - 1; while i >= 0 { if i < edit::E.len && edit::under(edit::E[i].id, id) { edit::del(i); } i -= 1; } }
+fn born(e0 edit::Ent) int { var e = e0; e.id = edit::NEXT; edit::NEXT += 1; edit::E.push(e); SPAWNED += 1; e.id }
+fn change(i int, key const byte[:], tok const byte[:]) { var e = edit::E[i]; let _p = edit::put(e, key, tok); edit::E[i] = e; }
+fn fire(id int, key const byte[:], other int) { let i = edit::idx(id); if i < 0 { return; } var a = edit::val(props(i), key); if a.len == 0 { return; } var nm byte[>..] = []; nm.append(edit::E[i].name[..]); let o = edit::idx(other); log(str(nm[..], " ", key, if o >= 0 { str(" by ", edit::E[o].name[..]) } else { str("") })[..]); run(a[..], id, other); }
+fn run(t const byte[:], id int, other int) {
+	var a = 0; var q = 0;
+	for k in t.len + 1 { if k < t.len && t[k] == 40 { q += 1; } if k < t.len && t[k] == 41 { q -= 1; } if k == t.len || t[k] == 59 && q == 0 { lang::ME = id; lang::IT = other; let w = trim(t[a..k]); if w.len > 0 { if w[0] == 63 { if !lang::holds(w[1..]) { return; } } else if starts_with(w, "wait=") { var l = Later { at: T + lang::eval(w[5..]), me: id, it: other, t: "" }; let r = t[min(k + 1, t.len)..]; l.t = r[..min(r.len, 480)]; QUEUE.push(l); return; } else { verb(w, id, other); } } a = k + 1; } }
+}
+fn verb(w0 const byte[:], id int, other int) {
+	var w = w0; var ids int[>..] = []; ids.push(id); var stop_ = 0; while stop_ < w.len && (lang::letter(w[stop_]) || w[stop_] >= 48 && w[stop_] <= 57 || w[stop_] == 42 && stop_ + 1 < w.len && w[stop_ + 1] == 46) { stop_ += 1; }
+	if stop_ < w.len && w[stop_] == 46 && stop_ > 0 { let n = w[..stop_]; if ends_with(n, "*") { ids = lang::picks(n); w = w[stop_ + 1..]; } else { let i = lang::who(n); if i >= 0 { ids[0] = edit::E[i].id; w = w[stop_ + 1..]; } } }
+	var e = 0; while e < w.len && (lang::letter(w[e]) || e > 0 && (w[e] >= 48 && w[e] <= 57 || w[e] == 46)) { e += 1; } let v = w[..e]; let op = if e < w.len { w[e] } else { 0 as byte }; var raw byte[>..] = []; for c in w[min(e + 1, w.len)..] { if c != 34 { raw.push(c); } } var r = lang::fill(raw[..]);
+	if v == "win" || v == "lose" { OVER = true; say(if r.len > 0 { r[..] } else if v == "win" { "You win!" } else { "Game over" }); sfx(v, -1, 0.8); lang::put(v, 1.0); return; }
+	if v == "restart" { LEVEL.clear(); LEVEL.push(33); return; } if v == "level" { LEVEL.clear(); LEVEL.append(r[..]); return; }
+	if v == "say" { say(r[..]); return; } if v == "slow" { RATE = clamp(lang::eval(r[..]), 0.05, 4.0); return; }
+	if v == "cam" { let i = lang::who(r[..]); CAM_ID = if i >= 0 { edit::E[i].id } else { -1 }; return; }
+	if v == "tell" { var key byte[>..] = []; key.append(str("on.", r[..])); var all int[>..] = []; for x in edit::E { if edit::has(x.props[..], key[..]) { all.push(x.id); } } for x in all { fire(x, key[..], id); } return; }
+	for x in ids {
+		let i = edit::idx(x); if i < 0 { continue; } let m = edit::world(x); let at = float3 { m.c3.x, m.c3.y, m.c3.z };
+		if v == "kill" { log(str(edit::E[i].name[..], " gone")[..]); if x == ME { OVER = true; } kill(x); }
+		else if v == "hide" { change(i, "hide", "hide"); } else if v == "show" { change(i, "hide", ""); } else if v == "toggle" { change(i, "hide", if edit::has(props(i), "hide") { "" } else { "hide" }); }
+		else if v == "fx" { let _h = editview::puff(r[..], at); log(str("fx ", r[..])[..]); } else if v == "sfx" { sfx(r[..], x, 1.0); }
+		else if v == "set" { var en = edit::E[i]; let _o = lang::tokens(en, r[..], false); if edit::has(r[..], "path") || edit::has(r[..], "spin") || edit::has(r[..], "bob") { let k = act(x); if k >= 0 { ACTS[k].t0 = en.t; ACTS[k].r0 = en.r; ACTS[k].born = T; } } edit::E[i] = en; lang::ERR.clear(); }
+		else if v == "go" { let g = lang::who(r[..]); var p = z3(); if g >= 0 { let q = edit::world(edit::E[g].id); p = float3 { q.c3.x, q.c3.y, q.c3.z }; } else { p = lang::point(r[..], at); } if x == ME { let lo, _hi = edit::box(i); MV.pos = float3 { p.x, p.y + lo.y * edit::E[i].s.y, p.z }; MV.vel = z3(); } let k = act(x); if k >= 0 && ACTS[k].dyn { physics::set_transform(ACTS[k].body, p, physics::transform(ACTS[k].body).q); physics::set_linear_velocity(ACTS[k].body, z3()); } edit::E[i].t = p; if k >= 0 { ACTS[k].t0 = p; ACTS[k].at = p; } }
+		else if v == "push" { let d = turned(lang::point(r[..], z3()), heading(edit::idx(id))); if x == ME { MV.vel = MV.vel + d; MV.grounded = false; } let k = act(x); if k >= 0 && ACTS[k].dyn { physics::apply_linear_impulse_to_center(ACTS[k].body, d * physics::mass(ACTS[k].body), true); } }
+		else if v == "hurt" || v == "heal" { let h = edit::of(props(i), "hp", 0, 1.0) + lang::eval(r[..]) * (if v == "hurt" { -1.0 } else { 1.0 }); var tk byte[>..] = []; tk.append("hp:"); lang::short(tk, h); change(i, "hp", tk[..]); log(str(edit::E[i].name[..], " ", tk[..])[..]); if h <= 0.0 && v == "hurt" { if edit::has(props(i), "dead") { fire(x, "dead", id); } else if x == ME { verb("lose", x, id); } else { kill(x); } } }
+		else if v == "explode" { let p = lang::eval(r[..]); var d = physics::ExplosionDef {}; d.position = at; d.radius = max(p, 0.5) as f32; d.falloff = (p * 0.5) as f32; d.impulse_per_area = (p * 20.0) as f32; physics::explode(W, d); let _h = editview::puff("boom", at); sfx("boom", x, 1.0); }
+		else if v == "spawn" { spawn(r[..], i); }
+		else if v == "anim" { change(i, "anim", str("anim:", r[..])[..]); }
+		else if op != 0 { var nm byte[>..] = []; nm.append(v); let is_hp = v == "hp" || find(v, ".") > 0; let old = if v == "hp" { edit::of(props(i), "hp", 0, 0.0) } else { lang::get(v) }; let num = lang::eval(if r.len > 0 && r[0] == 61 { r[1..] } else { r[..] }); let nv = if op == 43 { old + num } else if op == 45 { old - num } else if op == 42 { old * num } else if op == 47 { if num == 0.0 { 0.0 } else { old / num } } else { num }; if v == "hp" { var tk byte[>..] = []; tk.append("hp:"); lang::short(tk, nv); change(i, "hp", tk[..]); } else if !is_hp { lang::put(nm[..], nv); } }
+		else { log(str("unknown action ", w)[..]); }
+	}
+}
+fn turned(v float3, yaw real) float3 { let c = cos(yaw) as f32; let s = sin(yaw) as f32; float3 { v.x * c - v.z * s, v.y, v.x * s + v.z * c } }
+fn spawn(t0 const byte[:], i int) {
+	var t byte[>..] = []; for c in t0 { if c == 64 { t.push(32); } t.push(c); }
+	if edit::E.len > 7000 { return; } let a, b = edit::token(t[..], 0); let d = edit::find_name(t[a..b]); var kind = edit::kind_of(t[a..b]); var pre byte[>..] = []; var e = edit::ent(edit::CUBE, "");
+	if d >= 0 && edit::E[d].kind == edit::DEF { pre.append(edit::E[d].props[..]); let c, f = edit::token(pre[..], 0); kind = edit::kind_of(pre[c..f]); for k in f { pre[k] = 32; } } else if d >= 0 { e = edit::E[d]; let _h = edit::put(e, "hide", ""); kind = e.kind; }
+	if kind < 0 { log(str("cannot spawn ", t[a..b])[..]); return; } var u = edit::unique(t[a..b]); if d < 0 || edit::E[d].kind == edit::DEF { e = edit::shape(kind, u[..]); let _p = lang::tokens(e, pre[..], true); } e.name = u[..min(u.len, 64)]; e.parent = -1;
+	let yaw = heading(i); let m = edit::world(edit::E[i].id); let mine = edit::E[i].id == ME; let tilt = if mine && mode() == "first" { -PITCH } else { 0.0 }; let r0 = e.r; e.r = linalg::qmul(linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, -yaw as f32), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, tilt as f32)), r0); let near_ = if contains(t, "@") { 0.0 } else if mine { 0.8 } else { 0.0 }; let lo, hi = edit::box(i); let up = (hi.y + lo.y) * 0.5 * edit::E[i].s.y + (if mine && mode() == "first" { (hi.y - lo.y) * edit::E[i].s.y * 0.3 } else { 0.0 as f32 }); let f = turned(float3 { 0.0, if contains(t, "@") { 0.0 as f32 } else { up }, -near_ as f32 }, yaw); e.t = float3 { m.c3.x + f.x, m.c3.y + f.y, m.c3.z + f.z }; let _o = lang::tokens(e, t[b..], false); lang::ERR.clear(); let _id = born(e);
+}
+fn near(i int, j int) bool {
+	let m = edit::world(edit::E[i].id); let lo, hi = edit::box(i); let w = edit::world(edit::E[j].id); let a, b = edit::box(j); let h = (b.y - a.y) as real * mag(float3 { w.c1.x, w.c1.y, w.c1.z }) * 0.5; let r = min((b.x - a.x) as real * mag(float3 { w.c0.x, w.c0.y, w.c0.z }), (b.z - a.z) as real * mag(float3 { w.c2.x, w.c2.y, w.c2.z })) * 0.5; let c = linalg::point(w, (a + b) * 0.5 as f32);
+	let l = linalg::point(linalg::inverse(m), c); let q = linalg::point(m, float3 { clamp(l.x, lo.x, hi.x), clamp(l.y, lo.y, hi.y), clamp(l.z, lo.z, hi.z) }); let d = q - c; sqrt((d.x * d.x + d.z * d.z) as real) <= r + 0.05 && abs(d.y as real) <= h + 0.05
+}
+fn touches() {
+	for i0 in ACTS.len { let ti = ACTS[i0].id; let i = edit::idx(ti); if i < 0 || !(edit::has(props(i), "touch") || edit::has(props(i), "leave")) || edit::has(props(i), "hide") { continue; }
+		var by = edit::val(props(i), "by"); for j0 in ACTS.len { let tj = ACTS[j0].id; let j = edit::idx(tj); let i2 = edit::idx(ti); if j < 0 || i2 < 0 || j == i2 { continue; } if by.len == 0 && tj != ME { continue; } if by.len > 0 && by[..] != "any" { var g = edit::val(props(j), "tag"); if g[..] != by[..] { continue; } } if by[..] == "any" && (!moves(j) && !ACTS[j0].dyn || edit::has(props(j), "touch") && !edit::has(props(j), "hp")) { continue; } if !near(i2, j) { continue; }
+			var old = false; for k in PAIRS.len { if PAIRS[k].a == ti && PAIRS[k].b == tj { PAIRS[k].seen = TICK; old = true; } } if !old { PAIRS.push(Pair { a: ti, b: tj, seen: TICK }); fire(ti, "touch", tj); } } }
+	var k = 0; while k < PAIRS.len { if PAIRS[k].seen != TICK { let p = PAIRS[k]; PAIRS[k] = PAIRS[PAIRS.len - 1]; PAIRS.pop(); fire(p.a, "leave", p.b); } else { k += 1; } }
+}
+fn floor_at(p float3) real, int { let h = physics::cast_ray_closest(W, p + float3 { 0.0, 1.2, 0.0 }, float3 { 0.0, -70.0, 0.0 }, physics::QueryFilter {}); if h.hit { return h.point.y as real, physics::user_data(physics::body(h.shape)) as int; } return -1.0e9, -1; }
+fn walkers(dt real) {
+	for k in ACTS.len {
+		let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let p = props(i); let ch = edit::has(p, "chase"); let pa = edit::has(p, "patrol"); let wa = edit::has(p, "wander"); if !ch && !pa && !wa { continue; }
+		let m = edit::world(ACTS[k].id); let lo, _hi = edit::box(i); let foot = float3 { m.c3.x, m.c3.y + lo.y * edit::E[i].s.y, m.c3.z }; let speed = if ch { edit::of(p, "chase", 1, 3.0) } else if pa { edit::of(p, "patrol", 0, 2.0) } else { edit::of(p, "wander", 0, 1.5) };
+		if NAV && ACTS[k].crowd < 0 { ACTS[k].crowd = crowd::add(foot, 0.35, speed as f32); ACTS[k].leg = -1; }
+		var goal = foot; var go = false; if ch { var n = edit::val(p, "chase"); var o = part(n[..], 0); let g = if o.len == 0 { edit::idx(ME) } else { lang::who(o[..]) }; if g >= 0 { let q = edit::world(edit::E[g].id); let see = edit::of(p, "chase", 2, 1.0e9); let d = float3 { q.c3.x - foot.x, 0.0, q.c3.z - foot.z }; if mag(d) < see { goal = float3 { q.c3.x, q.c3.y, q.c3.z }; go = mag(d) > 0.7; } } }
+		if !go && pa { var pv = edit::val(p, "patrol"); var n = 0; for c in pv { if c == 44 { n += 1; } } let legs = n / 2 + 1; let l = max(ACTS[k].leg, 0) % legs; let g = if l == 0 { ACTS[k].t0 } else { float3 { edit::list(pv[..], l * 2 - 1, 0.0) as f32, ACTS[k].t0.y, edit::list(pv[..], l * 2, 0.0) as f32 } }; goal = g; go = true; if mag(float3 { g.x - foot.x, 0.0, g.z - foot.z }) < 0.5 { ACTS[k].leg = (l + 1) % legs; } }
+		if !go && wa { let r = edit::of(p, "wander", 1, 5.0); if T >= ACTS[k].wait { ACTS[k].wait = T + 2.0 + lang::rnd() * 3.0; ACTS[k].at = float3 { ACTS[k].t0.x + ((lang::rnd() * 2.0 - 1.0) * r) as f32, ACTS[k].t0.y, ACTS[k].t0.z + ((lang::rnd() * 2.0 - 1.0) * r) as f32 }; } goal = ACTS[k].at; go = mag(float3 { goal.x - foot.x, 0.0, goal.z - foot.z }) > 0.4; }
+		var v = z3(); if NAV { if TICK % 14 == k % 14 || ACTS[k].leg == -1 { crowd::set_goal(ACTS[k].crowd, if go { goal } else { foot }); ACTS[k].leg = max(ACTS[k].leg, 0); } v = crowd::vel(ACTS[k].crowd); } else if go { let d = float3 { goal.x - foot.x, 0.0, goal.z - foot.z }; v = d * (speed / max(mag(d), 0.001)) as f32; }
+		let np = if NAV { crowd::pos(ACTS[k].crowd) } else { foot + v * dt as f32 }; let fy, _id = floor_at(float3 { np.x, foot.y, np.z }); let y = if fy > -1.0e8 && fy as f32 - foot.y < 0.7 { max(fy, foot.y as real - 9.0 * dt) as f32 } else { foot.y }; let s = sqrt((v.x * v.x + v.z * v.z) as real); let q = if s > 0.2 { linalg::qslerp(edit::E[i].r, facing(i, atan2(v.x as real, -v.z as real)), min(dt * 9.0, 1.0) as f32) } else { edit::E[i].r }; settle(i, linalg::compose(float3 { np.x, y - lo.y * edit::E[i].s.y, np.z }, q, edit::E[i].s)); speed_of(ACTS[k].id, s);
+	}
+	if NAV { crowd::step(dt as f32); }
+}
+fn speed_of(id int, s real) { while editview::SPEED.len <= id { editview::SPEED.push(0.0); } editview::SPEED[id] = s as f32; }
+fn ease(u real) real { u * u * (3.0 - 2.0 * u) }
+fn motions() {
+	for k in ACTS.len { let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let p = props(i); if ACTS[k].dyn || !(edit::has(p, "spin") || edit::has(p, "bob") || edit::has(p, "path") || edit::has(p, "follow") || edit::has(p, "face")) { continue; }
+		let u = T - ACTS[k].born; var t = ACTS[k].t0; if ACTS[k].id == ME || edit::has(p, "chase") || edit::has(p, "patrol") || edit::has(p, "wander") { t = edit::E[i].t; }
+		if edit::has(p, "spin") { let v = edit::val(p, "spin"); let s = if contains(v[..], ",") { edit::vec(p, "spin", z3()) } else { float3 { 0.0, edit::num(v[..], 90.0) as f32, 0.0 } }; edit::E[i].r = linalg::qnorm(linalg::qmul(ACTS[k].r0, edit::euler(s * u as f32))); }
+		if edit::has(p, "bob") { t.y += (sin(u * 6.283185307179586 / max(edit::of(p, "bob", 1, 2.0), 0.05)) * edit::of(p, "bob", 0, 0.2)) as f32; }
+		if edit::has(p, "path") { var v = edit::val(p, "path"); var n = 0; for c in v { if c == 44 { n += 1; } } let pts = n / 3; let secs = max(edit::list(v[..], 0, 3.0), 0.05); let once = edit::has(p, "once"); let cyc = u / secs; let f = if once { min(cyc, 1.0) } else if edit::has(p, "loop") { cyc - floor(cyc) } else { let c = cyc - floor(cyc / 2.0) * 2.0; if c > 1.0 { 2.0 - c } else { c } }; let g = f * pts as real; let s = min(g as int, pts - 1); let w = ease(clamp(g - s as real, 0.0, 1.0)) as f32; let a = if s <= 0 { z3() } else { float3 { edit::list(v[..], s * 3 - 2, 0.0) as f32, edit::list(v[..], s * 3 - 1, 0.0) as f32, edit::list(v[..], s * 3, 0.0) as f32 } }; let b = float3 { edit::list(v[..], s * 3 + 1, 0.0) as f32, edit::list(v[..], s * 3 + 2, 0.0) as f32, edit::list(v[..], s * 3 + 3, 0.0) as f32 }; if pts > 0 { t = t + a + (b - a) * w; } }
+		if edit::has(p, "follow") { var v = edit::val(p, "follow"); var o = part(v[..], 0); let g = lang::who(o[..]); if g >= 0 { let q = edit::world(edit::E[g].id); let w = float3 { q.c3.x + edit::list(v[..], 1, 0.0) as f32, q.c3.y + edit::list(v[..], 2, 0.0) as f32, q.c3.z + edit::list(v[..], 3, 0.0) as f32 }; t = edit::E[i].t + (w - edit::E[i].t) * 0.12 as f32; } }
+		edit::E[i].t = t; if edit::has(p, "face") { var o = edit::val(p, "face"); let g = if o.len == 0 { edit::idx(ME) } else { lang::who(o[..]) }; if g >= 0 { let q = edit::world(edit::E[g].id); edit::E[i].r = facing(i, atan2((q.c3.x - t.x) as real, -(q.c3.z - t.z) as real)); } }
+		if ACTS[k].live { let q = edit::placed(edit::E[i], -1, edit::world(ACTS[k].id)); physics::set_target_transform(ACTS[k].body, physics::Transform { p: q.t, q: physics::Quat { q.r.x, q.r.y, q.r.z, q.r.w } }, STEP as f32, true); }
+	}
+}
+fn aim() { let g = edit::idx(AIM); if AIM >= 0 && g < 0 { AIM = -1; IN_Z = 0.0; } if g >= 0 && edit::idx(ME) >= 0 { let q = edit::world(AIM); let me = edit::world(ME); YAW = atan2((q.c3.x - me.c3.x) as real, -(q.c3.z - me.c3.z) as real); } }
+fn hero(dt real) {
+	aim(); let i = edit::idx(ME); if i < 0 { return; }
+	let k = act(ME); if edit::has(props(i), "car") { if k >= 0 && ACTS[k].dyn { drive(k, i, dt); } return; }
+	let l = sqrt(IN_X * IN_X + IN_Z * IN_Z); let side = mode() == "side"; let d = turned(float3 { (IN_X / max(l, 1.0)) as f32, 0.0, (if side { 0.0 } else { -IN_Z / max(l, 1.0) }) as f32 }, if side { 0.0 } else if mode() == "top" && AIM < 0 { 0.0 } else { YAW }); let top = edit::of(props(i), "player", 0, 4.7); MV.s.max_speed = (top * (if IN_RUN { 1.7 } else { 1.0 })) as f32;
+	if MV.grounded { let fy, on = floor_at(MV.pos); let _f = fy; let a = act(on); if a >= 0 && !ACTS[a].dyn && ACTS[a].live { let v = physics::linear_velocity(ACTS[a].body); MV.pos = MV.pos + float3 { v.x * dt as f32, max(v.y, 0.0 as f32) * dt as f32, v.z * dt as f32 }; } }
+	let was = MV.grounded; if IN_JUMP && was { sfx("jump", ME, 0.5); } mover::step(W, MV, d, IN_JUMP, dt as f32); if MV.pos.y < -50.0 { MV.pos = HOME; MV.vel = z3(); log("fell, back to start"); if edit::has(props(i), "hp") { verb("hurt=1", ME, -1); } }
+	for a in ACTS { if a.dyn { let t = physics::transform(a.body).p; let g = float3 { t.x - MV.pos.x, 0.0, t.z - MV.pos.z }; let r = mag(g); let ai = edit::idx(a.id); if ai >= 0 && r < 1.7 && r > 0.01 && abs((t.y - MV.pos.y) as real) < 1.7 && l > 0.1 { let lo, hi = edit::box(ai); let w = (hi.x - lo.x) as real * edit::E[ai].s.x as real * 0.5 + MV.s.radius as real + 0.12; let along = (g.x * d.x + g.z * d.z) as real / r; if r < w * 1.2 && along > 0.5 { physics::apply_force_to_center(a.body, d * (min(physics::mass(a.body) as real * 14.0, 700.0)) as f32, true); } } } }
+	let i2 = edit::idx(ME); if i2 < 0 { return; } let v = sqrt((MV.vel.x * MV.vel.x + MV.vel.z * MV.vel.z) as real); speed_of(ME, v); editview::AIR = if MV.grounded { -1 } else { ME }; if l > 0.1 { let want = atan2(d.x as real, -d.z as real); var df = want - TURN; df = df - floor((df + 3.141592653589793) / 6.283185307179586) * 6.283185307179586; TURN += df * min(dt * 12.0, 1.0); } if mode() == "first" { TURN = YAW; }
+	let e = edit::E[i2]; let lo, _hi = edit::box(i2); settle(i2, linalg::compose(float3 { MV.pos.x, MV.pos.y - lo.y * e.s.y, MV.pos.z }, facing(i2, TURN), e.s));
+}
+fn drive(k int, i int, dt real) {
+	let b = ACTS[k].body; let e = edit::E[i]; let t = physics::transform(b); let m = linalg::compose(t.p, linalg::Quat { t.q.x, t.q.y, t.q.z, t.q.w }, float3 { 1.0, 1.0, 1.0 }); let lo, hi = edit::box(i); let hx = (hi.x - lo.x) as real * e.s.x as real * 0.45; let hz = (hi.z - lo.z) as real * e.s.z as real * 0.38; let bot = lo.y as real * e.s.y as real; let mass = physics::mass(b) as real; let up = linalg::direction(m, float3 { 0.0, 1.0, 0.0 }); let vel = physics::linear_velocity(b); let fwd = linalg::direction(m, float3 { 0.0, 0.0, -1.0 }); let speed = (vel.x * fwd.x + vel.y * fwd.y + vel.z * fwd.z) as real;
+	STEER += (IN_X * 0.6 / (1.0 + abs(speed) * 0.06) - STEER) * min(dt * 7.0, 1.0); if AIM >= 0 { let h = atan2(fwd.x as real, -fwd.z as real); var df = YAW - h; df = df - floor((df + 3.141592653589793) / 6.283185307179586) * 6.283185307179586; STEER = clamp(df, -0.5, 0.5); } let watts = edit::of(e.props[..], "car", 0, 150.0) * 746.0; let rest = 0.45;
+	for w in 4 {
+		let front = w < 2; let l = float3 { (if w % 2 == 0 { -hx } else { hx }) as f32, (bot + 0.2) as f32, (if front { -hz } else { hz }) as f32 }; let o = linalg::point(m, l); let h = physics::cast_ray_closest(W, o, up * -(0.2 + rest) as f32, physics::QueryFilter { mask_bits: 1 }); if !h.hit { continue; }
+		let pv = physics::world_point_velocity(b, o); let sink = (1.0 - h.fraction as real) * (0.2 + rest); let vy = (pv.x * up.x + pv.y * up.y + pv.z * up.z) as real; let load = max(mass * 0.25 * (sink * 140.0 - vy * 11.0), 0.0); let a = if front { STEER } else { 0.0 }; let f = linalg::direction(m, float3 { sin(a) as f32, 0.0, -cos(a) as f32 }); let s = linalg::direction(m, float3 { cos(a) as f32, 0.0, sin(a) as f32 }); let vs = (pv.x * s.x + pv.y * s.y + pv.z * s.z) as real; let vf = (pv.x * f.x + pv.y * f.y + pv.z * f.z) as real; let grip = load * 1.2;
+		let push = if IN_JUMP { clamp(-vf * mass * 2.0, -grip, grip) } else { clamp(IN_Z * min(watts / max(abs(speed), 4.0), mass * 9.0) * 0.25 - vf * mass * 0.02, -grip, grip) }; let hold = clamp(-vs * mass * 0.25 / dt * 0.25, -grip, grip); physics::apply_force(b, up * load as f32 + f * push as f32 + s * hold as f32, o, true);
+	}
+	YAW = if AIM >= 0 { YAW } else { let h = atan2(fwd.x as real, -fwd.z as real); var df = h - YAW; df = df - floor((df + 3.141592653589793) / 6.283185307179586) * 6.283185307179586; YAW + df * min(dt * 3.0, 1.0) }; speed_of(ME, abs(speed)); lang::put("speed", abs(speed) * 2.23694);
+}
+fn water(k int) { let t = physics::transform(ACTS[k].body).p; for e in edit::E { if e.kind == edit::WATER { let m = edit::world(e.id); if abs((t.x - m.c3.x) as real) < e.s.x as real * 0.5 && abs((t.z - m.c3.z) as real) < e.s.z as real * 0.5 && t.y < m.c3.y { let b = ACTS[k].body; let ms = physics::mass(b); let v = physics::linear_velocity(b); let d = clamp((m.c3.y - t.y) as real * 2.0, 0.0, 1.0) as f32; physics::apply_force_to_center(b, float3 { -v.x * ms * 1.0, (9.8 * 1.7 * d - v.y * 2.5) * ms, -v.z * ms * 1.0 }, true); } } } }
+fn tick() {
+	let dt = STEP; TICK += 1; T += dt; lang::put("time", T); for e in edit::E { if e.kind == edit::WORLD { let day = edit::of(e.props[..], "daylen", 0, 0.0); if day > 0.0 { editview::HOUR += dt * 24.0 / day; if editview::HOUR >= 24.0 { editview::HOUR -= 24.0; } } } }
+	motions(); hero(dt); walkers(dt); for k in ACTS.len { if ACTS[k].dyn { water(k); } } physics::step(W, dt as f32, 4);
+	for k in ACTS.len { if ACTS[k].dyn && ACTS[k].live { let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let t = physics::transform(ACTS[k].body); let s = edit::placed(edit::E[i], -1, edit::world(ACTS[k].id)).s; settle(i, linalg::compose(t.p, linalg::Quat { t.q.x, t.q.y, t.q.z, t.q.w }, s)); if t.p.y < -100.0 { edit::E[i].props = ""; kill(ACTS[k].id); } } }
+	for h in physics::contact_hit_events(W) { let a = physics::user_data(physics::body(h.shape_a)) as int; let b = physics::user_data(physics::body(h.shape_b)) as int; for s in 2 { let x = if s == 0 { a } else { b }; let y = if s == 0 { b } else { a }; let k = act(x); if k >= 0 && T >= ACTS[k].wait { let i = edit::idx(x); if i >= 0 && edit::has(props(i), "hit") { ACTS[k].wait = T + 0.2; fire(x, "hit", y); } } } }
+	touches(); events(); if LEVEL.len > 0 { var l byte[>..] = []; if LEVEL[..] != "!" { l.append(LEVEL[..]); } LEVEL.clear(); again(l[..]); } adopt();
+}
+fn events() {
+	var q = 0; while q < QUEUE.len { if QUEUE[q].at <= T { let l = QUEUE[q]; QUEUE[q] = QUEUE[QUEUE.len - 1]; QUEUE.pop(); run(l.t[..], l.me, l.it); } else { q += 1; } }
+	var ids int[>..] = []; for a in ACTS { ids.push(a.id); }
+	for id in ids { let i = edit::idx(id); let k = act(id); if i < 0 || k < 0 { continue; } let p = props(i);
+		if edit::has(p, "life") && T - ACTS[k].born >= edit::of(p, "life", 0, 1.0) { if edit::has(p, "dead") { fire(id, "dead", -1); } kill(id); continue; }
+		if edit::has(p, "every") { var v = edit::val(p, "every"); let c = find(v[..], ";"); let s = max(lang::eval(v[..if c < 0 { v.len } else { c }]), 0.05); if T - ACTS[k].next >= s { ACTS[k].next = T; if c >= 0 { run(v[c + 1..], id, -1); } } }
+		let i2 = edit::idx(id); if i2 >= 0 && edit::has(props(i2), "when") { var v = edit::val(props(i2), "when"); let c = find(v[..], ";"); lang::ME = id; let on = lang::holds(v[..if c < 0 { v.len } else { c }]); let k2 = act(id); if on && !ACTS[k2].was && c >= 0 { ACTS[k2].was = true; log(str(edit::E[i2].name[..], " when")[..]); run(v[c + 1..], id, -1); } else { ACTS[k2].was = on; } } }
+}
+fn press(n const byte[:]) { var key byte[>..] = []; key.append(str("key.", n)); var all int[>..] = []; for e in edit::E { if e.kind != edit::DEF && edit::has(e.props[..], key[..]) { all.push(e.id); } } for x in all { fire(x, key[..], -1); } }
+fn click(px real, py real) { var i = edit::idx(edit::pick(CAM, px, py)); var n = 0; while i >= 0 && n < 32 { if edit::has(props(i), "click") { fire(edit::E[i].id, "click", ME); return; } i = edit::idx(edit::E[i].parent); n += 1; } }
+fn mode() const byte[:] {
+	let i = edit::idx(ME); let c = edit::idx(CAM_ID); var t byte[>..] = []; if c >= 0 { t = edit::val(props(c), "view"); if t.len == 0 { t.append("fixed"); } } else if i >= 0 { t = edit::val(props(i), "view"); } if t.len == 0 { t.append(editview::VIEW[..]); }
+	if t[..] == "first" { "first" } else if t[..] == "top" { "top" } else if t[..] == "side" { "side" } else if t[..] == "fixed" { "fixed" } else if i >= 0 { "follow" } else { "fixed" }
+}
+fn camera(k real) {
+	let v = mode(); let c = edit::idx(CAM_ID); let i = edit::idx(ME); editview::SELF = if v == "first" { ME } else { -1 };
+	if v == "fixed" || i < 0 { if c >= 0 { let m = edit::world(CAM_ID); let p = float3 { m.c3.x, m.c3.y, m.c3.z }; CAM.eye = p; CAM.target = p + linalg::unit3(float3 { -m.c2.x, -m.c2.y, -m.c2.z }); if edit::has(props(c), "face") { var o = edit::val(props(c), "face"); let g = lang::who(o[..]); if g >= 0 { let q = edit::world(edit::E[g].id); CAM.target = float3 { q.c3.x, q.c3.y, q.c3.z }; } } CAM.fov_y = (edit::of(props(c), "angle", 0, 51.0) * 0.017453292519943295) as f32; } EYE = CAM.eye; return; }
+	let m = edit::world(ME); let lo, hi = edit::box(i); let tall = (hi.y - lo.y) * edit::E[i].s.y; let head = float3 { m.c3.x, m.c3.y + (hi.y + lo.y) * 0.5 * edit::E[i].s.y + tall * 0.4, m.c3.z }; let dist = edit::of(props(i), "dist", 0, editview::DIST); let d = float3 { (sin(YAW) * cos(PITCH)) as f32, -sin(PITCH) as f32, (-cos(YAW) * cos(PITCH)) as f32 };
+	if v == "first" { CAM.eye = head; CAM.target = head + d; EYE = head; let q = linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, -YAW as f32), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, -PITCH as f32)); let sway = sqrt((MV.vel.x * MV.vel.x + MV.vel.z * MV.vel.z) as real) * 0.0017; for j in edit::E.len { if !edit::has(props(j), "held") { continue; } let o = edit::vec(props(j), "held", float3 { 0.25, -0.2, -0.5 }); settle(j, linalg::compose(linalg::point(linalg::compose(head, q, float3 { 1.0, 1.0, 1.0 }), float3 { o.x + (sin(T * 9.0) * sway) as f32, o.y + (abs(cos(T * 9.0)) * sway) as f32, o.z }), q, edit::E[j].s)); } return; }
+	var want = if v == "top" { head + float3 { 0.0, (dist * 1.7) as f32, (dist * 0.7) as f32 } } else if v == "side" { head + float3 { 0.0, 1.0, (dist * 1.4) as f32 } } else { head - d * dist as f32 };
+	if v == "follow" { let h = physics::cast_ray_closest(W, head, want - head, physics::QueryFilter { mask_bits: 1 }); if h.hit && physics::user_data(physics::body(h.shape)) as int != ME { want = head + (want - head) * max(h.fraction as real * 0.92, 0.12) as f32; } }
+	EYE = EYE + (want - EYE) * min(k, 1.0) as f32; CAM.eye = EYE; CAM.target = head;
+}
+fn step(dt real) { ACC += min(dt, 0.1) * RATE; while ACC >= STEP { ACC -= STEP; tick(); } editview::tick(dt * RATE); camera(dt * 12.0); if LOUD { let d = linalg::unit3(CAM.target - CAM.eye); audio::set_listener(CAM.eye.x as real, CAM.eye.y as real, CAM.eye.z as real, d.x as real, d.y as real, d.z as real, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0); audio::pump(); } hums(); }
+fn poll() {
+	IN_X = (if gfx::key_down("D") || gfx::key_down("Right") { 1.0 } else { 0.0 }) - (if gfx::key_down("A") || gfx::key_down("Left") { 1.0 } else { 0.0 }); IN_Z = (if gfx::key_down("W") || gfx::key_down("Up") { 1.0 } else { 0.0 }) - (if gfx::key_down("S") || gfx::key_down("Down") { 1.0 } else { 0.0 }); IN_JUMP = gfx::key_down("Space") || gfx::pad_down(0); IN_RUN = gfx::key_down("Left Shift") || gfx::pad_down(9);
+	let ax = gfx::pad_axis(0) as real; let az = gfx::pad_axis(1) as real; if abs(ax) > 0.17 { IN_X = ax; } if abs(az) > 0.17 { IN_Z = -az; } let md = gfx::mouse_delta(); let look = 0.0027 * (if edit::idx(ME) >= 0 { edit::of(props(edit::idx(ME)), "sense", 0, 1.0) } else { 1.0 }); if gfx::mouse_relative() || gfx::mouse_down(3) { YAW += md.x as real * look; PITCH = clamp(PITCH + md.y as real * look, if mode() == "first" { -1.5 } else { -0.3 }, 1.4); }
+	let rx = gfx::pad_axis(2) as real; let ry = gfx::pad_axis(3) as real; if abs(rx) > 0.17 { YAW += rx * 0.04; } if abs(ry) > 0.17 { PITCH = clamp(PITCH + ry * 0.03, -1.4, 1.4); }
+	var names byte[..24][>..] = []; for e in edit::E { if e.kind == edit::DEF { continue; } var at = 0; while at < e.props.len { let a, b = edit::token(e.props[..], at); if a == b { break; } at = b; if starts_with(e.props[a..b], "key.") { let c = find(e.props[a..b], ":"); if c > 4 { var n byte[..24]; n = e.props[a + 4..a + min(c, 28)]; var dup = false; for x in names { dup = dup || x[..] == n[..]; } if !dup { names.push(n); } } } } }
+	for n in names { if gfx::scancode(n[..]) != 0 && gfx::key_pressed(n[..]) { press(n[..]); } } if MOUSE && gfx::mouse_pressed(1) { press("Click"); if gfx::mouse_relative() { click(CAM.w as real * 0.5, CAM.h as real * 0.5); } else { let p = gfx::mouse_pos(); click(p.x as real, p.y as real); } }
+}
+var PAD = [0.0, 0.0, 0.0, 0.0];
+fn hud(target gfx::Texture, cam edit::Cam) {
+	var vs TextVtx[>..] = []; let cw = cam.w as real; let ch = cam.h as real;
+	for i in edit::E.len { let e = edit::E[i]; if e.kind != edit::TEXT || edit::has(e.props[..], "hide") { continue; } let p = e.props[..]; var raw = edit::val(p, "text"); var t = lang::fill(raw[..]); let px = edit::of(p, "size", 0, 24.0); var x = 0.0; var y = 0.0; let w = sdf_text_w(t[..], px as f32) as real; let c = [lang::screen(e.color.x) as byte, lang::screen(e.color.y) as byte, lang::screen(e.color.z) as byte, 255];
+		if edit::has(p, "at") { let ax = edit::of(p, "at", 0, 50.0) / 100.0; let ay = edit::of(p, "at", 1, 10.0) / 100.0; let vw = cw - PAD[0] - PAD[2]; let vh = ch - PAD[1] - PAD[3]; x = PAD[0] + (vw - w) * ax; y = PAD[1] + (vh - px) * ay; if edit::has(p, "bar") { var b = edit::val(p, "bar"); var v0 = part(b[..], 0); var v1 = part(b[..], 1); let f = clamp(lang::eval(v0[..]) / max(lang::eval(v1[..]), 1.0e-6), 0.0, 1.0); let bw = px * 9.0; let bx = PAD[0] + (vw - bw) * ax; sdf_rect(vs, (bx - 2.0) as f32, (y - 2.0) as f32, (bw + 4.0) as f32, (px + 4.0) as f32, [0, 0, 0, 170]); sdf_rect(vs, bx as f32, y as f32, (bw * f) as f32, px as f32, c); if t.len > 0 { sdf_text(vs, (bx + 7.0) as f32, (y + px * 0.2) as f32, (px * 0.6) as f32, t[..], [255, 255, 255, 255], 1, false); } continue; } } else { let m = edit::world(e.id); let q = edit::r3(float3 { m.c3.x, m.c3.y, m.c3.z }); let f, _s, _u = edit::basis(cam); if edit::rdot(edit::rsub(q, edit::r3(cam.eye)), f) < 0.1 { continue; } let sx, sy = edit::project(cam, q); x = sx - w * 0.5; y = sy; }
+		sdf_text(vs, x as f32, y as f32, px as f32, t[..], c, 1, false); }
+	if ON { for s, k in SAYS { if s.until > T { let w = sdf_text_w(s.t[..], 34.0) as real; sdf_text(vs, ((cw - w) * 0.5) as f32, (ch * 0.7 + k as real * 44.0) as f32, 34.0, s.t[..], [255, 255, 255, 255], 1, false); } } if mode() == "first" { sdf_rect(vs, (cw * 0.5 - 2.0) as f32, (ch * 0.5 - 2.0) as f32, 4.0, 4.0, [255, 255, 255, 200]); } }
+	if vs.len > 0 { sdf_draw(target, cam.w as int, cam.h as int, vs); }
+}
+fn sim(out byte[>..]&, t const byte[:]) {
+	let from = LOG.len; var was edit::Ent[>..] = []; was.append(edit::E[..]); var vars lang::Var[>..] = []; vars.append(lang::VARS[..]); let old = lang::VARS.len;
+	for seg in split(t, ',') { let a, b = edit::token(seg, 0); if a == b { continue; } let secs = clamp(edit::num(seg[a..b], 1.0), 0.0, 120.0); IN_X = 0.0; IN_Z = 0.0; IN_JUMP = false; IN_RUN = false; AIM = -1; let c, d = edit::token(seg, b); var keys byte[..24][>..] = []; for w in split(seg[c..d], '+') { if w.len == 0 { continue; } if w[0] == 62 { let g = edit::find_name(w[1..]); if g >= 0 { AIM = edit::E[g].id; IN_Z = 1.0; } else { out.append(str("no ", w[1..], "\n")); } } else if w == "W" { IN_Z = 1.0; } else if w == "S" { IN_Z = -1.0; } else if w == "A" { IN_X = -1.0; } else if w == "D" { IN_X = 1.0; } else if w == "Space" { IN_JUMP = true; } else if w == "Shift" { IN_RUN = true; } else { var kb byte[..24]; kb = w[..min(w.len, 24)]; keys.push(kb); } } aim(); for q in keys { press(q[..]); } for k in (secs / STEP + 0.5) as int { tick(); if !ON { break; } } editview::tick(secs); }
+	IN_X = 0.0; IN_Z = 0.0; IN_JUMP = false; IN_RUN = false; AIM = -1; camera(1.0); var n = 0; var gone = 0; out.append("t="); lang::short(out, T); for v, k in lang::VARS { if v.name[..] != "time" && (k >= old || vars[k].v != v.v) { out.push(32); out.append(v.name[..]); out.push(61); lang::short(out, v.v); } } out.push(10);
+	for e in was { let i = edit::idx(e.id); if i < 0 { gone += 1; continue; } let q = edit::E[i]; if mag(q.t - e.t) > 0.05 { n += 1; if n <= 9 { out.append(q.name[..]); out.append(" @"); lang::trio(out, q.t); out.push(10); } } } if n > 9 { out.append(str("+", n - 9, " more moved\n")); } if gone > 0 { out.append(str(gone, " gone\n")); } for k in from..LOG.len { if k - from < 14 { out.append(LOG[k][..]); out.push(10); } } if LOG.len - from > 14 { out.append(str("+", LOG.len - from - 14, " more events\n")); }
+}
+```

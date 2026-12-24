@@ -1,0 +1,159 @@
+use std
+into lang.amni
+```amni
+namespace lang;
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.view;
+struct Var { name byte[..32], v real }
+struct Word { key const byte[:], use const byte[:], about const byte[:] }
+let WORDS = [
+	Word { "metal", "look", "metal:0-1" }, Word { "rough", "look", "rough:0-1" }, Word { "glow", "look", "glow:strength" }, Word { "glass", "look", "glass:0-1" }, Word { "alpha", "look", "alpha:0-1 see through" }, Word { "coat", "look", "coat:0-1 clear lacquer" }, Word { "sheen", "look", "sheen:0-1 fabric" }, Word { "pearl", "look", "pearl:0-1 color shift" }, Word { "brushed", "look", "brushed:0-1 anisotropy" }, Word { "tex", "look", "tex:brick|rock|planks|tiles|noise|grid|grass|soil|bark|leather|wood|snow|cobble|ice|dirt|sand|fabric|mossy|cliff or an image file" }, Word { "tile", "look", "tile:repeats per meter" }, Word { "bump", "look", "bump:normal strength" }, Word { "unlit", "look", "unlit" }, Word { "hide", "look", "hide until shown" }, Word { "noshadow", "look", "noshadow" }, Word { "sway", "look", "sway:amount in wind" },
+	Word { "power", "light", "power:brightness" }, Word { "range", "light", "range:meters" }, Word { "angle", "light", "angle:spot degrees" }, Word { "shadow", "light", "shadow" },
+	Word { "body", "physics", "body:kilograms, falls and collides" }, Word { "solid", "physics", "solid even with an event" }, Word { "ghost", "physics", "ghost, no collision" }, Word { "bounce", "physics", "bounce:0-1" }, Word { "slip", "physics", "slip:friction" }, Word { "push", "physics", "push:x,y,z start velocity" }, Word { "float", "physics", "float:gravity scale" }, Word { "hinge", "physics", "hinge:Other|world,x|y|z,motor speed" }, Word { "rope", "physics", "rope:Other|world,length" }, Word { "ball", "physics", "ball:Other|world" }, Word { "pin", "physics", "pin:x,y,z joint point on this thing" }, Word { "weld", "physics", "weld:Other|world" }, Word { "slide", "physics", "slide:Other|world,x|y|z,low,high" }, Word { "car", "physics", "car:horsepower, drives with WASD" },
+	Word { "spin", "motion", "spin:x,y,z degrees per second" }, Word { "bob", "motion", "bob:height,seconds" }, Word { "path", "motion", "path:seconds,x,y,z,x,y,z,... offsets, there and back" }, Word { "loop", "motion", "loop the path or sound" }, Word { "once", "motion", "once, stop at the end of the path" }, Word { "held", "motion", "held:x,y,z, stays in view in first person" }, Word { "follow", "motion", "follow:Name,x,y,z" }, Word { "face", "motion", "face:Name" }, Word { "life", "motion", "life:seconds" },
+	Word { "player", "character", "player:speed, WASD, mouse, Space, Shift" }, Word { "jump", "character", "jump:speed" }, Word { "chase", "character", "chase:Name,speed,sight" }, Word { "patrol", "character", "patrol:speed,x,z,x,z,..." }, Word { "wander", "character", "wander:speed,radius" }, Word { "hp", "character", "hp:health" }, Word { "anim", "character", "anim:clip name or number" }, Word { "run", "character", "run:clip blended in by speed" }, Word { "sense", "character", "sense:mouse look speed" },
+	Word { "hour", "world", "hour:0-24 real sun and night" }, Word { "daylen", "world", "daylen:seconds for a full day" }, Word { "clouds", "world", "clouds:0-1" }, Word { "haze", "world", "haze:amount" }, Word { "fog", "world", "fog:density,height falloff" }, Word { "exposure", "world", "exposure:1" }, Word { "bloom", "world", "bloom:0-1" }, Word { "sat", "world", "sat:1" }, Word { "contrast", "world", "contrast:1" }, Word { "warmth", "world", "warmth:-1 to 1" }, Word { "vignette", "world", "vignette:0-1" }, Word { "grain", "world", "grain:0-1" }, Word { "sharpen", "world", "sharpen:0-1" }, Word { "gi", "world", "gi, bounced light" }, Word { "rt", "world", "rt, ray traced shadows and reflections" }, Word { "ssr", "world", "ssr, screen reflections" }, Word { "ssgi", "world", "ssgi, screen bounced light" }, Word { "taa", "world", "taa, smooth edges" }, Word { "blur", "world", "blur:motion blur" }, Word { "dof", "world", "dof:aperture,focus meters" }, Word { "wet", "world", "wet:0-1" }, Word { "rain", "world", "rain" }, Word { "snow", "world", "snow:0-1" }, Word { "wind", "world", "wind:strength" }, Word { "gravity", "world", "gravity:-9.8" }, Word { "view", "world", "view:follow|first|top|side|fixed, also on a camera" }, Word { "dist", "world", "dist:camera distance" }, Word { "ambient", "world", "ambient:1" }, Word { "quality", "world", "quality:0-3" }, Word { "auto", "world", "auto:0 turns automatic exposure off" }, Word { "film", "world", "film:0-3 color curve" }, Word { "ao", "world", "ao:0 turns corner shading off" }, Word { "soft", "world", "soft:shadow softness" }, Word { "shadows", "world", "shadows:meters" },
+	Word { "seed", "make", "seed:number" }, Word { "height", "make", "height:terrain meters" }, Word { "bumps", "make", "bumps:hills across the terrain" }, Word { "cells", "make", "cells:terrain detail" }, Word { "crags", "make", "crags:0-1 sharp ridges" }, Word { "layers", "make", "layers:cliff,ground,slope,beach,peak surface names" }, Word { "lush", "make", "lush:density of grass and flowers" }, Word { "round", "make", "round:edge radius in meters" }, Word { "detail", "make", "detail:meters where far models start" }, Word { "sand", "make", "sand:height" }, Word { "snowline", "make", "snowline:height" }, Word { "flat", "make", "flat:radius kept level in the middle" }, Word { "use", "make", "use:name of the thing to scatter" }, Word { "count", "make", "count:copies" }, Word { "slope", "make", "slope:steepest degrees" }, Word { "vary", "make", "vary:size change 0-1" }, Word { "waves", "make", "waves" }, Word { "plant", "make", "plant:tree|fir|bush|fern|grass|flower|cactus|mushroom|rock|rock2|boulder|log" },
+	Word { "fx", "effects", "fx:fire|smoke|sparks|magic|dust|fountain|embers" }, Word { "vol", "effects", "vol:0-1" }, Word { "music", "effects", "music, not positional" }, Word { "shake", "effects", "shake:handheld camera" },
+	Word { "text", "screen", "text:\"Score {score}\"" }, Word { "at", "screen", "at:x,y percent of the screen" }, Word { "size", "screen", "size:text or light size" }, Word { "bar", "screen", "bar:value,full" }, Word { "tag", "screen", "tag:group" },
+	Word { "start", "events", "start:actions" }, Word { "touch", "events", "touch:actions when the player touches" }, Word { "leave", "events", "leave:actions" }, Word { "by", "events", "by:any or a tag allowed to touch" }, Word { "hit", "events", "hit:actions on a hard knock" }, Word { "dead", "events", "dead:actions at 0 hp" }, Word { "when", "events", "when:score>=7;actions" }, Word { "every", "events", "every:seconds;actions" }, Word { "click", "events", "click:actions" }, Word { "key.", "events", "key.F:actions" }, Word { "on.", "events", "on.name:actions for tell" }
+];
+var VARS Var[>..] = [];
+var SRC byte[>..] = []; var AT = 0; var SEED = 7919; var IX = 0.0; var IZ = 0.0; var COUNT = 0.0; var ADDED = 0; var CHANGED = 0; var GONE = 0; var NOTE byte[>..] = []; var ERR byte[>..] = [];
+var ME = -1; var IT = -1; var PC = -1;
+fn who(n const byte[:]) int { if n == "me" { edit::idx(ME) } else if n == "it" { edit::idx(IT) } else if n == "player" { edit::idx(PC) } else { edit::find_name(n) } }
+fn field(i int, k const byte[:]) real { let m = edit::world(edit::E[i].id); if k == "x" { m.c3.x as real } else if k == "y" { m.c3.y as real } else if k == "z" { m.c3.z as real } else { edit::of(edit::E[i].props[..], k, 0, 0.0) } }
+fn get(name const byte[:]) real { let dot = find(name, "."); if dot > 0 { let i = who(name[..dot]); if i >= 0 { return field(i, name[dot + 1..]); } } for v in VARS { if v.name[..] == name { return v.v; } } 0.0 }
+fn holds(t const byte[:]) bool { var a = 0; var all = true; for k in t.len + 1 { if k == t.len || t[k] == 38 { if k > a { all = all && holds_one(trim(t[a..k])); } a = k + 1; } } all }
+fn holds_one(t const byte[:]) bool { for k in t.len { let c = t[k]; if c == 60 || c == 62 || c == 61 || c == 33 { let two = k + 1 < t.len && t[k + 1] == 61; let l = eval(t[..k]); let r = eval(t[if two { k + 2 } else { k + 1 }..]); return if c == 60 { if two { l <= r } else { l < r } } else if c == 62 { if two { l >= r } else { l > r } } else if c == 33 { l != r } else { l == r }; } } eval(t) != 0.0 }
+fn put(name const byte[:], x real) { for i in VARS.len { if VARS[i].name[..] == name { VARS[i].v = x; return; } } var v = Var { name: "", v: x }; v.name = name[..min(name.len, 32)]; VARS.push(v); }
+fn rnd() real { SEED = (SEED * 1103515245 + 12345) % 2147483648; (SEED / 7) as real / 306783378.3 }
+fn letter(c byte) bool { isalpha(c) || c == 95 }
+fn digit(c byte) bool { c >= 48 && c <= 57 || c == 46 }
+fn peek() byte { while AT < SRC.len && SRC[AT] == 32 { AT += 1; } if AT < SRC.len { SRC[AT] } else { 0 } }
+fn prim() real {
+	let c = peek();
+	if c == 45 { AT += 1; return -prim(); }
+	if c == 40 { AT += 1; let v = expr(); if peek() == 41 { AT += 1; } return v; }
+	let a = AT;
+	if digit(c) { while AT < SRC.len && digit(SRC[AT]) { AT += 1; } return edit::num(SRC[a..AT], 0.0); }
+	while AT < SRC.len && (letter(SRC[AT]) || AT > a && digit(SRC[AT])) { AT += 1; }
+	if AT == a { AT += 1; return 0.0; }
+	var w byte[>..] = []; w.append(SRC[a..AT]);
+	if peek() == 40 { AT += 1; let x = expr(); var y = 0.0; if peek() == 44 { AT += 1; y = expr(); } if peek() == 41 { AT += 1; } let r = 0.017453292519943295; return if w[..] == "sin" { sin(x * r) } else if w[..] == "cos" { cos(x * r) } else if w[..] == "rnd" { x + (y - x) * rnd() } else if w[..] == "sqrt" { sqrt(max(x, 0.0)) } else if w[..] == "abs" { abs(x) } else if w[..] == "floor" { floor(x) } else if w[..] == "min" { min(x, y) } else if w[..] == "max" { max(x, y) } else if w[..] == "mod" { x - floor(x / y) * y } else { 0.0 }; }
+	if w[..] == "i" || w[..] == "x" { IX } else if w[..] == "z" { IZ } else if w[..] == "n" { COUNT } else if w[..] == "pi" { 3.141592653589793 } else { get(w[..]) }
+}
+fn term() real { var v = prim(); while true { let c = peek(); if c == 42 { AT += 1; v *= prim(); } else if c == 47 { AT += 1; let d = prim(); v = if d == 0.0 { 0.0 } else { v / d }; } else { return v; } } v }
+fn expr() real { var v = term(); while true { let c = peek(); if c == 43 { AT += 1; v += term(); } else if c == 45 { AT += 1; v -= term(); } else { return v; } } v }
+fn eval(t const byte[:]) real { var s byte[>..] = []; s.append(t); SRC.clear(); SRC.append(s[..]); AT = 0; expr() }
+fn short(out byte[>..]&, v real) { let n = round(v * 1000.0) as int; if n < 0 { out.push(45); } let a = abs(n); let f = a % 1000; if a >= 1000 || f == 0 { out.append(str(a / 1000)); } if f > 0 { out.push(46); out.push((48 + f / 100) as byte); if f % 100 > 0 { out.push((48 + f / 10 % 10) as byte); } if f % 10 > 0 { out.push((48 + f % 10) as byte); } } }
+fn trio(out byte[>..]&, v float3) { short(out, v.x as real); out.push(44); short(out, v.y as real); out.push(44); short(out, v.z as real); }
+fn fill(t const byte[:]) byte[>..] { var out byte[>..] = []; var k = 0; while k < t.len { if t[k] == 123 { var b = k + 1; while b < t.len && t[b] != 125 { b += 1; } short(out, eval(t[k + 1..b])); k = b + 1; } else { out.push(t[k]); k += 1; } } out }
+fn hex(c byte) int { if c >= 48 && c <= 57 { c as int - 48 } else if c >= 97 && c <= 102 { c as int - 87 } else if c >= 65 && c <= 70 { c as int - 55 } else { -1 } }
+fn linear(v real) f32 { (if v <= 0.04045 { v / 12.92 } else { pow((v + 0.055) / 1.055, 2.4) }) as f32 }
+fn screen(v f32) int { let x = clamp(v as real, 0.0, 1.0); round((if x <= 0.0031308 { x * 12.92 } else { 1.055 * pow(x, 1.0 / 2.4) - 0.055 }) * 255.0) as int }
+fn color(t const byte[:], c float3&) bool { for h in t { if hex(h) < 0 { return false; } } if t.len != 3 && t.len != 6 { return false; } var v = [0.0, 0.0, 0.0]; for k in 3 { v[k] = (if t.len == 3 { hex(t[k]) * 17 } else { hex(t[k * 2]) * 16 + hex(t[k * 2 + 1]) }) as real / 255.0; } c = float3 { linear(v[0]), linear(v[1]), linear(v[2]) }; true }
+fn tint(out byte[>..]&, c float3) { let v = [screen(c.x), screen(c.y), screen(c.z)]; let d = "0123456789abcdef"; out.push(35); let tiny = v[0] % 17 == 0 && v[1] % 17 == 0 && v[2] % 17 == 0; for k in 3 { if !tiny { out.push(d[v[k] / 16]); } out.push(d[v[k] % 16]); } }
+fn fail(t const byte[:]) bool { ERR.append(t); ERR.append("; "); false }
+fn is_file(t const byte[:]) bool { for x in [".glb", ".gltf", ".wav", ".ogg", ".png", ".jpg", ".webp", ".ktx2"] { if ends_with(t, x) { return true; } } false }
+fn known(t const byte[:]) bool { var k = t.len; for i in t.len { if t[i] == 58 { k = i; break; } } for w in WORDS { if w.key == t[..k] || ends_with(w.key, ".") && starts_with(t, w.key) && k > w.key.len { return true; } } false }
+fn special(t const byte[:]) bool { t.len > 0 && (t[0] == 64 || t[0] == 42 || t[0] == 94 || t[0] == 35 || t[0] == 62 || t[0] == 47 || t[0] == 33) || is_file(t) || known(t) }
+fn top_of(i int) float3 { let m = edit::world(edit::E[i].id); let lo, hi = edit::box(i); var y = -1.0e30; for k in 8 { let q = linalg::point(m, float3 { if k & 1 > 0 { hi.x } else { lo.x }, if k & 2 > 0 { hi.y } else { lo.y }, if k & 4 > 0 { hi.z } else { lo.z } }); y = max(y, q.y as real); } float3 { m.c3.x, y as f32, m.c3.z } }
+fn tokens(e edit::Ent&, t const byte[:], fresh bool) bool {
+	var at = 0; var ok = true; var on = -1; var placed = false; var up = 0;
+	while at < t.len {
+		let a, b = edit::token(t, at); if a == b { break; } at = b; let w = t[a..b]; let r = w[1..]; let c = w[0];
+		if c == 64 { let rel = r.len > 0 && r[0] == 126; let q = if rel { r[1..] } else { r }; let z = float3 { 0.0, 0.0, 0.0 }; let d = if rel { z } else { e.t }; let p = float3 { edit::list(q, 0, d.x as real) as f32, edit::list(q, 1, d.y as real) as f32, edit::list(q, 2, d.z as real) as f32 }; e.t = if rel { e.t + p } else { p }; placed = true; }
+		else if c == 42 { let x = edit::list(r, 0, 1.0); e.s = float3 { x as f32, edit::list(r, 1, if contains(r, ",") { e.s.y as real } else { x }) as f32, edit::list(r, 2, if contains(r, ",") { e.s.z as real } else { x }) as f32 }; }
+		else if c == 94 { e.r = edit::euler(if contains(r, ",") { float3 { edit::list(r, 0, 0.0) as f32, edit::list(r, 1, 0.0) as f32, edit::list(r, 2, 0.0) as f32 } } else { float3 { 0.0, edit::num(r, 0.0) as f32, 0.0 } }); }
+		else if c == 35 { if !color(r, e.color) { ok = fail(str("bad color ", w)[..]); } }
+		else if c == 62 { let i = if r.len > 0 { edit::find_name(r) } else { -1 }; if r.len > 0 && i < 0 { ok = fail(str("no ", r)[..]); } else { let np = if i >= 0 { edit::E[i].id } else { -1 }; if fresh { e.parent = np; } else if np < 0 || !edit::under(np, e.id) { e = edit::placed(e, np, edit::world(e.id)); } } }
+		else if c == 47 && !is_file(w) { on = edit::find_name(r); if on < 0 { ok = fail(str("no ", r)[..]); } }
+		else if c == 33 { let _d = edit::put(e, r, ""); }
+		else if starts_with(w, "name:") { var u = edit::unique(w[5..]); e.name = u[..min(u.len, 64)]; }
+		else if is_file(w) && !contains(w, ":") { e.asset = w[..min(w.len, 240)]; }
+		else if known(w) { var k = w.len; for i in w.len { if w[i] == 58 { k = i; break; } } if !edit::put(e, w[..k], w) { ok = fail("too many words on one thing"); } }
+		else { ok = fail(str("unknown word ", w)[..]); }
+	}
+	let _u = up;
+	if on >= 0 {
+		let land = edit::E[on].kind == edit::TERRAIN; let p = if land { float3 { 0.0, 0.0, 0.0 } } else { top_of(on) }; if !placed { e.t.x = p.x; e.t.z = p.z; }
+		let keep = edit::E.len; edit::E.push(e); if e.kind == edit::MODEL { let _m = editview::model(e); } let lo, _hi = edit::box(keep); edit::E.pop();
+		e.t.y = (if land { editview::ground(on, e.t.x as real, e.t.z as real) as f32 } else { p.y }) - lo.y * e.s.y;
+	}
+	ok
+}
+fn fits(i int, pat const byte[:]) bool { if pat == "*" { return true; } if starts_with(pat, "tag:") { var g = edit::val(edit::E[i].props[..], "tag"); return g[..] == pat[4..]; } let k = edit::kind_of(pat); if k >= 0 && edit::find_name(pat) < 0 { return edit::E[i].kind == k; } if ends_with(pat, "*") { starts_with(edit::E[i].name[..], pat[..pat.len - 1]) } else { edit::E[i].name[..] == pat } }
+fn picks(pat const byte[:]) int[>..] { var out int[>..] = []; if !ends_with(pat, "*") { let i = edit::find_name(pat); if i >= 0 { out.push(edit::E[i].id); return out; } } for i in edit::E.len { if fits(i, pat) { out.push(edit::E[i].id); } } out }
+fn stem(n const byte[:]) int { var k = n.len; while k > 1 && n[k - 1] >= 48 && n[k - 1] <= 57 { k -= 1; } k }
+fn body(out byte[>..]&, i int, place bool) {
+	let e = edit::E[i]; let z = edit::shape(e.kind, "");
+	if place && (e.t.x != 0.0 || e.t.y != 0.0 || e.t.z != 0.0 || z.t.y != 0.0) { out.append(" @"); trio(out, e.t); }
+	if e.s.x != 1.0 || e.s.y != 1.0 || e.s.z != 1.0 { out.append(" *"); if e.s.x == e.s.y && e.s.y == e.s.z { short(out, e.s.x as real); } else { trio(out, e.s); } }
+	let d = edit::degrees(e.r); if abs(d.x) + abs(d.y) + abs(d.z) > 0.0007 { out.append(" ^"); if abs(d.x) + abs(d.z) < 0.0007 { short(out, d.y as real); } else { trio(out, d); } }
+	if abs(e.color.x - z.color.x) + abs(e.color.y - z.color.y) + abs(e.color.z - z.color.z) > 0.002 { out.push(32); tint(out, e.color); }
+	let p = edit::idx(e.parent); if p >= 0 { out.append(" >"); out.append(edit::E[p].name[..]); }
+	if e.asset.len > 0 { out.push(32); out.append(e.asset[..]); } if e.props.len > 0 { out.push(32); out.append(e.props[..]); }
+}
+fn line(out byte[>..]&, i int) { let e = edit::E[i]; if e.kind == edit::DEF { out.append(str("def ", e.name[..], " ", e.props[..], "\n")); return; } out.append(edit::kind_name(e.kind)); out.push(32); out.append(e.name[..]); body(out, i, true); out.push(10); }
+fn listing(out byte[>..]&, pat const byte[:]) {
+	var done bool[>..] = []; done.resize(edit::E.len, false); let all = pat.len == 0;
+	for i in edit::E.len {
+		if done[i] || !all && !fits(i, pat) { continue; }
+		var n = 0; let e = edit::E[i]; let s = stem(e.name[..]);
+		if all { for j in i..edit::E.len { let f = edit::E[j]; if !done[j] && f.kind == e.kind && stem(f.name[..]) == s && f.name[..s] == e.name[..s] { n += 1; } } }
+		if n < 5 { line(out, i); done[i] = true; continue; }
+		var lo = e.t; var hi = e.t; for j in i..edit::E.len { let f = edit::E[j]; if !done[j] && f.kind == e.kind && stem(f.name[..]) == s && f.name[..s] == e.name[..s] { done[j] = true; lo = float3 { min(lo.x, f.t.x), min(lo.y, f.t.y), min(lo.z, f.t.z) }; hi = float3 { max(hi.x, f.t.x), max(hi.y, f.t.y), max(hi.z, f.t.z) }; } }
+		out.append(str(edit::kind_name(e.kind), " ", e.name[..s], "* x", n, " @")); trio(out, lo); out.append(".."); trio(out, hi); body(out, i, false); out.push(10);
+	}
+	if edit::E.len == 0 { out.append("empty\n"); }
+}
+fn emit(out byte[>..]&, parent int, depth int) { if depth > 32 { return; } for i in edit::E.len { let p = edit::E[i].parent; if (if edit::idx(p) < 0 { -1 } else { p }) == parent { if edit::E[i].kind != edit::DEF { out.append("+ "); } line(out, i); emit(out, edit::E[i].id, depth + 1); } } }
+fn save_file(path const byte[:]) bool { var t byte[>..] = []; if ends_with(path, ".json") { edit::save(t); } else { t.append("# forge scene\n"); for i in edit::E.len { if edit::E[i].kind == edit::DEF { line(t, i); } } var body_ byte[>..] = []; emit(body_, -1, 0); for l in split(body_[..], '\n') { if l.len > 0 && !starts_with(l, "def ") { t.append(l); t.push(10); } } } write_file(path, t[..]) }
+fn clean() { edit::OPS.clear(); edit::SA.clear(); edit::SB.clear(); edit::CUR = 0; edit::TX = 0; }
+fn load_text(t const byte[:]) bool { edit::reset(); var cam = edit::Cam { eye: float3 { 0.0, 0.0, 0.0 }, target: float3 { 0.0, 0.0, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1.0, h: 1.0 }; var sel = -1; ERR.clear(); var ok = true; for l in split(t, '\n') { if l.len > 0 { ok = exec(l, cam, sel) && ok; } } clean(); ok }
+fn load_file(path const byte[:]) bool {
+	var t byte[>..] = []; if !read_file(path, t) { return false; } var k = 0; while k < t.len && t[k] <= 32 { k += 1; }
+	if k < t.len && t[k] == 123 { if !edit::load(t[..]) { return false; } for i in edit::E.len { var nm byte[>..] = []; nm.append(edit::E[i].name[..]); edit::E[i].name = ""; var u = edit::unique(nm[..]); edit::E[i].name = u[..min(u.len, 64)]; } return true; }
+	let ok = load_text(t[..]); if !ok { print("forge: ", ERR[..]); } ok
+}
+fn copy_tree(id int, np int, name const byte[:]) int { var e = edit::E[edit::idx(id)]; e.id = 0; e.parent = np; var u = edit::unique(name); e.name = u[..min(u.len, 64)]; let made = edit::add(e); ADDED += 1; var kids int[>..] = []; for i in edit::E.len { if edit::E[i].parent == id && edit::E[i].id != made { kids.push(edit::E[i].id); } } for k in kids { var n byte[>..] = []; n.append(edit::E[edit::idx(k)].name[..]); let _c = copy_tree(k, made, n[..]); } made }
+let PERSON = "model hero.glb ^180 #d8622e";
+fn add(rest const byte[:]) int {
+	let a, b = edit::token(rest, 0); if a == b { let _f = fail("add what?"); return -1; }
+	var kind = edit::kind_of(rest[a..b]); var pre byte[>..] = []; var kn byte[>..] = []; kn.append(rest[a..b]);
+	if kind < 0 { let d = edit::find_name(rest[a..b]); if d < 0 && rest[a..b] == "person" { pre.append(PERSON); } else if d < 0 || edit::E[d].kind != edit::DEF { let _f = fail(str("no kind or def named ", rest[a..b])[..]); return -1; } else { pre.append(edit::E[d].props[..]); } let c, f = edit::token(pre[..], 0); kind = edit::kind_of(pre[c..f]); if kind < 0 { let _f = fail("def needs a kind first"); return -1; } for k in f { pre[k] = 32; } }
+	let c, f = edit::token(rest, b); let named = c < f && !special(rest[c..f]) && find(rest[c..f], ":") < 0; var nm byte[>..] = []; if named { nm.append(rest[c..f]); } else { nm.append(kn[..]); if nm[0] >= 97 { nm[0] = nm[0] - 32; } }
+	var u = edit::unique(nm[..min(nm.len, 57)]); var e = edit::shape(kind, u[..]); var ok = pre.len == 0 || tokens(e, pre[..], true); ok = tokens(e, rest[if named { f } else { b }..], true) && ok; if !ok { return -1; } if kind == edit::CAMERA && !edit::has(e.props[..], "view") { let _v = edit::put(e, "view", "view:fixed"); }
+	if named && u[..] != nm[..] || !named { NOTE.append(u[..]); NOTE.push(32); }
+	ADDED += 1; edit::add(e)
+}
+fn world_id() int { for e in edit::E { if e.kind == edit::WORLD { return e.id; } } edit::add(edit::shape(edit::WORLD, "World")) }
+fn frame_on(cam edit::Cam&, id int) { let i = edit::idx(id); let m = edit::world(id); let lo, hi = edit::box(i); let e = edit::E[i]; let r = max(1.0, sqrt(((hi.x - lo.x) * e.s.x * (hi.x - lo.x) * e.s.x + (hi.y - lo.y) * e.s.y * (hi.y - lo.y) * e.s.y + (hi.z - lo.z) * e.s.z * (hi.z - lo.z) * e.s.z) as real)) as f32; let p = float3 { m.c3.x, m.c3.y, m.c3.z }; let d = linalg::unit3(cam.eye - cam.target); cam.target = p; cam.eye = p + d * (r * 1.7); }
+fn point(t const byte[:], def float3) float3 { let i = edit::find_name(t); if i >= 0 { let m = edit::world(edit::E[i].id); return float3 { m.c3.x, m.c3.y, m.c3.z }; } float3 { edit::list(t, 0, def.x as real) as f32, edit::list(t, 1, def.y as real) as f32, edit::list(t, 2, def.z as real) as f32 } }
+fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
+	let l = trim(raw); if l.len == 0 || starts_with(l, "# ") || l == "#" { return true; }
+	let a, b = edit::token(l, 0); let v = l[a..b]; let rest = l[b..]; let c, d = edit::token(l, b); let w = l[c..d]; let more = l[d..];
+	if v == "+" { let id = add(rest); if id < 0 { return false; } sel = id; return ERR.len == 0; }
+	if v == "rep" { var nx = 0; var nz = 1; for k in w.len { if w[k] == 120 { nz = max(edit::num(w[k + 1..], 1.0) as int, 1); nx = edit::num(w[..k], 0.0) as int; } } if nx == 0 { nx = edit::num(w, 0.0) as int; } if nx <= 0 || nx * nz > 7000 { return fail("rep takes 1 to 7000"); } COUNT = (nx * nz) as real; let mark = NOTE.len; for z in nz { for x in nx { IX = x as real; IZ = z as real; var t = fill(more); if !exec(t[..], cam, sel) { return false; } } } while NOTE.len > mark { NOTE.pop(); } return true; }
+	if v == "def" { let old = edit::find_name(w); if old >= 0 && edit::E[old].kind != edit::DEF { return fail(str(w, " is already a thing")[..]); } var e = if old >= 0 { edit::E[old] } else { edit::ent(edit::DEF, w) }; var t byte[>..] = []; let u = trim(more); let g, h = edit::token(u, 0); if u[g..h] == "person" { t.append(PERSON); t.append(u[h..]); } else { t.append(u); } if edit::kind_of(u[g..h]) < 0 && u[g..h] != "person" { return fail("def Name kind words..."); } if t.len > 480 { return fail("def is too long"); } e.props = t[..]; if old >= 0 { edit::set(e); } else { let _i = edit::add(e); } CHANGED += 1; return true; }
+	if v == "sky" { let id = world_id(); var e = edit::E[edit::idx(id)]; let ok = tokens(e, rest, true); edit::set(e); CHANGED += 1; return ok; }
+	if v == "clear" { while edit::E.len > 0 { edit::remove(edit::E[edit::E.len - 1].id); GONE += 1; } sel = -1; return true; }
+	if v == "cam" { let i = edit::find_name(w); let e, f = edit::token(l, d); if i >= 0 && e == f { frame_on(cam, edit::E[i].id); } else { cam.eye = point(w, cam.eye); if e < f { cam.target = point(l[e..f], cam.target); } } return true; }
+	if v == "=" || v == "-" || v == "copy" || v == "sel" {
+		var ids = picks(w); if ids.len == 0 { return fail(str("no ", w)[..]); }
+		if v == "sel" { sel = ids[0]; return true; }
+		if v == "copy" { let e, f = edit::token(l, d); let named = e < f && !special(l[e..f]); var nm byte[>..] = []; if named { nm.append(l[e..f]); } else { nm.append(edit::E[edit::idx(ids[0])].name[..]); } let made = copy_tree(ids[0], edit::E[edit::idx(ids[0])].parent, nm[..]); var x = edit::E[edit::idx(made)]; let ok = tokens(x, l[if named { f } else { d }..], false); edit::set(x); if !named { NOTE.append(x.name[..]); NOTE.push(32); } sel = made; return ok; }
+		for id in ids { let i = edit::idx(id); if i < 0 { continue; } if v == "-" { edit::remove(id); GONE += 1; } else { var e = edit::E[i]; if !tokens(e, more, false) { return false; } edit::set(e); CHANGED += 1; } }
+		if v == "=" { sel = ids[0]; } else if edit::idx(sel) < 0 { sel = -1; } return true;
+	}
+	if picks(v).len > 0 { return exec(str("= ", l)[..], cam, sel); }
+	fail(str("unknown command ", v)[..])
+}
+fn help(out byte[>..]&, topic const byte[:]) { var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
+```

@@ -1,0 +1,219 @@
+use std
+into editor.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import gfx.sdf_font;
+import gfx.sdf_ttf;
+import ui;
+import edit.scene;
+import edit.view;
+import edit.lang;
+import edit.play;
+import edit.kits;
+import edit.agent;
+struct Knob { kinds const byte[:], key const byte[:], label const byte[:], lo real, hi real, def real, step real }
+let KNOBS = [
+	Knob { "solid", "rough", "Rough", 0.0, 1.0, 0.6, 0.02 }, Knob { "solid", "metal", "Metal", 0.0, 1.0, 0.0, 0.05 }, Knob { "solid", "glow", "Glow", 0.0, 50.0, 0.0, 0.2 }, Knob { "solid", "glass", "Glass", 0.0, 1.0, 0.0, 0.05 }, Knob { "solid", "coat", "Lacquer", 0.0, 1.0, 0.0, 0.05 }, Knob { "solid", "body", "Weight in kg", 0.0, 10000.0, 0.0, 1.0 }, Knob { "solid", "bounce", "Bounce", 0.0, 1.0, 0.0, 0.05 },
+	Knob { "lamp", "power", "Brightness", 0.0, 500.0, 4.0, 0.2 }, Knob { "lamp", "range", "Range", 1.0, 200.0, 12.0, 0.5 }, Knob { "spot", "angle", "Cone angle", 5.0, 170.0, 40.0, 1.0 },
+	Knob { "world", "hour", "Hour", 0.0, 24.0, 12.0, 0.1 }, Knob { "world", "clouds", "Clouds", 0.0, 1.0, 0.0, 0.05 }, Knob { "world", "haze", "Haze", 0.0, 10.0, 1.0, 0.1 }, Knob { "world", "fog", "Fog", 0.0, 1.0, 0.0, 0.002 }, Knob { "world", "exposure", "Exposure", 0.1, 5.0, 1.0, 0.05 }, Knob { "world", "bloom", "Bloom", 0.0, 2.0, 0.5, 0.05 }, Knob { "world", "sat", "Saturation", 0.0, 2.0, 1.0, 0.05 }, Knob { "world", "snow", "Snow", 0.0, 1.0, 0.0, 0.05 }, Knob { "world", "wind", "Wind", 0.0, 3.0, 0.3, 0.05 }, Knob { "world", "gravity", "Gravity", -50.0, 50.0, -9.8, 0.1 }, Knob { "world", "dist", "Camera distance", 1.0, 50.0, 7.0, 0.2 }, Knob { "world", "daylen", "Day length in s", 0.0, 7200.0, 0.0, 10.0 },
+	Knob { "terrain", "height", "Height", 0.0, 500.0, 12.0, 0.5 }, Knob { "terrain", "bumps", "Hills", 0.5, 40.0, 4.0, 0.2 }, Knob { "terrain", "flat", "Flat middle", 0.0, 500.0, 0.0, 1.0 }, Knob { "terrain", "seed", "Seed", 0.0, 9999.0, 7.0, 1.0 }, Knob { "terrain", "snowline", "Snow above", 0.0, 1000.0, 1000.0, 0.5 }, Knob { "terrain", "sand", "Sand below", -100.0, 100.0, -100.0, 0.2 },
+	Knob { "scatter", "count", "Count", 1.0, 100000.0, 100.0, 10.0 }, Knob { "scatter", "slope", "Steepest", 0.0, 90.0, 35.0, 1.0 }, Knob { "scatter", "vary", "Size change", 0.0, 0.9, 0.3, 0.02 }, Knob { "scatter", "flat", "Clear middle", 0.0, 500.0, 0.0, 1.0 }, Knob { "scatter", "seed", "Seed", 0.0, 9999.0, 11.0, 1.0 }, Knob { "plant", "seed", "Seed", 0.0, 9999.0, 7.0, 1.0 }, Knob { "sound", "vol", "Volume", 0.0, 1.0, 1.0, 0.05 }, Knob { "sound", "range", "Range", 1.0, 500.0, 50.0, 1.0 }, Knob { "text", "size", "Text size", 7.0, 200.0, 24.0, 1.0 }, Knob { "camera", "angle", "Lens angle", 10.0, 120.0, 51.0, 1.0 }
+];
+fn rgb(v int) ui::Color { ui::Color { (v >> 16 & 255) as byte, (v >> 8 & 255) as byte, (v & 255) as byte, 255 } }
+let THEME = [rgb(0xdde3ec), rgb(0x1b1f27), rgb(0x232936), rgb(0x2f3645), rgb(0x2b3241), rgb(0x3a4458), rgb(0x2f7de1), rgb(0x2b3241), rgb(0x3a4458), rgb(0x3f97ff), rgb(0x1b1f27), rgb(0x24507f), rgb(0x2b3241), rgb(0x3f97ff), rgb(0x62abff), rgb(0x2f7de1), rgb(0x242a36), rgb(0x141820), rgb(0xdde3ec), rgb(0x2b3241), rgb(0x242a36), rgb(0x3f97ff), rgb(0xff5a5a), rgb(0x1b1f27), rgb(0x3a4458), rgb(0x4b5872), rgb(0x3f97ff), rgb(0x232936), rgb(0x2b3241), rgb(0x3f97ff), rgb(0x62abff), rgb(0x2f7de1)];
+var W = 1280; var H = 800;
+let MOVE = 0; let TURN = 1; let SIZE = 2;
+var CAM = edit::Cam { eye: float3 { 9.0, 7.0, 14.0 }, target: float3 { 0.0, 0.5, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1280.0, h: 800.0 };
+var SEL = -1; var MODE = 0; var SNAP = false; var AXIS = -1; var GRAB_X = 0.0; var GRAB_Y = 0.0; var START edit::Ent;
+var NAME byte[>..] = []; var WORDS byte[>..] = []; var FIND byte[>..] = []; var CMD byte[>..] = []; var FOR = -1; var TYPING = false; var WELCOME = false; var PROP_DRAG = false; var RIGHT = 347; var LEFT = 230; var LOW = 150; var TOP = 38;
+fn left_() int { ui::TEXT_LEFT as int }
+fn row(c ui::Context, h real, n int) { ui::layout_row_dynamic(c, h as f32, n); }
+fn say(c ui::Context, t const byte[:]) { ui::label(c, t, left_()); }
+fn cmd(t const byte[:]) { forge::run(t, -1, "", CAM, SEL); }
+fn capture(on bool) { let m = play::mode(); let _r = gfx::set_mouse_relative(on && (m == "follow" || m == "first")); }
+fn toggle_play() { if play::ON { capture(false); play::stop(); if edit::idx(SEL) < 0 { SEL = -1; } } else { play::start(CAM, forge::DOC[..]); capture(true); } }
+fn put_new(line const byte[:]) { let was = SEL; let n = edit::E.len; cmd(line); if SEL != was && edit::E.len > n { let e0 = edit::E[edit::idx(SEL)]; if edit::has(e0.props[..], "at") { return; } var e = e0; e.t = e.t + float3 { CAM.target.x, 0.0, CAM.target.z }; edit::set(e); } }
+fn within(e edit::Ent, t const byte[:]) bool { if t.len == 0 { return true; } var a byte[>..] = []; for c in str(e.name[..], " ", edit::kind_name(e.kind), " ", e.props[..]) { a.push(lower(c)); } var b byte[>..] = []; for c in t { b.push(lower(c)); } contains(a[..], b[..]) }
+fn depth(id int) int { var d = 0; var p = edit::E[edit::idx(id)].parent; while p >= 0 && d < 32 { d += 1; let i = edit::idx(p); if i < 0 { break; } p = edit::E[i].parent; } d }
+fn prop(c ui::Context, label const byte[:], v f32&, lo f32, hi f32, step f32) bool { ui::property_float(c, label, lo, v, hi, step, step * 0.5) }
+fn tree(c ui::Context, only int, d int) { if d > 32 { return; } for i in edit::E.len { if i >= edit::E.len { break; } let e = edit::E[i]; let p = if edit::idx(e.parent) < 0 { -1 } else { e.parent }; if FIND.len == 0 && p != only || !within(e, FIND[..]) { continue; } var on = e.id == SEL; var ind byte[>..] = []; for _k in d { ind.append("   "); } if ui::selectable_label(c, str(ind[..], e.name[..], "  ", edit::kind_name(e.kind))[..], left_(), on) { SEL = if on { e.id } else { -1 }; } if FIND.len == 0 { tree(c, e.id, d + 1); } } }
+fn movable(e const edit::Ent&) bool { e.kind != edit::WORLD && e.kind != edit::RULE && e.kind != edit::DEF && !(e.kind == edit::TEXT && edit::has(e.props[..], "at")) }
+fn setp(e edit::Ent&, key const byte[:], v real, def real) { var t byte[>..] = []; if abs(v - def) > 1.0e-4 { t.append(str(key, ":")); lang::short(t, v); } let _o = edit::put(e, key, t[..]); }
+fn applies(k const byte[:], e const edit::Ent&) bool { if k == "solid" { edit::solid(e.kind) || e.kind == edit::MODEL } else if k == "lamp" { edit::lamp(e.kind) } else { k == edit::kind_name(e.kind) } }
+fn choose(c ui::Context, e edit::Ent&, key const byte[:], label const byte[:], names const byte[:]) bool {
+	var now = edit::val(e.props[..], key); var hit = false; row(c, 26.0, 2); say(c, label);
+	if ui::combo_begin_label(c, if now.len > 0 { now[..] } else { "none" }, float2 { 170.0, 260.0 }) { row(c, 24.0, 1); for n in split(names, ' ') { if ui::combo_item_label(c, n, left_()) { var w byte[>..] = []; if n != "none" { w.append(str(key, ":", n)); } let _o = edit::put(e, key, w[..]); hit = true; } } ui::combo_end(c); } hit
+}
+fn key_of(t const byte[:]) const byte[:] { let k = find(t, ":"); if k < 0 { t } else { t[..k] } }
+fn details(c ui::Context) {
+	let i = edit::idx(SEL); if i < 0 { row(c, 24.0, 1); say(c, "Click a thing to change it."); say(c, "Add things with the Add menu."); row(c, 74.0, 1); ui::label_wrap(c, "Right drag turns the view, middle drag slides it, the wheel zooms."); return; }
+	var e = edit::E[i]; var hit = false; if FOR != SEL || !TYPING { NAME.clear(); NAME.append(e.name[..]); WORDS.clear(); WORDS.append(e.props[..]); FOR = SEL; }
+	row(c, 28.0, 1); let r1 = ui::edit_string(c, (ui::EDIT_FIELD | ui::EDIT_SIG_ENTER) as int, NAME, ui::FILTER_DEFAULT as int); let t1 = r1 & 1 > 0; if r1 & 24 > 0 && NAME.len > 0 && NAME[..] != e.name[..] { var u = edit::unique(NAME[..]); e.name = u[..min(u.len, 64)]; hit = true; }
+	if movable(e) {
+		say(c, "Position in meters"); row(c, 26.0, 3); hit = prop(c, "#X", e.t.x, -100000.0, 100000.0, 0.05) || hit; hit = prop(c, "#Y", e.t.y, -100000.0, 100000.0, 0.05) || hit; hit = prop(c, "#Z", e.t.z, -100000.0, 100000.0, 0.05) || hit;
+		var d = edit::degrees(e.r); let d0 = d; row(c, 24.0, 1); say(c, "Rotation in degrees"); row(c, 26.0, 3); let _a = prop(c, "#X  ", d.x, -360.0, 360.0, 1.0); let _b = prop(c, "#Y  ", d.y, -360.0, 360.0, 1.0); let _c = prop(c, "#Z  ", d.z, -360.0, 360.0, 1.0); if d.x != d0.x || d.y != d0.y || d.z != d0.z { e.r = edit::euler(d); hit = true; }
+		row(c, 24.0, 1); say(c, "Size"); row(c, 26.0, 3); hit = prop(c, "#X ", e.s.x, 0.001, 100000.0, 0.05) || hit; hit = prop(c, "#Y ", e.s.y, 0.001, 100000.0, 0.05) || hit; hit = prop(c, "#Z ", e.s.z, 0.001, 100000.0, 0.05) || hit;
+	}
+	if edit::solid(e.kind) || edit::lamp(e.kind) || e.kind == edit::TERRAIN || e.kind == edit::TEXT {
+		row(c, 26.0, 2); say(c, "Color"); let sr = [lang::screen(e.color.x), lang::screen(e.color.y), lang::screen(e.color.z)];
+		if ui::combo_begin_color(c, ui::Color { sr[0] as byte, sr[1] as byte, sr[2] as byte, 255 }, float2 { 159.0, 177.0 }) { row(c, 147.0, 1); let k = 0.003921568627450980 as f32; let q0 = ui::Colorf { sr[0] as f32 * k, sr[1] as f32 * k, sr[2] as f32 * k, 1.0 }; let q = ui::color_picker(c, q0, ui::RGB as int); if abs((q.r - q0.r) as real) + abs((q.g - q0.g) as real) + abs((q.b - q0.b) as real) > 0.003 { e.color = float3 { lang::linear(q.r as real), lang::linear(q.g as real), lang::linear(q.b as real) }; hit = true; } ui::combo_end(c); }
+	}
+	if edit::solid(e.kind) || e.kind == edit::MODEL { hit = choose(c, e, "tex", "Surface", "none grass meadow forest soil dirt sand pebbles rock cliff mossy cobble planks wood bark snow ice fabric leather denim tiles noise") || hit; }
+	if e.kind == edit::PLANT { hit = choose(c, e, "plant", "Plant", "tree pine bush fern flower cactus mushroom rock") || hit; } if e.kind == edit::SCATTER { hit = choose(c, e, "use", "Scatter", "tree pine bush fern flower cactus mushroom rock") || hit; }
+	if e.kind == edit::FX { hit = choose(c, e, "fx", "Effect", "fire smoke sparks magic dust fountain embers") || hit; } if e.kind == edit::WORLD || e.kind == edit::CAMERA { hit = choose(c, e, "view", "Camera", "follow first top side fixed") || hit; }
+	row(c, 26.0, 1); for k in KNOBS { if applies(k.kinds, e) { var v = edit::of(e.props[..], k.key, 0, if k.key == "glass" && edit::has(e.props[..], "glass") { 1.0 } else { k.def }) as f32; let was = v; let _p = prop(c, k.label, v, k.lo as f32, k.hi as f32, k.step as f32); if v != was { setp(e, k.key, v as real, k.def); hit = true; } } }
+	if e.kind == edit::WORLD { row(c, 24.0, 2); for t in ["rain", "gi", "rt", "ssr", "taa", "ssgi"] { var on = edit::has(e.props[..], t); let _k = ui::checkbox_label(c, if t == "rain" { "Rain" } else if t == "gi" { "Bounced light" } else if t == "rt" { "Ray tracing" } else if t == "ssr" { "Reflections" } else if t == "taa" { "Smooth edges" } else { "Soft contact" }, on); if on != edit::has(e.props[..], t) { let _o = edit::put(e, t, if on { t } else { "" }); hit = true; } } }
+	if edit::solid(e.kind) || e.kind == edit::MODEL || e.kind == edit::GROUP { row(c, 24.0, 1); say(c, "What it does"); for a in kits::DO { let key = key_of(a.word); var have = edit::val(e.props[..], key); let has = edit::has(e.props[..], key) && (key != "touch" && key != "hit" || a.word[key.len + 1..] == have[..]); var on = has; let _k = ui::checkbox_label(c, a.name, on); if on != has { let _o = edit::put(e, key, if on { a.word } else { "" }); hit = true; } } }
+	row(c, 24.0, 1); say(c, "All words, Enter to apply"); row(c, 28.0, 1); let r2 = ui::edit_string(c, (ui::EDIT_FIELD | ui::EDIT_SIG_ENTER) as int, WORDS, ui::FILTER_DEFAULT as int); TYPING = t1 || r2 & 1 > 0;
+	if r2 & 24 > 0 && WORDS[..] != e.props[..] { let keep = e; e.props = ""; lang::ERR.clear(); if !lang::tokens(e, WORDS[..], false) { e = keep; forge::note(lang::ERR[..]); lang::ERR.clear(); } else { hit = true; } TYPING = false; }
+	row(c, 26.0, 2); if ui::button_label(c, "Duplicate") { cmd(str("copy ", e.name[..], " @~1,0,0")[..]); } if ui::button_label(c, "Delete") { edit::remove(e.id); SEL = -1; return; }
+	if edit::idx(e.parent) >= 0 && ui::button_label(c, "Detach") { let _ok = edit::reparent(e.id, -1); return; }
+	if hit { if !PROP_DRAG && gfx::mouse_down(1) { edit::drag_begin(); PROP_DRAG = true; } edit::set(e); forge::DIRTY = true; }
+}
+fn tab(c ui::Context, t const byte[:], on bool) bool { if !on { return ui::button_label(c, t); } var s = ui::style(c).button; s.normal = ui::style_item_color(rgb(0x2f7de1)); s.hover = s.normal; s.active = s.normal; ui::button_label_styled(c, s, t) }
+fn proper(n const byte[:]) byte[>..] { var o byte[>..] = []; for c, k in n { o.push(if k == 0 && c >= 97 && c <= 122 { c - 32 } else { c }); } o }
+fn menu(c ui::Context, label const byte[:], wide real, tall real) bool { ui::combo_begin_label(c, label, float2 { wide as f32, tall as f32 }) }
+fn bar(c ui::Context) {
+	if ui::begin(c, "Bar", ui::rect(0, 0, W, TOP), (ui::WINDOW_NO_SCROLLBAR | ui::WINDOW_BORDER) as int) {
+		ui::layout_row_template_begin(c, 26.0); for w in [77, 100, 100, 100, 57, 57, 57, 64, 64, 57, 64] { ui::layout_row_template_push_static(c, w as f32); } ui::layout_row_template_push_dynamic(c); ui::layout_row_template_end(c);
+		if tab(c, "Play", true) { toggle_play(); }
+		if menu(c, "Add", 277.0, 480.0) { var last byte[>..] = []; for k in kits::ADD { if k.group != last[..] { last.clear(); last.append(k.group); row(c, 24.0, 1); ui::label_colored(c, k.group, left_(), ui::Color { 120, 190, 255, 255 }); row(c, 24.0, 2); } if ui::combo_item_label(c, k.name, left_()) { put_new(k.line); } } ui::combo_end(c); }
+		if menu(c, "New", 170.0, 200.0) { row(c, 24.0, 1); for n in kits::NAMES { if ui::combo_item_label(c, proper(n)[..], left_()) { cmd(str("new ", n)[..]); } } ui::combo_end(c); }
+		if menu(c, "Export", 230.0, 160.0) { row(c, 24.0, 1); if ui::combo_item_label(c, "Run in its own window", left_()) { cmd("run"); } if ui::combo_item_label(c, "Desktop game", left_()) { cmd("ship"); } if ui::combo_item_label(c, "Web page", left_()) { cmd("ship web"); } if ui::combo_item_label(c, "Write main.amni for code", left_()) { cmd("code"); } ui::combo_end(c); }
+		if ui::button_label(c, "Save") { cmd("save"); } if ui::button_label(c, "Undo") { cmd("undo"); } if ui::button_label(c, "Redo") { cmd("redo"); }
+		if tab(c, "Move", MODE == MOVE) { MODE = MOVE; } if tab(c, "Turn", MODE == TURN) { MODE = TURN; } if tab(c, "Size", MODE == SIZE) { MODE = SIZE; } var sn = SNAP; let _s = ui::checkbox_label(c, "Snap", sn); SNAP = sn;
+		var f = edit::leaf(forge::DOC[..]); var st byte[>..] = []; st.append(str("   ", f[..], if forge::DIRTY { " *" } else { "" })); say(c, st[..]);
+	}
+	ui::end(c);
+}
+fn panels(c ui::Context) {
+	if play::ON { if !gfx::mouse_relative() { let wide = if play::HELD { 340 } else { 114 }; if ui::begin(c, "Playing", ui::rect(W / 2 - wide / 2, 7, wide, 40), (ui::WINDOW_NO_SCROLLBAR | ui::WINDOW_BORDER) as int) { row(c, 26.0, if play::HELD { 2 } else { 1 }); if tab(c, "Stop", true) { toggle_play(); } if play::HELD { say(c, "An agent is testing"); } } ui::end(c); } return; } bar(c); let plain = (ui::WINDOW_BORDER | ui::WINDOW_TITLE) as int;
+	if ui::begin(c, "Scene", ui::rect(0, TOP, LEFT, H - TOP - LOW), plain) { ui::layout_row_template_begin(c, 28.0); ui::layout_row_template_push_static(c, 34.0); ui::layout_row_template_push_dynamic(c); ui::layout_row_template_end(c); say(c, "Find"); let _r = ui::edit_string(c, ui::EDIT_FIELD as int, FIND, ui::FILTER_DEFAULT as int); row(c, 22.0, 1); tree(c, -1, 0); } ui::end(c);
+	if ui::begin(c, "Details", ui::rect(W - RIGHT, TOP, RIGHT, H - TOP - LOW), plain) { details(c); if PROP_DRAG && !gfx::mouse_down(1) { edit::drag_end(); PROP_DRAG = false; } } ui::end(c);
+	if ui::begin(c, "Log", ui::rect(0, H - LOW, W, LOW), (ui::WINDOW_BORDER | ui::WINDOW_NO_SCROLLBAR) as int) {
+		ui::layout_row_template_begin(c, 28.0); ui::layout_row_template_push_dynamic(c); ui::layout_row_template_push_static(c, 57.0); ui::layout_row_template_push_static(c, 130.0); ui::layout_row_template_push_static(c, 230.0); ui::layout_row_template_end(c);
+		let r = ui::edit_string(c, (ui::EDIT_FIELD | ui::EDIT_SIG_ENTER) as int, CMD, ui::FILTER_DEFAULT as int); if (r & 16 > 0 || ui::button_label(c, "Do")) && CMD.len > 0 { var t byte[>..] = []; t.append(CMD[..]); CMD.clear(); cmd(t[..]); }
+		var p = forge::PAUSED; let _s = ui::checkbox_label(c, "Pause agents", p); forge::PAUSED = p; var ag byte[>..] = []; if forge::ON { ag.append(str("Agents: 127.0.0.1:", forge::PORT, "/mcp")); } else { ag.append("Agent link is off"); } say(c, ag[..]);
+		row(c, 19.0, 1); let n = forge::FEED.len; for k in max(n - 4, 0)..n { say(c, forge::FEED[k].t[..]); } if n == 0 { say(c, "Type a command, for example:  + cube Crate @0,3,0 #a74 body:20      help lists every word"); }
+	} ui::end(c);
+	if WELCOME && forge::FEED.len > 0 { WELCOME = false; } if WELCOME { if ui::begin(c, "Start a game", ui::rect(W / 2 - 170, H / 2 - 170, 340, 270), plain) { row(c, 24.0, 1); say(c, "Pick a start. Press Play right away."); row(c, 32.0, 1); for n in kits::NAMES { if ui::button_label(c, proper(n)[..]) { cmd(str("new ", n)[..]); WELCOME = false; } } } ui::end(c); }
+}
+fn axis_of(k int) edit::R3 { edit::R3 { if k == 0 { 1.0 } else { 0.0 }, if k == 1 { 1.0 } else { 0.0 }, if k == 2 { 1.0 } else { 0.0 } } }
+fn pivot() edit::R3 { let m = edit::world(SEL); edit::R3 { m.c3.x as real, m.c3.y as real, m.c3.z as real } }
+fn gsize(p edit::R3) real { let d = edit::rsub(p, edit::r3(CAM.eye)); sqrt(edit::rdot(d, d)) * 0.16 }
+fn seg_dist(px real, py real, ax real, ay real, bx real, by real) real { let dx = bx - ax; let dy = by - ay; let l = dx * dx + dy * dy; let t = if l > 0.0 { clamp(((px - ax) * dx + (py - ay) * dy) / l, 0.0, 1.0) } else { 0.0 }; let qx = ax + dx * t - px; let qy = ay + dy * t - py; sqrt(qx * qx + qy * qy) }
+fn ring_pt(p edit::R3, k int, a real, r real) edit::R3 { let u = axis_of((k + 1) % 3); let v = axis_of((k + 2) % 3); edit::radd(p, edit::radd(edit::rmul(u, cos(a) * r), edit::rmul(v, sin(a) * r))) }
+fn hover_axis(mx real, my real) int {
+	if edit::idx(SEL) < 0 || !movable(edit::E[edit::idx(SEL)]) { return -1; } if SEL < 0 || edit::idx(SEL) < 0 { return -1; }
+	let p = pivot(); let g = gsize(p); let x0, y0 = edit::project(CAM, p);
+	var best = -1; var bd = 9.0;
+	for k in 3 {
+		if MODE == TURN {
+			for s in 48 { let ax, ay = edit::project(CAM, ring_pt(p, k, s as real * 0.1309, g)); let bx, by = edit::project(CAM, ring_pt(p, k, (s + 1) as real * 0.1309, g)); let d = seg_dist(mx, my, ax, ay, bx, by); if d < bd { bd = d; best = k; } }
+		} else { let x1, y1 = edit::project(CAM, edit::radd(p, edit::rmul(axis_of(k), g))); let d = seg_dist(mx, my, x0, y0, x1, y1); if d < bd { bd = d; best = k; } }
+	}
+	best
+}
+fn quad(vs TextVtx[>..]&, ax real, ay real, bx real, by real, w real, c byte[4]) {
+	let dx = bx - ax; let dy = by - ay; let l = max(sqrt(dx * dx + dy * dy), 1.0e-6); let nx = -dy / l * w * 0.5; let ny = dx / l * w * 0.5;
+	let n = float2 { -1.0, -1.0 };
+	let p0 = TextVtx { pos: float2 { (ax + nx) as f32, (ay + ny) as f32 }, uv: n, col: c }; let p1 = TextVtx { pos: float2 { (bx + nx) as f32, (by + ny) as f32 }, uv: n, col: c };
+	let p2 = TextVtx { pos: float2 { (bx - nx) as f32, (by - ny) as f32 }, uv: n, col: c }; let p3 = TextVtx { pos: float2 { (ax - nx) as f32, (ay - ny) as f32 }, uv: n, col: c };
+	vs.append([p0, p1, p2, p0, p2, p3]);
+}
+fn draw_gizmo(target gfx::Texture, hot int) {
+	if edit::idx(SEL) < 0 || !movable(edit::E[edit::idx(SEL)]) { return; } if SEL < 0 || edit::idx(SEL) < 0 { return; }
+	var vs TextVtx[>..] = [];
+	let p = pivot(); let g = gsize(p); let x0, y0 = edit::project(CAM, p);
+	let cols = [[230 as byte, 60, 60, 255], [80 as byte, 210, 80, 255], [70 as byte, 120, 240, 255]];
+	for k in 3 {
+		let c = if k == hot || k == AXIS { [255 as byte, 220, 40, 255] } else { cols[k] };
+		if MODE == TURN { for s in 48 { let ax, ay = edit::project(CAM, ring_pt(p, k, s as real * 0.1309, g)); let bx, by = edit::project(CAM, ring_pt(p, k, (s + 1) as real * 0.1309, g)); quad(vs, ax, ay, bx, by, 3.0, c); } }
+		else {
+			let x1, y1 = edit::project(CAM, edit::radd(p, edit::rmul(axis_of(k), g)));
+			quad(vs, x0, y0, x1, y1, 3.0, c);
+			if MODE == SIZE { sdf_rect(vs, (x1 - 5.0) as f32, (y1 - 5.0) as f32, 10.0, 10.0, c); } else { let dx = x1 - x0; let dy = y1 - y0; let l = max(sqrt(dx * dx + dy * dy), 1.0); quad(vs, x1 - dx / l * 12.0, y1 - dy / l * 12.0, x1, y1, 9.0, c); }
+		}
+	}
+	sdf_draw(target, W, H, vs);
+}
+fn apply_drag(mx real, my real) {
+	let p = pivot(); let a = axis_of(AXIS);
+	var e = START;
+	if MODE == MOVE {
+		let d = edit::drag_axis(CAM, p, a, GRAB_X, GRAB_Y, mx, my);
+		let w0 = edit::world(SEL); let nw = edit::radd(p, edit::rmul(a, d));
+		var tw = [nw.x, nw.y, nw.z]; if SNAP { for k in 3 { if k == AXIS { tw[k] = edit::snap(tw[k], 0.25); } } }
+		let pw = if START.parent >= 0 { edit::world(START.parent) } else { gfx::mat4_identity };
+		let l = linalg::point(linalg::inverse(pw), float3 { tw[0] as f32, tw[1] as f32, tw[2] as f32 });
+		let _w = w0; e.t = l;
+	} else if MODE == TURN {
+		var ang = edit::drag_rotate(CAM, p, a, GRAB_X, GRAB_Y, mx, my) * 57.29577951308232;
+		if SNAP { ang = edit::snap(ang, 15.0); }
+		let pw = if START.parent >= 0 { edit::world(START.parent) } else { gfx::mat4_identity };
+		let la = linalg::unit3(linalg::direction(linalg::inverse(pw), float3 { a.x as f32, a.y as f32, a.z as f32 }));
+		e.r = linalg::qnorm(linalg::qmul(linalg::qaxis(la, (ang * 0.017453292519943295) as f32), START.r));
+	} else {
+		var f = edit::drag_scale(CAM, p, a, GRAB_X, GRAB_Y, mx, my); f = max(f, 0.01);
+		if AXIS == 0 { e.s.x = START.s.x * f as f32; } else if AXIS == 1 { e.s.y = START.s.y * f as f32; } else { e.s.z = START.s.z * f as f32; }
+	}
+	edit::set(e); forge::DIRTY = true;
+}
+fn orbit(dx f32, dy f32) {
+	let t = edit::r3(CAM.target); let v = edit::rsub(edit::r3(CAM.eye), t); let r = sqrt(edit::rdot(v, v));
+	var yaw = atan2(v.z, v.x) + dx as real * 0.008; var pitch = asin(clamp(v.y / r, -0.99, 0.99)) + dy as real * 0.008; pitch = clamp(pitch, -1.45, 1.45);
+	CAM.eye = float3 { (t.x + r * cos(pitch) * cos(yaw)) as f32, (t.y + r * sin(pitch)) as f32, (t.z + r * cos(pitch) * sin(yaw)) as f32 };
+}
+fn zoom(k f32) { let t = CAM.target; CAM.eye = float3 { t.x + (CAM.eye.x - t.x) * k, t.y + (CAM.eye.y - t.y) * k, t.z + (CAM.eye.z - t.z) * k }; }
+fn pan(dx f32, dy f32) { let f, s, u = edit::basis(CAM); let _f = f; let v = edit::rsub(edit::r3(CAM.eye), edit::r3(CAM.target)); let k = sqrt(edit::rdot(v, v)) * 0.0015; let m = edit::radd(edit::rmul(s, -dx as real * k), edit::rmul(u, dy as real * k)); CAM.eye = float3 { CAM.eye.x + m.x as f32, CAM.eye.y + m.y as f32, CAM.eye.z + m.z as f32 }; CAM.target = float3 { CAM.target.x + m.x as f32, CAM.target.y + m.y as f32, CAM.target.z + m.z as f32 }; }
+fn mark(vs TextVtx[>..]&, id int) {
+	let i = edit::idx(id); if i < 0 { return; } let m = edit::world(id); let lo, hi = edit::box(i); let f, _s, _u = edit::basis(CAM); var px real[>..] = []; var py real[>..] = [];
+	for k in 8 { let q = edit::r3(linalg::point(m, float3 { if k & 1 > 0 { hi.x } else { lo.x }, if k & 2 > 0 { hi.y } else { lo.y }, if k & 4 > 0 { hi.z } else { lo.z } })); if edit::rdot(edit::rsub(q, edit::r3(CAM.eye)), f) < 0.1 { return; } let x, y = edit::project(CAM, q); px.push(x); py.push(y); }
+	for k in 8 { for b in [1, 2, 4] { if k & b == 0 { quad(vs, px[k], py[k], px[k + b], py[k + b], 1.5, [255, 190, 40, 200]); } } }
+}
+fn badges(target gfx::Texture) {
+	var vs TextVtx[>..] = []; let f, _s, _u = edit::basis(CAM); mark(vs, SEL);
+	for e in edit::E { if edit::solid(e.kind) || e.kind == edit::MODEL || e.kind == edit::TERRAIN || e.kind == edit::PLANT || e.kind == edit::WORLD || e.kind == edit::DEF || e.kind == edit::RULE || e.kind == edit::TEXT || e.kind == edit::SCATTER || e.kind == edit::WATER { continue; } let m = edit::world(e.id); let q = edit::r3(float3 { m.c3.x, m.c3.y, m.c3.z }); if edit::rdot(edit::rsub(q, edit::r3(CAM.eye)), f) < 0.1 { continue; } let x, y = edit::project(CAM, q); let w = sdf_text_w(e.name[..], 14.0) as real; sdf_rect(vs, (x - w * 0.5 - 4.0) as f32, (y - 9.0) as f32, (w + 8.0) as f32, 18.0, [20, 24, 32, 170]); sdf_text(vs, (x - w * 0.5) as f32, (y - 7.0) as f32, 14.0, e.name[..], if edit::lamp(e.kind) { [255, 220, 130, 255] } else { [190, 215, 255, 255] }, 1, false); }
+	if vs.len > 0 { sdf_draw(target, W, H, vs); }
+}
+fn clean_name(p const byte[:]) byte[>..] { var l = edit::leaf(p); var out byte[>..] = []; for c in l { if c == 46 { break; } if isalpha(c) || c == 95 || out.len > 0 && c >= 48 && c <= 57 { out.push(c); } } if out.len == 0 { out.append("Model"); } out }
+fn drops() {
+	for p in gfx::dropped_files() { var l = edit::leaf(p[..]); if ends_with(l[..], ".forge") { cmd(str("load ", l[..])[..]); continue; } var safe byte[>..] = []; for c in l { safe.push(if c <= 32 || c == 58 || c == 34 { 95 as byte } else { c }); }
+		var raw byte[>..] = []; if !read_file(p[..], raw) { forge::note(str("could not read ", l[..])[..]); continue; } var more byte[..240][>..] = []; forge::uris(safe[..], raw[..], more); var from = edit::folder(p[..]); var missing = 0; var n = clean_name(l[..]);
+		if from[..] != forge::ROOT[..] { var have byte[>..] = []; let base = str(safe[..]); var k = 1; while read_file(str(forge::ROOT[..], "/", safe[..])[..], have) && have[..] != raw[..] { k += 1; have.clear(); safe.clear(); safe.append(str(k, "_", base[..])); } if !write_file(str(forge::ROOT[..], "/", safe[..])[..], raw[..]) { forge::note(str("could not copy ", l[..])[..]); continue; } for m in more { var part byte[>..] = []; if !read_file(str(from[..], "/", m[..])[..], part) { missing += 1; continue; } let to = str(forge::ROOT[..], "/", m[..]); if contains(m[..], "/") { let d = edit::folder(to[..]); forge::folder(d[..]); } let _w = file_mtime(to[..]) >= 0 || write_file(to[..], part[..]); } } if missing > 0 { forge::note(str(l[..], " points to ", missing, if missing == 1 { " file" } else { " files" }, " that did not come with it")[..]); }
+		if ends_with(l[..], ".glb") || ends_with(l[..], ".gltf") { put_new(str("+ model ", n[..], " ", safe[..])[..]); } else if ends_with(l[..], ".wav") || ends_with(l[..], ".ogg") { put_new(str("+ sound ", n[..], " ", safe[..])[..]); } else if lang::is_file(safe[..]) && edit::idx(SEL) >= 0 { cmd(str("= ", edit::E[edit::idx(SEL)].name[..], " tex:", safe[..])[..]); } else { forge::note(str("drop a model, sound, picture or .forge scene, not ", l[..])[..]); } }
+}
+fn input(c ui::Context) {
+	let mp = gfx::mouse_pos(); let mx = mp.x as real; let my = mp.y as real; let over = ui::window_is_any_hovered(c); let busy = ui::item_is_any_active(c) || TYPING; let ctrl = gfx::key_down("Left Ctrl") || gfx::key_down("Right Ctrl");
+	if gfx::key_pressed("F5") { toggle_play(); return; }
+	if play::ON { if gfx::key_pressed("Escape") { toggle_play(); return; } if !play::HELD { play::MOUSE = !over || gfx::mouse_relative(); if gfx::mouse_pressed(1) && !over { capture(true); } play::poll(); return; } }
+	if AXIS >= 0 { if gfx::mouse_down(1) && edit::idx(SEL) >= 0 { apply_drag(mx, my); } else { edit::drag_end(); AXIS = -1; } } else if gfx::mouse_pressed(1) && !over { let h = hover_axis(mx, my); if h >= 0 { AXIS = h; GRAB_X = mx; GRAB_Y = my; START = edit::E[edit::idx(SEL)]; edit::drag_begin(); } else { SEL = edit::pick(CAM, mx, my); } }
+	if !over { let md = gfx::mouse_delta(); if gfx::mouse_down(3) { orbit(md.x, md.y); } if gfx::mouse_down(2) { pan(md.x, md.y); } let wh = gfx::mouse_wheel(); if wh != 0.0 { zoom(if wh > 0.0 { 0.9 } else { 1.0 / 0.9 }); } }
+	if busy { return; }
+	if gfx::mouse_down(3) { let f, s, _u = edit::basis(CAM); let a = (if gfx::key_down("W") { 1.0 } else { 0.0 }) - (if gfx::key_down("S") { 1.0 } else { 0.0 }); let b = (if gfx::key_down("D") { 1.0 } else { 0.0 }) - (if gfx::key_down("A") { 1.0 } else { 0.0 }); let g = edit::radd(edit::rmul(f, a), edit::rmul(s, b)); let k = 0.17 * (if gfx::key_down("Left Shift") { 3.0 } else { 1.0 }); let d = float3 { (g.x * k) as f32, (g.y * k) as f32, (g.z * k) as f32 }; CAM.eye = CAM.eye + d; CAM.target = CAM.target + d; return; }
+	if ctrl { if gfx::key_pressed("Z") { cmd("undo"); } if gfx::key_pressed("Y") { cmd("redo"); } if gfx::key_pressed("S") { cmd("save"); } if gfx::key_pressed("D") && edit::idx(SEL) >= 0 { cmd(str("copy ", edit::E[edit::idx(SEL)].name[..], " @~1,0,0")[..]); } return; }
+	if gfx::key_pressed("W") { MODE = MOVE; } if gfx::key_pressed("E") { MODE = TURN; } if gfx::key_pressed("R") { MODE = SIZE; } if gfx::key_pressed("Delete") && edit::idx(SEL) >= 0 { edit::remove(SEL); SEL = -1; forge::DIRTY = true; } if gfx::key_pressed("F") && edit::idx(SEL) >= 0 { lang::frame_on(CAM, SEL); }
+}
+fn draw(c ui::Context, target gfx::Texture, live bool) {
+	panels(c); let cam = forge::view_cam(CAM); editview::camera(cam); editview::sync(); s3d::render(target); play::PAD = if play::ON { [0.0, 0.0, 0.0, 0.0] } else { [LEFT as real, TOP as real, RIGHT as real, LOW as real] }; play::hud(target, cam); play::PAD = [0.0, 0.0, 0.0, 0.0];
+	if !play::ON { badges(target); let mp = gfx::mouse_pos(); draw_gizmo(target, if live { hover_axis(mp.x as real, mp.y as real) } else { -1 }); } ui::render(c, target);
+}
+fn main() {
+	var path byte[>..] = []; if arg_count() > 1 { arg(1, path); } else { path.append(if file_mtime("scene.forge") < 0 && file_mtime("scene.json") > 0 { "scene.json" } else { "scene.forge" }); }
+	var shot byte[>..] = []; let headless = env("EDIT_SHOT", shot); var serve byte[>..] = []; let server = env("FORGE_HEADLESS", serve); var port byte[>..] = []; var portn = 41770; if env("FORGE_PORT", port) { let n, ok = parse_int(port[..]); if ok { portn = n; } }
+	if headless || server { if !gfx::open_headless(64, 64) { print("forge: no GPU device"); exit(1); } play::SHUT = true; } else if !gfx::open("Helium Forge", W, H) { print("forge: cannot open a window: ", gfx::error()[..]); exit(1); }
+	forge::open_doc(path[..]); forge::HEADLESS = server; editview::sky(); let _f = sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf")); if !lang::load_file(forge::DOC[..]) { cmd("new blank"); WELCOME = !headless && !server; forge::FEED.clear(); } editview::size(W, H); let c = ui::create_from_memory(embed_file("../../lib/uikit/fonts/Inter-Medium.ttf"), 16.0); ui::style_from_table(c, THEME[..]); ui::style_shape(c, 5.0, 1.0); var todo byte[>..] = []; if env("EDIT_DO", todo) { cmd(todo[..]); for l in forge::FEED { print(l.t[..]); } }
+	if headless { let t = gfx::render_target(W, H, gfx::RGBA8); var many = 4; var fr byte[>..] = []; if env("EDIT_FRAMES", fr) { let n, ok = parse_int(fr[..]); if ok { many = max(n, 1); } } var took real[>..] = []; for k in many { let a = gfx::time(); ui::input_begin(c); ui::input_end(c); editview::tick(0.016); draw(c, t, false); gfx::finish(); if k >= 10 { let ms = (gfx::time() - a) * 1000.0; var at = took.len; took.push(ms); while at > 0 && took[at - 1] > ms { took[at] = took[at - 1]; at -= 1; } took[at] = ms; } if gfx::time() - a > 0.7 && k > 3 { print("forge: a frame took ", (gfx::time() - a) * 1000.0, " ms, stopping"); break; } } if took.len > 0 { print("forge: ", took[took.len / 2], " ms a frame, ", took[took.len / 10], " at best"); } let _p = gfx::save_png(t, shot[..]); print("forge: picture saved to ", shot[..]); }
+	else {
+		if portn > 0 && !forge::start(portn) { print("forge: agent port busy"); } var last = time_ns();
+		if server { while gfx::frame() && !forge::QUIT { forge::pump(CAM, SEL); sleep(0.004); } }
+		else { while gfx::frame() { let n = time_ns(); let dt = min((n - last) as real * 1.0e-9, 0.1); last = n; if gfx::SW != W || gfx::SH != H { W = gfx::SW; H = gfx::SH; CAM.w = W as f32; CAM.h = H as f32; editview::size(W, H); } forge::pump(CAM, SEL); ui::input_from_gfx(c); drops(); input(c); if play::ON { if !play::HELD { play::step(dt); } } else { editview::tick(dt); } draw(c, gfx::screen(), true); } }
+	}
+	if play::ON { play::stop(); } editview::reset(); gfx::close();
+}
+```
