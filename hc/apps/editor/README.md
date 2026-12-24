@@ -130,30 +130,30 @@ A finished game costs an agent one line and a short reply. This table counts tha
 
 | Game | Things | Template | Written out | Difference |
 | --- | --- | --- | --- | --- |
-| Platformer | 40 | 61 | 1,658 | 27 times fewer |
-| Village | 360 | 56 | 14,438 | 257 times fewer |
-| Mystery | 62 | 40 | 1,730 | 43 times fewer |
-| Heist | 114 | 52 | 4,384 | 84 times fewer |
-| Shooter | 83 | 45 | 3,159 | 70 times fewer |
-| Survival | 33 | 56 | 1,261 | 22 times fewer |
-| Defense | 30 | 60 | 1,180 | 19 times fewer |
-| Racer | 158 | 56 | 6,014 | 107 times fewer |
-| Runner | 20 | 54 | 682 | 12 times fewer |
-| Puzzle | 36 | 43 | 1,378 | 32 times fewer |
-| Maze | 91 | 53 | 3,720 | 70 times fewer |
-| Island | 25 | 50 | 884 | 17 times fewer |
-| All twelve | | 626 | 40,488 | 64 times fewer |
+| Platformer | 33 | 61 | 1,388 | 23 times fewer |
+| Village | 69 | 55 | 2,364 | 43 times fewer |
+| Mystery | 53 | 40 | 1,422 | 36 times fewer |
+| Heist | 115 | 52 | 4,696 | 90 times fewer |
+| Shooter | 79 | 45 | 3,088 | 69 times fewer |
+| Survival | 29 | 56 | 1,169 | 21 times fewer |
+| Defense | 14 | 60 | 587 | 10 times fewer |
+| Racer | 23 | 55 | 822 | 15 times fewer |
+| Runner | 30 | 54 | 913 | 17 times fewer |
+| Puzzle | 36 | 43 | 1,444 | 34 times fewer |
+| Maze | 92 | 53 | 3,956 | 75 times fewer |
+| Island | 23 | 50 | 888 | 18 times fewer |
+| All twelve | | 624 | 22,737 | 36 times fewer |
 
-Counted with the Qwen tokenizer. Granite gives 59 times fewer for all twelve.
+Counted with the Qwen tokenizer. Granite gives 34 times fewer for all twelve.
 
-The camp above and its sunset change, written for Forge and as a Blender Python script that uses the same models and surfaces:
+The camp above and its sunset change, written for Forge and as a Blender Python script that uses the same models and surfaces. The Blender script was written by hand and has not been run in Blender:
 
 | Tokenizer | Forge | Blender Python | Difference |
 | --- | --- | --- | --- |
 | Qwen | 241 | 2,148 | 8.9 times fewer |
 | Granite | 211 | 2,467 | 11.7 times fewer |
 
-The `forge` tool description adds about 700 tokens once per session. A normal reply such as `+9 ~1` is about 5.
+The `forge` tool description adds about 750 tokens once per session. A normal reply such as `+9 ~1` is about 5.
 
 ## Frame times
 
