@@ -15,10 +15,11 @@ TLS_HANDSHAKE := 1
 TLS_OPEN := 2
 TLS_CLOSED := 3
 TLS_GROUP_X25519_MLKEM768 := 0x11EC
-struct Tls { fd int = -1, host byte[>..] = [], st int = 0, err byte[>..] = [], suite int = 0, hk int = 0, alg int = 0, kl int = 0, rbuf byte[>..] = [], hs byte[>..] = [], tr byte[>..] = [], wbuf byte[>..] = [], rk byte[>..] = [], riv byte[>..] = [], rseq u64 = 0, wk byte[>..] = [], wiv byte[>..] = [], wseq u64 = 0, renc bool = false, wenc bool = false, xpriv byte[>..] = [], ppriv byte[>..] = [], pqpriv byte[>..] = [], pqpub byte[>..] = [], crand byte[>..] = [], sid byte[>..] = [], hsec byte[>..] = [], cs byte[>..] = [], ss byte[>..] = [], cap byte[>..] = [], hrr bool = false, group int = 0, cookie byte[>..] = [], certs crypto::Cert[>..] = [], verify int = -1, pin byte[>..] = [], creq bool = false, crctx byte[>..] = [], app byte[>..] = [], alpn byte[>..] = [], ccs bool = false, addrs byte[>..][>..] = [], ai int = 0, v12 bool = false, srand byte[>..] = [], ems bool = false, ecs bool = false, pms byte[>..] = [], kpub byte[>..] = [], ms byte[>..] = [], plain bool = false, kx int = 0, srv bool = false, quic bool = false, cert byte[>..] = [], key byte[>..] = [], sel byte[>..] = [], want byte[>..] = [], only int = 0, alert int = 0, tp byte[>..] = [], ptp byte[>..] = [], qo byte[>..][>..] = [], qs byte[>..][>..] = [], wl int = 0, rl int = 0, nx byte[>..] = [], req_cl bool = false, cl_certs byte[>..][>..] = [], cl_kalg int = 0, cl_kcurve int = 0, cl_priv byte[>..] = [], srv_alpn byte[>..][>..] = [], cl_roots crypto::Cert[>..] = [], cn_sent bool = false, insecure bool = false }
+struct Tls { fd int = -1, host byte[>..] = [], st int = 0, err byte[>..] = [], suite int = 0, hk int = 0, alg int = 0, kl int = 0, rbuf byte[>..] = [], hs byte[>..] = [], tr byte[>..] = [], wbuf byte[>..] = [], rk byte[>..] = [], riv byte[>..] = [], rseq u64 = 0, wk byte[>..] = [], wiv byte[>..] = [], wseq u64 = 0, renc bool = false, wenc bool = false, xpriv byte[>..] = [], ppriv byte[>..] = [], pqpriv byte[>..] = [], pqpub byte[>..] = [], crand byte[>..] = [], sid byte[>..] = [], hsec byte[>..] = [], cs byte[>..] = [], ss byte[>..] = [], cap byte[>..] = [], hrr bool = false, group int = 0, cookie byte[>..] = [], certs crypto::Cert[>..] = [], verify int = -1, pin byte[>..] = [], creq bool = false, crctx byte[>..] = [], app byte[>..] = [], alpn byte[>..] = [], ccs bool = false, addrs byte[>..][>..] = [], ai int = 0, v12 bool = false, srand byte[>..] = [], ems bool = false, ecs bool = false, pms byte[>..] = [], kpub byte[>..] = [], ms byte[>..] = [], plain bool = false, kx int = 0, srv bool = false, quic bool = false, cert byte[>..] = [], key byte[>..] = [], sel byte[>..] = [], want byte[>..] = [], only int = 0, alert int = 0, tp byte[>..] = [], ptp byte[>..] = [], qo byte[>..][>..] = [], qs byte[>..][>..] = [], wl int = 0, rl int = 0, nx byte[>..] = [], req_cl bool = false, cl_certs byte[>..][>..] = [], cl_kalg int = 0, cl_kcurve int = 0, cl_priv byte[>..] = [], srv_alpn byte[>..][>..] = [], cl_roots crypto::Cert[>..] = [], cn_sent bool = false, insecure bool = false, trust byte[>..] = [] }
 struct TlsSrvCfg { certs byte[>..][>..] = [], kalg int = 0, kcurve int = 0, priv byte[>..] = [], alpn byte[>..][>..] = [], client_roots crypto::Cert[>..] = [], require_client bool = false }
 var ROOTS crypto::Cert[>..]
 var PINS byte[>..][>..]
+var MIDS crypto::Cert[>..]
 var ROOTS_TRIED bool
 var CL_CERTS byte[>..][>..]
 var CL_KALG int
@@ -26,7 +27,12 @@ var CL_KCURVE int
 var CL_PRIV byte[>..]
 HRR_RAND := "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
 tls_add_roots(pem const byte[:]) int: c := crypto::x509_pem(pem); ROOTS.append(c[..]); c.len
-tls_clear_roots(): ROOTS.clear(); PINS.clear(); ROOTS_TRIED = false;
+tls_add_mids(pem const byte[:]) int: c := crypto::x509_pem(pem); for i c.len { if c[i].ca { MIDS.push(copy(c[i])) } } c.len
+tls_clear_roots(): ROOTS.clear(); PINS.clear(); MIDS.clear(); ROOTS_TRIED = false;
+tls_judge(certs const crypto::Cert[:], host const byte[:], mids const crypto::Cert[:]) int:
+	v := crypto::x509_verify(certs, host, time() as! int, ROOTS)
+	if v != crypto::X509_UNTRUSTED || certs.len == 0 || mids.len == 0: return v
+	all crypto::Cert[>..] ~= []; all.append(certs); all.append(mids); crypto::x509_verify(all, host, time() as! int, ROOTS)
 tls_system_roots() int:
 	if ROOTS_TRIED || ROOTS.len > 0: return ROOTS.len
 	ROOTS_TRIED = true; pem byte[>..] ~= []; f byte[>..] ~= []; d byte[>..] ~= []; ls byte[>..] ~= []
@@ -330,9 +336,10 @@ on_hs(t Tls&, ty int, b const byte[:], raw const byte[:]) int:
 	if t.st == 3 || t.st == 12:
 		if ty != 11 || !parse_certs(t, b) || t.certs.len == 0: return tl_fail(t, "bad Certificate")
 		if t.want.len == 0: tls_system_roots()
-		t.pin = crypto::sha256(t.certs[0].spki); t.verify = crypto::x509_verify(t.certs, t.host, time() as! int, ROOTS); ch := crypto::sha256(t.certs[0].raw)
+		t.pin = crypto::sha256(t.certs[0].spki); t.verify = tls_judge(t.certs, t.host, MIDS); ch := crypto::sha256(t.certs[0].raw)
 		pinned ~= t.want.len > 0 && (crypto::ct_eq(t.want, ch) || crypto::ct_eq(t.want, t.pin))
 		for p PINS: if t.want.len == 0 && (p[..] == t.pin[..] || p[..] == ch[..]) { pinned = true }
+		if t.want.len == 0: for i t.trust.len / 32 { if t.trust[i * 32..i * 32 + 32] == t.pin[..] { pinned = true } }
 		if !t.insecure && (t.want.len > 0 || t.verify != crypto::X509_OK) && !pinned: return tl_fail(t, str("certificate rejected (", t.verify, ")"), 42)
 		t.st = if t.v12 { 13 } else { 4 }; return TLS_HANDSHAKE
 	if t.st == 13:

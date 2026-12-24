@@ -15,7 +15,7 @@ KEY_RSA := 1
 KEY_EC := 2
 KEY_ED25519 := 3
 struct Der { tag int = -1, i int = 0, s int = 0, n int = 0, e int = 0 }
-struct Cert { raw byte[>..] = [], tbs byte[>..] = [], salg byte[>..] = [], sparams byte[>..] = [], sig byte[>..] = [], issuer byte[>..] = [], subject byte[>..] = [], nb int = 0, na int = 0, kalg int = 0, kcurve int = 0, kpub byte[>..] = [], rn byte[>..] = [], re byte[>..] = [], spki byte[>..] = [], ca bool = false, plen int = -1, ku int = -1, server bool = true, client bool = true, dns byte[>..][>..] = [], ips byte[>..][>..] = [], crit bool = false }
+struct Cert { raw byte[>..] = [], tbs byte[>..] = [], salg byte[>..] = [], sparams byte[>..] = [], sig byte[>..] = [], issuer byte[>..] = [], subject byte[>..] = [], nb int = 0, na int = 0, kalg int = 0, kcurve int = 0, kpub byte[>..] = [], rn byte[>..] = [], re byte[>..] = [], spki byte[>..] = [], ca bool = false, plen int = -1, ku int = -1, server bool = true, client bool = true, dns byte[>..][>..] = [], ips byte[>..][>..] = [], crit bool = false, aia byte[>..][>..] = [] }
 der_at(d const byte[:], i int, lim int) Der:
 	bad := Der{}
 	if i + 2 > lim || d[i] & 0x1F == 0x1F: return bad
@@ -91,6 +91,10 @@ ext_parse(c Cert&, d const byte[:], ex Der) bool:
 			b, ok3 := kids(d, inner)
 			if !ok3: return false
 			for x b: if x.tag == 0x82 { s byte[>..] ~= []; for ch d[x.s..x.e] { s.push(if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }) } c.dns.push(s) } else if x.tag == 0x87 { s byte[>..] ~= []; s.append(d[x.s..x.e]); c.ips.push(s) }
+		else if oid_is(d, f[0], "2b06010505070101"):
+			b, ok3 := kids(d, inner)
+			if !ok3: return false
+			for x b: q, ok4 := kids(d, x); if ok4 && q.len == 2 && oid_is(d, q[0], "2b06010505073002") && q[1].tag == 0x86 { c.aia.push(str(d[q[1].s..q[1].e])) }
 		else if crit: c.crit = true
 	true
 x509_parse(d const byte[:]) Cert, bool:

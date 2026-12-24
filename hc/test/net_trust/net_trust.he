@@ -1,0 +1,32 @@
+use std
+use os
+use crypto.hash
+use crypto.x509
+use net.sock
+use net.tls
+ROOT := "-----BEGIN CERTIFICATE-----\nMIIBqjCCAVCgAwIBAgIUWqdYz/umxJdQoBxBDfcCZrzNtSQwCgYIKoZIzj0EAwIw\nMjEUMBIGA1UECgwLSGVsaXVtIFRlc3QxGjAYBgNVBAMMEUhlbGl1bSBUcnVzdCBS\nb290MCAXDTI2MTIyNDAyNTYzM1oYDzIwNzYwNDA1MDI1NjMzWjAyMRQwEgYDVQQK\nDAtIZWxpdW0gVGVzdDEaMBgGA1UEAwwRSGVsaXVtIFRydXN0IFJvb3QwWTATBgcq\nhkjOPQIBBggqhkjOPQMBBwNCAATgf0DxIMzrskCR43ohCIYqJPGmX+Cf7caEVFP+\nHW/wvLUapcE7zhLNl8XFiKg9S4o2kVkRtdYomuTkZQaZr+6ao0IwQDAdBgNVHQ4E\nFgQUivn0E1RmhajeeRZHj4YqEs6+5OAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8B\nAf8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIhAJChIskdtGVfKsD+ORz7BKZ7DMmY\nio3lYiw+Yle0q4kAAiBG1lNFf1Ab0iKb7MLHoaP4K/biF6Uy1sYMLwHF2GOjfg==\n-----END CERTIFICATE-----\n"
+MID := "-----BEGIN CERTIFICATE-----\nMIIBeDCCAR2gAwIBAgIUaqcf/GN1O95uK27+bO7rn78Z6kowCgYIKoZIzj0EAwIw\nMjEUMBIGA1UECgwLSGVsaXVtIFRlc3QxGjAYBgNVBAMMEUhlbGl1bSBUcnVzdCBS\nb290MCAXDTI2MTIyNDAyNTYzM1oYDzIwNzYwNDA1MDI1NjMzWjAeMRwwGgYDVQQD\nDBNIZWxpdW0gVHJ1c3QgTWlkZGxlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\nisbLPEUlXVD9FLoS1L2lzj4JqfttHawarDxdCpmERK/Q2rCeIJdgHtTd/950qJh/\nKGCI60SyURhQnDdDmXyFLaMjMCEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8E\nBAMCAgQwCgYIKoZIzj0EAwIDSQAwRgIhAO3EOVpF4GiQChs9lCD6lOrmU35z4KDg\navylglj7zLyrAiEAnWDnjETKbWPMnA4hqyDXJxyS/5YqlS/IUp0B/7LKCHo=\n-----END CERTIFICATE-----\n"
+LEAF := "-----BEGIN CERTIFICATE-----\nMIIB1DCCAXqgAwIBAgIUYTlsjfsXYrsFntDMIcdSnmGmiOwwCgYIKoZIzj0EAwIw\nHjEcMBoGA1UEAwwTSGVsaXVtIFRydXN0IE1pZGRsZTAgFw0yNjEyMjQwMjU2MzNa\nGA8yMDc2MDQwNTAyNTYzM1owJzERMA8GA1UECgwITGVhZiBPcmcxEjAQBgNVBAMM\nCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABOFiUPRpMoH+fvsJ\ntMjyapotUi4oxE1gRqFw8Dp8wQcMC6iayGux3UXu/qfadWtjTE2cxSooSo1aopUa\noF7pTFWjgYowgYcwFAYDVR0RBA0wC4IJbG9jYWxob3N0MBMGA1UdJQQMMAoGCCsG\nAQUFBwMBMFoGCCsGAQUFBwEBBE4wTDAoBggrBgEFBQcwAoYcaHR0cDovL2NlcnRz\nLmV4YW1wbGUvbWlkLmRlcjAgBggrBgEFBQcwAYYUaHR0cDovL29jc3AuZXhhbXBs\nZS8wCgYIKoZIzj0EAwIDSAAwRQIhAOa1UZtZHKZ1pI1V/cHeYNf4p4ZUyw/jw9o8\n5yWpf13XAiBQNovJL3xJkpGi0pAXj7Yn/1jwFxsy5ngEWNxHr404hA==\n-----END CERTIFICATE-----\n"
+KEY := "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgPXdmYNN9o/vGSnP9\nELHDrAaJZLEsH7duxafD9QaK8TqhRANCAAThYlD0aTKB/n77CbTI8mqaLVIuKMRN\nYEahcPA6fMEHDAuomshrsd1F7v6n2nVrY0xNnMUqKEqNWqKVGqBe6UxV\n-----END PRIVATE KEY-----\n"
+dial(trust const byte[:], want const byte[:]) byte[>..]:
+	cfg, cok := net::tls_srv_cfg(LEAF, KEY, "", ""); lfd := net::listen(net::addr("127.0.0.1", 0), 7); c ~= net::tls_open("localhost", net::local_port(lfd), ""); c.trust.append(trust); c.want.append(want)
+	sfd ~= -1; st ~= default<net::Tls>(); t0 := clock()
+	while clock() - t0 < 5.0:
+		if sfd < 0: sfd = net::accept(lfd); if sfd >= 0 { net::blocking(sfd, false); st = net::tls_accept(sfd, cfg) }
+		cr := net::tls_pump(c); sr := if sfd >= 0 { net::tls_pump(st) } else { net::TLS_HANDSHAKE }
+		if cr == net::TLS_ERR || (cr == net::TLS_OPEN && sr == net::TLS_OPEN): break
+		sleep_ms(1)
+	out := if net::tls_state(c) == net::TLS_OPEN { str("open ", c.verify) } else { str(c.err[..]) }
+	net::tls_close(c); if sfd >= 0 { net::tls_close(st) }; net::close(lfd); out
+main():
+	leaf := crypto::x509_pem(LEAF); pin := crypto::sha256(leaf[0].spki); other := crypto::sha256("other"); two byte[>..] ~= []; two.append(other[..]); two.append(pin[..])
+	print("aia ", leaf[0].aia.len, " ", leaf[0].aia[0])
+	net::tls_clear_roots(); net::tls_add_roots(ROOT)
+	print("missing issuer: ", dial("", ""))
+	print("trusted key: ", dial(two[..], ""))
+	print("other trusted key: ", dial(other[..], ""))
+	print("required other key: ", dial(pin[..], other[..]))
+	print("leaf is no issuer: ", net::tls_add_mids(LEAF), " ", dial("", ""))
+	print("bundled issuer: ", net::tls_add_mids(MID), " ", dial("", ""))
+	print("bundled issuer, other trusted key: ", dial(other[..], ""))
+	print("wrong name: ", net::tls_judge(leaf, "example.com", crypto::x509_pem(MID)))
