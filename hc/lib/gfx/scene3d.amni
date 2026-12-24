@@ -135,10 +135,12 @@ var gtao_falloff f32 = 0.1;
 var spec_occlusion = true;
 var ssr_on = false;
 var lite = false;
-var lite_made = false;
+var lit_made = -1;
 var lit_f gfx::Pipeline[>..] = [];
 var lit_l gfx::Pipeline[>..] = [];
 var lit_r gfx::Pipeline[>..] = [];
+var lit_rl gfx::Pipeline[>..] = [];
+var blend_all gfx::Pipeline[>..] = [];
 var sh_vs const byte[:] = "";
 var sh_fs const byte[:] = "";
 var sh_fl const byte[:] = "";
@@ -703,8 +705,7 @@ var imp_kind = -1;
 var imp_back gfx::Pipeline;
 var pipe_fade gfx::Pipeline[>..] = [];
 var fade_all gfx::Pipeline[>..] = [];
-var imp_f gfx::Pipeline;
-var imp_l gfx::Pipeline;
+var imp_all gfx::Pipeline[>..] = [];
 var last_vp gfx::mat4 = gfx::mat4_identity;
 var inst_dirty = true;
 var inst_all = false;
@@ -1242,8 +1243,6 @@ fn init(w int, h int, ow int, oh int) bool {
 	let fs = sh_fs;
 	let scr = embed_shader("shaders/screen.vert");
 	lit_use();
-	pipe_blend = gfx::pipeline(vs, fs, surface_desc(gfx::CULL_BACK, gfx::BLEND_ALPHA, false));
-	pipe_blend_back = gfx::pipeline(vs, fs, surface_desc(gfx::CULL_FRONT, gfx::BLEND_ALPHA, false));
 	var sd = surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true);
 	sd.depth_bias = 1.5;
 	sd.depth_bias_slope = 2.0;
@@ -2627,18 +2626,21 @@ fn asset_batches(asset int, si int, l int, d f32, vis bool, sub int, lead bool) 
 	}
 	out
 }
-fn fade_use() { if imp_f.id != 0 { pipe_imp = if lite { imp_l } else { imp_f }; let o = if lite { 4 } else { 0 }; pipe_fade = [fade_all[o], fade_all[o + 1], fade_all[o + 2], fade_all[o + 3]]; } }
+fn imp_make(g int) {
+	var sa = surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, true); sa.alpha_to_coverage = MSAA > 1;
+	let ff = if g == 0 { embed_shader("shaders/surface_fade.frag") } else if g == 1 { embed_shader("shaders/surface_lite_fade.frag") } else if g == 2 { embed_shader("shaders/surface_fade_rings.frag") } else { embed_shader("shaders/surface_lite_fade_rings.frag") };
+	imp_all[g] = gfx::pipeline(embed_shader("shaders/impostor.vert"), if g == 0 { embed_shader("shaders/impostor.frag") } else if g == 1 { embed_shader("shaders/impostor_lite.frag") } else if g == 2 { embed_shader("shaders/impostor_rings.frag") } else { embed_shader("shaders/impostor_lite_rings.frag") }, sa);
+	for q in 4 { fade_all[g * 4 + q] = lit_make(ff, if q < 2 { q } else { q + 2 }); }
+}
+fn fade_use() { if imp_all.len > 0 { let g = family(); if imp_all[g].id == 0 { imp_make(g); } pipe_imp = imp_all[g]; let o = g * 4; pipe_fade = [fade_all[o], fade_all[o + 1], fade_all[o + 2], fade_all[o + 3]]; } }
 fn imp_pipes() {
-	if imp_f.id != 0 { return; }
+	if imp_all.len > 0 { return; }
 	let vs = embed_shader("shaders/surface.vert");
 	let iv = embed_shader("shaders/impostor.vert");
 	let bf = embed_shader("shaders/impostor_bake.frag");
 	let sd = surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, true);
-	var sa = sd;
-	sa.alpha_to_coverage = MSAA > 1;
-	imp_f = gfx::pipeline(iv, embed_shader("shaders/impostor.frag"), sa);
-	imp_l = gfx::pipeline(iv, embed_shader("shaders/impostor_lite.frag"), sa);
-	for q in 2 { let ff = if q == 1 { embed_shader("shaders/surface_lite_fade.frag") } else { embed_shader("shaders/surface_fade.frag") }; fade_all.append([gfx::pipeline(vs, ff, sd), gfx::pipeline(vs, ff, surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true)), gfx::pipeline(vs, ff, gfx::PipelineDesc { cull: gfx::CULL_BACK, depth_test: true, depth_write: true, depth_compare: gfx::COMPARE_LESS_EQUAL, alpha_to_coverage: true }), gfx::pipeline(vs, ff, gfx::PipelineDesc { cull: gfx::CULL_NONE, depth_test: true, depth_write: true, depth_compare: gfx::COMPARE_LESS_EQUAL, alpha_to_coverage: true })][..]); }
+	for g in 4 { imp_all.push(gfx::Pipeline { .. }); for q in 4 { fade_all.push(gfx::Pipeline { .. }); } }
+	for g in 2 { imp_make(g); }
 	fade_use();
 	pipe_imp_depth = gfx::pipeline(iv, embed_shader("shaders/impostor_depth.frag"), sd);
 	pipe_imp_nd = gfx::pipeline(iv, embed_shader("shaders/impostor_normals.frag"), sd);
@@ -2893,6 +2895,7 @@ fn setup_cascades() {
 }
 
 fn fill_frame() {
+	if family() != lit_made { lit_use(); }
 	vsm_setup();
 	let fwd = forward();
 	frame_u.cascade_mat[0] = cascade_vp[0];
@@ -4135,19 +4138,24 @@ fn ssr_capture() {
 }
 fn cut_cover(m gltf::Material) bool { MSAA > 1 && alpha_to_coverage && m.alpha_mode == gltf::ALPHA_MASK }
 fn lit_make(f const byte[:], k int) gfx::Pipeline { gfx::pipeline(sh_vs, f, if k < 4 { surface_desc(if k % 2 == 0 { gfx::CULL_BACK } else { gfx::CULL_NONE }, gfx::BLEND_NONE, k < 2) } else { gfx::PipelineDesc { cull: if k == 4 { gfx::CULL_BACK } else { gfx::CULL_NONE }, depth_test: true, depth_write: true, depth_compare: gfx::COMPARE_LESS_EQUAL, alpha_to_coverage: true } }) }
-fn lit_at(k int) gfx::Pipeline { if lite { lit_l[k] } else { lit_f[k] } }
-fn lit_rel(m gltf::Material) bool { !lite && (m.relief > 0.0 || m.fine > 0.0 || m.patchy > 0.0 || m.sp_height) }
+fn family() int { (if lite { 1 } else { 0 }) + (if gi_cascades > 0 { 2 } else { 0 }) }
+fn lit_at(k int) gfx::Pipeline { let g = family(); if g == 3 { lit_rl[k] } else if g == 2 { lit_relief(k) } else if g == 1 { lit_l[k] } else { lit_f[k] } }
+fn lit_rel(m gltf::Material) bool { family() == 0 && (m.relief > 0.0 || m.fine > 0.0 || m.patchy > 0.0 || m.sp_height) }
 fn lit_relief(k int) gfx::Pipeline { while lit_r.len < 6 { lit_r.push(lit_make(sh_fr, lit_r.len)); } lit_r[k] }
 fn lit_use() {
-	let nf = if lite { 2 } else { 6 };
+	let g = family(); let nf = if g > 1 { 0 } else if lite { 2 } else { 6 };
 	while lit_f.len < nf { lit_f.push(lit_make(sh_fs, lit_f.len)); }
-	if lite { while lit_l.len < 6 { lit_l.push(lit_make(sh_fl, lit_l.len)); } }
+	while g == 1 && lit_l.len < 6 { lit_l.push(lit_make(sh_fl, lit_l.len)); }
+	while g == 3 && lit_rl.len < 6 { lit_rl.push(lit_make(embed_shader("shaders/surface_lite_rings.frag"), lit_rl.len)); }
+	while blend_all.len < 4 { blend_all.push(gfx::Pipeline { .. }); }
+	let bk = g / 2 * 2; if blend_all[bk].id == 0 { for q in 2 { blend_all[bk + q] = gfx::pipeline(sh_vs, if g > 1 { sh_fr } else { sh_fs }, surface_desc(if q == 0 { gfx::CULL_BACK } else { gfx::CULL_FRONT }, gfx::BLEND_ALPHA, false)); } }
+	pipe_blend = blend_all[bk]; pipe_blend_back = blend_all[bk + 1];
 	pipe_lit = lit_at(0); pipe_lit_two = lit_at(1); pipe_lit_z = lit_at(2); pipe_lit_two_z = lit_at(3); pipe_cut = lit_at(4); pipe_cut_two = lit_at(5);
-	pipe_full = lit_f[0]; pipe_full_two = lit_f[1];
-	lite_made = lite;
+	pipe_full = if g > 1 { lit_relief(0) } else { lit_f[0] }; pipe_full_two = if g > 1 { lit_relief(1) } else { lit_f[1] };
+	lit_made = g;
 	fade_use();
 }
-fn set_lite(on bool) { lite = on; if ready && lite != lite_made { lit_use(); } }
+fn set_lite(on bool) { lite = on; if ready && family() != lit_made { lit_use(); } }
 fn lit_pipe(m gltf::Material) gfx::Pipeline { if cut_cover(m) { if m.double_sided { pipe_cut_two } else { pipe_cut } } else { if m.double_sided { pipe_lit_two } else { pipe_lit } } }
 fn mip_scale() f32 { (if mip_bias_auto && !capturing && !taa_native { min(width as f32 / max(out_width, 1) as f32, 1.0) } else { 1.0 }) * linalg::f(pow(2.0, mip_bias as real)) }
 fn surface_of(m gltf::Material) SurfaceU {

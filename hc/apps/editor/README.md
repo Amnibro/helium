@@ -52,6 +52,8 @@ The reply lists the knobs each game has, such as `steps=5 foes=1 lives=3`. Eight
 
 `gen maze 9x9`, `gen dungeon 7`, `gen town 7`, `gen house`, `gen car` and `gen blaster` add a finished place or thing to any scene.
 
+`+ build Home build:house` adds one real-size building or prop. The choices are house, hall, tent, fire, well, stall, cart, bench, lantern, fence and track. On a cube, words such as `build:wall`, `build:pillar`, `build:door`, `build:table` and `build:shelf` model the shape to fit the box.
+
 ## Tell a story that branches
 
 ![A villager offers a quest](docs/story.jpg)
@@ -108,8 +110,8 @@ sky hour:18.7
 ## What is inside
 
 - **Picture:** physically based materials, 43 scanned or painted surfaces with real depth, bounced light indoors and outdoors, soft shadows, reflections, volumetric haze, clouds, water, bloom, auto exposure and smooth edges. Quality adjusts to the computer in games and can be set with `sky quality:0` to `3`.
-- **World:** terrain with grass, sand, rock and snow, scattered trees and rocks that switch to simple versions far away, weather and time of day. `top:snow` and `top:mossy` settle on anything that faces up.
-- **People:** 14 dressed adults who stand, walk and run, each made from sliders you can change. See below.
+- **World:** terrain with grass, sand, rock and snow, scattered trees and rocks that switch to simple versions far away, weather, time of day and night skies with stars. `top:snow` and `top:mossy` settle on anything that faces up.
+- **People:** dressed adults who stand, walk and run, each made from sliders you can change. See below.
 - **Physics:** weights, hinges, ropes, cars, triggers and characters.
 - **Game rules:** touch, hit, key, timer and score events with actions, health, enemies that chase or patrol, path finding, dialog, menus, sound and particles.
 - **Files:** drop in glTF or GLB models, WAV or OGG sounds and pictures. Save a model again in Amni-CAD or Blender and it updates in the scene.
@@ -120,7 +122,7 @@ sky hour:18.7
 
 In the window select a person and press **Shape**. The Look, Face and Body tabs hold the sliders. Drag the blue dots on the person to pull a jaw, cheek, shoulder or hip straight to where you want it. **Surprise me** makes a new person and **Start over** goes back to the cast member. Each drag is one undo.
 
-The cast needs `dex.glb` and `holo.glb` in the `kit` folder. Without them everyone appears as the explorer, and games play the same.
+Three dressed villagers in the `kit` folder play the women of the cast, each with her own clothes, skin and hair. The men appear as the explorer.
 
 ## Fewer tokens for agents
 

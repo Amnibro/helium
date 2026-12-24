@@ -159,6 +159,11 @@ layout(set = 3, binding = 1) uniform Surface {
 #else
 const vec4 REL = vec4(0.0);
 #endif
+#ifdef SURF_RINGS
+#define RINGS (gi_origin.w < -0.5)
+#else
+#define RINGS false
+#endif
 vec4 sp_tint(int k) { return k == 0 ? sp_t0 : k == 1 ? sp_t1 : k == 2 ? sp_t2 : sp_t3; }
 
 layout(location = 0) out vec4 out_rgba;
@@ -834,7 +839,7 @@ vec3 env_lobe(vec3 nn, vec3 v, float rough, vec3 gn, vec3 oc, vec4 sr, vec4 rr) 
 		vec4 p = probe_mix(d, rough * env.z, true);
 		e = p.rgb + e * p.w;
 	}
-	if (gi_sky.a < 1.0) { float o = so_lag(max(dot(nn, v), 1e-4), gi_sky.a, rough * rough); e = e * o + gi_sky.rgb * (1.0 - o); }
+	if (RINGS && gi_sky.a < 1.0) { float o = so_lag(max(dot(nn, v), 1e-4), gi_sky.a, rough * rough); e = e * o + gi_sky.rgb * (1.0 - o); }
 	vec3 eo = e * spec_occ(r, max(dot(nn, v), 1e-4), rough, gn, oc.x, oc.y, oc.z);
 	if (rr.a > 2.5) eo = mix(eo, rr.rgb, clamp(rr.a - 3.0, 0.0, 1.0));
 	else if (rr.a > 0.5) eo = mix(eo, rr.a > 1.5 ? e : rr.rgb, 1.0 - smoothstep(0.7 * rtr.y, rtr.y, rough));
@@ -935,7 +940,7 @@ vec3 ambient_env(vec3 n, vec3 v, vec3 base_rgb, vec3 albedo, vec3 f0, float roug
 	if (model == 2) spec += shade_b.z * env_lobe(q.gn, v, shade_b.w, gn, oc, sr, vec4(0.0)) * env_ef(vec3(0.02), 1.0, ms_lut(max(dot(q.gn, v), 1e-4), shade_b.w), vec3(1.0));
 	if (model == 7) spec *= 0.35;
 	vec3 rgb = albedo * max(kd, vec3(0.0)) * irr * dao * (1.0 - x.trans) + spec;
-	if (model == 5) rgb += albedo * shade_a.rgb * (gi_origin.w < -0.5 && use_gi ? gi_sky.rgb + gi_sky.a * env_irr(-n) : use_gi ? gi_irr : env_irr(-n)) * dao;
+	if (model == 5) rgb += albedo * shade_a.rgb * (RINGS && use_gi ? gi_sky.rgb + gi_sky.a * env_irr(-n) : use_gi ? gi_irr : env_irr(-n)) * dao;
 	if (x.trans > 0.0) rgb += x.trans * transmitted(n, v, rough, base_rgb, ef, x);
 	float sm = vmax3(x.sheen_c);
 	if (sm > 0.0) rgb = rgb * (1.0 - sm * sheen_e(n_v, x.sheen_r)) + x.sheen_c * sheen_e(n_v, x.sheen_r) * irr * dao;
@@ -989,7 +994,7 @@ vec4 rt_refl(vec3 rp, vec3 n, vec3 gn, vec3 v, float rough) {
 	vec3 sd = normalize(to_sun.xyz);
 	if (dot(hn, sd) > 0.0 && dot(sun_rgb.rgb, vec3(1.0)) > 0.0 && gi_visible(p, sd, 1e4)) e += light_term(hn, -d, sd, sun_rgb.rgb, alb, f0, hr, vec3(1.0), vec3(1.0));
 	vec3 ind = vec3(0.0);
-	if (gi.x > 0.5 && gi_origin.w < -0.5) { vec4 g = gi_rings(p, hn, -d, gi_origin, gi_step, gi_dims); ind = g.rgb + g.a * env_irr(hn); }
+	if (gi.x > 0.5 && RINGS) { vec4 g = gi_rings(p, hn, -d, gi_origin, gi_step, gi_dims); ind = g.rgb + g.a * env_irr(hn); }
 	else if (gi.x > 0.5) ind = gi_irradiance(p, hn, -d, gi_origin, gi_step, gi_dims);
 	else if (env.x > 0.5 || probe_n.x > 0.5) ind = env_irr(hn);
 	else ind = mix(mix(ground.rgb, zenith.rgb, hn.y * 0.5 + 0.5), horizon.rgb, 0.5 * (1.0 - abs(hn.y))) * screen.w;
@@ -1594,7 +1599,7 @@ void main() {
 	vec3 direct = rgb;
 	bool use_gi = gi.x > 0.5;
 	vec3 gi_irr = vec3(0.0);
-	if (use_gi && gi_origin.w < -0.5) {
+	if (use_gi && RINGS) {
 		if (ssgi.x > 1.5 && alpha.x < 1.5) { uvec2 hq = ssgi_px[int(gl_FragCoord.y) * int(ssgi.y) + int(gl_FragCoord.x)]; gi_sky = vec4(unpackHalf2x16(hq.x), unpackHalf2x16(hq.y)); }
 		else gi_sky = gi_rings(in_world, n, v, gi_origin, gi_step, gi_dims); 		gi_irr = gi_sky.rgb + gi_sky.a * env_irr(n);
 	}
