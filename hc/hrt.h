@@ -221,6 +221,7 @@ static void hr_give(uint8_t *b, int64_t used) {
 	if (hr_nfree == hr_cfree) { hr_cfree = hr_cfree ? hr_cfree * 2 : 64; hr_free = realloc(hr_free, (size_t)hr_cfree * sizeof *hr_free); }
 	hr_free[hr_nfree++] = b;
 }
+int32_t hr_trim(void) { int32_t n = (int32_t)hr_nfree; while (hr_nfree) hr_unmap(hr_free[--hr_nfree]); return n; }
 static inline void hr_rinit(hrv *v) { if (HR_UNLIKELY(!v->b)) v->b = hr_take(); }
 static inline uint8_t *hr_grow(hrv *v, int64_t k, int64_t esz) { hr_rinit(v); int64_t o = v->n * esz; v->n += k; HR_OVER(v->b, v->n * esz, "push"); return v->b + o; }
 static inline void hr_rfree(hrv *v, int64_t esz) { if (v->fl) free(v->fl); hr_give(v->b, v->top ? v->top : v->n * esz); *v = (hrv){0}; }

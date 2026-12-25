@@ -302,7 +302,7 @@ B85 := "7])#######hV0qs'/###[),##/l:$#Q6>##5[n42>c-TH`->>#/e>11NNV=Bv(*:.F?uu#(g
 CURSOR_MASK := "..-         -XXXXXXX-    X    -           X           -XXXXXXX          -          XXXXXXX..-         -X.....X-   X.X   -          X.X          -X.....X          -          X.....X---         -XXX.XXX-  X...X  -         X...X         -X....X           -           X....XX           -  X.X  - X.....X -        X.....X        -X...X            -            X...XXX          -  X.X  -X.......X-       X.......X       -X..X.X           -           X.X..XX.X         -  X.X  -XXXX.XXXX-       XXXX.XXXX       -X.X X.X          -          X.X X.XX..X        -  X.X  -   X.X   -          X.X          -XX   X.X         -         X.X   XXX...X       -  X.X  -   X.X   -    XX    X.X    XX    -      X.X        -        X.X      X....X      -  X.X  -   X.X   -   X.X    X.X    X.X   -       X.X       -       X.X       X.....X     -  X.X  -   X.X   -  X..X    X.X    X..X  -        X.X      -      X.X        X......X    -  X.X  -   X.X   - X...XXXXXX.XXXXXX...X -         X.X   XX-XX   X.X         X.......X   -  X.X  -   X.X   -X.....................X-          X.X X.X-X.X X.X          X........X  -  X.X  -   X.X   - X...XXXXXX.XXXXXX...X -           X.X..X-X..X.X           X.........X -XXX.XXX-   X.X   -  X..X    X.X    X..X  -            X...X-X...X            X..........X-X.....X-   X.X   -   X.X    X.X    X.X   -           X....X-X....X           X......XXXXX-XXXXXXX-   X.X   -    XX    X.X    XX    -          X.....X-X.....X          X...X..X    ---------   X.X   -          X.X          -          XXXXXXX-XXXXXXX          X..X X..X   -       -XXXX.XXXX-       XXXX.XXXX       ------------------------------------X.X  X..X   -       -X.......X-       X.......X       -    XX           XX    -           XX    X..X  -       - X.....X -        X.....X        -   X.X           X.X   -                 X..X          -  X...X  -         X...X         -  X..X           X..X  -                  XX           -   X.X   -          X.X          - X...XXXXXXXXXXXXX...X -           ------------        -    X    -           X           -X.....................X-                               ----------------------------------- X...XXXXXXXXXXXXX...X -                                                                 -  X..X           X..X  -                                                                 -   X.X           X.X   -                                                                 -    XX           XX    -           "
 struct Cfg { ti int, size f32, ho int, vo int, snap bool, spx f32, rg u32[>..], fb u32, rlo int = 0, nr int = 0, klo int = 0, kern bool = true, ks f32 = 0.0 }
 struct AF { cfgs int[>..], height f32 = 0.0, ascent f32 = 0.0, descent f32 = 0.0, goff int = 0, gcnt int = 0, scale f32 = 1.0, hh f32 = 0.0, fbcp u32 = 0, fbg int = -1 }
-struct Atl { cfg Cfg[>..], af AF[>..], fid u32[>..], baked bool = false, px byte[>..], w int = 0, h int = 0, tex u32 = 0, nuv float2 = float2{0.0, 0.0}, scale f32 = 1.0, sizes f32[>..], gl FontGlyph[>..], cx int = 0, cy int = 0, ccx int = 0, ccy int = 0, gc int[>..] = [], gg int[>..] = [], face ttf::Info[>..] = [], lazy bool = false, full bool = false, pk ttf::Pk = ttf::Pk{[]}, got byte[>..] = [], ink byte[>..] = [], spots gfx::Region[>..] = [] }
+struct Atl { cfg Cfg[>..], af AF[>..], fid u32[>..], baked bool = false, px byte[>..], w int = 0, h int = 0, tex u32 = 0, nuv float2 = float2{0.0, 0.0}, scale f32 = 1.0, sizes f32[>..], gl FontGlyph[>..], cx int = 0, cy int = 0, ccx int = 0, ccy int = 0, gc int[>..] = [], gg int[>..] = [], face ttf::Info[>..] = [], lazy bool = false, full bool = false, pk ttf::Pk = ttf::Pk{[]}, got byte[>..] = [], gx i32[>..] = [], ink byte[>..] = [], spots gfx::Region[>..] = [] }
 struct FR { atl u32, fi int, strong bool = false }
 var ERR byte[>..] = []
 var MIS = 0
@@ -455,9 +455,20 @@ pow2(v0 int) int: v ~= v0 - 1; v |= v >> 1; v |= v >> 2; v |= v >> 4; v |= v >> 
 kadj(a Atl&, i int, j int) f32:
 	if i < 0 || j < 0 || i >= a.gc.len || j >= a.gc.len || a.gc[i] != a.gc[j] || !a.cfg[a.gc[i]].kern: return 0.0
 	let q .= a.cfg[a.gc[i]]; ttf::kern(a.face[q.ti], a.gg[i], a.gg[j]) as f32 * q.ks
+lodge(a Atl&, f AF&, c int, at int, u u32) int:
+	if a.gx[at] != 0: return if a.gx[at] < 0 { -1 } else { a.gx[at] as int - 1 }
+	let q .= a.cfg[c]; g := ttf::glyph_index(a.face[q.ti], u as int)
+	if g == 0: a.gx[at] = -1; return -1
+	s ~= ttf::Ctx{ttf::Pk{[]}, [], a.w, a.h, a.w, 1}; ttf::oversample(s, q.ho, q.vo); rg ttf::Range[>..] ~= [ttf::Range{size: q.size, first: u as int, n: 1}]; rs ttf::Rc[>..] ~= [ttf::Rc{}]; cd ttf::PC[>..] ~= [ttf::PC{}]
+	ttf::gather(s, a.face[q.ti], rg, 0, 1, rs, 0); rs[0].p = true; ttf::render(s, a.face[q.ti], rg, 0, 1, rs, 0, cd, false)
+	a.gl.push(glyph_of(f, q, cd[0], u, 1.0 / a.w as f32, 1.0 / a.h as f32)); a.gc.push(c); a.gg.push(g); a.got.push(0); a.gx[at] = a.gl.len as i32; a.gl.len - 1
+glyph_of(f AF&, q Cfg&, pc ttf::PC, u u32, ipw f32, iph f32) FontGlyph:
+	dx := 0.0 as f32; x0 := dx + pc.xoff; y0 := dx + pc.yoff; x1 := dx + pc.xoff2; y1 := dx + pc.yoff2; ya := y0 + (f.ascent + 0.5); yb := y1 + (f.ascent + 0.5); xa ~= pc.xadv + q.spx
+	if q.snap: xa = ((xa + 0.5) as int) as f32
+	FontGlyph{u, xa, x0, ya, x1, yb, x1 - x0 + 0.5, yb - ya, pc.x0 as f32 * ipw, pc.y0 as f32 * iph, pc.x1 as f32 * ipw, pc.y1 as f32 * iph}
 find_in(a Atl&, f AF&, u u32) int:
 	tot ~= 0
-	for c f.cfgs: let r .= a.cfg[c].rg; for k r.len / 2 { if u >= r[2 * k] && u <= r[2 * k + 1] { gi := f.goff + tot + (u - r[2 * k]) as int; if gi >= a.gg.len || a.gg[gi] != 0 { return gi } } tot += (r[2 * k + 1] - r[2 * k]) as int + 1 }
+	for c f.cfgs: let r .= a.cfg[c].rg; for k r.len / 2 { if u >= r[2 * k] && u <= r[2 * k + 1] { gi := f.goff + tot + (u - r[2 * k]) as int; if a.lazy { s := lodge(a, f, c, gi, u); if s >= 0 { return s } } else if gi >= a.gg.len || a.gg[gi] != 0 { return gi } } tot += (r[2 * k + 1] - r[2 * k]) as int + 1 }
 	f.fbg
 nk_bake(a Atl&) bool:
 	od := order(a); tot ~= 0
@@ -467,30 +478,30 @@ nk_bake(a Atl&) bool:
 	cr ttf::Rc[>..] ~= [ttf::Rc{w: 181, h: 28}]; ttf::oversample(s, 1, 1); ttf::pack_rects(s.pk, cr, 0, 1); ht = max(ht, cr[0].y + cr[0].h); a.cx = cr[0].x; a.cy = cr[0].y
 	rg ttf::Range[>..] ~= []; rs ttf::Rc[>..] ~= []; cd ttf::PC[>..] ~= []
 	for c od:
+		if a.lazy: break
 		let q .= a.cfg[c]; q.rlo = rg.len; q.klo = rs.len; q.nr = 0; gc ~= 0
 		for k q.rg.len / 2: n := (q.rg[2 * k + 1] - q.rg[2 * k]) as int + 1; rg.push(ttf::Range{size: q.size, first: q.rg[2 * k] as int, n: n, cd: cd.len}); cd.resize(cd.len + n, ttf::PC{}); q.nr += 1; gc += n
-		rs.resize(rs.len + gc, ttf::Rc{}); ttf::oversample(s, q.ho, q.vo); n := ttf::gather(s, a.face[q.ti], rg, q.rlo, q.nr, rs, q.klo); if a.lazy { for k n { rs[q.klo + k].p = true } } else { ttf::pack_rects(s.pk, rs, q.klo, n) }
+		rs.resize(rs.len + gc, ttf::Rc{}); ttf::oversample(s, q.ho, q.vo); n := ttf::gather(s, a.face[q.ti], rg, q.rlo, q.nr, rs, q.klo); ttf::pack_rects(s.pk, rs, q.klo, n)
 		for k n: if rs[q.klo + k].p { ht = max(ht, rs[q.klo + k].y + rs[q.klo + k].h) }
 	ht = if a.lazy { max(a.h, 1024) } else { pow2(ht) }; s.h = ht; if !a.lazy { s.px.resize(w * ht, 0) }
-	for c od: let q .= a.cfg[c]; ttf::oversample(s, q.ho, q.vo); ttf::render(s, a.face[q.ti], rg, q.rlo, q.nr, rs, q.klo, cd, !a.lazy)
-	a.gl.clear(); a.gc.clear(); a.gg.clear(); gn ~= 0; ipw := 1.0 / w as f32; iph := 1.0 / ht as f32
+	for c od: if !a.lazy { let q .= a.cfg[c]; ttf::oversample(s, q.ho, q.vo); ttf::render(s, a.face[q.ti], rg, q.rlo, q.nr, rs, q.klo, cd) }
+	a.gl.clear(); a.gc.clear(); a.gg.clear(); a.gx.clear(); a.got.clear(); gn ~= 0; ipw := 1.0 / w as f32; iph := 1.0 / ht as f32
 	for fi a.af.len:
 		let f .= a.af[fi]
 		for c, ki f.cfgs:
 			let q .= a.cfg[c]; fs := ttf::scale_for(a.face[q.ti], q.size); q.ks = fs; vm := ttf::vmetrics(a.face[q.ti]); gc ~= 0
 			if ki == 0: f.height = q.size; f.ascent = vm.x as f32 * fs; f.descent = vm.y as f32 * fs; f.goff = gn; f.gcnt = 0
-			for k q.nr:
+			for k q.rg.len / 2:
+				if a.lazy: gc += (q.rg[2 * k + 1] - q.rg[2 * k]) as int + 1; continue
 				r := rg[q.rlo + k]
 				for j r.n:
-					pc := cd[r.cd + j]; dx := 0.0 as f32; x0 := dx + pc.xoff; y0 := dx + pc.yoff; x1 := dx + pc.xoff2; y1 := dx + pc.yoff2; ya := y0 + (f.ascent + 0.5); yb := y1 + (f.ascent + 0.5); xa ~= pc.xadv + q.spx
-					if q.snap: xa = ((xa + 0.5) as int) as f32
-					a.gl.push(FontGlyph{(r.first + j) as u32, xa, x0, ya, x1, yb, x1 - x0 + 0.5, yb - ya, pc.x0 as f32 * ipw, pc.y0 as f32 * iph, pc.x1 as f32 * ipw, pc.y1 as f32 * iph}); a.gc.push(c); a.gg.push(ttf::glyph_index(a.face[q.ti], r.first + j)); gc += 1
+					a.gl.push(glyph_of(f, q, cd[r.cd + j], (r.first + j) as u32, ipw, iph)); a.gc.push(c); a.gg.push(ttf::glyph_index(a.face[q.ti], r.first + j)); gc += 1
 			f.gcnt += gc; gn += gc
 	m := CURSOR_MASK; n ~= 0
 	for y (if a.lazy { 0 } else { 27 }): for x 90 { o0 := (a.cx + x) + (a.cy + y) * w; s.px[o0] = if m[n] == '.' { 255 } else { 0 }; s.px[o0 + 1 + 90] = if m[n] == 'X' { 255 } else { 0 }; n += 1 }
 	if !a.lazy: a.px.resize(w * ht * 4, 0)
 	for i a.px.len / 4: a.px[i * 4] = 255; a.px[i * 4 + 1] = 255; a.px[i * 4 + 2] = 255; a.px[i * 4 + 3] = s.px[i]
-	a.w = w; a.h = ht
+	a.w = w; a.h = ht; if a.lazy { a.gx.resize(gn, 0) }
 	for fi a.af.len: let f .= a.af[fi]; q := a.cfg[f.cfgs[0]]; f.scale = q.size / f.height; f.fbcp = q.fb; f.fbg = -1; f.fbg = find_in(a, f, q.fb); f.hh = f.height * f.scale
 	a.nuv = float2{(a.cx as f32 + 0.5) / w as f32, (a.cy as f32 + 0.5) / ht as f32}; a.ccx = a.cx; a.ccy = a.cy; a.cx = 0; a.cy = 0; if a.lazy { wipe(a) }; true
 spot(a Atl&, w int, h int) bool: p := ttf::packone(a.pk, w, h); if p.x < 0 { a.full = true } else { a.spots.push(gfx::Region{x: p.x, y: p.y, w: w as i32, h: h as i32, d: 1}) } p.x >= 0
@@ -603,7 +614,7 @@ ties_cp(u int) bool: u == 0x200D || u == 0x1039 || u == 0x17D2 || u == 0xDCA || 
 mirror_cp(u int) int: if u == '(' { ')' as int } else if u == ')' { '(' as int } else if u == '[' { ']' as int } else if u == ']' { '[' as int } else if u == '{' { '}' as int } else if u == '}' { '{' as int } else if u == '<' { '>' as int } else if u == '>' { '<' as int } else if u == 0xAB { 0xBB } else if u == 0xBB { 0xAB } else { u }
 find_own(a Atl&, f AF&, u u32) int:
 	tot ~= 0
-	for c f.cfgs: let r .= a.cfg[c].rg; for k r.len / 2 { if u >= r[2 * k] && u <= r[2 * k + 1] { gi := f.goff + tot + (u - r[2 * k]) as int; if gi < a.gg.len && a.gg[gi] != 0 { return gi } } tot += (r[2 * k + 1] - r[2 * k]) as int + 1 }
+	for c f.cfgs: let r .= a.cfg[c].rg; for k r.len / 2 { if u >= r[2 * k] && u <= r[2 * k + 1] { gi := f.goff + tot + (u - r[2 * k]) as int; if a.lazy { s := lodge(a, f, c, gi, u); if s >= 0 { return s } } else if gi < a.gg.len && a.gg[gi] != 0 { return gi } } tot += (r[2 * k + 1] - r[2 * k]) as int + 1 }
 	-1
 outside_font(a Atl&, f AF&, t const byte[:]) bool:
 	if !DESK.on: return false
