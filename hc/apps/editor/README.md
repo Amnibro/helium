@@ -130,19 +130,19 @@ A finished game costs an agent one line and a short reply. This table counts tha
 
 | Game | Things | Template | Written out | Difference |
 | --- | --- | --- | --- | --- |
-| Platformer | 33 | 61 | 1,388 | 23 times fewer |
-| Village | 69 | 55 | 2,364 | 43 times fewer |
+| Platformer | 33 | 61 | 1,390 | 23 times fewer |
+| Village | 67 | 55 | 2,288 | 42 times fewer |
 | Mystery | 53 | 40 | 1,422 | 36 times fewer |
-| Heist | 115 | 52 | 4,696 | 90 times fewer |
+| Heist | 115 | 52 | 4,706 | 90 times fewer |
 | Shooter | 79 | 45 | 3,088 | 69 times fewer |
-| Survival | 29 | 56 | 1,169 | 21 times fewer |
+| Survival | 29 | 56 | 1,173 | 21 times fewer |
 | Defense | 14 | 60 | 587 | 10 times fewer |
 | Racer | 23 | 55 | 822 | 15 times fewer |
 | Runner | 30 | 54 | 913 | 17 times fewer |
-| Puzzle | 36 | 43 | 1,444 | 34 times fewer |
-| Maze | 92 | 53 | 3,956 | 75 times fewer |
+| Puzzle | 36 | 43 | 1,446 | 34 times fewer |
+| Maze | 91 | 53 | 3,897 | 74 times fewer |
 | Island | 23 | 50 | 888 | 18 times fewer |
-| All twelve | | 624 | 22,737 | 36 times fewer |
+| All twelve | | 624 | 22,620 | 36 times fewer |
 
 Counted with the Qwen tokenizer. Granite gives 34 times fewer for all twelve.
 
@@ -161,20 +161,20 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 
 | Starter game | 1280 x 800 | 1920 x 1080 |
 | --- | --- | --- |
-| Platformer | 8.7 | 17.9 |
-| Village | 14.9 | 20.4 |
-| Mystery | 15.7 | 24.0 |
-| Heist | 14.3 | 25.2 |
-| Shooter | 8.1 | 10.8 |
-| Survival | 22.5 | 29.3 |
-| Defense | 12.4 | 12.6 |
-| Racer | 16.7 | 25.9 |
-| Runner | 15.7 | 19.2 |
-| Puzzle | 8.5 | 11.9 |
-| Maze | 17.7 | 28.5 |
-| Island | 17.0 | 22.6 |
+| Platformer | 11.5 | 15.0 |
+| Village | 15.2 | 17.9 |
+| Mystery | 16.2 | 16.5 |
+| Heist | 14.9 | 19.4 |
+| Shooter | 6.9 | 7.1 |
+| Survival | 13.8 | 19.5 |
+| Defense | 9.7 | 15.0 |
+| Racer | 9.6 | 12.2 |
+| Runner | 11.0 | 14.9 |
+| Puzzle | 6.6 | 7.8 |
+| Maze | 17.4 | 21.8 |
+| Island | 10.6 | 16.8 |
 
-The snowy village runs at 60 frames a second in Chrome on the same card at 1280 x 720.
+All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
 

@@ -1122,7 +1122,7 @@ void main() {
 				vec2 up = lt / max(ln, 0.2) * dp;
 				float hid = 0.0;
 				for (int i = 1; i < 6; i++) { float s = (1.0 - lay) * float(i) * 0.19; hid = max(hid, (atsg(tex_mr, rp + up * s, rl_gx, rl_gy).a - lay - s) * (1.3 - float(i) * 0.17)); }
-				rel_sun = 1.0 - clamp(hid * 7.0, 0.0, 1.0) * smoothstep(0.0, REL.x * 0.5, dp);
+				rel_sun = 1.0 - clamp(hid * 7.0, 0.0, 1.0) * smoothstep(0.0, max(REL.x * 0.5, 1e-5), dp);
 			}
 		}
 	}

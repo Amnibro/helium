@@ -232,6 +232,7 @@ var gi_leaf float3 = float3 { 0.05, 0.08, 0.025 };
 var gi_interval = 1;
 var shadow_reach f32 = 0.0;
 var gi_built = false;
+var gi_new = dictionary<int, int> {}; var gi_new_at int[>..] = []; var gi_new_model gfx::mat4[>..] = [];
 var gi_refit = true;
 var gi_adaptive = true;
 var gi_rebuilds = 0;
@@ -3052,6 +3053,7 @@ fn gi_pos(prim int, model gfx::mat4, at int) float3 {
 fn gi_near_same(a float4, b float4) bool { abs((a.x - b.x) as real) < 0.002 && abs((a.y - b.y) as real) < 0.002 && abs((a.z - b.z) as real) < 0.002 }
 fn gi_same(a gfx::mat4, b gfx::mat4) bool { if gi_cascades > 0 { return gi_near_same(a.c0, b.c0) && gi_near_same(a.c1, b.c1) && gi_near_same(a.c2, b.c2) && gi_near_same(a.c3, b.c3); } a.c0.x == b.c0.x && a.c0.y == b.c0.y && a.c0.z == b.c0.z && a.c1.x == b.c1.x && a.c1.y == b.c1.y && a.c1.z == b.c1.z && a.c2.x == b.c2.x && a.c2.y == b.c2.y && a.c2.z == b.c2.z && a.c3.x == b.c3.x && a.c3.y == b.c3.y && a.c3.z == b.c3.z }
 fn gi_rebuild() { gi_built = false; }
+fn gi_settled(b Batch) bool { let h = gi_new.get(gi_key(b)); guard h else { gi_new.insert(gi_key(b), gi_new_at.len); gi_new_at.push(frames); gi_new_model.push(b.model); return false; } let n int = h; if !gi_same(gi_new_model[n], b.model) { gi_new_model[n] = b.model; gi_new_at[n] = frames; } frames - gi_new_at[n] > 20 }
 fn gi_stats() int, int, real, real { return gi_rebuilds, gi_refits, gi_refit_ms, gi_build_ms; }
 fn gi_read(out f32[>..]&) bool { if !gi_have { return false; } gfx::read_buffer(gi_irr, out, gi_np * 64 * 4) }
 fn gi_track() {
@@ -3062,7 +3064,7 @@ fn gi_track() {
 	for b in batch {
 		if !gi_takes(b) { continue; }
 		let h = gi_src.get(gi_key(b));
-		guard h else { if gi_cascades > 0 { gi_soon = true; continue; } gi_built = false; return; }
+		guard h else { if !gi_settled(b) { continue; } if gi_cascades > 0 { gi_soon = true; continue; } gi_built = false; return; }
 		let s int = h;
 		if gi_src_prim[s] != b.prim { gi_built = false; return; }
 		gi_src_seen[s] = gi_stamp;
@@ -3093,7 +3095,7 @@ fn gi_track() {
 fn gi_scene() {
 	let t0 = clock_ns();
 	rt::clear();
-	gi_src.clear(); gi_src_first.clear(); gi_src_cnt.clear(); gi_src_prim.clear(); gi_src_seen.clear(); gi_src_live.clear(); gi_src_model.clear();
+	gi_new.clear(); gi_new_at.clear(); gi_new_model.clear(); gi_src.clear(); gi_src_first.clear(); gi_src_cnt.clear(); gi_src_prim.clear(); gi_src_seen.clear(); gi_src_live.clear(); gi_src_model.clear();
 	for b in batch {
 		if !gi_takes(b) { continue; }
 		let geo = gi_geo(b.prim); let pr = gltf::prims[geo];
