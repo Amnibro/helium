@@ -37,7 +37,7 @@ tls_system_roots() int:
 	if ROOTS_TRIED || ROOTS.len > 0: return ROOTS.len
 	ROOTS_TRIED = true; pem byte[>..] ~= []; f byte[>..] ~= []; d byte[>..] ~= []; ls byte[>..] ~= []
 	if env("SSL_CERT_FILE", f) && f.len > 0 && read_file(f[..], pem): tls_add_roots(pem[..])
-	if env("SSL_CERT_DIR", d) && d.len > 0 && list_dir(d[..], ls): for n split(ls[..], '\n'): if ends_with(n, ".pem") || ends_with(n, ".crt") { pem.clear(); if read_file(str(d[..], "/", n)[..], pem) { tls_add_roots(pem[..]) } }
+	if env("SSL_CERT_DIR", d) && d.len > 0 && list_dir(d[..], ls): for n split(ls[..], '\n'): if ends_with(n, ".pem") || ends_with(n, ".crt") { pem.clear(); if read_file(str(d[..], "/", n)[..], pem) { for cert crypto::x509_pem(pem[..]) { if cert.ca && cert.subject[..] != cert.issuer[..] { MIDS.push(copy(cert)) } else { ROOTS.push(copy(cert)) } } } }
 	if ROOTS.len > 0: return ROOTS.len
 	for p ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem", "/usr/local/etc/openssl/cert.pem"]: if read_file(p, pem) && tls_add_roots(pem[..]) > 0 { return ROOTS.len }
 	ROOTS.len
