@@ -118,7 +118,7 @@ sky hour:18.7
 
 ## People
 
-`+ person Mara` adds one of the cast by name: Mara, Theo, Priya, Dmitri, Kenji, June and eight more. Change anyone with words such as `hair:#333 height:1.8 weight:.4 smile:.5`. `help people` lists every word.
+`+ person Mara` adds one of the cast by name: Mara, Theo, Priya, Dmitri, Kenji, June and eight more. Change anyone with words such as `hair:#333 height:1.8 weight:.4 smile:.5`. Hair turns gray with age until you pick a color. `help people` lists every word.
 
 In the window select a person and press **Shape**. The Look, Face and Body tabs hold the sliders. Drag the blue dots on the person to pull a jaw, cheek, shoulder or hip straight to where you want it. **Surprise me** makes a new person and **Start over** goes back to the cast member. Each drag is one undo.
 
