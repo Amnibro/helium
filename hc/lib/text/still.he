@@ -1,0 +1,188 @@
+namespace still
+use ttf
+struct Axis { tag byte[>..] = [], v real = 0.0 }
+struct Var { co real[>..] = [], at int = 0, tuples int = 0, ng int = 0, wide bool = false, data int = 0 }
+struct Shape { xs real[>..] = [], ys real[>..] = [], on bool[>..] = [], ends int[>..] = [], adv real = 0.0, left real = 0.0 }
+f14(d const byte[:], o int) real: ttf::rs16(d,o) as real/16384.0
+f16(d const byte[:], o int) real: v := ttf::ru32(d,o); (if v >= 0x80000000 { v-0x100000000 } else { v }) as real/65536.0
+near(v real) int: floor(v+0.5) as int
+p16(o byte[>..]&, v int): o.push(((v >> 8) & 255) as byte); o.push((v & 255) as byte)
+p32(o byte[>..]&, v int): p16(o,(v >> 16) & 0xFFFF); p16(o,v & 0xFFFF)
+whole(d const byte[:]) bool:
+	fo := if d.len < 12 { -1 } else { ttf::font_offset(d,0) }
+	if fo < 0 || fo+12 > d.len || fo+12+ttf::ru16(d,fo+4)*16 > d.len: return false
+	for i ttf::ru16(d,fo+4): if ttf::ru32(d,fo+20+i*16)+ttf::ru32(d,fo+24+i*16) > d.len { return false }
+	true
+varies(d const byte[:]) bool: whole(d) && ttf::find_table(d,ttf::font_offset(d,0),"fvar") > 0 && ttf::find_table(d,ttf::font_offset(d,0),"gvar") > 0
+setup(f ttf::Info&, axes const Axis[:]) Var:
+	d := f.d[..]; fv := ttf::find_table(d,f.fo,"fvar"); gv := ttf::find_table(d,f.fo,"gvar"); v ~= Var{}
+	if fv == 0 || gv == 0: return v
+	n := ttf::ru16(d,fv+8); step := ttf::ru16(d,fv+10); av := ttf::find_table(d,f.fo,"avar"); seg ~= av+8
+	for i n:
+		p := fv+ttf::ru16(d,fv+4)+i*step; lo := f16(d,p+4); mid := f16(d,p+8); hi := f16(d,p+12); w ~= mid
+		for a axes: if a.tag[..] == d[p..p+4] { w = min(max(a.v,lo),hi) }
+		k ~= if w < mid { (w-mid)/(mid-lo) } else if w > mid { (w-mid)/(hi-mid) } else { 0.0 }
+		if av > 0 && i < ttf::ru16(d,av+6):
+			m := ttf::ru16(d,seg); was := k
+			for j max(m-1,0):
+				a0 := f14(d,seg+2+j*4); a1 := f14(d,seg+6+j*4)
+				if was >= a0 && was <= a1 && a1 > a0: k = f14(d,seg+4+j*4)+(f14(d,seg+8+j*4)-f14(d,seg+4+j*4))*(was-a0)/(a1-a0)
+			seg += 2+m*4
+		v.co.push(near(k*16384.0) as real/16384.0)
+	v.at = gv; v.tuples = gv+ttf::ru32(d,gv+8); v.ng = ttf::ru16(d,gv+12); v.wide = ttf::ru16(d,gv+14) & 1 != 0; v.data = gv+ttf::ru32(d,gv+16)
+	v
+points(d const byte[:], q0 int, out int[>..]&) int:
+	q ~= q0; n ~= d[q] as int; q += 1; at ~= 0
+	if n & 128 != 0: n = (n & 127) << 8 | d[q] as int; q += 1
+	while out.len < n:
+		c := d[q] as int; q += 1
+		for z (c & 127)+1: if c & 128 != 0 { at += ttf::ru16(d,q); q += 2 } else { at += d[q] as int; q += 1 } out.push(at)
+	q
+deltas(d const byte[:], q0 int, n int, out real[>..]&) int:
+	q ~= q0
+	while out.len < n:
+		c := d[q] as int; q += 1
+		for z (c & 63)+1: if c & 128 != 0 { out.push(0.0) } else if c & 64 != 0 { out.push(ttf::rs16(d,q) as real); q += 2 } else { b := d[q] as int; out.push((if b > 127 { b-256 } else { b }) as real); q += 1 }
+	q
+weight(d const byte[:], v Var&, peak int, inner int) real:
+	n := v.co.len; s ~= 1.0
+	for i n:
+		p := f14(d,peak+i*2); c := v.co[i]
+		if p == 0.0 || c == p: continue
+		a := if inner > 0 { f14(d,inner+i*2) } else { min(p,0.0) }; b := if inner > 0 { f14(d,inner+n*2+i*2) } else { max(p,0.0) }
+		if inner > 0 && (a > p || p > b || a < 0.0 && b > 0.0): continue
+		if c <= a || c >= b: return 0.0
+		s *= if c < p { (c-a)/(p-a) } else { (b-c)/(b-p) }
+	s
+between(p real, p1 real, p2 real, d1 real, d2 real) real:
+	if p1 == p2: return if d1 == d2 { d1 } else { 0.0 }
+	lo := if p1 < p2 { d1 } else { d2 }; hi := if p1 < p2 { d2 } else { d1 }; a := min(p1,p2); b := max(p1,p2)
+	if p <= a { lo } else if p >= b { hi } else { lo+(hi-lo)*(p-a)/(b-a) }
+smooth(ds real[>..]&, hit const bool[:], was const real[:], ends const int[:]):
+	s ~= 0
+	for e ends:
+		n := e-s+1; seen int[>..] ~= []
+		for i n: if hit[s+i] { seen.push(i) }
+		for k seen.len:
+			a := seen[k]; b := seen[(k+1)%seen.len]; i ~= (a+1)%n
+			while i != b && !hit[s+i]: ds[s+i] = between(was[s+i],was[s+a],was[s+b],ds[s+a],ds[s+b]); i = (i+1)%n
+		s = e+1
+bend(d const byte[:], v Var&, g int, xs real[>..]&, ys real[>..]&, ends const int[:]):
+	if g >= v.ng: return
+	o1 := if v.wide { ttf::ru32(d,v.at+20+g*4) } else { ttf::ru16(d,v.at+20+g*2)*2 }; o2 := if v.wide { ttf::ru32(d,v.at+24+g*4) } else { ttf::ru16(d,v.at+22+g*2)*2 }
+	if o2 <= o1: return
+	p := v.data+o1; cnt := ttf::ru16(d,p); sd ~= p+ttf::ru16(d,p+2); h ~= p+4; n := xs.len; ax := v.co.len*2
+	wx := copy(xs); wy := copy(ys); shared int[>..] ~= []
+	if cnt & 0x8000 != 0: sd = points(d,sd,shared)
+	for z cnt & 0xFFF:
+		size := ttf::ru16(d,h); ti := ttf::ru16(d,h+2); h += 4; peak ~= v.tuples+(ti & 0xFFF)*ax; inner ~= 0
+		if ti & 0x8000 != 0: peak = h; h += ax
+		if ti & 0x4000 != 0: inner = h; h += ax*2
+		s := weight(d,v,peak,inner); q ~= sd; sd += size
+		if s == 0.0: continue
+		own int[>..] ~= []
+		if ti & 0x2000 != 0: q = points(d,q,own)
+		else: own = copy(shared)
+		m := if own.len == 0 { n } else { own.len }; dx real[>..] ~= []; dy real[>..] ~= []; q = deltas(d,q,m,dx); deltas(d,q,m,dy)
+		if own.len == 0:
+			for i n: xs[i] += dx[i]*s; ys[i] += dy[i]*s
+			continue
+		fx real[>..] ~= []; fy real[>..] ~= []; hit bool[>..] ~= []; fx.resize(n,0.0); fy.resize(n,0.0); hit.resize(n,false)
+		for i, k own: if i < n { fx[i] = dx[k]; fy[i] = dy[k]; hit[i] = true }
+		smooth(fx,hit[..],wx[..],ends); smooth(fy,hit[..],wy[..],ends)
+		for i n: xs[i] += fx[i]*s; ys[i] += fy[i]*s
+glyph(f ttf::Info&, v Var&, g int, deep int = 0) Shape:
+	d := f.d[..]; r ~= Shape{}; hm := ttf::hmetrics(f,g); o := ttf::gofs(f,g); r.adv = hm.x as real
+	nc := if o < 0 { 0 } else { ttf::rs16(d,o) }; x0 := ((if o < 0 { 0 } else { ttf::rs16(d,o+2) })-hm.y as int) as real; flags int[>..] ~= []; subs int[>..] ~= []; m real[>..] ~= []
+	if nc > 0:
+		for i nc: r.ends.push(ttf::ru16(d,o+10+i*2))
+		n := r.ends[nc-1]+1; p ~= o+12+nc*2+ttf::ru16(d,o+10+nc*2); at ~= 0
+		while flags.len < n:
+			b := d[p] as int; p += 1; flags.push(b); r.on.push(b & 1 != 0)
+			if b & 8 != 0: for z d[p] as int { flags.push(b); r.on.push(b & 1 != 0) } p += 1
+		for b flags: if b & 2 != 0 { at += if b & 16 != 0 { d[p] as int } else { -(d[p] as int) }; p += 1 } else if b & 16 == 0 { at += ttf::rs16(d,p); p += 2 } r.xs.push(at as real)
+		at = 0
+		for b flags: if b & 4 != 0 { at += if b & 32 != 0 { d[p] as int } else { -(d[p] as int) }; p += 1 } else if b & 32 == 0 { at += ttf::rs16(d,p); p += 2 } r.ys.push(at as real)
+	else if nc < 0 && deep < 7:
+		c ~= o+10; more ~= true
+		while more:
+			fl := ttf::ru16(d,c); subs.push(ttf::ru16(d,c+2)); c += 4; more = fl & 32 != 0; a ~= 1.0; b ~= 0.0; e ~= 0.0; h ~= 1.0; x ~= 0.0; y ~= 0.0
+			if fl & 1 != 0: x = ttf::rs16(d,c) as real; y = ttf::rs16(d,c+2) as real; c += 4
+			else: x = ((d[c] as int ^ 128)-128) as real; y = ((d[c+1] as int ^ 128)-128) as real; c += 2
+			if fl & 2 == 0: x = 0.0; y = 0.0
+			if fl & 8 != 0: a = f14(d,c); h = a; c += 2
+			else if fl & 64 != 0: a = f14(d,c); h = f14(d,c+2); c += 4
+			else if fl & 128 != 0: a = f14(d,c); b = f14(d,c+2); e = f14(d,c+4); h = f14(d,c+6); c += 8
+			r.xs.push(x); r.ys.push(y); m.append([a,b,e,h][..])
+	n := r.xs.len; for q [x0,x0+r.adv,0.0,0.0]: r.xs.push(q); r.ys.push(0.0)
+	lone := if nc < 0 { n } else { 0 }
+	for i lone+4: r.ends.push(n-lone+i)
+	bend(d,v,g,r.xs,r.ys,r.ends[..])
+	r.left = r.xs[n]; r.adv = r.xs[n+1]-r.left; r.xs.resize(n,0.0); r.ys.resize(n,0.0); r.ends.resize(r.ends.len-4-lone,0)
+	if nc >= 0: return r
+	w ~= Shape{adv: r.adv, left: r.left}
+	for s, i subs:
+		k := glyph(f,v,s,deep+1); base := w.xs.len
+		for j k.xs.len: w.xs.push(k.xs[j]*m[i*4]+k.ys[j]*m[i*4+2]+r.xs[i]); w.ys.push(k.xs[j]*m[i*4+1]+k.ys[j]*m[i*4+3]+r.ys[i]); w.on.push(k.on[j])
+		for e k.ends: w.ends.push(base+e)
+	w
+draw(s Shape&, o byte[>..]&) int:
+	if s.xs.len == 0: return 0
+	x0 ~= near(s.xs[0]); y0 ~= near(s.ys[0]); x1 ~= x0; y1 ~= y0
+	for i s.xs.len: x0 = min(x0,near(s.xs[i])); x1 = max(x1,near(s.xs[i])); y0 = min(y0,near(s.ys[i])); y1 = max(y1,near(s.ys[i]))
+	for q [s.ends.len,x0,y0,x1,y1]: p16(o,q)
+	for e s.ends: p16(o,e)
+	p16(o,0); bx byte[>..] ~= []; by byte[>..] ~= []; px ~= 0; py ~= 0
+	for i s.xs.len:
+		x := near(s.xs[i]); y := near(s.ys[i]); dx := x-px; dy := y-py; fl ~= if s.on[i] { 1 } else { 0 }; px = x; py = y
+		if dx == 0 { fl |= 16 } else if abs(dx) < 256 { fl |= if dx > 0 { 18 } else { 2 }; bx.push(abs(dx) as byte) } else { p16(bx,dx) }
+		if dy == 0 { fl |= 32 } else if abs(dy) < 256 { fl |= if dy > 0 { 36 } else { 4 }; by.push(abs(dy) as byte) } else { p16(by,dy) }
+		o.push(fl as byte)
+	o.append(bx[..]); o.append(by[..])
+	while o.len & 3 != 0: o.push(0)
+	x0
+face(data const byte[:], axes const Axis[:], ranges const u32[:]) byte[>..]:
+	out byte[>..] ~= []
+	if !varies(data): return out
+	f ~= ttf::Info{d: str(data)}; f.fo = ttf::font_offset(data,0)
+	if f.fo < 0 || !ttf::init(f) || f.glyf == 0: return out
+	d := f.d[..]; v ~= setup(f,axes); from int[>..] ~= [0]; to int[>..] ~= []; to.resize(f.ngl,-1); to[0] = 0; cps int[>..] ~= []; ids int[>..] ~= []
+	for k ranges.len/2:
+		low := ranges[k*2] as int
+		for z ranges[k*2+1] as int-low+1:
+			cp := low+z; g := ttf::glyph_index(f,cp); if g <= 0 || g >= f.ngl { continue }
+			if to[g] < 0: to[g] = from.len; from.push(g)
+			cps.push(cp); ids.push(to[g])
+	glyf byte[>..] ~= []; loca byte[>..] ~= []; hmtx byte[>..] ~= []; wide ~= 0
+	for g from:
+		p32(loca,glyf.len); s := glyph(f,v,g); left := draw(s,glyf); adv := max(near(s.adv),0); wide = max(wide,adv); p16(hmtx,adv); p16(hmtx,left-near(s.left))
+	p32(loca,glyf.len)
+	runs int[>..] ~= []
+	for cp, i cps:
+		r := runs.len
+		if r > 0 && runs[r-2]+1 == cp && runs[r-1]+cp-runs[r-3] == ids[i]: runs[r-2] = cp
+		else: runs.append([cp,cp,ids[i]][..])
+	cmap byte[>..] ~= []; for q [0,1,3,10]: p16(cmap,q)
+	p32(cmap,12); p16(cmap,12); p16(cmap,0); p32(cmap,16+runs.len*4); p32(cmap,0); p32(cmap,runs.len/3); for q runs: p32(cmap,q)
+	keys int[>..] ~= []
+	for a 94:
+		ga := ttf::glyph_index(f,33+a); if ga <= 0 { continue }
+		for b 94:
+			gb := ttf::glyph_index(f,33+b); if gb <= 0 { continue }
+			k := ttf::kern_raw(f,ga,gb); if k != 0 { keys.push((to[ga]*0x10000+to[gb])*0x10000+(k & 0xFFFF)) }
+	sort(keys[..]); kern byte[>..] ~= []; for q [0,1,0,14+keys.len*6,1,keys.len,0,0,0]: p16(kern,q)
+	last ~= -1; pairs ~= 0
+	for k keys: if k >> 16 != last { last = k >> 16; p32(kern,last); p16(kern,k & 0xFFFF); pairs += 1 }
+	kern[10] = (pairs >> 8) as byte; kern[11] = (pairs & 255) as byte
+	head byte[>..] ~= []; head.append(d[f.head..f.head+54]); head[50] = 0; head[51] = 1; hhea byte[>..] ~= []; hhea.append(d[f.hhea..f.hhea+36])
+	hhea[10] = (wide >> 8) as byte; hhea[11] = (wide & 255) as byte; hhea[34] = (from.len >> 8) as byte; hhea[35] = (from.len & 255) as byte
+	maxp byte[>..] ~= []; p32(maxp,0x10000); p16(maxp,from.len); maxp.resize(32,0)
+	names := ["cmap","glyf","head","hhea","hmtx","kern","loca","maxp"]; parts byte[>..][>..] ~= []
+	parts.push(cmap); parts.push(glyf); parts.push(head); parts.push(hhea); parts.push(hmtx); parts.push(kern); parts.push(loca); parts.push(maxp)
+	p32(out,0x10000); for q [names.len,128,3,0]: p16(out,q)
+	at ~= 12+names.len*16
+	for t, i names: out.append(t); p32(out,0); p32(out,at); p32(out,parts[i].len); at += (parts[i].len+3)/4*4
+	for i parts.len:
+		out.append(parts[i][..])
+		while out.len & 3 != 0: out.push(0)
+	out
