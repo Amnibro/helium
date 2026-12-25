@@ -680,6 +680,19 @@ fn load_bytes(data const byte[:], dir const byte[:]) int {
 			mx.roughness = num(d, pbr, "roughnessFactor", 0.03) as f32;
 			mx.no_shadow = true;
 		}
+		let xh = get(d, get(d, m, "extras"), "shade");
+		if xh >= 0 {
+			fn four(d json::Doc&, n int, v float4) float4 { float4 { item_num(d, n, 0, v.x as real) as f32, item_num(d, n, 1, v.y as real) as f32, item_num(d, n, 2, v.z as real) as f32, item_num(d, n, 3, v.w as real) as f32 } }
+			let md = whole(d, xh, "model", 3); mx.shading = if md == 0 || md == 1 || md == 3 || md == 5 { md } else { 3 }; if md != mx.shading { print(str("gltf: material ", text_of(mx.name), " asks for shading ", md, ", drawn as cloth\n")); }
+			mx.shade_a = four(d, get(d, xh, "a"), shade_preset(mx.shading, 0));
+			mx.shade_b = four(d, get(d, xh, "b"), shade_preset(mx.shading, 1));
+			mx.shade_c = four(d, get(d, xh, "c"), shade_preset(mx.shading, 2));
+			let fz = four(d, get(d, xh, "sheen"), float4 { mx.sheen.x, mx.sheen.y, mx.sheen.z, mx.sheen_rough });
+			mx.sheen = float3 { fz.x, fz.y, fz.z };
+			mx.sheen_rough = fz.w;
+			mx.detail = texref(d, get(d, xh, "detail"), tb);
+			mx.shade_b.z = if mx.shading == 3 && mx.detail.uv == 1 { 2.0 } else { mx.shade_b.z };
+		}
 		let hgt = get(d, get(d, m, "extras"), "height");
 		if hgt >= 0 {
 			mx.ext = true;

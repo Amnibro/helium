@@ -1338,25 +1338,29 @@ void main() {
 	}
 #endif
 	vec3 nm = n;
-	vec4 dt = model > 0 ? smpa(tex_ext_l, vec3(xuv(uv_sets.x, xm_det, xo_det.xy), top_lay.w)) : vec4(0.5, 0.5, 1.0, 1.0);
-	float dmask = model == 1 ? mr.b : 1.0;
+	float dset = model == 3 && shade_b.z > 1.5 ? 1.0 : uv_sets.x;
+	vec4 dt = model > 0 ? smpa(tex_ext_l, vec3(xuv(dset, xm_det, xo_det.xy), top_lay.w)) : vec4(0.5, 0.5, 1.0, 1.0);
+	bool dq = model > 0 && (xm_det.y != 0.0 || xm_det.z != 0.0 || xm_det.x < 0.0 || xm_det.w < 0.0);
+	vec3 dt_t = dq ? normalize(t * xm_det.x - b * xm_det.y) : t;
+	vec3 dt_b = dq ? normalize(b * xm_det.w - t * xm_det.z) : b;
+	float dmask = model == 1 ? mr.b : model == 3 && shade_b.w < 0.0 ? max(1.0 + shade_b.w * mr.b, 0.0) : 1.0;
 	float dcurv = length(fwidth(normalize(in_nrm))) / max(length(fwidth(in_world)), 1e-6);
 	Mat q = Mat(nm, normalize(in_nrm), in_uv.z > 0.0 ? max(in_uv.z, 0.0) : dcurv, in_uv.z > 0.0 ? max(in_uv.w, 0.0005) : 1.0, 1.0, 0.0, 1.0);
 	if (!gl_FrontFacing && alpha.z > 0.5) q.gn = -q.gn;
 	if (model > 0) {
-		n = normalize(n + (t * (dt.x * 2.0 - 1.0) + b * (dt.y * 2.0 - 1.0)) * shade_b.x * dmask);
+		n = normalize(n + (dt_t * (dt.x * 2.0 - 1.0) + dt_b * (dt.y * 2.0 - 1.0)) * shade_b.x * dmask);
 		q.cav = mix(1.0, dt.a, shade_b.y * dmask);
 	}
 	if (model == 1 && shade_c.y != 0.0) {
 		vec2 pu = xuv(uv_sets.x, xm_det, xo_det.xy);
 		vec4 pa = pore(pu * 700.0, shade_c.y);
 		vec4 pb = pore(pu * 175.0, shade_c.y);
-		n = normalize(n - (t * (pa.x + pb.x) - b * (pa.y + pb.y)) * 0.09 * abs(shade_c.y));
+		n = normalize(n - (dt_t * (pa.x + pb.x) - dt_b * (pa.y + pb.y)) * 0.09 * abs(shade_c.y));
 		q.cav *= max(1.0 - 0.5 * abs(shade_c.y) * (pa.z + pb.z), 0.0);
 		q.pv = 0.0198 * shade_c.y * shade_c.y * (2.0 - pa.w - pb.w);
 	}
 	if (model == 3 && shade_c.x != 0.0 && shade_c.z < 0.0) {
-		vec2 kp = xuv(uv_sets.x, xm_det, xo_det.xy) * (shade_c.y > 0.0 ? shade_c.y : 60.0);
+		vec2 kp = xuv(dset, xm_det, xo_det.xy) * (shade_c.y > 0.0 ? shade_c.y : 60.0);
 		float kw = shade_c.x < 0.0 ? 0.0 : max(length(dFdx(kp)), length(dFdy(kp)));
 		float kind = floor(shade_c.z + 0.5);
 		float kr = shade_c.w >= 2.0 ? shade_c.w : 8.0;
@@ -1365,14 +1369,14 @@ void main() {
 		kp.y /= 0.72;
 		float kh = knit_h(kp, kind, kr, kf, kc);
 		vec2 kg = vec2(knit_h(kp + vec2(0.02, 0.0), kind, kr, kf, kc) - kh, knit_h(kp + vec2(0.0, 0.02 / 0.72), kind, kr, kf, kc) - kh) * 50.0 * abs(shade_c.x);
-		n = n - (t * kg.x - b * kg.y);
+		n = n - (dt_t * kg.x - dt_b * kg.y);
 		q.ns = length(n);
 		n /= q.ns;
 		q.cav *= max(1.0 + 2.5 * abs(shade_c.x) * kh, 0.0);
 		q.pv = shade_c.x * shade_c.x * (0.53 * (1.0 - kf * kf) + (kind < -5.5 ? 0.044 : 0.024) * (1.0 - kc * kc));
 	}
 	if (model == 3 && shade_c.x != 0.0 && shade_c.z >= 0.0) {
-		vec2 wvp = xuv(uv_sets.x, xm_det, xo_det.xy) * (shade_c.y > 0.0 ? shade_c.y : 700.0);
+		vec2 wvp = xuv(dset, xm_det, xo_det.xy) * (shade_c.y > 0.0 ? shade_c.y : 700.0);
 		float wvw = shade_c.x < 0.0 ? 0.0 : max(length(dFdx(wvp)), length(dFdy(wvp)));
 		float wvf = 1.0 - smoothstep(0.25, 0.5, wvw);
 		float wvn = max(floor(shade_c.z + 0.5), 1.0);
@@ -1387,7 +1391,7 @@ void main() {
 		float wvs = -PI_F * sin(PI_F * wva) * wvk;
 		float wvd = -64.0 * wvl * wvl * wvl * wvh / (wvt ? 1.0 : wvn);
 		vec2 wvg = (wvt ? vec2(wvd, wvs) : vec2(wvs, wvd)) * 0.17 * abs(shade_c.x) * wvf;
-		n = n - (t * wvg.x - b * wvg.y);
+		n = n - (dt_t * wvg.x - dt_b * wvg.y);
 		q.ns = length(n);
 		n /= q.ns;
 		uint wvu = uint(int(wvt ? wvc.y : wvc.x)) * 1597334673u ^ (wvt ? 3812015801u : 0u);
@@ -1397,7 +1401,7 @@ void main() {
 		q.pv = 0.1014 * shade_c.x * shade_c.x * (1.0 - wvf * wvf);
 		tint.rgb = mix(tint.rgb, vec3(shade_c.w > 0.0 ? 1.0 : 0.0), abs(shade_c.w) * mix(1.0 / (wvn + 1.0), wvt ? 1.0 : 0.0, wvf));
 	}
-	float metal = model == 0 ? clamp(params.x * mr.b, 0.0, 1.0) : 0.0;
+	float metal = model == 0 || model == 3 && shade_b.w > 0.0 ? clamp(params.x * mr.b, 0.0, 1.0) : 0.0;
 	float rough = clamp(params.y * mr.g * (model > 0 ? mix(1.0, 0.5 + (top_lay.w == 1.0 ? 0.5 : dt.b), dmask) : 1.0), 0.03, 1.0);
 	if (decal.y > 0.5) { rough = clamp(rough * dk.x + dk.y, 0.03, 1.0); metal = clamp(metal * dk.z + dk.w, 0.0, 1.0); }
 	if (q.pv > 0.0) rough = min(sqrt(sqrt(rough * rough * rough * rough + q.pv)), 1.0);
