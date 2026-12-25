@@ -149,6 +149,7 @@ static __attribute__((noreturn, cold)) void hr_slerr(int64_t a, int64_t b, int64
 static inline int64_t hr_ix(int64_t i, int64_t n, const char *loc) { if (HR_UNLIKELY((uint64_t)i >= (uint64_t)n)) hr_oob(i, n, loc); return i; }
 #if HR_ALIAS
 static pthread_mutex_t hr_smu = PTHREAD_MUTEX_INITIALIZER;
+#define HR_HED 64
 static int64_t hr_rcap(const uint8_t *b) { return ((const int64_t *)b)[-1]; }
 #ifdef __APPLE__
 #define HR_MFD 0
@@ -160,20 +161,20 @@ static int64_t hr_rcap(const uint8_t *b) { return ((const int64_t *)b)[-1]; }
 #include <sys/resource.h>
 static int hr_mfd(void) { static int up; if (!__atomic_exchange_n(&up, 1, __ATOMIC_RELAXED)) { struct rlimit r; if (!getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur < r.rlim_max) { r.rlim_cur = r.rlim_max; setrlimit(RLIMIT_NOFILE, &r); } } int fd = (int)syscall(SYS_memfd_create, "hr", 1u); if (fd < 0) { HR_ERR("helium runtime error: could not make array storage (%s)\n", strerror(errno)); exit(1); } return fd; }
 #endif
-static uint8_t *hr_mapf(int64_t s, int64_t fd) { s = (s + 16383) & ~(int64_t)16383; void *p = mmap(NULL, (size_t)(16384 + s + HR_GRD), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) { HR_ERR("helium runtime error: out of address space\n"); exit(1); } uint8_t *b = (uint8_t *)p + 16384; mprotect(b + s, HR_GRD, PROT_NONE);
+static uint8_t *hr_mapf(int64_t s, int64_t fd) { s = (s + 16383) & ~(int64_t)16383; void *p = mmap(NULL, (size_t)(s + HR_GRD), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (p == MAP_FAILED) { HR_ERR("helium runtime error: out of address space\n"); exit(1); } uint8_t *b = (uint8_t *)p + HR_HED; mprotect((uint8_t *)p + s, HR_GRD, PROT_NONE);
 #if HR_MFD
-	fd = fd < 0 ? hr_mfd() : fd; if (ftruncate((int)fd, (off_t)s) || mmap(b, (size_t)s, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)fd, 0) == MAP_FAILED) { HR_ERR("helium runtime error: out of memory for an array (%s)\n", strerror(errno)); exit(1); } ((int64_t *)b)[-3] = fd;
+	fd = fd < 0 ? hr_mfd() : fd; if (ftruncate((int)fd, (off_t)s) || mmap(p, (size_t)s, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)fd, 0) == MAP_FAILED) { HR_ERR("helium runtime error: out of memory for an array (%s)\n", strerror(errno)); exit(1); } ((int64_t *)b)[-3] = fd;
 #endif
-	((int64_t *)b)[-1] = s; return b; }
+	((int64_t *)b)[-1] = s - HR_HED; return b; }
 #define hr_map(s) hr_mapf((s), -1)
 static void hr_rtedit(const uint8_t *s, int64_t c, hr_ch *ch) { pthread_mutex_lock(&hr_smu); hr_rtab *o = hr_rt; int64_t n = o ? o->n : 0, k = 0, put = s != NULL; hr_rtab *t = malloc(sizeof *t + (size_t)(n + 1) * sizeof(hr_ret)); for (int64_t i = 0; i <= n; i++) { if (put && (i == n || o->e[i].s > s)) { t->e[k++] = (hr_ret){ s, s + c, ch }; put = 0; } if (i < n && (s || o->e[i].ch != ch)) t->e[k++] = o->e[i]; } t->n = k; if (!k) { free(t); t = NULL; } __atomic_store_n(&hr_rt, t, __ATOMIC_RELEASE); if (o) { free(hr_rold[hr_roldn & 63]); hr_rold[hr_roldn++ & 63] = o; } pthread_mutex_unlock(&hr_smu); }
-static void hr_unmap(uint8_t *b) { hr_ch *ch = ((hr_ch **)b)[-2]; int64_t c = hr_rcap(b), fd = HR_MFD ? ((int64_t *)b)[-3] : -1; if (ch) hr_rtedit(NULL, 0, ch); munmap(b - 16384, (size_t)(16384 + c + HR_GRD)); if (ch) { for (int64_t i = 0; i < ch->n; i++) munmap(ch->mb[i] - 16384, (size_t)(16384 + ch->mc[i] + HR_GRD)); free(ch->mb); free(ch->mc); free(ch); } if (fd >= 0) close((int)fd); }
+static void hr_unmap(uint8_t *b) { hr_ch *ch = ((hr_ch **)b)[-2]; int64_t c = hr_rcap(b), fd = HR_MFD ? ((int64_t *)b)[-3] : -1; if (ch) hr_rtedit(NULL, 0, ch); munmap(b - HR_HED, (size_t)(HR_HED + c + HR_GRD)); if (ch) { for (int64_t i = 0; i < ch->n; i++) munmap(ch->mb[i] - HR_HED, (size_t)(HR_HED + ch->mc[i] + HR_GRD)); free(ch->mb); free(ch->mc); free(ch); } if (fd >= 0) close((int)fd); }
 static __attribute__((noinline, cold, pure)) uint8_t *hr_regrow(uint8_t *b, int64_t x, const char *loc) {
-	int64_t c = hr_rcap(b), s = c; if (x > HR_RSZ) hr_die("array grew past its reservation; build with -DGS_STACK_RESERVE=<bytes> to raise it", loc); while (s < x) s *= 4; s = s < HR_RSZ ? s : HR_RSZ;
+	int64_t c = hr_rcap(b), s = c + HR_HED; if (x > HR_RSZ) hr_die("array grew past its reservation; build with -DGS_STACK_RESERVE=<bytes> to raise it", loc); while (s - HR_HED < x) s *= 4; s = s < HR_RSZ + 16384 ? s : HR_RSZ + 16384;
 	uint8_t *nb = hr_mapf(s, HR_MFD ? ((int64_t *)b)[-3] : -1);
 #if !HR_MFD
-	vm_address_t a = (vm_address_t)nb; vm_prot_t cp, mp;
-	if (vm_remap(mach_task_self(), &a, (vm_size_t)c, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)b, FALSE, &cp, &mp, VM_INHERIT_NONE) != KERN_SUCCESS || a != (vm_address_t)nb) hr_die("could not grow an array's storage", loc);
+	vm_address_t a = (vm_address_t)(nb - HR_HED); vm_prot_t cp, mp;
+	if (vm_remap(mach_task_self(), &a, (vm_size_t)(c + HR_HED), 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)(b - HR_HED), FALSE, &cp, &mp, VM_INHERIT_NONE) != KERN_SUCCESS || a != (vm_address_t)(nb - HR_HED)) hr_die("could not grow an array's storage", loc); ((int64_t *)nb)[-1] = ((s + 16383) & ~(int64_t)16383) - HR_HED;
 #endif
 	hr_ch *ch = ((hr_ch **)b)[-2]; if (!ch) ch = calloc(1, sizeof *ch);
 	ch->mb = realloc(ch->mb, (size_t)(ch->n + 1) * sizeof *ch->mb); ch->mc = realloc(ch->mc, (size_t)(ch->n + 1) * sizeof *ch->mc); ch->mb[ch->n] = b; ch->mc[ch->n++] = c;
@@ -182,9 +183,11 @@ static __attribute__((noinline, cold, pure)) uint8_t *hr_regrow(uint8_t *b, int6
 }
 #define HR_OVER(b, x, loc) do { if (HR_UNLIKELY((x) > hr_rcap(b))) (b) = hr_regrow((b), (x), (loc)); } while (0)
 #define HR_CHAINED(b) (((hr_ch **)(b))[-2] != NULL)
+#define HR_LEAD HR_HED
 static uint8_t *hr_take(void) { return hr_nfree ? hr_free[--hr_nfree] : hr_map(HR_ASZ < HR_RSZ ? HR_ASZ : HR_RSZ); }
 #else
 #define HR_CHAINED(b) 0
+#define HR_LEAD 0
 #define HR_MFD 0
 #define HR_MADV MADV_DONTNEED
 static int64_t hr_rmin = HR_RSZ, hr_bkd; static uint8_t **hr_sb;
@@ -214,7 +217,7 @@ static void hr_give(uint8_t *b, int64_t used) {
 	for (int64_t i = 0; i < hr_nfree; i++) if (hr_free[i] == b) hr_die("a resizable array's storage was released twice", "release");
 #endif
 	if (hr_nfree >= 64 || HR_CHAINED(b)) { hr_unmap(b); return; }
-	if (used > (1 << 20)) madvise(b + 65536, (size_t)(used - 65536 + 4095) & ~(size_t)4095, HR_MADV);
+	if (used > (1 << 20)) madvise(b + 65536 - HR_LEAD, (size_t)(used + HR_LEAD - 65536 + 4095) & ~(size_t)4095, HR_MADV);
 	if (hr_nfree == hr_cfree) { hr_cfree = hr_cfree ? hr_cfree * 2 : 64; hr_free = realloc(hr_free, (size_t)hr_cfree * sizeof *hr_free); }
 	hr_free[hr_nfree++] = b;
 }
