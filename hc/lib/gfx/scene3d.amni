@@ -1990,7 +1990,7 @@ fn atmosphere(to_sun float3, power f32, haze f32, clouds f32) {
 	sun.rgb = envmap::sun_color(d, power, haze);
 	envmap::set_sky(d, power, haze, clouds, envmap::size, 0.0, 0.0);
 }
-struct Day { hour f32 = 12.0, day int = 172, latitude f32 = 40.0, north f32 = 0.0, power f32 = 3.5, haze f32 = 1.0, clouds f32 = 0.3, moon f32 = 0.02, step f32 = 0.5, size int = 0, samples int = 128 }
+struct Day { hour f32 = 12.0, day int = 172, latitude f32 = 40.0, north f32 = 0.0, power f32 = 3.5, haze f32 = 1.0, clouds f32 = 0.3, moon f32 = 0.02, step f32 = 0.5, size int = 0, samples int = 128, neutral f32 = 0.0 }
 var day_dir float3 = float3 { 0.0, 0.0, 0.0 };
 var day_key float3 = float3 { -1.0, 0.0, 0.0 };
 var day_bakes = 0;
@@ -2015,10 +2015,11 @@ fn time_of_day(d Day) bool {
 	let pw = if night { d.power * d.moon * n * n * (3.0 - 2.0 * n) } else { d.power };
 	sun.to_sun = if low { linalg::unit3(float3 { m.x, max(m.y, 0.01), m.z }) } else { linalg::unit3(float3 { s.x, max(s.y, 0.01), s.z }) };
 	sun.rgb = if low { envmap::sun_color(m, d.power * d.moon, d.haze) } else { envmap::sun_color(s, d.power * up * up * (3.0 - 2.0 * up), d.haze) };
-	let fresh = day_bakes == 0 || to.x * day_dir.x + to.y * day_dir.y + to.z * day_dir.z < linalg::f(cos(d.step as real * 0.017453292519943295)) || abs(pw - day_key.x) > 0.02 * max(pw, day_key.x) || d.haze != day_key.y || d.clouds != day_key.z;
+	let fresh = day_bakes == 0 || to.x * day_dir.x + to.y * day_dir.y + to.z * day_dir.z < linalg::f(cos(d.step as real * 0.017453292519943295)) || abs(pw - day_key.x) > 0.02 * max(pw, day_key.x) || d.haze != day_key.y || d.clouds != day_key.z || abs(d.neutral - envmap::neutral) > 0.03;
 	if fresh {
 		let ks = envmap::samples;
 		let ki = envmap::irr_samples;
+		envmap::neutral = d.neutral;
 		envmap::samples = d.samples;
 		envmap::irr_samples = d.samples * 4;
 		envmap::set_sky(to, pw, d.haze, d.clouds, if d.size > 0 { d.size } else { envmap::size }, 0.0, 0.0);

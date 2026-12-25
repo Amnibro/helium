@@ -1,7 +1,7 @@
 #include "env_face.glsl"
 layout(location = 0) in vec2 in_uv;
 layout(set = 2, binding = 0) uniform samplerCube tex_src;
-layout(set = 3, binding = 0) uniform EnvU { vec4 p; };
+layout(set = 3, binding = 0) uniform EnvU { vec4 p; vec4 q; };
 layout(location = 0) out vec4 out_rgba;
 float radical(uint b) {
 	uint v = (b << 16u) | (b >> 16u);
@@ -52,5 +52,6 @@ void main() {
 		sum += textureLod(tex_src, l, lod).rgb * wgt;
 		wt += wgt;
 	}
-	out_rgba = vec4(sum / max(wt, 1e-4), 1.0);
+	vec3 c = sum / max(wt, 1e-4);
+	out_rgba = vec4(mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), q.x * (rough < 0.0 ? 1.0 : rough)), 1.0);
 }

@@ -7,6 +7,7 @@ namespace envmap;
 var on bool = false;
 var physical bool = false;
 var intensity f32 = 1.0;
+var neutral f32 = 0.0;
 var rotation f32 = 0.0;
 var blur f32 = 0.0;
 var size int = 512;
@@ -27,7 +28,7 @@ var pipe_copy gfx::Pipeline;
 var clear gfx::Texture;
 var clear_on bool = false;
 struct CopyU { p float4 }
-struct EnvU { p float4 }
+struct EnvU { p float4, q float4 = float4 { 0.0, 0.0, 0.0, 0.0 } }
 fn setup() {
 	if ready { return; }
 	pipe_equi = gfx::pipeline(embed_shader("shaders/screen.vert"), embed_shader("shaders/env_equi.frag"));
@@ -55,7 +56,7 @@ fn faces(t gfx::Texture, m int, p gfx::Pipeline, src gfx::Texture, s gfx::Sample
 		guard gfx::begin_pass(gfx::PassDesc { color: [t, gfx::Texture { 0 }, gfx::Texture { 0 }, gfx::Texture { 0 }], layer: (base + f) as i32, mip: m as i32, .. }) else { continue; }
 		gfx::bind(p);
 		gfx::bind_texture(gfx::FRAGMENT, 0, src, s);
-		gfx::uniforms(gfx::FRAGMENT, 0, EnvU { p: float4 { f as f32, rough, count, src_size } });
+		gfx::uniforms(gfx::FRAGMENT, 0, EnvU { p: float4 { f as f32, rough, count, src_size }, q: float4 { neutral, 0.0, 0.0, 0.0 } });
 		gfx::draw(3);
 		gfx::end_pass();
 	}
@@ -200,7 +201,7 @@ fn set_sky(to_sun float3, power f32, haze f32, clouds f32, n int, wind_x f32, wi
 	let ms = gfx::texture(gfx::TextureDesc { kind: gfx::TEXTURE_2D, format: gfx::RGBA16F, usage: gfx::SAMPLED | gfx::COLOR_TARGET, width: 32, height: 32 });
 	if gfx::begin_pass(gfx::PassDesc { color: [ms, gfx::Texture { 0 }, gfx::Texture { 0 }, gfx::Texture { 0 }], .. }) {
 		gfx::bind(pipe_ms);
-		gfx::uniforms(gfx::FRAGMENT, 0, EnvU { p: float4 { 0.0, 0.0, 0.18, haze } });
+		gfx::uniforms(gfx::FRAGMENT, 0, CopyU { p: float4 { 0.0, 0.0, 0.18, haze } });
 		gfx::draw(3);
 		gfx::end_pass();
 	}
