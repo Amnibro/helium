@@ -100,15 +100,25 @@ fn uris(f const byte[:], raw const byte[:], out byte[..240][>..]&) {
 fn gather(t const byte[:], files byte[..240][>..]&) {
 	var a = 0; for k in t.len + 1 { let c = if k < t.len { t[k] } else { 32 }; if c <= 32 || c == 34 || c == 58 || c == 59 || c == 61 || c == 44 || c == 62 || c == 39 { var wide = lang::copied(t[a..k]); if a > 0 && (t[a - 1] == 62 || t[a - 1] == 61) && wide.len > 0 && !contains(wide[..], ".") && inside(wide[..]) && file_mtime(str(ROOT[..], "/", wide[..], ".forge")[..]) > 0 { wide.append(".forge"); } let w = wide[..]; a = k + 1; if w.len > 4 && w.len <= 240 && (lang::is_file(w) || ends_with(w, ".forge")) && inside(w) && (file_mtime(str(ROOT[..], "/", w)[..]) > 0 || (w != people::ASSET && editview::kit(w).len == 0)) { var old = false; for f in files { old = old || f[..] == w; } if !old { var n byte[..240]; n = w; files.push(n); var more byte[>..] = []; if (ends_with(w, ".forge") || ends_with(w, ".gltf") || ends_with(w, ".glb")) && read_file(str(ROOT[..], "/", w)[..], more) { if ends_with(w, ".forge") { gather(more[..], files); } else { uris(w, more[..], files); } } } } } }
 }
-fn stocked(base const byte[:], list byte[>..]&, n int&, size int&) {
-	editview::sync(); var want byte[..240][>..] = []; for u in editview::USED { want.push(u); } var k = 0; folder(str(base, "/kit")[..]);
+fn cast_kit(files const byte[..240][:]) {
+	var held = edit::Shelf {}; edit::shelve(held); var vars lang::Var[>..] = []; vars.append(lang::VARS[..]); var all byte[>..] = []; kits::casts(all);
+	for f, k in files {
+		var p byte[>..] = []; var t byte[>..] = []; if k == 0 { p.append(DOC[..]); } else { p.append(str(ROOT[..], "/", f[..])); } if k > 0 && !ends_with(f[..], ".forge") || !read_file(p[..], t) || !lang::load_file(p[..]) { continue; }
+		var who byte[..64][>..] = []; for e in edit::E { if e.kind == edit::DEF { who.push(e.name); } } var at = 0; while true { let q = find(t[at..], "spawn="); if q < 0 { break; } at += q + 6; var z = at; while z < t.len && t[z] > 32 && find(";|,>@?\"'", t[z..z + 1]) < 0 { z += 1; } if z > at && z - at <= 64 { var m byte[..64]; m = t[at..z]; who.push(m); } }
+		for w in who { var e = edit::ent(edit::CUBE, ""); if !lang::breed(w[..], e) || !editview::drawn(e.kind) { continue; } if people::is(e) && people::known(e).len == 0 { for n in split(all[..], 32) { var o = e; o.name = n; let g = people::file(o); let _k = editview::kit(g[..]); } } let _a = edit::add(e); }
+		editview::sync();
+	}
+	edit::unshelve(held); lang::VARS.clear(); lang::VARS.append(vars[..]); lang::ERR.clear(); editview::sync();
+}
+fn stocked(base const byte[:], files const byte[..240][:], list byte[>..]&, n int&, size int&) {
+	cast_kit(files); var want byte[..240][>..] = []; for u in editview::USED { want.push(u); } var k = 0; folder(str(base, "/kit")[..]);
 	while k < want.len { let f = want[k]; k += 1; var raw byte[>..] = []; if !read_file(str(editview::KIT[..], f[..])[..], raw) { continue; } uris(f[..], raw[..], want);
 		if write_file(str(base, "/kit/", f[..])[..], raw[..]) { n += 1; size += raw.len; if list.len > 0 { list.push(44); } json::format_string(list, str("kit/", f[..])[..]); } }
 }
 fn pack(web bool) byte[>..] {
 	var out byte[>..] = []; var files byte[..240][>..] = []; var leaf = edit::leaf(DOC[..]); var one byte[..240]; one = "scene.forge"; files.push(one); var all byte[>..] = []; let _r = read_file(DOC[..], all); gather(all[..], files); let base = str(ROOT[..], if web { "/ship/web" } else { "/ship/desktop" }); var n = 0; var size = 0; var list byte[>..] = [];
 	for f, k in files { var raw byte[>..] = []; let from = if k == 0 { leaf[..] } else { f[..] }; if !read_file(str(ROOT[..], "/", from)[..], raw) { out.append(str("missing ", f[..], "\n")); continue; } if contains(f[..], "/") { var d = edit::folder(str(base[..], "/", f[..])[..]); folder(d[..]); } if write_file(str(base[..], "/", f[..])[..], raw[..]) { n += 1; size += raw.len; if list.len > 0 { list.push(44); } json::format_string(list, f[..]); } }
-	stocked(base[..], list, n, size); if editview::KIT.len == 0 && editview::kit("CREDITS.txt").len == 0 { out.append("the kit folder was not found, so kit models and surfaces are missing: put kit beside the app or set FORGE_KIT\n"); }
+	stocked(base[..], files[..], list, n, size); if editview::KIT.len == 0 && editview::kit("CREDITS.txt").len == 0 { out.append("the kit folder was not found, so kit models and surfaces are missing: put kit beside the app or set FORGE_KIT\n"); }
 	if web { var name = title(); let _w = write_file(str(base[..], "/index.html")[..], str("<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>", name[..], "</title><style>html,body{margin:0;height:100%;background:#000}canvas{width:100vw;height:100vh;display:block}</style><canvas data-helium></canvas><script type=\"module\">import{start}from'./helium.js';const f={};await Promise.all([", list[..], "].map(async k=>{f[k]=f['./'+k]=new Uint8Array(await(await fetch(k)).arrayBuffer())}));f['forge.web']=new Uint8Array(1);start({wasm:'app.wasm',files:f})</script>")[..]); }
 	out.append(str("shipped to ", base[..], " with ", n, if n == 1 { " file" } else { " files" }, if web { ", serve that folder" } else { "" })); out
 }

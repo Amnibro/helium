@@ -51,7 +51,10 @@ struct Cam { eye float3, target float3, up float3, fov_y f32, w f32, h f32 }
 var E Ent[>..] = [];
 var NEXT = 1; var SLOT int[>..] = []; struct Box { asset byte[..240], lo float3, hi float3 } var BOXES Box[>..] = []; struct Fit { id int, tall f32 } var FITS Fit[>..] = [];
 var OPS Op[>..] = []; var SA int[>..] = []; var SB int[>..] = []; var CUR = 0; var TX = 0; var DRAG = false;
+struct Shelf { e Ent[>..] = [], ops Op[>..] = [], a int[>..] = [], b int[>..] = [], cur int = 0, next int = 1 }
 fn reset() { E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
+fn shelve(s Shelf&) { s.e.clear(); s.e.append(E[..]); s.ops.clear(); s.ops.append(OPS[..]); s.a.clear(); s.a.append(SA[..]); s.b.clear(); s.b.append(SB[..]); s.cur = CUR; s.next = NEXT; }
+fn unshelve(s const Shelf&) { reset(); E.append(s.e[..]); OPS.append(s.ops[..]); SA.append(s.a[..]); SB.append(s.b[..]); CUR = s.cur; NEXT = s.next; }
 fn idx(id int) int { if id < 0 { return -1; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { return SLOT[id]; } for i in E.len { while SLOT.len <= E[i].id { SLOT.push(0); } SLOT[E[i].id] = i; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { SLOT[id] } else { -1 } }
 fn box(i int) float3, float3 {
 	let k = E[i].kind; var tag byte[>..] = []; if k == BUILD { tag.append(str("~", E[i].id)); } for b in BOXES { if tag.len > 0 && b.asset[..] == tag[..] { return b.lo, b.hi; } if k == MODEL && b.asset[..] == E[i].asset[..] { var top = b.hi; for f in FITS { if f.id == E[i].id { top.y = f.tall; } } return b.lo, top; } }

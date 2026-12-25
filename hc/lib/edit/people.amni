@@ -19,7 +19,7 @@ let CHAIN = ["pelvis", "spine_01", "spine_02", "spine_03", "clavicle", "upperarm
 struct Dial { key byte[..16], group byte[..8], lo real, hi real }
 struct Push { dial int, bone byte[..16], c float3, r float3, t float3, s float3 }
 struct Grip { key byte[..16], bone byte[..16], c float3, dial int[3], n int, twin bool }
-struct Base { file byte[..16], asset int, v0 int, vn int, node int, count int, tall f32, eye float3, tone float3, sole float3, crown float3, at float3[64], up int[64], kind int[64], axis float3[64], grip int[>..] }
+struct Base { file byte[..16], asset int, v0 int, vn int, node int, count int, tall f32, floor f32, eye float3, tone float3, sole float3, crown float3, at float3[64], up int[64], kind int[64], axis float3[64], grip int[>..] }
 struct Body { base int, asset int, key uint, v0 int, pic int[2], hue uint[2] }
 struct Sheet { src int, px byte[>..] }
 struct Who { id int, look uint, body int }
@@ -47,7 +47,8 @@ fn ready() {
 }
 fn is(e const edit::Ent&) bool { e.kind == edit::MODEL && e.asset[..] == ASSET }
 fn mark(t const byte[:]) uint { var h uint = 0xcbf29ce484222325; for c in t { h = (h ^ c as uint) & 0xffffffffff; h = (h * 1099511) & 0xffffffffffff; } h }
-fn called(e const edit::Ent&) byte[>..] { var c = edit::val(e.props[..], "cast"); if c.len > 0 && kits::cast(c[..]).len > 0 { return lang::copied(c[..]); } var n byte[>..] = []; for k in e.name[..] { let l = lower(k); if l < 97 || l > 122 { break; } n.push(l); } if kits::cast(n[..]).len > 0 { return n; } var all byte[>..] = []; kits::casts(all); let list = split(all[..], 32); var at = (mark(e.name[..]) >> 7) as int % list.len; lang::copied(list[at]) }
+fn known(e const edit::Ent&) byte[>..] { var c = edit::val(e.props[..], "cast"); if c.len > 0 && kits::cast(c[..]).len > 0 { return lang::copied(c[..]); } var n byte[>..] = []; for k in e.name[..] { let l = lower(k); if l < 97 || l > 122 { break; } n.push(l); } if kits::cast(n[..]).len == 0 { n.clear(); } n }
+fn called(e const edit::Ent&) byte[>..] { var n = known(e); if n.len > 0 { return n; } var all byte[>..] = []; kits::casts(all); let list = split(all[..], 32); var at = (mark(e.name[..]) >> 7) as int % list.len; lang::copied(list[at]) }
 fn role(e const edit::Ent&) const byte[:] { let n = called(e); kits::cast(n[..]) }
 fn file(e const edit::Ent&) byte[>..] { let r = role(e); str(r[..max(find(r, " "), 0)], ".glb") }
 fn usual(k int) real { let d = DIALS[k]; if d.key[..] == "age" { 32.0 } else if d.key[..] == "gear" || d.key[..] == "gloves" || d.key[..] == "beard" { 1.0 } else { 0.0 } }
@@ -59,12 +60,12 @@ fn kind_of(name const byte[:]) int { for c, k in CHAIN { if starts_with(name, c)
 fn open(name const byte[:], path const byte[:]) int {
 	ready(); for b, k in BASES { if b.file[..] == name { return if b.asset >= 0 { k } else { -1 }; } }
 	let a = if path.len > 0 { gltf::load(path) } else { -1 }; var w = 5; for n, k in KIN { if starts_with(name, n) { w = k; } }
-	var b = Base { file: "", asset: a, v0: 0, vn: 0, node: -1, count: 0, tall: [1.803, 1.702, 0.0, 0.0, 0.0, 0.0][w] as f32, eye: v3(0.0, 1.612, 0.043), tone: vec(TONES[w]), sole: vec(SOLES[w]), crown: vec(CROWNS[w]), at: [v3(0.0, 0.0, 0.0); 64], up: [-1; 64], kind: [-1; 64], axis: [v3(0.0, 1.0, 0.0); 64], grip: [] }; b.file = name;
+	var b = Base { file: "", asset: a, v0: 0, vn: 0, node: -1, count: 0, tall: [1.803, 1.702, 0.0, 0.0, 0.0, 0.0][w] as f32, floor: 9.0, eye: v3(0.0, 1.612, 0.043), tone: vec(TONES[w]), sole: vec(SOLES[w]), crown: vec(CROWNS[w]), at: [v3(0.0, 0.0, 0.0); 64], up: [-1; 64], kind: [-1; 64], axis: [v3(0.0, 1.0, 0.0); 64], grip: [] }; b.file = name;
 	if a >= 0 && gltf::assets[a].skins.count > 0 {
 		let s = gltf::skins[gltf::assets[a].skins.first]; b.count = min(s.joints.count, 64); for k in gltf::assets[a].nodes.count { if gltf::nodes[gltf::assets[a].nodes.first + k].mesh >= 0 { b.node = gltf::assets[a].nodes.first + k; } }
 		for k in b.count { let i = gltf::ints[s.joints.first + k]; let m = gltf::matrices[s.inverse_binds.first + k]; b.at[k] = float3 { -m.c3.x, -m.c3.y, -m.c3.z }; for j in b.count { if gltf::ints[s.joints.first + j] == gltf::nodes[i].parent { b.up[k] = j; } } b.kind[k] = kind_of(gltf::text_of(gltf::nodes[i].name)); if b.kind[k] < 0 && b.up[k] >= 0 { b.kind[k] = b.kind[b.up[k]]; } }
 		for k in b.count { let w = b.kind[k]; if w != 5 && w != 6 && w != 10 && w != 11 { continue; } var i = -1; var j = -1; for q in b.count { if b.at[q].x * b.at[k].x <= 0.0 { continue; } if i < 0 && b.kind[q] == w { i = q; } if j < 0 && b.kind[q] == w + 1 { j = q; } } if i >= 0 && j >= 0 { b.axis[k] = unit(b.at[j] - b.at[i]); } }
-		let ps = gltf::meshes[gltf::nodes[b.node].mesh].prims; b.v0 = 1 << 30; var end = 0; for k in ps.count { let p = gltf::prims[ps.first + k]; b.v0 = min(b.v0, p.vfirst); end = max(end, p.vfirst + p.vcount); if gltf::text_of(gltf::materials[p.material].name) == "eyes_scan" { b.eye = float3 { 0.0, (p.lo.y + p.hi.y) * 0.5, (p.lo.z + p.hi.z) * 0.5 }; } } b.vn = end - b.v0; if b.tall == 0.0 { for k in b.vn { b.tall = max(b.tall, gltf::verts[(b.v0 + k) * VF + 1]); } }
+		let ps = gltf::meshes[gltf::nodes[b.node].mesh].prims; b.v0 = 1 << 30; var end = 0; for k in ps.count { let p = gltf::prims[ps.first + k]; b.v0 = min(b.v0, p.vfirst); end = max(end, p.vfirst + p.vcount); if gltf::text_of(gltf::materials[p.material].name) == "eyes_scan" { b.eye = float3 { 0.0, (p.lo.y + p.hi.y) * 0.5, (p.lo.z + p.hi.z) * 0.5 }; } } b.vn = end - b.v0; for k in b.vn { b.floor = min(b.floor, gltf::verts[(b.v0 + k) * VF + 1]); } if b.tall == 0.0 { for k in b.vn { b.tall = max(b.tall, gltf::verts[(b.v0 + k) * VF + 1]); } }
 		for g in GRIPS { let c = anchor(b, g.bone[..], g.c); var best = 0; var far f32 = 9.0; for k in b.vn { let o = (b.v0 + k) * VF; let d = float3 { gltf::verts[o], gltf::verts[o + 1], gltf::verts[o + 2] } - c; let q = dot(d, d); if q < far { far = q; best = k; } } b.grip.push(best); }
 	} else { b.asset = -1; }
 	let ok = b.asset >= 0; BASES.push(copy(b)); if ok { BASES.len - 1 } else { -1 }
@@ -82,7 +83,7 @@ fn frame(b const Base&) {
 		if q == 5 || q == 6 || q == 10 || q == 11 { let a = b.axis[k]; let g = (l - r) as f32; M0[k] = a * (a.x * g) + v3(r, 0.0, 0.0); M1[k] = a * (a.y * g) + v3(0.0, r, 0.0); M2[k] = a * (a.z * g) + v3(0.0, 0.0, r); } else { M0[k] = float3 { d.x, 0.0, 0.0 }; M1[k] = float3 { 0.0, d.y, 0.0 }; M2[k] = float3 { 0.0, 0.0, d.z }; }
 		let u = b.up[k]; NP[k] = if u < 0 { b.at[k] } else { let o = b.at[k] - b.at[u]; NP[u] + M0[u] * o.x + M1[u] * o.y + M2[u] * o.z };
 	}
-	var low f32 = 0.0; var top f32 = b.tall; for k in b.count { if b.kind[k] == 12 && b.kind[b.up[k]] == 11 { low = NP[k].y - b.at[k].y * fe as f32; } if b.kind[k] == 9 && b.kind[b.up[k]] == 8 { top = NP[k].y + (b.tall - b.at[k].y) * hd as f32; } }
+	var low f32 = 0.0; var top f32 = b.tall; for k in b.count { if b.kind[k] == 12 && b.kind[b.up[k]] == 11 { low = NP[k].y - (b.at[k].y - b.floor) * fe as f32; } if b.kind[k] == 9 && b.kind[b.up[k]] == 8 { top = NP[k].y + (b.tall - b.at[k].y) * hd as f32; } }
 	SIZE = if at("height") > 0.0 { at("height") as f32 / max(top - low, 0.1) } else { 1.0 }; for k in b.count { NP[k].y -= low; }
 }
 fn field(p float3) float3 {

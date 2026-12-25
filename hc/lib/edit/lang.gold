@@ -159,6 +159,11 @@ fn emit(out byte[>..]&, parent int, depth int) { if depth > 32 { return; } for i
 fn save_one(path const byte[:], id int) bool { let i = edit::idx(id); var t byte[>..] = []; t.append("# forge scene\n"); for e, k in edit::E { if e.kind == edit::DEF { line(t, k); } } let was = edit::E[i]; edit::E[i].parent = -1; edit::E[i].t.x = 0.0; edit::E[i].t.z = 0.0; t.append("+ "); line(t, i); emit(t, id, 1); edit::E[i] = was; write_file(path, t[..]) }
 fn save_file(path const byte[:]) bool { var t byte[>..] = []; if ends_with(path, ".json") { edit::save(t); } else { t.append("# forge scene\n"); for i in edit::E.len { if edit::note(edit::E[i].kind) { line(t, i); } } emit(t, -1, 0); } write_file(path, t[..]) }
 fn clean() { edit::OPS.clear(); edit::SA.clear(); edit::SB.clear(); edit::CUR = 0; edit::TX = 0; }
+fn breed(w const byte[:], e edit::Ent&) bool {
+	let d = edit::find_name(w); let note = d < 0 || edit::E[d].kind == edit::DEF; var kind = edit::kind_of(w); var pre byte[>..] = [];
+	if d >= 0 && note || d < 0 && kind < 0 { pre = grown(w); let c, f = edit::token(pre[..], 0); kind = edit::kind_of(pre[c..f]); for k in f { pre[k] = 32; } } else if d >= 0 { e = edit::E[d]; let _h = edit::put(e, "hide", ""); kind = e.kind; }
+	if kind < 0 { return false; } var u = edit::unique(w); if note { e = edit::shape(kind, u[..]); let _p = tokens(e, pre[..], true); } e.name = u[..min(u.len, 64)]; e.parent = -1; true
+}
 fn load_text(t const byte[:]) bool { edit::reset(); var cam = edit::Cam { eye: float3 { 0.0, 0.0, 0.0 }, target: float3 { 0.0, 0.0, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1.0, h: 1.0 }; var sel = -1; ERR.clear(); var ok = true; var u = shaped(t, ""); for l in split(u[..], '\n') { if l.len > 0 { ok = exec(l, cam, sel) && ok; } } clean(); ok && ERR.len == 0 }
 fn load_file(path const byte[:]) bool {
 	var t byte[>..] = []; if !read_file(path, t) { return false; } var k = 0; while k < t.len && t[k] <= 32 { k += 1; }
