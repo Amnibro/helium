@@ -147014,7 +147014,7 @@ if ((((g1997).n) > (((int64_t)0LL)))) { (void)(({ hrv *_v210259 = out_42042; hsl
 (void)(({ hrv *_v210261 = out_42042; hsl _s210261 = hr_str("}\012", 2); hr_append(_v210261, _s210261.p, _s210261.n, sizeof(uint8_t)); }));
 (void)(({ hrv *_v210262 = out_42042; hsl _s210262 = hr_str("static void hr_main(void) { ", 28); hr_append(_v210262, _s210262.p, _s210262.n, sizeof(uint8_t)); }));
 if (((mi_43225) >= (((int64_t)0LL)))) { int64_t rt_43276 = ((int64_t)(((*({ hrv *_t210264 = &(g2330); int64_t _i210264 = mi_43225; (S29*)_t210264->b + hr_ix(_i210264, _t210264->n, "gen.he:2146"); }))).ret_)); 
-if ((((rt_43276) >= (((int64_t)0LL))) && ((((*({ hrv *_t210267 = &(g2611); int64_t _i210267 = rt_43276; (S1*)_t210267->b + hr_ix(_i210267, _t210267->n, "gen.he:2146"); }))).k_) == (((uint8_t)3LL))))) { (void)(({ hrv *_v210268 = out_42042; hsl _s210268 = hr_str("hr_flush(); exit((int)", 22); hr_append(_v210268, _s210268.p, _s210268.n, sizeof(uint8_t)); }));
+if ((((rt_43276) >= (((int64_t)0LL))) && ((((*({ hrv *_t210267 = &(g2611); int64_t _i210267 = rt_43276; (S1*)_t210267->b + hr_ix(_i210267, _t210267->n, "gen.he:2146"); }))).k_) == (((uint8_t)3LL))))) { (void)(({ hrv *_v210268 = out_42042; hsl _s210268 = hr_str("hr_exit((int64_t)", 17); hr_append(_v210268, _s210268.p, _s210268.n, sizeof(uint8_t)); }));
  }
 (void)(({ hrv *_v210269 = &(g1839); _v210269->n = 0; }));
 (void)(f6317_fn_cname(mi_43225));
