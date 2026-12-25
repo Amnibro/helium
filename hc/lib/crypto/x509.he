@@ -121,8 +121,8 @@ x509_parse(d const byte[:]) Cert, bool:
 			ex := der_at(d, f[k].s, f[k].e)
 			if ex.tag != 0x30 || ex.e != f[k].e || !ext_parse(c, d, ex): return c, false
 	return c, true
-x509_pem(pem const byte[:]) Cert[>..]:
-	out Cert[>..] ~= []; b := "-----BEGIN CERTIFICATE-----"; e := "-----END CERTIFICATE-----"; i ~= 0
+pem_ders(pem const byte[:]) byte[>..], int[>..]:
+	out byte[>..] ~= []; at int[>..] ~= []; b := "-----BEGIN CERTIFICATE-----"; e := "-----END CERTIFICATE-----"; i ~= 0
 	loop:
 		s := find(pem[i..], b)
 		if s < 0: break
@@ -131,8 +131,30 @@ x509_pem(pem const byte[:]) Cert[>..]:
 		body byte[>..] ~= []
 		for ch pem[a..a + t]: if ch != '\n' && ch != '\r' && ch != ' ' { body.push(ch) }
 		der byte[>..] ~= []
-		if base64::decode(der, body[..]): c, ok := x509_parse(der[..]); if ok { out.push(c) }
+		if base64::decode(der, body[..]): out.append(der[..]); at.push(out.len)
 		i = a + t + e.len
+	return out, at
+x509_pem(pem const byte[:]) Cert[>..]: out Cert[>..] ~= []; d, at := pem_ders(pem); s ~= 0; for e at { c, ok := x509_parse(d[s..e]); if ok { out.push(c) } s = e } out
+struct Anchors { der byte[>..] = [], at int[>..] = [] }
+x509_names(d const byte[:]) Der, Der:
+	bad := Der{}; top := der_at(d, 0, d.len)
+	if top.tag != 0x30 || top.e != d.len: return bad, bad
+	t, ok := kids(d, top)
+	if !ok || t.len != 3 || t[0].tag != 0x30: return bad, bad
+	f, ok2 := kids(d, t[0]); i := if f.len > 0 && f[0].tag == 0xA0 { 1 } else { 0 }
+	if !ok2 || f.len < i + 6 || f[i + 2].tag != 0x30 || f[i + 4].tag != 0x30: return bad, bad
+	return f[i + 2], f[i + 4]
+x509_ca(d const byte[:]) bool: c, ok := x509_parse(d); ok && c.ca
+x509_keep(a Anchors&, d const byte[:]) bool:
+	iss, sub := x509_names(d)
+	if sub.tag < 0 || iss.tag < 0: return false
+	o := a.der.len; a.der.append(d); a.at.append([o, o + d.len, o + sub.i, o + sub.e]); true
+x509_pick(a const Anchors&, want const Cert[:]) Cert[>..]:
+	out Cert[>..] ~= []
+	for k a.at.len / 4:
+		d := a.der[a.at[4 * k]..a.at[4 * k + 1]]; sub := a.der[a.at[4 * k + 2]..a.at[4 * k + 3]]; hit ~= false
+		for w want: if w.issuer[..] == sub || w.raw[..] == d { hit = true; break }
+		if hit: c, ok := x509_parse(d); if ok { out.push(c) }
 	out
 alg_hash(d const byte[:], k Der) int: if oid_is(d, k, "608648016503040201") { SHA256 } else if oid_is(d, k, "608648016503040202") { SHA384 } else if oid_is(d, k, "608648016503040203") { SHA512 } else { 0 }
 pss_kind(d const byte[:]) int, int, int:

@@ -308,7 +308,7 @@ pc_at(cd PC[>..]&, rs Rc[>..]&, i int) PC:
 	if i < cd.len: return cd[i]
 	o := (i - cd.len) * 28; a := rword(rs, o); b := rword(rs, o + 4)
 	PC{(a & 0xffff) as int, (a >> 16) as int, (b & 0xffff) as int, (b >> 16) as int, bits_f(rword(rs, o + 8)), bits_f(rword(rs, o + 12)), bits_f(rword(rs, o + 16)), bits_f(rword(rs, o + 20)), bits_f(rword(rs, o + 24))}
-render(s Ctx&, f Info&, rg Range[>..]&, rlo int, nr int, rs Rc[>..]&, lo int, cd PC[>..]&) bool:
+render(s Ctx&, f Info&, rg Range[>..]&, rlo int, nr int, rs Rc[>..]&, lo int, cd PC[>..]&, ink bool = true) bool:
 	k ~= 0; mg ~= -1; ok ~= true; oh := s.ho; ov := s.vo
 	for i nr:
 		let r .= rg[rlo + i]; sc := scale_of(f, r.size); s.ho = r.ho; s.vo = r.vo; rh := 1.0 / s.ho as f32; rv := 1.0 / s.vo as f32; sbx := oshift(s.ho); sby := oshift(s.vo)
@@ -316,9 +316,9 @@ render(s Ctx&, f Info&, rg Range[>..]&, rlo int, nr int, rs Rc[>..]&, lo int, cd
 			let q .= rs[lo + k]
 			if q.p && q.w != 0 && q.h != 0:
 				g := glyph_index(f, r.first + j); q.x += s.pd; q.y += s.pd; q.w -= s.pd; q.h -= s.pd; am := hmetrics(f, g); b := bbox(f, g, sc * s.ho as f32, sc * s.vo as f32, 0.0, 0.0); base := q.x + q.y * s.stride
-				glyph_bitmap(f, s.px, base, q.w - s.ho + 1, q.h - s.vo + 1, s.stride, sc * s.ho as f32, sc * s.vo as f32, g)
-				if s.ho > 1: hpre(s.px, base, q.w, q.h, s.stride, s.ho)
-				if s.vo > 1: vpre(s.px, base, q.w, q.h, s.stride, s.vo)
+				if ink: glyph_bitmap(f, s.px, base, q.w - s.ho + 1, q.h - s.vo + 1, s.stride, sc * s.ho as f32, sc * s.vo as f32, g)
+				if ink && s.ho > 1: hpre(s.px, base, q.w, q.h, s.stride, s.ho)
+				if ink && s.vo > 1: vpre(s.px, base, q.w, q.h, s.stride, s.vo)
 				cd[r.cd + j] = PC{w16(q.x), w16(q.y), w16(q.x + q.w), w16(q.y + q.h), b.x0 as f32 * rh + sbx, b.y0 as f32 * rv + sby, sc * am.x as f32, (b.x0 + q.w) as f32 * rh + sbx, (b.y0 + q.h) as f32 * rv + sby}
 				if g == 0: mg = j
 			else if q.p && q.w == 0 && q.h == 0 && mg >= 0: cd[r.cd + j] = pc_at(cd, rs, r.cd + mg)

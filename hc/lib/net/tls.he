@@ -17,30 +17,36 @@ TLS_CLOSED := 3
 TLS_GROUP_X25519_MLKEM768 := 0x11EC
 struct Tls { fd int = -1, host byte[>..] = [], st int = 0, err byte[>..] = [], suite int = 0, hk int = 0, alg int = 0, kl int = 0, rbuf byte[>..] = [], hs byte[>..] = [], tr byte[>..] = [], wbuf byte[>..] = [], rk byte[>..] = [], riv byte[>..] = [], rseq u64 = 0, wk byte[>..] = [], wiv byte[>..] = [], wseq u64 = 0, renc bool = false, wenc bool = false, xpriv byte[>..] = [], ppriv byte[>..] = [], pqpriv byte[>..] = [], pqpub byte[>..] = [], crand byte[>..] = [], sid byte[>..] = [], hsec byte[>..] = [], cs byte[>..] = [], ss byte[>..] = [], cap byte[>..] = [], hrr bool = false, group int = 0, cookie byte[>..] = [], certs crypto::Cert[>..] = [], verify int = -1, pin byte[>..] = [], creq bool = false, crctx byte[>..] = [], app byte[>..] = [], alpn byte[>..] = [], ccs bool = false, addrs byte[>..][>..] = [], ai int = 0, v12 bool = false, srand byte[>..] = [], ems bool = false, ecs bool = false, pms byte[>..] = [], kpub byte[>..] = [], ms byte[>..] = [], plain bool = false, kx int = 0, srv bool = false, quic bool = false, cert byte[>..] = [], key byte[>..] = [], sel byte[>..] = [], want byte[>..] = [], only int = 0, alert int = 0, tp byte[>..] = [], ptp byte[>..] = [], qo byte[>..][>..] = [], qs byte[>..][>..] = [], wl int = 0, rl int = 0, nx byte[>..] = [], req_cl bool = false, cl_certs byte[>..][>..] = [], cl_kalg int = 0, cl_kcurve int = 0, cl_priv byte[>..] = [], srv_alpn byte[>..][>..] = [], cl_roots crypto::Cert[>..] = [], cn_sent bool = false, insecure bool = false, trust byte[>..] = [] }
 struct TlsSrvCfg { certs byte[>..][>..] = [], kalg int = 0, kcurve int = 0, priv byte[>..] = [], alpn byte[>..][>..] = [], client_roots crypto::Cert[>..] = [], require_client bool = false }
-var ROOTS crypto::Cert[>..]
+var ROOTS crypto::Anchors
 var PINS byte[>..][>..]
-var MIDS crypto::Cert[>..]
+var MIDS crypto::Anchors
 var ROOTS_TRIED bool
 var CL_CERTS byte[>..][>..]
 var CL_KALG int
 var CL_KCURVE int
 var CL_PRIV byte[>..]
 HRR_RAND := "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
-tls_add_roots(pem const byte[:]) int: c := crypto::x509_pem(pem); ROOTS.append(c[..]); c.len
-tls_add_mids(pem const byte[:]) int: c := crypto::x509_pem(pem); for i c.len { if c[i].ca { MIDS.push(copy(c[i])) } } c.len
-tls_clear_roots(): ROOTS.clear(); PINS.clear(); MIDS.clear(); ROOTS_TRIED = false;
-tls_judge(certs const crypto::Cert[:], host const byte[:], mids const crypto::Cert[:]) int:
-	v := crypto::x509_verify(certs, host, time() as! int, ROOTS)
-	if v != crypto::X509_UNTRUSTED || certs.len == 0 || mids.len == 0: return v
-	all crypto::Cert[>..] ~= []; all.append(certs); all.append(mids); crypto::x509_verify(all, host, time() as! int, ROOTS)
+keep_pem(a crypto::Anchors&, pem const byte[:]) int: d, at := crypto::pem_ders(pem); s ~= 0; n ~= 0; for e at { if crypto::x509_keep(a, d[s..e]) { n += 1 } s = e } n
+tls_add_roots(pem const byte[:]) int: keep_pem(ROOTS, pem)
+tls_add_mids(pem const byte[:]) int: keep_pem(MIDS, pem)
+tls_clear_roots(): ROOTS = crypto::Anchors{}; PINS.clear(); MIDS = crypto::Anchors{}; ROOTS_TRIED = false;
+tls_judge(certs const crypto::Cert[:], host const byte[:]) int: crypto::x509_verify(certs, host, time() as! int, crypto::x509_pick(ROOTS, certs))
+tls_judge(certs const crypto::Cert[:], host const byte[:], mids const crypto::Anchors&) int:
+	v := tls_judge(certs, host)
+	if v != crypto::X509_UNTRUSTED || certs.len == 0 || mids.at.len == 0: return v
+	all crypto::Cert[>..] ~= []; all.append(certs); from ~= 0
+	while from < all.len && all.len < 27:
+		more := crypto::x509_pick(mids, all[from..]); from = all.len
+		for c more: dup ~= false; for x all { if x.raw[..] == c.raw[..] { dup = true } } if !dup { all.push(copy(c)) }
+	tls_judge(all, host)
 tls_system_roots() int:
-	if ROOTS_TRIED || ROOTS.len > 0: return ROOTS.len
+	if ROOTS_TRIED || ROOTS.at.len > 0: return ROOTS.at.len / 4
 	ROOTS_TRIED = true; pem byte[>..] ~= []; f byte[>..] ~= []; d byte[>..] ~= []; ls byte[>..] ~= []
 	if env("SSL_CERT_FILE", f) && f.len > 0 && read_file(f[..], pem): tls_add_roots(pem[..])
-	if env("SSL_CERT_DIR", d) && d.len > 0 && list_dir(d[..], ls): for n split(ls[..], '\n'): if ends_with(n, ".pem") || ends_with(n, ".crt") { pem.clear(); if read_file(str(d[..], "/", n)[..], pem) { for cert crypto::x509_pem(pem[..]) { if cert.ca && cert.subject[..] != cert.issuer[..] { MIDS.push(copy(cert)) } else { ROOTS.push(copy(cert)) } } } }
-	if ROOTS.len > 0: return ROOTS.len
-	for p ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem", "/usr/local/etc/openssl/cert.pem"]: if read_file(p, pem) && tls_add_roots(pem[..]) > 0 { return ROOTS.len }
-	ROOTS.len
+	if env("SSL_CERT_DIR", d) && d.len > 0 && list_dir(d[..], ls): for n split(ls[..], '\n'): if ends_with(n, ".pem") || ends_with(n, ".crt") { pem.clear(); if read_file(str(d[..], "/", n)[..], pem) { ds, at := crypto::pem_ders(pem[..]); s ~= 0; for e at { der := ds[s..e]; iss, sub := crypto::x509_names(der); s = e; if sub.tag >= 0 && der[iss.i..iss.e] != der[sub.i..sub.e] && crypto::x509_ca(der) { crypto::x509_keep(MIDS, der) } else { crypto::x509_keep(ROOTS, der) } } } }
+	if ROOTS.at.len > 0: return ROOTS.at.len / 4
+	for p ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem", "/usr/local/etc/openssl/cert.pem"]: if read_file(p, pem) && tls_add_roots(pem[..]) > 0 { return ROOTS.at.len / 4 }
+	ROOTS.at.len / 4
 tls_pin(spki_sha256 const byte[:]): p byte[>..] ~= []; p.append(spki_sha256); PINS.push(p)
 tls_parse_cred(cert_pem const byte[:], key_pem const byte[:], out_certs byte[>..][>..]& ) int, int, byte[>..], bool:
 	out_certs.clear(); cs := crypto::x509_pem(cert_pem); empty byte[>..] ~= []

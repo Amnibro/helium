@@ -102,6 +102,8 @@ extern "libSDL3.so.0" {
 	s_relm(w uint, on bool) bool = "SDL_SetWindowRelativeMouseMode";
 	s_flushev(t u32) = "SDL_FlushEvent";
 	s_poll(e uint) bool = "SDL_PollEvent";
+	s_pumpev() = "SDL_PumpEvents";
+	s_hasev(a u32, b u32) bool = "SDL_HasEvents";
 	s_opengp(id u32) uint = "SDL_OpenGamepad";
 	s_fullscr(w uint, on bool) bool = "SDL_SetWindowFullscreen";
 	s_push(e uint) bool = "SDL_PushEvent";
@@ -565,6 +567,7 @@ framelog(now uint):
 	FL_N += 1; FL_SUM += ms; FL_MAX = max(FL_MAX, ms); if ms > 33.4 { FL_SLOW += 1 } if ms > 100.0 { FL_HITCH += 1 }
 	if FL_N == 120: print(str("GFXFRAME avg ", (FL_SUM / 120.0 * 100.0) as int as real / 100.0, " ms max ", FL_MAX as int, " ms over33 ", FL_SLOW, " over100 ", FL_HITCH, " frames 120")); FL_N = 0; FL_SUM = 0.0; FL_MAX = 0.0; FL_SLOW = 0; FL_HITCH = 0
 frame() bool: running := frame_raw(); check(); running
+stirred() bool: if DEV == 0 { return false } s_pumpev(); s_hasev(0x100, 0x7EFF)
 time() real: if DEV != 0 { (s_ns() - START) as real / 1e9 } else { 0.0 }
 delta_time() real: DELTA
 frame_count() int: FRAMES
@@ -808,6 +811,26 @@ update_texture_region(t Texture, rg const Region&, data const byte[:]) bool:
 	if !region(TEXS[i], rg, o, "update_texture") || !texbytes(TEXS[i], o, data.len, "update_texture"): return false
 	upload_texture(o, data, false, isblock(TEXS[i].fmt), "update_texture")
 update_texture(t Texture, rg Region, data const byte[:]) bool: update_texture_region(t, rg, data)
+update_texture_regions(t Texture, rgs const Region[:], data const byte[:]) bool:
+	if rgs.len == 0: return true
+	if !need("update_texture"): return false
+	i := tslot(t)
+	if i < 0: return false
+	if TEXS[i].d.samples > 1: return misuse("update_texture: a multisampled texture")
+	os CTReg[>..] ~= []; at int[>..] ~= []; px ~= 0; for r rgs { px += r.w as int * r.h as int }
+	if px <= 0 || data.len % px != 0: return misuse("update_texture: the bytes do not match the regions")
+	u := data.len / px; off ~= 0
+	for r rgs:
+		o ~= CTReg{0, 0, 0, 0, 0, 0, 0, 0, 0}; n := r.w as int * r.h as int * u
+		if !region(TEXS[i], r, o, "update_texture") || !texbytes(TEXS[i], o, n, "update_texture"): return false
+		os.push(o); at.push(off); off += n
+	c := copy_cmd(false, "update_texture")
+	if c == 0: return false
+	tb := transfer(data.len, true)
+	if tb == 0: return false
+	p := s_map(DEV, tb, false); ffi::write(p, data); s_unmap(DEV, tb); cp := s_bcopy(c)
+	for k os.len: src ~= CTTI{tb, at[k] as u32, os[k].w, os[k].h}; s_upt(cp, pp(src), pp(os[k]), false)
+	s_ecopy(cp); s_rmtb(DEV, tb); true
 update_texture(t Texture, data const byte[:]) bool: update_texture(t, Region{}, data)
 download_texture(o CTReg&, out byte[:], what const byte[:]) bool:
 	c := copy_cmd(false, what)
