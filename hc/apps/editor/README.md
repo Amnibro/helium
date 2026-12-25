@@ -122,7 +122,7 @@ sky hour:18.7
 
 In the window select a person and press **Shape**. The Look, Face and Body tabs hold the sliders. Drag the blue dots on the person to pull a jaw, cheek, shoulder or hip straight to where you want it. **Surprise me** makes a new person and **Start over** goes back to the cast member. Each drag is one undo.
 
-Three dressed villagers in the `kit` folder play the women of the cast, each with her own clothes, skin and hair. The men appear as the explorer.
+Eight dressed adults in the `kit` folder play the cast. Holo and Dex wear Waystone climbing outfits with a harness and gloves you can switch off. Abe is a blacksmith, Ben is a space pilot and Cal is a sea captain. Their clothes are cut from flat pattern pieces, then sewn and draped on each body with Figura. Ada, Bea and Cleo are villagers. Each has their own face, clothes, skin and hair, and `kits/cast.txt` says who plays whom.
 
 ## Fewer tokens for agents
 

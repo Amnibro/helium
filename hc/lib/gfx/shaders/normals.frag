@@ -31,7 +31,7 @@ void main() {
 	if (alpha.x > 0.5 && alpha.x < 1.5) {
 		vec2 u0 = uv_sets.x > 0.5 ? in_uv.zw : in_uv.xy;
 		vec2 uv = vec2(dot(xm.xy, u0), dot(xm.zw, u0)) + xo.xy;
-		if (base.a * in_col.a * texture(tex_base, uv).a < alpha.y) discard;
+		if (base.a * in_col.a * (xo.z == 1.0 ? texture(tex_base, uv) : textureGrad(tex_base, uv, dFdx(uv) * xo.z, dFdy(uv) * xo.z)).a < alpha.y) discard;
 	}
 #endif
 	vec3 n = normalize(in_nrm);
