@@ -1,0 +1,69 @@
+use gfx.codec_png
+use gfx.codec_jpeg
+use gfx.codec_jpeg_enc
+NOW byte[>..] ~= []
+SEED u32 ~= 2463534242
+LAYERED := [255,216,255,224,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,255,219,0,67,0,20,14,15,18,15,13,20,18,16,18,23,21,20,24,30,50,33,30,28,28,30,61,44,46,36,50,73,64,76,75,71,64,70,69,80,90,115,98,80,85,109,86,69,70,100,136,101,109,119,123,129,130,129,78,96,141,151,140,125,150,115,126,129,124,255,219,0,67,1,21,23,23,30,26,30,59,33,33,59,124,83,70,83,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,255,194,0,17,8,0,16,0,24,3,1,34,0,2,17,1,3,17,1,255,196,0,23,0,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,3,1,4,255,196,0,21,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,4,255,218,0,12,3,1,0,2,16,3,16,0,0,1,225,217,169,166,137,147,255,196,0,21,16,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,16,17,255,218,0,8,1,1,0,1,5,2,107,255,196,0,21,17,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,19,255,218,0,8,1,3,1,1,63,1,186,239,255,196,0,21,17,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,20,255,218,0,8,1,2,1,1,63,1,157,59,255,196,0,20,16,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,32,255,218,0,8,1,1,0,6,63,2,95,255,196,0,25,16,0,3,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0,1,17,16,65,81,255,218,0,8,1,1,0,1,63,33,189,16,234,222,22,149,159,255,218,0,12,3,1,0,2,0,3,0,0,0,16,211,207,255,196,0,24,17,1,1,0,3,0,0,0,0,0,0,0,0,0,0,0,0,1,0,33,49,65,255,218,0,8,1,3,1,1,63,16,1,219,45,55,255,196,0,24,17,0,3,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,1,17,49,65,255,218,0,8,1,2,1,1,63,16,181,194,150,31,255,196,0,24,16,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,1,17,0,33,81,255,218,0,8,1,1,0,1,63,16,47,21,225,50,131,147,39,102,24,166,230,164,61,223,255,217]
+rnd(n int) int: SEED = SEED ^ (SEED << 13); SEED = SEED ^ (SEED >> 17); SEED = SEED ^ (SEED << 5); (SEED as int) % n
+thread_fn look():
+	px byte[>..] ~= []
+	if NOW.len > 0 && (NOW[0] as int) == 137: w, h, ok := codec_png::decode(NOW[..], px); qput(if ok && px.len == w * h * 4 { 1 } else { 0 })
+	else: w, h, ok := codec_jpeg::decode(NOW[..], px); qput(if ok && px.len == w * h * 4 { 1 } else { 0 })
+tried(b const byte[:]) int:
+	NOW.clear(); NOW.append(b)
+	alive := thread_wait(thread_spawn_contained(look)); v, got := qpoll<int>()
+	if !alive || !got { -1 } else { v }
+told(name const byte[:], b const byte[:]): v := tried(b); print(name, ": ", if v < 0 { "crashed" } else if v == 0 { "refused" } else { "decoded" })
+seg(kind int, body const byte[:]) byte[>..]: o byte[>..] ~= []; o.append([255, kind as byte, ((body.len + 2) >> 8) as byte, ((body.len + 2) & 255) as byte]); o.append(body); o
+at(b const byte[:], kind int) int:
+	i ~= 2
+	while i + 4 <= b.len && (b[i + 1] as int) != kind: i += 2 + ((b[i + 2] as int) << 8 | b[i + 3] as int)
+	i
+chunk(o byte[>..]&, kind const byte[:], body const byte[:]): codec_png::put_chunk(o, kind, body)
+head(w int, h int, depth int, kind int) byte[>..]: o byte[>..] ~= []; codec_png::put_be32(o, w as u32); codec_png::put_be32(o, h as u32); o.append([depth as byte, kind as byte, 0, 0, 0]); o
+stored(raw const byte[:]) byte[>..]:
+	o byte[>..] ~= []; o.append([120, 1]); p ~= 0
+	while p < raw.len: n := min(65535, raw.len - p); o.append([(if p + n == raw.len { 1 } else { 0 }) as byte, (n & 255) as byte, (n >> 8) as byte, ((n & 255) ^ 255) as byte, ((n >> 8) ^ 255) as byte]); o.append(raw[p..p + n]); p += n
+	codec_png::put_be32(o, 0); o
+png(heads const byte[:][:], extra const byte[:], raw const byte[:]) byte[>..]:
+	o byte[>..] ~= []; o.append([137, 80, 78, 71, 13, 10, 26, 10])
+	for x heads: chunk(o, "IHDR", x)
+	if extra.len > 0: chunk(o, "PLTE", extra)
+	z := stored(raw); chunk(o, "IDAT", z[..]); chunk(o, "IEND", ""); o
+spoil(name const byte[:], good const byte[:], rounds int):
+	bad ~= 0; fine ~= 0; b byte[>..] ~= []
+	for i rounds:
+		b.clear(); b.append(good)
+		for k 1 + rnd(7): b[2 + rnd(b.len - 2)] = rnd(256) as byte
+		if rnd(7) == 0: b.resize(3 + rnd(b.len - 3), 0)
+		v := tried(b[..]); if v < 0 { bad += 1 } if v > 0 { fine += 1 }
+	print(name, " damaged ", rounds, " ways: ", bad, " crashes, some still open ", fine > 0)
+main():
+	flat byte[>..] ~= []; for i 24 * 16: flat.append([(i * 7 & 255) as byte, (i * 3 & 255) as byte, (i & 255) as byte, 255])
+	pic byte[>..] ~= []; codec_png::encode(24, 16, 4, flat[..], pic)
+	plain byte[>..] ~= []; codec_jpeg_enc::encode(flat[..], 24, 16, 80, plain)
+	layered byte[>..] ~= []; for v LAYERED: layered.push(v as byte)
+	told("whole PNG", pic[..]); told("whole JPEG", plain[..]); told("whole layered JPEG", layered[..])
+	zeros byte[>..] ~= []; zeros.resize(16, 0)
+	told("letter table of an unknown class", str(plain[..2], seg(196, str("p", zeros)[..]), plain[2..])[..])
+	many byte[>..] ~= []; many.append(zeros[..14]); many.append([45, 255]); many.resize(316, 0)
+	told("letter table with 300 letters", str(plain[..2], seg(196, str("\0", many)[..]), plain[2..])[..])
+	told("color table cut short", str(plain[..2], seg(219, "\0")[..])[..])
+	told("picture header cut short", str(plain[..2], seg(192, "\x08")[..])[..])
+	f := at(plain[..], 192); s := at(plain[..], 218); fe := f + 2 + ((plain[f + 2] as int) << 8 | plain[f + 3] as int)
+	told("two picture headers", str(plain[..fe], plain[f..])[..])
+	five byte[>..] ~= []; five.push(5); for _ 5: five.append([plain[f + 10], 0]); five.append([0, 63, 0])
+	told("scan with five colors", str(plain[..s], seg(218, five[..]), plain[s..])[..])
+	none byte[>..] ~= []; none.append([0, 0, 63, 0]); told("scan with no colors", str(plain[..s], seg(218, none[..]), plain[s..])[..])
+	b ~= copy(plain); b[s + 6] = 255; told("scan with unknown tables", b[..])
+	told("scan header cut short", str(plain[..s], seg(218, "\x03")[..])[..])
+	ls := at(layered[..], 218); far byte[>..] ~= []; far.append([1, layered[at(layered[..], 194) + 10], 0, 1, 255, 0])
+	told("layer past the last frequency", str(layered[..ls], seg(218, far[..]), layered[ls..])[..])
+	b = copy(layered); lf := at(layered[..], 194); b[lf + 5] = 58; b[lf + 6] = 152; b[lf + 7] = 58; b[lf + 8] = 152; told("tiny file claiming 15000 by 15000", b[..])
+	small := head(1, 1, 8, 6); big := head(3000, 3000, 8, 6); huge := head(32768, 32768, 8, 6); odd := head(1, 1, 16, 3); one := head(1, 1, 8, 0)
+	told("two PNG headers", png([small[..], big[..]], "", zeros[..5])[..])
+	told("PNG claiming 32768 by 32768", png([huge[..]], "", zeros[..5])[..])
+	shades byte[>..] ~= []; shades.resize(1200, 7); told("PNG color past the palette", png([odd[..]], shades[..], [0, 1, 64])[..])
+	loud byte[>..] ~= []; loud.resize(1 << 20, 0); px byte[>..] ~= []; file := png([one[..]], "", loud[..]); w, h, ok := codec_png::decode(file[..], px)
+	print("oversized PNG data opens ", ok && w == 1 && h == 1, " and unpacks only what fits ", codec_png::raw.len < 2048)
+	spoil("PNG", pic[..], 3000); spoil("JPEG", plain[..], 3000); spoil("layered JPEG", layered[..], 3000)

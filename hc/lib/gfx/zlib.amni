@@ -56,7 +56,7 @@ let DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9,
 let CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 // Raw DEFLATE stream to out (appended). Returns false on corrupt data.
-fn inflate_raw(src const byte[:], out byte[>..]&) bool {
+fn inflate_raw(src const byte[:], out byte[>..]&, most int = 1 << 62) bool {
 	var pos = 0;
 	var acc u64 = 0;
 	var have = 0;
@@ -115,7 +115,8 @@ fn inflate_raw(src const byte[:], out byte[>..]&) bool {
 			let n = take(16);
 			let nn = take(16);
 			if n != (nn ^ 0xFFFF) { return false; }
-			for i in n { out.push(take(8) as byte); }
+			for i in min(n, most - out.len) { out.push(take(8) as byte); }
+			if out.len >= most { return !bad; }
 		} else if kind == 1 || kind == 2 {
 			if kind == 1 {
 				for i in 288 { lens[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }; }
@@ -151,6 +152,7 @@ fn inflate_raw(src const byte[:], out byte[>..]&) bool {
 				if !build(dist, dl[..ndist]) { return false; }
 			}
 			loop {
+				if out.len >= most { return !bad; }
 				let s = symbol(lit);
 				if bad || s < 0 { return false; }
 				if s < 256 { out.push(s as byte); }
@@ -176,10 +178,10 @@ fn inflate_raw(src const byte[:], out byte[>..]&) bool {
 }
 
 // zlib stream: 2-byte header, DEFLATE data, Adler-32 (not verified).
-fn inflate(src const byte[:], out byte[>..]&) bool {
+fn inflate(src const byte[:], out byte[>..]&, most int = 1 << 62) bool {
 	if src.len < 2 { return false; }
 	let cmf = src[0] as int;
 	let flg = src[1] as int;
 	if cmf & 15 != 8 || (cmf * 256 + flg) % 31 != 0 || flg & 32 != 0 { return false; }
-	inflate_raw(src[2..], out)
+	inflate_raw(src[2..], out, most)
 }

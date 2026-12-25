@@ -105,6 +105,7 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 	var mcuy = 0;
 	var frame = false;
 	var progressive = false;
+	var scans = 0;
 	let B = basis();
 	var o = 2;
 	var done = false;
@@ -123,6 +124,7 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 			while p < end {
 				let pq = (file[p] as int) >> 4;
 				let tq = (file[p] as int) & 3;
+				if p + (if pq == 0 { 65 } else { 129 }) > end { return 0, 0, false; }
 				p += 1;
 				for k in 64 {
 					quant[tq * 64 + k] = if pq == 0 { file[p + k] as i32 } else { be16(file, p + 2 * k) as i32 };
@@ -136,19 +138,20 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 				let th = (file[p] as int) & 3;
 				var n = 0;
 				for i in 16 { n += file[p + 1 + i] as int; }
-				if p + 17 + n > end { return 0, 0, false; }
+				if tc > 1 || n > 256 || p + 17 + n > end { return 0, 0, false; }
 				make_table(tables[tc * 4 + th], file[p + 1..p + 17], file[p + 17..p + 17 + n]);
 				p += 17 + n;
 			}
 		} else if m == 0xDD {
+			if len < 4 { return 0, 0, false; }
 			restart = be16(file, seg);
 		} else if m >= 0xC0 && m <= 0xC2 {
-			if file[seg] != 8 { return 0, 0, false; }
+			if frame || len < 8 || file[seg] != 8 { return 0, 0, false; }
 			progressive = m == 0xC2;
 			height = be16(file, seg + 1);
 			width = be16(file, seg + 3);
 			nparts = file[seg + 5] as int;
-			if nparts != 1 && nparts != 3 || width <= 0 || height <= 0 { return 0, 0, false; }
+			if nparts != 1 && nparts != 3 || len < 8 + nparts * 3 || width <= 0 || height <= 0 || width * height > 67108864 { return 0, 0, false; }
 			for i in nparts {
 				let q = seg + 6 + i * 3;
 				parts[i] = Channel { file[q] as int, (file[q + 1] as int) >> 4, (file[q + 1] as int) & 15, (file[q + 2] as int) & 3, 0, 0, 0, 0, 0, 0 };
@@ -171,15 +174,17 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 		} else if m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC {
 			return 0, 0, false; // lossless or arithmetic
 		} else if m == 0xDA {
-			if !frame { return 0, 0, false; }
+			scans += 1;
+			if !frame || len < 8 || scans > 100 { return 0, 0, false; }
 			let ns = file[seg] as int;
+			if ns < 1 || ns > 4 || len < 6 + ns * 2 { return 0, 0, false; }
 			var scan int[4] = [0; 4];
 			for i in ns {
 				let id = file[seg + 1 + i * 2] as int;
 				let sel = file[seg + 2 + i * 2] as int;
 				var found = -1;
 				for j in nparts { if parts[j].ident == id { found = j; } }
-				if found < 0 { return 0, 0, false; }
+				if found < 0 || sel >> 4 > 3 || sel & 15 > 3 { return 0, 0, false; }
 				parts[found].dc_table = sel >> 4;
 				parts[found].ac_table = sel & 15;
 				parts[found].dc_prev = 0;
@@ -246,21 +251,22 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 			let se = file[seg + 2 + ns * 2] as int;
 			let ah = (file[seg + 3 + ns * 2] as int) >> 4;
 			let al = (file[seg + 3 + ns * 2] as int) & 15;
+			if progressive && (ss > 63 || se > 63 || al > 13) { return 0, 0, false; }
 			var eobrun = 0;
 			fn refine(at int, p1 int, m1 int) {
 				let c = coefs[at] as int;
-				if bit() == 1 && (c & p1) == 0 { let d = if c >= 0 { p1 } else { m1 }; coefs[at] = (c + d) as i16; }
+				if bit() == 1 && (c & p1) == 0 { let d = if c >= 0 { p1 } else { m1 }; coefs[at] = (c + d) as! i16; }
 			}
 			fn pblock(ci int, bx int, by int) bool {
 				let pt .= parts[ci];
 				let base = pt.offset + (by * pt.blocks_x + bx) * 64;
 				if ss == 0 {
-					if ah > 0 { if bit() == 1 { coefs[base] = ((coefs[base] as int) | (1 << al)) as i16; } return true; }
+					if ah > 0 { if bit() == 1 { coefs[base] = ((coefs[base] as int) | (1 << al)) as! i16; } return true; }
 					if !tables[pt.dc_table].ready { return false; }
 					let t = huff(tables[pt.dc_table]);
 					if t < 0 || t > 11 { return false; }
 					pt.dc_prev += extend(bits(t), t);
-					coefs[base] = (pt.dc_prev << al) as i16;
+					coefs[base] = (pt.dc_prev << al) as! i16;
 					return true;
 				}
 				let ac .= tables[4 + pt.ac_table];
@@ -280,7 +286,7 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 						}
 						k += r;
 						if k > 63 { return false; }
-						coefs[base + ZIGZAG[k]] = (extend(bits(n), n) << al) as i16;
+						coefs[base + ZIGZAG[k]] = (extend(bits(n), n) << al) as! i16;
 						k += 1;
 					}
 					return true;
@@ -301,7 +307,7 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 							let at = base + ZIGZAG[k];
 							if coefs[at] != 0 { refine(at, p1, m1); }
 							else {
-								if r == 0 { if val != 0 { coefs[at] = val as i16; } k += 1; break; }
+								if r == 0 { if val != 0 { coefs[at] = val as! i16; } k += 1; break; }
 								r -= 1;
 							}
 							k += 1;

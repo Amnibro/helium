@@ -70,6 +70,7 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 	var w = 0; var h = 0; var bit_depth = 0; var ctype = 0; var interlace = 0;
 	var palette byte[1024] = [255; 1024]; // RGBA palette entries
 	var pal_n = 0;
+	var seen = false;
 	var key_r = -1; var key_g = -1; var key_b = -1; // tRNS color key for types 0 and 2
 	idat.clear();
 	var o = 8;
@@ -79,11 +80,12 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 		let t = file[o + 4..o + 8];
 		let d = file[o + 8..o + 8 + n];
 		if t == "IHDR" {
-			if n < 13 { return 0, 0, false; }
+			if n < 13 || seen { return 0, 0, false; }
+			seen = true;
 			w = be32(d, 0); h = be32(d, 4); bit_depth = d[8] as int; ctype = d[9] as int; interlace = d[12] as int;
 		} else if t == "PLTE" {
-			pal_n = n / 3;
-			for i in min(pal_n, 256) { palette[i * 4] = d[i * 3]; palette[i * 4 + 1] = d[i * 3 + 1]; palette[i * 4 + 2] = d[i * 3 + 2]; palette[i * 4 + 3] = 255; }
+			pal_n = min(n / 3, 256);
+			for i in pal_n { palette[i * 4] = d[i * 3]; palette[i * 4 + 1] = d[i * 3 + 1]; palette[i * 4 + 2] = d[i * 3 + 2]; palette[i * 4 + 3] = 255; }
 		} else if t == "tRNS" {
 			if ctype == 3 { for i in min(n, 256) { palette[i * 4 + 3] = d[i]; } }
 			else if ctype == 0 && n >= 2 { key_r = (d[0] as int) << 8 | d[1] as int; }
@@ -97,9 +99,11 @@ fn decode(file const byte[:], out byte[>..]&) int, int, bool {
 	}
 	if w <= 0 || h <= 0 || w > 32768 || h > 32768 { return 0, 0, false; }
 	let chans = samples_per_pixel(ctype);
-	if chans == 0 || (bit_depth != 1 && bit_depth != 2 && bit_depth != 4 && bit_depth != 8 && bit_depth != 16) { return 0, 0, false; }
+	if chans == 0 || (bit_depth != 1 && bit_depth != 2 && bit_depth != 4 && bit_depth != 8 && bit_depth != 16) || (ctype == 3 && bit_depth > 8) || (ctype != 0 && ctype != 3 && bit_depth < 8) { return 0, 0, false; }
+	let most = ((w * chans * bit_depth + 7) / 8 + 1) * h * (if interlace == 0 { 1 } else { 2 }) + 1024;
+	if w * h > 268435456 || most > 1 << 30 { return 0, 0, false; }
 	raw.clear();
-	if !zlib::inflate(idat[..], raw) { return 0, 0, false; }
+	if !zlib::inflate(idat[..], raw, most) { return 0, 0, false; }
 	let bits_px = chans * bit_depth;
 	let bpp = max(1, bits_px / 8);
 	out.clear();
