@@ -56,7 +56,8 @@ vec3 gi_unoct(vec2 uv) {
 	n.y += n.y >= 0.0 ? -t : t;
 	return normalize(n);
 }
-vec4 gi_texel_irr(int probe, ivec2 c) { c = clamp(c, ivec2(0), ivec2(GI_IRR - 1)); return probe_irr[probe * GI_IRR * GI_IRR + c.y * GI_IRR + c.x]; }
+ivec2 gi_fold(ivec2 c, int n) { ivec2 k = clamp(c, ivec2(0), ivec2(n - 1)); return k + abs(c - k).yx * (n - 1 - 2 * k); }
+vec4 gi_texel_irr(int probe, ivec2 c) { c = gi_fold(c, GI_IRR); return probe_irr[probe * GI_IRR * GI_IRR + c.y * GI_IRR + c.x]; }
 vec2 gi_texel_dist(int probe, ivec2 c) { c = clamp(c, ivec2(0), ivec2(GI_DIST - 1)); return probe_dist[probe * GI_DIST * GI_DIST + c.y * GI_DIST + c.x]; }
 vec3 gi_sample_irr(int probe, vec3 dir) {
 	vec2 x = gi_oct(dir) * float(GI_IRR) - 0.5;
