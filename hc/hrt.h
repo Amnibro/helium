@@ -119,7 +119,8 @@ typedef struct { uint8_t *b; int64_t n; int64_t top; int64_t *fl; int64_t fln, f
 static int hr_argc; static char **hr_argv;
 static __thread uint8_t **hr_free; static __thread int64_t hr_nfree, hr_cfree;
 static __thread uint8_t *hr_vbase, *hr_vtop;
-static __thread hrv hr_ob;
+static __thread hrv hr_ob, hr_ds;
+static __thread int64_t hr_dsk;
 static __thread int64_t hr_pls, hr_pd;
 static __thread int hr_lr;
 static void hr_flush(void);
@@ -167,9 +168,28 @@ static uint8_t *hr_mapf(int64_t s, int64_t fd) { s = (s + 16383) & ~(int64_t)163
 #endif
 	((int64_t *)b)[-1] = s - HR_HED; return b; }
 #define hr_map(s) hr_mapf((s), -1)
+#define HR_SLH 32
+#define HR_SLMAX 1024
+#define HR_SLOT(b) (((const int64_t *)(b))[-3] == -7)
+static uint8_t *hr_small(int64_t x, uint8_t *prev) { int64_t c = ((x + HR_SLH + 15) & ~(int64_t)15) - HR_SLH; uint8_t *b = malloc((size_t)(c + HR_SLH)); if (!b) { HR_ERR("helium runtime error: out of memory for an array\n"); exit(1); } b += HR_SLH; ((int64_t *)b)[-1] = c; ((int64_t *)b)[-2] = 0; ((int64_t *)b)[-3] = -7; ((uint8_t **)b)[-4] = prev; return b; }
+static void hr_past(uint8_t *b) { while (b) { uint8_t *p = ((uint8_t **)b)[-4];
+#ifdef HR_CHK
+	uint8_t *k = ((uint8_t **)b)[-2]; if (k) { if (memcmp(k, b, (size_t)hr_rcap(b))) { HR_ERR("HR_CHK a write went to storage an array had outgrown\n"); abort(); } free(k); }
+#endif
+	free(b - HR_SLH); b = p; } }
 static void hr_rtedit(const uint8_t *s, int64_t c, hr_ch *ch) { pthread_mutex_lock(&hr_smu); hr_rtab *o = hr_rt; int64_t n = o ? o->n : 0, k = 0, put = s != NULL; hr_rtab *t = malloc(sizeof *t + (size_t)(n + 1) * sizeof(hr_ret)); for (int64_t i = 0; i <= n; i++) { if (put && (i == n || o->e[i].s > s)) { t->e[k++] = (hr_ret){ s, s + c, ch }; put = 0; } if (i < n && (s || o->e[i].ch != ch)) t->e[k++] = o->e[i]; } t->n = k; if (!k) { free(t); t = NULL; } __atomic_store_n(&hr_rt, t, __ATOMIC_RELEASE); if (o) { free(hr_rold[hr_roldn & 63]); hr_rold[hr_roldn++ & 63] = o; } pthread_mutex_unlock(&hr_smu); }
 static void hr_unmap(uint8_t *b) { hr_ch *ch = ((hr_ch **)b)[-2]; int64_t c = hr_rcap(b), fd = HR_MFD ? ((int64_t *)b)[-3] : -1; if (ch) hr_rtedit(NULL, 0, ch); munmap(b - HR_HED, (size_t)(HR_HED + c + HR_GRD)); if (ch) { for (int64_t i = 0; i < ch->n; i++) munmap(ch->mb[i] - HR_HED, (size_t)(HR_HED + ch->mc[i] + HR_GRD)); free(ch->mb); free(ch->mc); free(ch); } if (fd >= 0) close((int)fd); }
-static __attribute__((noinline, cold, pure)) uint8_t *hr_regrow(uint8_t *b, int64_t x, const char *loc) {
+static uint8_t *hr_take(void);
+static __attribute__((noinline, cold)) uint8_t *hr_regrow(uint8_t *b, int64_t x, const char *loc) {
+	if (HR_SLOT(b)) {
+		int64_t o = hr_rcap(b); uint8_t *n;
+		if (x <= HR_SLMAX) n = hr_small(x * 2, b); else { n = hr_take(); if (x > hr_rcap(n)) n = hr_regrow(n, x, loc); ((uint8_t **)n)[-4] = b; }
+		memcpy(n, b, (size_t)o);
+#ifdef HR_CHK
+		uint8_t *k = malloc((size_t)o); memcpy(k, b, (size_t)o); ((uint8_t **)b)[-2] = k;
+#endif
+		return n;
+	}
 	int64_t c = hr_rcap(b), s = c + HR_HED; if (x > HR_RSZ) hr_die("array grew past its reservation; build with -DGS_STACK_RESERVE=<bytes> to raise it", loc); while (s - HR_HED < x) s *= 4; s = s < HR_RSZ + 16384 ? s : HR_RSZ + 16384;
 	uint8_t *nb = hr_mapf(s, HR_MFD ? ((int64_t *)b)[-3] : -1);
 #if !HR_MFD
@@ -184,9 +204,11 @@ static __attribute__((noinline, cold, pure)) uint8_t *hr_regrow(uint8_t *b, int6
 #define HR_OVER(b, x, loc) do { if (HR_UNLIKELY((x) > hr_rcap(b))) (b) = hr_regrow((b), (x), (loc)); } while (0)
 #define HR_CHAINED(b) (((hr_ch **)(b))[-2] != NULL)
 #define HR_LEAD HR_HED
+#define HR_FRESH(v, x, esz) do { if ((esz) == 1 && HR_UNLIKELY(!(v)->b) && (v) != &hr_ds && (x) <= HR_SLMAX) (v)->b = hr_small((x), NULL); } while (0)
 static uint8_t *hr_take(void) { return hr_nfree ? hr_free[--hr_nfree] : hr_map(HR_ASZ < HR_RSZ ? HR_ASZ : HR_RSZ); }
 #else
 #define HR_CHAINED(b) 0
+#define HR_FRESH(v, x, esz) ((void)0)
 #define HR_LEAD 0
 #define HR_MFD 0
 #define HR_MADV MADV_DONTNEED
@@ -213,6 +235,10 @@ static uint8_t *hr_take(void) {
 #endif
 static void hr_give(uint8_t *b, int64_t used) {
 	if (!b) return;
+#if HR_ALIAS
+	if (HR_SLOT(b)) { hr_past(b); return; }
+	if (((uint8_t **)b)[-4]) { hr_past(((uint8_t **)b)[-4]); ((uint8_t **)b)[-4] = NULL; }
+#endif
 #ifdef GS_DEBUG
 	for (int64_t i = 0; i < hr_nfree; i++) if (hr_free[i] == b) hr_die("a resizable array's storage was released twice", "release");
 #endif
@@ -223,9 +249,8 @@ static void hr_give(uint8_t *b, int64_t used) {
 }
 int32_t hr_trim(void) { int32_t n = (int32_t)hr_nfree; while (hr_nfree) hr_unmap(hr_free[--hr_nfree]); return n; }
 static inline void hr_rinit(hrv *v) { if (HR_UNLIKELY(!v->b)) v->b = hr_take(); }
-static inline uint8_t *hr_grow(hrv *v, int64_t k, int64_t esz) { hr_rinit(v); int64_t o = v->n * esz; v->n += k; HR_OVER(v->b, v->n * esz, "push"); return v->b + o; }
+static inline uint8_t *hr_grow(hrv *v, int64_t k, int64_t esz) { HR_FRESH(v, k, esz); hr_rinit(v); int64_t o = v->n * esz; v->n += k; HR_OVER(v->b, v->n * esz, "push"); return v->b + o; }
 static inline void hr_rfree(hrv *v, int64_t esz) { if (v->fl) free(v->fl); hr_give(v->b, v->top ? v->top : v->n * esz); *v = (hrv){0}; }
-static __thread hrv hr_ds; static __thread int64_t hr_dsk;
 static inline void hr_dsr(int64_t *m) { hr_ds.n = *m; }
 static inline void hr_dsf(int64_t *m) { hr_ds.n = *m + hr_dsk; hr_dsk = 0; }
 static inline int64_t hr_ulen(uint64_t v) { int64_t k = 1; while (v >= 128) { v >>= 7; k++; } return k; }
@@ -686,7 +711,7 @@ static inline void hr_uleb_put(hrv *o, uint64_t v) { do { uint8_t b = v & 127; v
 static inline void hr_tobytes(hrv *o, hsl s) { hr_uleb_put(o, (uint64_t)s.n); hr_append(o, s.p, s.n, 1); }
 static inline const uint8_t *hr_uleb_rd(hsl s, int64_t *v) { uint64_t r = 0; for (int64_t i = 0, sh = 0; i < s.n && sh < 64; i++, sh += 7) { uint8_t b = s.p[i]; r |= (uint64_t)(b & 127) << sh; if (!(b & 128)) { if ((int64_t)r < 0 || (i > 0 && !b)) return 0; *v = (int64_t)r; return s.p + i + 1; } } return 0; }
 static inline hrv hr_rdup(hrv v, int64_t esz) { return hr_rfrom((hsl){ v.b, v.n }, esz); }
-static inline hrv hr_rdup_var(hrv v) { hrv r = {0}; if (v.top > 0) { hr_rinit(&r); memcpy(r.b, v.b, (size_t)v.top); r.n = v.n; r.top = v.top; } return r; }
+static inline hrv hr_rdup_var(hrv v) { hrv r = {0}; if (v.top > 0) { hr_rinit(&r); HR_OVER(r.b, v.top, "copy"); memcpy(r.b, v.b, (size_t)v.top); r.n = v.n; r.top = v.top; } return r; }
 static inline hrv hr_rdupf(hrv r, hrv v) { if (v.flc) { r.fl = malloc((size_t)v.flc * sizeof(int64_t)); memcpy(r.fl, v.fl, (size_t)v.flc * sizeof(int64_t)); r.fln = v.fln; r.flc = v.flc; } return r; }
 static __attribute__((noreturn, cold)) void hr_ovf(const char *loc) { hr_die("integer overflow", loc); }
 static __attribute__((noreturn, cold)) void hr_castf(const char *loc) { hr_die("cast changes the value", loc); }
