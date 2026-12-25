@@ -1,0 +1,1020 @@
+// tissue: volumetric heterogeneous soft body.
+// Interior splats fill a closed mesh or an ellipsoid. Each splat is skin, fat,
+// dense core, or an anchor. Neighbor links are distance constraints with
+// tissue-dependent stiffness, stretch and compression limits. The solver is
+// XPBD at 240 Hz on flat SoA arrays. A surface mesh follows the splat
+// displacements. No renderer dependency.
+import math;
+import os;
+namespace tissue;
+
+let SKIN = 0;
+let FAT = 1;
+let DENSE = 2;
+let ANCHOR = 3;
+let HZ = 240.0;
+
+struct Spec {
+	target int = 800,
+	neighbor real = 0.0,
+	iterations int = 6,
+	max_links int = 12,
+	gravity real = 9.81,
+	damping real = 0.14,
+	support real = 0.018,
+	skin_frac real = 0.10,
+	fat_frac real = 0.32,
+	seed int = 1
+}
+struct Stats {
+	splats int,
+	links int,
+	triangles int,
+	loops int,
+	peak real,
+	solver_ms real,
+	frame_ms real,
+	fps real
+}
+
+var px real[>..];
+var py real[>..];
+var pz real[>..];
+var vx real[>..];
+var vy real[>..];
+var vz real[>..];
+var rx real[>..];
+var ry real[>..];
+var rz real[>..];
+var ox real[>..];
+var oy real[>..];
+var oz real[>..];
+var inv real[>..];
+var kind int[>..];
+var held bool[>..];
+var gx real = 0.0;
+var gy real = 0.0;
+var gz real = 0.0;
+var grab_i int = -1;
+
+var la int[>..];
+var lb int[>..];
+var rest real[>..];
+var alpha real[>..];
+var stretch real[>..];
+var compress real[>..];
+var tens real[>..];
+var lam real[>..];
+
+var sx real[>..];
+var sy real[>..];
+var sz real[>..];
+var snx real[>..];
+var sny real[>..];
+var snz real[>..];
+var srx real[>..];
+var sry real[>..];
+var srz real[>..];
+var bind_i int[>..];
+var bind_w real[>..];
+var tris int[>..];
+
+var spec_now Spec = Spec { .. };
+var peak real = 0.0;
+var solver_ms real = 0.0;
+var loops int = 0;
+var spacing real = 0.02;
+var radius real = 0.04;
+
+fn spec() Spec { Spec { .. } }
+fn splat_count() int { px.len }
+fn link_count() int { la.len }
+fn triangle_count() int { tris.len / 3 }
+fn surface_count() int { sx.len }
+fn kind_name(k int) const byte[:] {
+	if k == SKIN { return "skin"; }
+	if k == FAT { return "fat"; }
+	if k == DENSE { return "dense"; }
+	if k == ANCHOR { return "anchor"; }
+	"unknown"
+}
+fn stats() Stats {
+	Stats {
+		splats: px.len,
+		links: la.len,
+		triangles: tris.len / 3,
+		loops: loops,
+		peak: peak,
+		solver_ms: solver_ms,
+		frame_ms: 0.0,
+		fps: 0.0
+	}
+}
+
+fn clear() {
+	px.clear(); py.clear(); pz.clear();
+	vx.clear(); vy.clear(); vz.clear();
+	rx.clear(); ry.clear(); rz.clear();
+	ox.clear(); oy.clear(); oz.clear();
+	inv.clear(); kind.clear(); held.clear();
+	la.clear(); lb.clear(); rest.clear();
+	alpha.clear(); stretch.clear(); compress.clear();
+	tens.clear(); lam.clear();
+	sx.clear(); sy.clear(); sz.clear();
+	snx.clear(); sny.clear(); snz.clear();
+	srx.clear(); sry.clear(); srz.clear();
+	bind_i.clear(); bind_w.clear(); tris.clear();
+	grab_i = -1;
+	peak = 0.0;
+	solver_ms = 0.0;
+	loops = 0;
+}
+
+fn hash_u(x int) int {
+	var h = x * 374761393 + 668265263;
+	h = (h ^ (h >> 13)) * 1274126177;
+	h ^ (h >> 16)
+}
+fn hash01(x int) real {
+	let h = hash_u(x) & 2147483647;
+	(h as real) / 2147483647.0
+}
+
+fn mass_of(k int) real {
+	if k == ANCHOR { return 0.0; }
+	if k == DENSE { return 1.15; }
+	if k == SKIN { return 0.42; }
+	0.28
+}
+fn stiff_of(k int) real {
+	if k == ANCHOR { return 1.0; }
+	if k == DENSE { return 0.92; }
+	if k == SKIN { return 0.70; }
+	0.28
+}
+fn stretch_of(a int, b int) real {
+	let ka = kind[a];
+	let kb = kind[b];
+	if ka == FAT || kb == FAT { return 1.28; }
+	if ka == SKIN || kb == SKIN { return 1.16; }
+	1.08
+}
+fn compress_of(a int, b int) real {
+	let ka = kind[a];
+	let kb = kind[b];
+	if ka == FAT || kb == FAT { return 0.62; }
+	if ka == SKIN || kb == SKIN { return 0.74; }
+	0.86
+}
+
+fn push_splat(x real, y real, z real, k int) {
+	px.push(x); py.push(y); pz.push(z);
+	rx.push(x); ry.push(y); rz.push(z);
+	ox.push(x); oy.push(y); oz.push(z);
+	vx.push(0.0); vy.push(0.0); vz.push(0.0);
+	kind.push(k);
+	held.push(k == ANCHOR);
+	let m = mass_of(k);
+	inv.push(if m <= 0.0 { 0.0 } else { 1.0 / m });
+}
+
+fn classify(dist real, y real, y0 real, y1 real, skin_d real, fat_d real) int {
+	let h = y1 - y0;
+	if h > 1e-9 && y < y0 + 0.10 * h && dist < fat_d { return ANCHOR; }
+	if dist <= skin_d { return SKIN; }
+	if dist <= fat_d { return FAT; }
+	DENSE
+}
+
+fn finish_body() bool {
+	if px.len < 4 { return false; }
+	build_links();
+	bind_surface();
+	true
+}
+
+fn build_ellipsoid(cx real, cy real, cz real, ax real, ay real, az real, s Spec) bool {
+	clear();
+	spec_now = s;
+	let vol = 4.1887902047863905 * ax * ay * az;
+	let want = max(s.target, 32);
+	spacing = pow(vol / (want as real), 0.3333333333333333);
+	if spacing < 1e-5 { spacing = 1e-5; }
+	let nx = max(4, (2.0 * ax / spacing) as int + 3);
+	let ny = max(4, (2.0 * ay / spacing) as int + 3);
+	let nz = max(4, (2.0 * az / spacing) as int + 3);
+	let x0 = cx - ax - spacing;
+	let y0 = cy - ay - spacing;
+	let z0 = cz - az - spacing;
+	let skin_d = s.skin_frac * min(ax, min(ay, az)) * 2.0;
+	let fat_d = s.fat_frac * min(ax, min(ay, az)) * 2.0;
+	var n = 0;
+	for iz in nz {
+		for iy in ny {
+			for ix in nx {
+				let jx = (hash01(s.seed + n * 3) - 0.5) * 0.35 * spacing;
+				let jy = (hash01(s.seed + n * 3 + 1) - 0.5) * 0.35 * spacing;
+				let jz = (hash01(s.seed + n * 3 + 2) - 0.5) * 0.35 * spacing;
+				let x = x0 + (ix as real + 0.5) * spacing + jx;
+				let y = y0 + (iy as real + 0.5) * spacing + jy;
+				let z = z0 + (iz as real + 0.5) * spacing + jz;
+				let qx = (x - cx) / ax;
+				let qy = (y - cy) / ay;
+				let qz = (z - cz) / az;
+				let r2 = qx * qx + qy * qy + qz * qz;
+				n += 1;
+				if r2 > 0.98 { continue; }
+				let r = sqrt(r2);
+				let dist = (1.0 - r) * min(ax, min(ay, az));
+				let k = classify(dist, y, cy - ay, cy + ay, skin_d, fat_d);
+				push_splat(x, y, z, k);
+			}
+		}
+	}
+	if px.len > want + want / 4 {
+		thin_to(want);
+	}
+	make_ellipsoid_surface(cx, cy, cz, ax, ay, az, 28, 18);
+	finish_body()
+}
+
+fn thin_to(want int) {
+	if px.len <= want { return; }
+	let step = (px.len as real) / (want as real);
+	var npx real[>..] = [];
+	var npy real[>..] = [];
+	var npz real[>..] = [];
+	var nk int[>..] = [];
+	var acc = 0.0;
+	var i = 0;
+	while i < px.len && npx.len < want {
+		if (i as real) + 0.5 >= acc {
+			npx.push(px[i]); npy.push(py[i]); npz.push(pz[i]); nk.push(kind[i]);
+			acc += step;
+		}
+		i += 1;
+	}
+	px.clear(); py.clear(); pz.clear();
+	vx.clear(); vy.clear(); vz.clear();
+	rx.clear(); ry.clear(); rz.clear();
+	ox.clear(); oy.clear(); oz.clear();
+	inv.clear(); kind.clear(); held.clear();
+	for j in npx.len { push_splat(npx[j], npy[j], npz[j], nk[j]); }
+}
+
+fn make_ellipsoid_surface(cx real, cy real, cz real, ax real, ay real, az real, slices int, stacks int) {
+	sx.clear(); sy.clear(); sz.clear();
+	snx.clear(); sny.clear(); snz.clear();
+	srx.clear(); sry.clear(); srz.clear();
+	tris.clear();
+	for i in stacks + 1 {
+		let v = (i as real) / (stacks as real);
+		let theta = 3.141592653589793 * v;
+		let st = sin(theta);
+		let ct = cos(theta);
+		for j in slices {
+			let u = (j as real) / (slices as real);
+			let phi = 6.283185307179586 * u;
+			let x = st * cos(phi);
+			let y = ct;
+			let z = st * sin(phi);
+			let px0 = cx + ax * x;
+			let py0 = cy + ay * y;
+			let pz0 = cz + az * z;
+			sx.push(px0); sy.push(py0); sz.push(pz0);
+			srx.push(px0); sry.push(py0); srz.push(pz0);
+			let nx = x / ax;
+			let ny = y / ay;
+			let nz = z / az;
+			let l = sqrt(nx * nx + ny * ny + nz * nz);
+			snx.push(nx / l); sny.push(ny / l); snz.push(nz / l);
+		}
+	}
+	for i in stacks {
+		for j in slices {
+			let j2 = (j + 1) % slices;
+			let a = i * slices + j;
+			let b = a + slices;
+			let c = i * slices + j2;
+			let d = b - j + j2;
+			tris.push(a); tris.push(b); tris.push(c);
+			tris.push(c); tris.push(b); tris.push(d);
+		}
+	}
+}
+
+fn voxel_index(ix int, iy int, iz int, nx int, ny int) int {
+	(iz * ny + iy) * nx + ix
+}
+
+fn mark_point(occ byte[>..]&, nx int, ny int, nz int, x0 real, y0 real, z0 real, h real, x real, y real, z real) {
+	var ix = ((x - x0) / h) as int;
+	var iy = ((y - y0) / h) as int;
+	var iz = ((z - z0) / h) as int;
+	if ix < 0 { ix = 0; } if iy < 0 { iy = 0; } if iz < 0 { iz = 0; }
+	if ix >= nx { ix = nx - 1; } if iy >= ny { iy = ny - 1; } if iz >= nz { iz = nz - 1; }
+	occ[voxel_index(ix, iy, iz, nx, ny)] = 1;
+}
+fn mark_triangle(occ byte[>..]&, nx int, ny int, nz int, x0 real, y0 real, z0 real, h real, ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real) {
+	let e1 = sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az));
+	let e2 = sqrt((cx - ax) * (cx - ax) + (cy - ay) * (cy - ay) + (cz - az) * (cz - az));
+	let e3 = sqrt((cx - bx) * (cx - bx) + (cy - by) * (cy - by) + (cz - bz) * (cz - bz));
+	var longest = e1;
+	if e2 > longest { longest = e2; }
+	if e3 > longest { longest = e3; }
+	var n = (longest / (h * 0.45)) as int + 1;
+	if n < 1 { n = 1; }
+	if n > 24 { n = 24; }
+	for i in n + 1 {
+		for j in n + 1 - i {
+			let u = (i as real) / (n as real);
+			let v = (j as real) / (n as real);
+			let w = 1.0 - u - v;
+			mark_point(occ, nx, ny, nz, x0, y0, z0, h, ax * w + bx * u + cx * v, ay * w + by * u + cy * v, az * w + bz * u + cz * v);
+		}
+	}
+}
+fn dilate(occ byte[>..]&, nx int, ny int, nz int) {
+	var src byte[>..] = [];
+	src.resize(occ.len, 0);
+	for i in occ.len { src[i] = occ[i]; }
+	for iz in nz {
+		for iy in ny {
+			for ix in nx {
+				if src[voxel_index(ix, iy, iz, nx, ny)] == 0 { continue; }
+				for dz in 3 {
+					for dy in 3 {
+						for dx in 3 {
+							let jx = ix + dx - 1;
+							let jy = iy + dy - 1;
+							let jz = iz + dz - 1;
+							if jx < 0 || jy < 0 || jz < 0 || jx >= nx || jy >= ny || jz >= nz { continue; }
+							occ[voxel_index(jx, jy, jz, nx, ny)] = 1;
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+fn build_mesh(pos const f32[:], idx const int[:], s Spec) bool {
+	clear();
+	spec_now = s;
+	if pos.len < 9 || idx.len < 3 { return false; }
+	let nv = pos.len / 3;
+	var minx = pos[0] as real; var miny = pos[1] as real; var minz = pos[2] as real;
+	var maxx = minx; var maxy = miny; var maxz = minz;
+	for v in nv {
+		let x = pos[v * 3] as real;
+		let y = pos[v * 3 + 1] as real;
+		let z = pos[v * 3 + 2] as real;
+		if x < minx { minx = x; } if x > maxx { maxx = x; }
+		if y < miny { miny = y; } if y > maxy { maxy = y; }
+		if z < minz { minz = z; } if z > maxz { maxz = z; }
+	}
+	let ex = maxx - minx;
+	let ey = maxy - miny;
+	let ez = maxz - minz;
+	let vol = max(ex * ey * ez * 0.35, 1e-8);
+	let want = max(s.target, 32);
+	spacing = pow(vol / (want as real), 0.3333333333333333) * 0.62;
+	if spacing < 1e-5 { spacing = 1e-5; }
+	var nx = ((ex / spacing) as int) + 4;
+	var ny = ((ey / spacing) as int) + 4;
+	var nz = ((ez / spacing) as int) + 4;
+	if nx > 128 { nx = 128; }
+	if ny > 128 { ny = 128; }
+	if nz > 128 { nz = 128; }
+	let hx = ex / ((nx - 3) as real);
+	let hy = ey / ((ny - 3) as real);
+	let hz = ez / ((nz - 3) as real);
+	spacing = max(hx, max(hy, hz));
+	let x0 = minx - spacing;
+	let y0 = miny - spacing;
+	let z0 = minz - spacing;
+	var occ byte[>..] = [];
+	occ.resize(nx * ny * nz, 0);
+	for t in idx.len / 3 {
+		let ia = idx[t * 3];
+		let ib = idx[t * 3 + 1];
+		let ic = idx[t * 3 + 2];
+		if ia < 0 || ib < 0 || ic < 0 || ia >= nv || ib >= nv || ic >= nv { continue; }
+		mark_triangle(occ, nx, ny, nz, x0, y0, z0, spacing,
+			pos[ia * 3] as real, pos[ia * 3 + 1] as real, pos[ia * 3 + 2] as real,
+			pos[ib * 3] as real, pos[ib * 3 + 1] as real, pos[ib * 3 + 2] as real,
+			pos[ic * 3] as real, pos[ic * 3 + 1] as real, pos[ic * 3 + 2] as real);
+	}
+	var exterior byte[>..] = [];
+	exterior.resize(occ.len, 0);
+	var qx int[>..] = [];
+	var qy int[>..] = [];
+	var qz int[>..] = [];
+	qx.push(0); qy.push(0); qz.push(0);
+	exterior[0] = 1;
+	var qh = 0;
+	while qh < qx.len {
+		let ix = qx[qh];
+		let iy = qy[qh];
+		let iz = qz[qh];
+		qh += 1;
+		for k in 6 {
+			var jx = ix; var jy = iy; var jz = iz;
+			if k == 0 { jx -= 1; } else if k == 1 { jx += 1; }
+			else if k == 2 { jy -= 1; } else if k == 3 { jy += 1; }
+			else if k == 4 { jz -= 1; } else { jz += 1; }
+			if jx < 0 || jy < 0 || jz < 0 || jx >= nx || jy >= ny || jz >= nz { continue; }
+			let id = voxel_index(jx, jy, jz, nx, ny);
+			if exterior[id] != 0 || occ[id] != 0 { continue; }
+			exterior[id] = 1;
+			qx.push(jx); qy.push(jy); qz.push(jz);
+		}
+	}
+	var interior = 0;
+	for id in occ.len {
+		if occ[id] == 0 && exterior[id] == 0 { interior += 1; }
+	}
+	if interior == 0 {
+		dilate(occ, nx, ny, nz);
+		for id in exterior.len { exterior[id] = 0; }
+		qx.clear(); qy.clear(); qz.clear();
+		qx.push(0); qy.push(0); qz.push(0);
+		exterior[0] = 1;
+		qh = 0;
+		while qh < qx.len {
+			let ix = qx[qh];
+			let iy = qy[qh];
+			let iz = qz[qh];
+			qh += 1;
+			for k in 6 {
+				var jx = ix; var jy = iy; var jz = iz;
+				if k == 0 { jx -= 1; } else if k == 1 { jx += 1; }
+				else if k == 2 { jy -= 1; } else if k == 3 { jy += 1; }
+				else if k == 4 { jz -= 1; } else { jz += 1; }
+				if jx < 0 || jy < 0 || jz < 0 || jx >= nx || jy >= ny || jz >= nz { continue; }
+				let id = voxel_index(jx, jy, jz, nx, ny);
+				if exterior[id] != 0 || occ[id] != 0 { continue; }
+				exterior[id] = 1;
+				qx.push(jx); qy.push(jy); qz.push(jz);
+			}
+		}
+	}
+	var dist byte[>..] = [];
+	dist.resize(occ.len, 255);
+	qx.clear(); qy.clear(); qz.clear();
+	for iz in nz {
+		for iy in ny {
+			for ix in nx {
+				let id = voxel_index(ix, iy, iz, nx, ny);
+				if occ[id] != 0 {
+					dist[id] = 0;
+					qx.push(ix); qy.push(iy); qz.push(iz);
+				}
+			}
+		}
+	}
+	qh = 0;
+	while qh < qx.len {
+		let ix = qx[qh];
+		let iy = qy[qh];
+		let iz = qz[qh];
+		let d0 = dist[voxel_index(ix, iy, iz, nx, ny)] as int;
+		qh += 1;
+		if d0 >= 250 { continue; }
+		for k in 6 {
+			var jx = ix; var jy = iy; var jz = iz;
+			if k == 0 { jx -= 1; } else if k == 1 { jx += 1; }
+			else if k == 2 { jy -= 1; } else if k == 3 { jy += 1; }
+			else if k == 4 { jz -= 1; } else { jz += 1; }
+			if jx < 0 || jy < 0 || jz < 0 || jx >= nx || jy >= ny || jz >= nz { continue; }
+			let id = voxel_index(jx, jy, jz, nx, ny);
+			if (dist[id] as int) <= d0 + 1 { continue; }
+			dist[id] = (d0 + 1) as byte;
+			qx.push(jx); qy.push(jy); qz.push(jz);
+		}
+	}
+	var maxd = 1.0;
+	for id in dist.len {
+		if occ[id] == 0 && exterior[id] == 0 && (dist[id] as real) > maxd { maxd = dist[id] as real; }
+	}
+	let skin_d = max(1.0, 0.22 * maxd);
+	let fat_d = max(skin_d + 1.0, 0.62 * maxd);
+	var n = 0;
+	for iz in nz {
+		for iy in ny {
+			for ix in nx {
+				let id = voxel_index(ix, iy, iz, nx, ny);
+				n += 1;
+				if occ[id] != 0 || exterior[id] != 0 { continue; }
+				let jx = (hash01(s.seed + n * 3) - 0.5) * 0.3 * spacing;
+				let jy = (hash01(s.seed + n * 3 + 1) - 0.5) * 0.3 * spacing;
+				let jz = (hash01(s.seed + n * 3 + 2) - 0.5) * 0.3 * spacing;
+				let x = x0 + (ix as real + 0.5) * spacing + jx;
+				let y = y0 + (iy as real + 0.5) * spacing + jy;
+				let z = z0 + (iz as real + 0.5) * spacing + jz;
+				let d = dist[id] as real;
+				let k = classify(d, y, miny, maxy, skin_d, fat_d);
+				push_splat(x, y, z, k);
+			}
+		}
+	}
+	if px.len == 0 {
+		return build_ellipsoid((minx + maxx) * 0.5, (miny + maxy) * 0.5, (minz + maxz) * 0.5, ex * 0.45, ey * 0.45, ez * 0.45, s);
+	}
+	if px.len > want + want / 3 { thin_to(want); }
+	for v in nv {
+		let x = pos[v * 3] as real;
+		let y = pos[v * 3 + 1] as real;
+		let z = pos[v * 3 + 2] as real;
+		sx.push(x); sy.push(y); sz.push(z);
+		srx.push(x); sry.push(y); srz.push(z);
+		snx.push(0.0); sny.push(1.0); snz.push(0.0);
+	}
+	for t in idx.len / 3 {
+		tris.push(idx[t * 3]);
+		tris.push(idx[t * 3 + 1]);
+		tris.push(idx[t * 3 + 2]);
+	}
+	recompute_normals();
+	finish_body()
+}
+
+fn recompute_normals() {
+	for i in sx.len {
+		snx[i] = 0.0; sny[i] = 0.0; snz[i] = 0.0;
+	}
+	for t in tris.len / 3 {
+		let a = tris[t * 3];
+		let b = tris[t * 3 + 1];
+		let c = tris[t * 3 + 2];
+		if a < 0 || b < 0 || c < 0 || a >= sx.len || b >= sx.len || c >= sx.len { continue; }
+		let ux = sx[b] - sx[a]; let uy = sy[b] - sy[a]; let uz = sz[b] - sz[a];
+		let vx0 = sx[c] - sx[a]; let vy0 = sy[c] - sy[a]; let vz0 = sz[c] - sz[a];
+		let nx = uy * vz0 - uz * vy0;
+		let ny = uz * vx0 - ux * vz0;
+		let nz = ux * vy0 - uy * vx0;
+		snx[a] += nx; sny[a] += ny; snz[a] += nz;
+		snx[b] += nx; sny[b] += ny; snz[b] += nz;
+		snx[c] += nx; sny[c] += ny; snz[c] += nz;
+	}
+	for i in sx.len {
+		let l = sqrt(snx[i] * snx[i] + sny[i] * sny[i] + snz[i] * snz[i]);
+		if l < 1e-18 {
+			snx[i] = 0.0; sny[i] = 1.0; snz[i] = 0.0;
+		} else {
+			snx[i] /= l; sny[i] /= l; snz[i] /= l;
+		}
+	}
+}
+
+fn build_links() {
+	la.clear(); lb.clear(); rest.clear();
+	alpha.clear(); stretch.clear(); compress.clear();
+	tens.clear(); lam.clear();
+	let n = px.len;
+	if n == 0 { return; }
+	radius = spec_now.neighbor;
+	if radius <= 0.0 { radius = spacing * 1.85; }
+	var minx = px[0]; var miny = py[0]; var minz = pz[0];
+	var maxx = minx; var maxy = miny; var maxz = minz;
+	for i in n {
+		if px[i] < minx { minx = px[i]; } if px[i] > maxx { maxx = px[i]; }
+		if py[i] < miny { miny = py[i]; } if py[i] > maxy { maxy = py[i]; }
+		if pz[i] < minz { minz = pz[i]; } if pz[i] > maxz { maxz = pz[i]; }
+	}
+	let cell = radius;
+	var nx = ((maxx - minx) / cell) as int + 1;
+	var ny = ((maxy - miny) / cell) as int + 1;
+	var nz = ((maxz - minz) / cell) as int + 1;
+	if nx < 1 { nx = 1; } if ny < 1 { ny = 1; } if nz < 1 { nz = 1; }
+	let cells = nx * ny * nz;
+	var count int[>..] = [];
+	count.resize(cells + 1, 0);
+	var cid int[>..] = [];
+	cid.resize(n, 0);
+	for i in n {
+		var ix = ((px[i] - minx) / cell) as int;
+		var iy = ((py[i] - miny) / cell) as int;
+		var iz = ((pz[i] - minz) / cell) as int;
+		if ix < 0 { ix = 0; } if iy < 0 { iy = 0; } if iz < 0 { iz = 0; }
+		if ix >= nx { ix = nx - 1; } if iy >= ny { iy = ny - 1; } if iz >= nz { iz = nz - 1; }
+		let id = voxel_index(ix, iy, iz, nx, ny);
+		cid[i] = id;
+		count[id + 1] += 1;
+	}
+	for c in cells { count[c + 1] += count[c]; }
+	var items int[>..] = [];
+	items.resize(n, 0);
+	var cursor int[>..] = [];
+	cursor.resize(cells, 0);
+	for c in cells { cursor[c] = count[c]; }
+	for i in n {
+		let id = cid[i];
+		items[cursor[id]] = i;
+		cursor[id] += 1;
+	}
+	let r2 = radius * radius;
+	let cap = max(spec_now.max_links, 4);
+	var cand_j int[>..] = [];
+	var cand_d real[>..] = [];
+	for i in n {
+		cand_j.clear(); cand_d.clear();
+		let ix = cid[i] % nx;
+		let iy = (cid[i] / nx) % ny;
+		let iz = cid[i] / (nx * ny);
+		for oz in 3 {
+			for oy in 3 {
+				for ox in 3 {
+					let jx = ix + ox - 1;
+					let jy = iy + oy - 1;
+					let jz = iz + oz - 1;
+					if jx < 0 || jy < 0 || jz < 0 || jx >= nx || jy >= ny || jz >= nz { continue; }
+					let id = voxel_index(jx, jy, jz, nx, ny);
+					for t in count[id]..count[id + 1] {
+						let j = items[t];
+						if j <= i { continue; }
+						let dx = px[j] - px[i];
+						let dy = py[j] - py[i];
+						let dz = pz[j] - pz[i];
+						let d2 = dx * dx + dy * dy + dz * dz;
+						if d2 > r2 || d2 < 1e-16 { continue; }
+						cand_j.push(j);
+						cand_d.push(d2);
+					}
+				}
+			}
+		}
+		if cand_j.len > cap {
+			var ids int[>..] = [];
+			for k in cand_j.len { ids.push(k); }
+			stable_sort(ids) { a, b => cand_d[a] < cand_d[b] };
+			for k in cap {
+				add_link(i, cand_j[ids[k]], sqrt(cand_d[ids[k]]));
+			}
+		} else {
+			for k in cand_j.len { add_link(i, cand_j[k], sqrt(cand_d[k])); }
+		}
+	}
+}
+
+fn add_link(a int, b int, length real) {
+	la.push(a); lb.push(b);
+	rest.push(length);
+	let s = 0.5 * (stiff_of(kind[a]) + stiff_of(kind[b]));
+	alpha.push((1.0 - s) * 0.0008);
+	stretch.push(stretch_of(a, b));
+	compress.push(compress_of(a, b));
+	tens.push(0.0);
+	lam.push(0.0);
+}
+
+fn bind_surface() {
+	bind_i.clear(); bind_w.clear();
+	let nv = sx.len;
+	let n = px.len;
+	if nv == 0 || n == 0 { return; }
+	bind_i.resize(nv * 4, 0);
+	bind_w.resize(nv * 4, 0.0);
+	var minx = px[0]; var miny = py[0]; var minz = pz[0];
+	var maxx = minx; var maxy = miny; var maxz = minz;
+	for i in n {
+		if px[i] < minx { minx = px[i]; } if px[i] > maxx { maxx = px[i]; }
+		if py[i] < miny { miny = py[i]; } if py[i] > maxy { maxy = py[i]; }
+		if pz[i] < minz { minz = pz[i]; } if pz[i] > maxz { maxz = pz[i]; }
+	}
+	let cell = max(spacing, 1e-4);
+	var nx = ((maxx - minx) / cell) as int + 1;
+	var ny = ((maxy - miny) / cell) as int + 1;
+	var nz = ((maxz - minz) / cell) as int + 1;
+	if nx < 1 { nx = 1; } if ny < 1 { ny = 1; } if nz < 1 { nz = 1; }
+	let cells = nx * ny * nz;
+	var count int[>..] = [];
+	count.resize(cells + 1, 0);
+	var cid int[>..] = [];
+	cid.resize(n, 0);
+	for i in n {
+		var ix = ((px[i] - minx) / cell) as int;
+		var iy = ((py[i] - miny) / cell) as int;
+		var iz = ((pz[i] - minz) / cell) as int;
+		if ix < 0 { ix = 0; } if iy < 0 { iy = 0; } if iz < 0 { iz = 0; }
+		if ix >= nx { ix = nx - 1; } if iy >= ny { iy = ny - 1; } if iz >= nz { iz = nz - 1; }
+		let id = voxel_index(ix, iy, iz, nx, ny);
+		cid[i] = id;
+		count[id + 1] += 1;
+	}
+	for c in cells { count[c + 1] += count[c]; }
+	var items int[>..] = [];
+	items.resize(n, 0);
+	var cursor int[>..] = [];
+	cursor.resize(cells, 0);
+	for c in cells { cursor[c] = count[c]; }
+	for i in n {
+		let id = cid[i];
+		items[cursor[id]] = i;
+		cursor[id] += 1;
+	}
+	for v in nv {
+		var best_i int[4] = [-1, -1, -1, -1];
+		var best_d real[4] = [1e30, 1e30, 1e30, 1e30];
+		var ix = ((srx[v] - minx) / cell) as int;
+		var iy = ((sry[v] - miny) / cell) as int;
+		var iz = ((srz[v] - minz) / cell) as int;
+		for rad in 1..5 {
+			for oz in (2 * rad + 1) {
+				for oy in (2 * rad + 1) {
+					for ox in (2 * rad + 1) {
+						let jx = ix + ox - rad;
+						let jy = iy + oy - rad;
+						let jz = iz + oz - rad;
+						if jx < 0 || jy < 0 || jz < 0 || jx >= nx || jy >= ny || jz >= nz { continue; }
+						let id = voxel_index(jx, jy, jz, nx, ny);
+						for t in count[id]..count[id + 1] {
+							let j = items[t];
+							let dx = px[j] - srx[v];
+							let dy = py[j] - sry[v];
+							let dz = pz[j] - srz[v];
+							let d2 = dx * dx + dy * dy + dz * dz;
+							var slot = -1;
+							for s in 4 {
+								if d2 < best_d[s] { slot = s; break; }
+							}
+							if slot >= 0 {
+								var s = 3;
+								while s > slot {
+									best_d[s] = best_d[s - 1];
+									best_i[s] = best_i[s - 1];
+									s -= 1;
+								}
+								best_d[slot] = d2;
+								best_i[slot] = j;
+							}
+						}
+					}
+				}
+			}
+			if best_i[0] >= 0 && best_i[3] >= 0 { break; }
+		}
+		if best_i[0] < 0 {
+			var bd = 1e30;
+			var bj = 0;
+			for j in n {
+				let dx = px[j] - srx[v];
+				let dy = py[j] - sry[v];
+				let dz = pz[j] - srz[v];
+				let d2 = dx * dx + dy * dy + dz * dz;
+				if d2 < bd { bd = d2; bj = j; }
+			}
+			best_i[0] = bj; best_d[0] = bd;
+		}
+		var wsum = 0.0;
+		for s in 4 {
+			if best_i[s] < 0 { best_i[s] = best_i[0]; best_d[s] = best_d[0]; }
+			let w = 1.0 / (sqrt(best_d[s]) + 1e-6);
+			bind_i[v * 4 + s] = best_i[s];
+			bind_w[v * 4 + s] = w;
+			wsum += w;
+		}
+		if wsum < 1e-12 { wsum = 1.0; }
+		for s in 4 { bind_w[v * 4 + s] /= wsum; }
+	}
+}
+
+fn skin_mesh() {
+	for v in sx.len {
+		var dx = 0.0; var dy = 0.0; var dz = 0.0;
+		for s in 4 {
+			let i = bind_i[v * 4 + s];
+			let w = bind_w[v * 4 + s];
+			dx += w * (px[i] - rx[i]);
+			dy += w * (py[i] - ry[i]);
+			dz += w * (pz[i] - rz[i]);
+		}
+		sx[v] = srx[v] + dx;
+		sy[v] = sry[v] + dy;
+		sz[v] = srz[v] + dz;
+	}
+	recompute_normals();
+}
+
+fn shake(ax real, ay real, az real) {
+	for i in px.len {
+		if held[i] { continue; }
+		vx[i] += ax; vy[i] += ay; vz[i] += az;
+	}
+}
+fn impulse_at(x real, y real, z real, rad real, ix real, iy real, iz real) {
+	let r2 = rad * rad;
+	for i in px.len {
+		if held[i] { continue; }
+		let dx = px[i] - x; let dy = py[i] - y; let dz = pz[i] - z;
+		let d2 = dx * dx + dy * dy + dz * dz;
+		if d2 > r2 { continue; }
+		let w = 1.0 - sqrt(d2) / rad;
+		vx[i] += ix * w; vy[i] += iy * w; vz[i] += iz * w;
+	}
+}
+fn nearest(x real, y real, z real) int {
+	var best = -1;
+	var bd = 1e30;
+	for i in px.len {
+		let dx = px[i] - x; let dy = py[i] - y; let dz = pz[i] - z;
+		let d2 = dx * dx + dy * dy + dz * dz;
+		if d2 < bd { bd = d2; best = i; }
+	}
+	best
+}
+fn grab(i int, x real, y real, z real) {
+	if i < 0 || i >= px.len { return; }
+	grab_i = i;
+	gx = x; gy = y; gz = z;
+	held[i] = true;
+	inv[i] = 0.0;
+}
+fn drag(x real, y real, z real) {
+	gx = x; gy = y; gz = z;
+}
+fn release() {
+	if grab_i < 0 { return; }
+	if kind[grab_i] != ANCHOR {
+		held[grab_i] = false;
+		let m = mass_of(kind[grab_i]);
+		inv[grab_i] = if m <= 0.0 { 0.0 } else { 1.0 / m };
+	}
+	grab_i = -1;
+}
+
+fn solve_links(dt real) {
+	let n = la.len;
+	peak = 0.0;
+	for k in n { lam[k] = 0.0; }
+	for it in spec_now.iterations {
+		for k in n {
+			let a = la[k];
+			let b = lb[k];
+			let dx = px[b] - px[a];
+			let dy = py[b] - py[a];
+			let dz = pz[b] - pz[a];
+			let l = sqrt(dx * dx + dy * dy + dz * dz);
+			if l < 1e-12 { continue; }
+			let w = inv[a] + inv[b];
+			if w <= 0.0 { continue; }
+			let c = l - rest[k];
+			let a_tilde = alpha[k] / (dt * dt);
+			let dl = (-c - a_tilde * lam[k]) / (w + a_tilde);
+			lam[k] += dl;
+			let nx = dx / l; let ny = dy / l; let nz = dz / l;
+			px[a] -= nx * dl * inv[a];
+			py[a] -= ny * dl * inv[a];
+			pz[a] -= nz * dl * inv[a];
+			px[b] += nx * dl * inv[b];
+			py[b] += ny * dl * inv[b];
+			pz[b] += nz * dl * inv[b];
+		}
+		for k in n {
+			let a = la[k];
+			let b = lb[k];
+			let dx = px[b] - px[a];
+			let dy = py[b] - py[a];
+			let dz = pz[b] - pz[a];
+			let l = sqrt(dx * dx + dy * dy + dz * dz);
+			if l < 1e-12 { continue; }
+			let lo = rest[k] * compress[k];
+			let hi = rest[k] * stretch[k];
+			var target = l;
+			if l < lo { target = lo; }
+			if l > hi { target = hi; }
+			if target == l { continue; }
+			let w = inv[a] + inv[b];
+			if w <= 0.0 { continue; }
+			let corr = (l - target) / (l * w);
+			px[a] += dx * corr * inv[a];
+			py[a] += dy * corr * inv[a];
+			pz[a] += dz * corr * inv[a];
+			px[b] -= dx * corr * inv[b];
+			py[b] -= dy * corr * inv[b];
+			pz[b] -= dz * corr * inv[b];
+		}
+	}
+	for k in n {
+		let a = la[k];
+		let b = lb[k];
+		let dx = px[b] - px[a];
+		let dy = py[b] - py[a];
+		let dz = pz[b] - pz[a];
+		let l = sqrt(dx * dx + dy * dy + dz * dz);
+		let t = abs(l - rest[k]) / max(rest[k], 1e-9);
+		tens[k] = t;
+		if t > peak { peak = t; }
+	}
+}
+
+fn support_pass() {
+	let s = spec_now.support;
+	if s <= 0.0 { return; }
+	for i in px.len {
+		if held[i] { continue; }
+		let k = 1.0 - s * stiff_of(kind[i]);
+		px[i] = rx[i] + (px[i] - rx[i]) * k;
+		py[i] = ry[i] + (py[i] - ry[i]) * k;
+		pz[i] = rz[i] + (pz[i] - rz[i]) * k;
+	}
+}
+
+fn substep(dt real) {
+	let n = px.len;
+	for i in n {
+		ox[i] = px[i]; oy[i] = py[i]; oz[i] = pz[i];
+		if held[i] {
+			if i == grab_i {
+				px[i] = gx; py[i] = gy; pz[i] = gz;
+			} else {
+				px[i] = rx[i]; py[i] = ry[i]; pz[i] = rz[i];
+			}
+			vx[i] = 0.0; vy[i] = 0.0; vz[i] = 0.0;
+			continue;
+		}
+		vy[i] -= spec_now.gravity * dt;
+		px[i] += vx[i] * dt;
+		py[i] += vy[i] * dt;
+		pz[i] += vz[i] * dt;
+	}
+	solve_links(dt);
+	support_pass();
+	let damp = max(0.0, 1.0 - spec_now.damping);
+	for i in n {
+		if held[i] {
+			vx[i] = 0.0; vy[i] = 0.0; vz[i] = 0.0;
+			continue;
+		}
+		vx[i] = (px[i] - ox[i]) / dt * damp;
+		vy[i] = (py[i] - oy[i]) / dt * damp;
+		vz[i] = (pz[i] - oz[i]) / dt * damp;
+	}
+}
+
+fn step(dt real) {
+	if !(dt > 0.0) || px.len == 0 { return; }
+	let t0 = clock();
+	let h = 1.0 / HZ;
+	var left = dt;
+	loops = 0;
+	while left > 1e-9 {
+		let step_dt = if left < h { left } else { h };
+		substep(step_dt);
+		left -= step_dt;
+		loops += 1;
+	}
+	solver_ms = (clock() - t0) * 1000.0 / (loops as real);
+	skin_mesh();
+}
+
+fn kinetic() real {
+	var e = 0.0;
+	for i in px.len {
+		e += vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i];
+	}
+	e
+}
+fn max_speed() real {
+	var m = 0.0;
+	for i in px.len {
+		let s = vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i];
+		if s > m { m = s; }
+	}
+	sqrt(m)
+}
+fn finite() bool {
+	for i in px.len {
+		if px[i] != px[i] || py[i] != py[i] || pz[i] != pz[i] { return false; }
+		if abs(px[i]) > 1e6 || abs(py[i]) > 1e6 || abs(pz[i]) > 1e6 { return false; }
+	}
+	true
+}
+fn count_kind(k int) int {
+	var n = 0;
+	for i in kind.len { if kind[i] == k { n += 1; } }
+	n
+}
+fn mean_stiff(k int) real {
+	var s = 0.0;
+	var n = 0;
+	for i in la.len {
+		if kind[la[i]] == k && kind[lb[i]] == k {
+			s += 1.0 - alpha[i] / 0.0008;
+			n += 1;
+		}
+	}
+	if n == 0 { return 0.0; }
+	s / (n as real)
+}
+fn surface_shift() real {
+	var m = 0.0;
+	for v in sx.len {
+		let dx = sx[v] - srx[v];
+		let dy = sy[v] - sry[v];
+		let dz = sz[v] - srz[v];
+		let d = sqrt(dx * dx + dy * dy + dz * dz);
+		if d > m { m = d; }
+	}
+	m
+}
