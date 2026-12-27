@@ -29,6 +29,25 @@ let RULES=[
 var STARTER=Rank {}; var ACTION=Rank {}; var ARRAY=Rank {};
 struct Style { name const byte[:],examples const byte[:] }
 let STYLES=[Style { "line","row linear straight path lane fence strip" },Style { "grid","rows matrix rectangle square tiles checkerboard field tiled" },Style { "ring","round circular circle radial loop around radius" },Style { "stairs","stair stairway steps ramp staircase rising climb" }];
+var EARTH=Rank {};
+let LAND=[Style { "raise","up hill ridge hills mountain lift mound peak hills" },Style { "lower","down valley dig carve canyon channel ditch cut lake" },Style { "flatten","flat terrace level plateau platform pad" },Style { "smooth","blend soften smoothing gentle" },Style { "restore","reset original undo natural" },Style { "rock","rocky stone gravel cliff" },Style { "grass","green meadow grassy pasture" },Style { "soil","dirt forest mud trail brown earthy" },Style { "sand","beach sandy dunes dune shore coast" },Style { "snow","snowy frost frozen ice winter" },Style { "erase","unpaint clear" }];
+struct Brush { mode int= -1,radius int=5,strength int=1,soft int=75,height int=0,sample bool=true }
+fn brush(text const byte[:]) Brush {
+	let empty=Brush {}; if text.len==0 || text.len>700 || contains(text,"-") || contains(text,";") || contains(text,".") { return empty; }
+	let ts=words(text); let y=scores(EARTH,false,ts[..],LAND[..]); let k=winner(y[..]); if k<0 { return empty; }
+	for v,i in y { if i!=k && v>=0.7 { return empty; } }
+	var b=Brush { mode:k,strength:if k<2 { 1 } else { 100 },.. }; var radius=false; var strength=false; var height=false; var fall=false;
+	for w,i in ts {
+		let s=w[..]; if s=="not" || s=="never" || s=="don" || s=="dont" || s=="delete" || s=="remove" { return empty; }
+		if s=="soft" { b.soft=100; } if s=="hard" { b.soft=7; } if s=="wide" { b.radius=9; } if s=="narrow" { b.radius=2; }
+		if s.len==0 || s[0]<48 || s[0]>57 { continue; }
+		let n,ok=parse_int(s); if !ok || n<0 || n>1000 { return empty; } let key=if i==0 { "" } else { ts[i-1][..] };
+		if key=="radius" && !radius && n>=1 && n<=100 { b.radius=n; radius=true; }
+		else if (key=="strength" || k<2 && (key=="height" || key=="depth")) && !strength && n>=1 && n<=(if k<2 { 50 } else { 100 }) { b.strength=n; strength=true; }
+		else if key=="height" && k==2 && !height { b.height=n; b.sample=false; height=true; }
+		else if key=="softness" && n<=100 && !fall { b.soft=n; fall=true; } else { return empty; }
+	} b
+}
 struct Plan { style int= -1,total int=5,cols int=1,space int=3,rise int=1,axis int=0 }
 fn words(text const byte[:]) byte[..32][>..] {
 	var out byte[..32][>..] = []; var token byte[>..] = [];
@@ -38,23 +57,24 @@ fn words(text const byte[:]) byte[..32][>..] {
 	} out
 }
 fn column(m const Rank&,w const byte[:]) int { for v,i in m.vocab { if w==v[..] { return i; } } -1 }
-fn fit(m Rank&,rules bool,array bool=false) bool {
-	if m.w.len>0 { return true; } let data=embed_file("kits/ideas.txt"); let games=kits::GAMES.len; let rows=if array { STYLES.len } else if rules { RULES.len } else { games+kits::THEMES.len };
+fn fit(m Rank&,rules bool,styles const Style[:]) bool {
+	let array=styles.len>0;
+	if m.w.len>0 { return true; } let data=embed_file("kits/ideas.txt"); let games=kits::GAMES.len; let rows=if array { styles.len } else if rules { RULES.len } else { games+kits::THEMES.len };
 	var corpus byte[>..]=[];
-	if array { for s in STYLES { corpus.append(str(s.name," ",s.examples," ")); } } else if rules { for op in RULES { corpus.append(str(op.name," ",op.examples," ")); } } else { corpus.append(data); for g in kits::GAMES { corpus.push(32); corpus.append(g.title); } }
+	if array { for s in styles { corpus.append(str(s.name," ",s.examples," ")); } } else if rules { for op in RULES { corpus.append(str(op.name," ",op.examples," ")); } } else { corpus.append(data); for g in kits::GAMES { corpus.push(32); corpus.append(g.title); } }
 	for w in words(corpus[..]) { if column(m,w[..])<0 { m.vocab.push(w); } }
 	let n=m.vocab.len; var wt f32[>..]=[]; wt.resize(n*rows,0.0); var df int[>..]=[]; df.resize(n,0);
 	for k in rows {
-		let label=if array { STYLES[k].name } else if rules { RULES[k].name } else if k<games { kits::GAMES[k].name } else { kits::THEMES[k-games] }; let j=column(m,label); if j<0 { return false; }
-		let example=str(if array { STYLES[k].examples } else if rules { RULES[k].examples } else { kits::row(data,label,32) }," ",if !array && !rules && k<games { kits::GAMES[k].title } else { "" });
+		let label=if array { styles[k].name } else if rules { RULES[k].name } else if k<games { kits::GAMES[k].name } else { kits::THEMES[k-games] }; let j=column(m,label); if j<0 { return false; }
+		let example=str(if array { styles[k].examples } else if rules { RULES[k].examples } else { kits::row(data,label,32) }," ",if !array && !rules && k<games { kits::GAMES[k].title } else { "" });
 		for w in words(example[..]) { let i=column(m,w[..]); if i<0 { return false; } if wt[k*n+i]==0.0 { df[i]+=1; } wt[k*n+i]+=1.0; }
 		wt[k*n+j]=2.0;
 	}
 	for k in rows { for i in n { wt[k*n+i]*=(1.0/max(1,df[i]) as real) as f32; } }
 	m.w.resize(wt.len,0 as i8); m.scale.resize(rows,0.0); m.bias.resize(rows,0.0); linear::quantize(wt[..],m.w[..],m.scale[..])
 }
-fn scores(m Rank&,rules bool,ts const byte[..32][:],array bool=false) f32[>..] {
-	var y f32[>..]=[]; if !fit(m,rules,array) { return y; }
+fn scores(m Rank&,rules bool,ts const byte[..32][:],styles const Style[:]=[]) f32[>..] {
+	var y f32[>..]=[]; if !fit(m,rules,styles) { return y; }
 	var x f32[>..]=[]; x.resize(m.vocab.len,0.0); y.resize(m.scale.len,0.0);
 	for t in ts { let j=column(m,t[..]); if j>=0 { x[j]=1.0; } }
 	if !linear::affine_i8(x[..],m.w[..],m.scale[..],m.bias[..],y[..]) { y.clear(); } y
@@ -98,7 +118,7 @@ fn suggest(text const byte[:]) byte[>..] { var g = infer(text); if g.game < 0 { 
 fn plan(text const byte[:]) Plan {
 	let empty=Plan {}; if text.len==0 || text.len>700 || contains(text,"-") || contains(text,";") { return empty; }
 	for c,i in text { if c==46 && i+1<text.len && text[i+1]>=48 && text[i+1]<=57 { return empty; } }
-	let ts=words(text); let y=scores(ARRAY,false,ts[..],true); let style=winner(y[..]); if style<0 { return empty; }
+	let ts=words(text); let y=scores(ARRAY,false,ts[..],STYLES[..]); let style=winner(y[..]); if style<0 { return empty; }
 	for v,j in y { if j!=style && v>=0.7 { return empty; } }
 	var p=Plan { style:style,.. }; var counted=false; var across=false; var spaced=false; var height=false;
 	for t,i in ts {

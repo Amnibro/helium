@@ -16,6 +16,8 @@ import ui;
 import edit.scene;
 import edit.spline;
 import edit.layout;
+import edit.soil;
+import edit.landscape;
 import edit.view;
 import edit.lang;
 import edit.play;
@@ -47,7 +49,7 @@ fn say(c ui::Context, t const byte[:]) { ui::label(c, t, left_()); }
 fn cmd(t const byte[:]) { forge::run(t, -1, "", CAM, SEL); }
 fn capture(on bool) { let m = play::mode(); LOOSE = play::free(); let _r = gfx::set_mouse_relative(on && !LOOSE && (m == "follow" || m == "first")); }
 var FROZEN=false; var INSPECT=false; var SCOUT edit::Cam; var SUBJECT= -1; var SPEED=0; var FLOATING=false;
-fn toggle_play() { FROZEN=false; INSPECT=false; FLOATING=false; SPEED=0; if play::ON { capture(false); play::stop(); if edit::idx(SEL) < 0 { SEL = -1; } } else { play::watch(if desk::PAGE==desk::LOGIC { SEL } else { -1 },desk::EVENT[..]); play::start(CAM, forge::DOC[..]); capture(true); } }
+fn toggle_play() { landscape::stop(); FROZEN=false; INSPECT=false; FLOATING=false; SPEED=0; if play::ON { capture(false); play::stop(); if edit::idx(SEL) < 0 { SEL = -1; } } else { play::watch(if desk::PAGE==desk::LOGIC { SEL } else { -1 },desk::EVENT[..]); play::start(CAM, forge::DOC[..]); capture(true); } }
 fn inform(t const byte[:]) { STATUS.clear(); STATUS.append(t); UNTIL = gfx::time() + 4.0; }
 fn put_new(line const byte[:], at float3 = float3 { 0.0, 0.0, 0.0 }, drop bool = false) {
 	edit::begin(); let was = SEL; let n = edit::E.len; cmd(line); let i = edit::idx(SEL);
@@ -171,7 +173,7 @@ fn tree(c ui::Context, head int, d int) {
 }
 fn outliner(c ui::Context) {
 	let n = edit::E.len; FIRST.clear(); FIRST.resize(n+1,-1); NEXT_ROW.resize(n,-1); let prior = FOLDED.len; FOLDED.resize(edit::NEXT+1,false);
-	for j in n { let i = n-1-j; let e = edit::E[i]; if takes::target(e)!=takes::NONE { continue; } if e.id >= prior && e.kind == edit::GROUP && edit::has(e.props[..],"curve") { FOLDED[e.id] = true; }
+	for j in n { let i = n-1-j; let e = edit::E[i]; if soil::hidden(e) || takes::target(e)!=takes::NONE { continue; } if e.id >= prior && e.kind == edit::GROUP && edit::has(e.props[..],"curve") { FOLDED[e.id] = true; }
 		if FIND.len > 0 && !matches(str(e.name[..]," ",edit::kind_name(e.kind)," ",e.props[..])[..],FIND[..]) { continue; }
 		let p = if FIND.len > 0 { -1 } else { edit::idx(e.parent) }; let h = if p < 0 { n } else { p }; NEXT_ROW[i] = FIRST[h]; FIRST[h] = i;
 	}
@@ -445,9 +447,7 @@ fn place(k int, drop bool, x real, y real) {
 		spline::change(e); SEL = id; forge::DIRTY = true; inform(str(a.name[..]," applied to ",e.name[..])[..]); return;
 	}
 	if !drop { put_new(a.line[..]); return; }
-	let o,d = edit::ray(CAM,x,y); var land = -1; for e,j in edit::E { if e.kind == edit::TERRAIN && !edit::has(e.props[..],"hide") { land = j; break; } }
-	if d.y > -0.0001 { inform("Drop below the horizon"); return; }
-	var t = -o.y/d.y; if land >= 0 { for j in 7 { t = (editview::ground(land,o.x+t*d.x,o.z+t*d.z)-o.y)/d.y; } }
+	let o,d=edit::ray(CAM,x,y); let land,t=editview::terrain_hit(CAM,x,y);
 	if t <= 0.0 || t > 2100.0 { inform("Drop on visible ground"); return; }
 	let step = if SNAP { PITCH } else { 0.0 }; let u = edit::snap(o.x+t*d.x,step); let v = edit::snap(o.z+t*d.z,step); let h = if land >= 0 { editview::ground(land,u,v) } else { 0.0 };
 	put_new(a.line[..],float3 { u as f32,h as f32,v as f32 },true);
@@ -520,9 +520,113 @@ fn bar(c ui::Context) {
 		if studio::tool(c,"play","Play",false) { toggle_play(); }
 	} ui::end(c);
 }
+fn survey_tools(c ui::Context) {
+	if studio::tool(c,"grid","Contours",landscape::LINES) { landscape::LINES= !landscape::LINES; }
+	if studio::tool(c,"eye","Isolate",landscape::SOLO) { landscape::SOLO= !landscape::SOLO; }
+}
+fn terrain_bar(c ui::Context,w int) {
+	let wide=w>505; let space=w>715; studio::layout(c,31.0,[if wide { 105 } else { 71 },if wide { 89 } else { 57 },if space { 111 } else { -1 },if space { 99 } else { -1 },0,if wide { 95 } else { 39 },if wide { 97 } else { 41 },35]);
+	if studio::tool(c,if wide { "land" } else { "" },"Sculpt",landscape::TIP.mode<soil::ROCK) && landscape::TIP.mode>=soil::ROCK { landscape::change(soil::RAISE); }
+	if studio::tool(c,if wide { "layers" } else { "" },"Paint",landscape::TIP.mode>=soil::ROCK) && landscape::TIP.mode<soil::ROCK { landscape::change(soil::ROCK+1); }
+	if space { survey_tools(c); } studio::label(c,"",if w>835 { "Perspective" } else { "" },studio::SOFT);
+	if studio::tool(c,if wide { "grid" } else { "" },"Top",false) { landscape::aim(CAM,0.0,0.0,true,true); }
+	if studio::tool(c,if wide { "frame" } else { "" },"Fit",false) { landscape::aim(CAM,0.0,0.0,true); }
+	if studio::tool(c,"wide","",FOCUS) { FOCUS= !FOCUS; }
+}
+fn brush_value(c ui::Context,title const byte[:],value real,lo real,hi real,step real) real {
+	studio::layout(c,27.0,[0,111]); studio::label(c,"",title,studio::SOFT);
+	var v=clamp(value,lo,hi) as f32; let _p=prop(c,str("##",title)[..],v,lo as f32,hi as f32,step as f32);
+	row(c,19.0,1); let x=ui::slide_float(c,lo as f32,v,hi as f32,step as f32);
+	soil::precise(clamp((if gfx::mouse_down(1) && x!=v { x } else { v }) as real,lo,hi))
+}
+fn profile(c ui::Context,mode int) {
+	row(c,71.0,1); let s,r=ui::widget(c); if s==0 { return; }
+	studio::solid(c,r,5.0,0x101721); let col=studio::rgb(landscape::TINT[mode]); let mid=r.x+r.w*0.5;
+	for k in 1..10 { let x=r.x+r.w*k as f32/10.0; ui::stroke_line(c,x,r.y+3.0,x,r.y+r.h-3.0,1.0,studio::rgb(0x242e3b)); }
+	let top=r.y+11.0; let bottom=r.y+r.h-11.0; let fade=max(0.001,landscape::TIP.soft); var last=if mode==soil::LOWER { top } else { bottom };
+	for k in 1..101 {
+		let v=k as real*0.01; let q=clamp((1.0-abs(v*2.0-1.0))/fade,0.0,1.0); let h=q*q*(3.0-2.0*q); let x=r.x+v as f32*r.w;
+		let y=if mode==soil::LOWER { top+(bottom-top)*h as f32 } else { bottom-(bottom-top)*h as f32 };
+		ui::stroke_line(c,x-r.w*0.01,last,x,y,2.0,col); last=y;
+	}
+	for j in [-1.0,1.0] { let x=mid+(j*(1.0-fade)) as f32*r.w*0.5; studio::disc(c,x,if mode==soil::LOWER { bottom } else { top },7.0,landscape::TINT[mode]); }
+	if s==1 && gfx::mouse_down(1) && ui::window_has_focus(c) { landscape::TIP.soft=clamp(1.0-abs(((gfx::mouse_pos().x-mid)*2.0/r.w) as real),0.0,1.0); }
+}
+fn brush_details(c ui::Context) {
+	let i=landscape::index(); if i<0 { row(c,49.0,1); ui::label_wrap(c,"Choose + in Landscape to add terrain."); return; }
+	let e=edit::E[i]; if edit::has(e.props[..],"hide") { row(c,31.0,1); if ui::button_label(c,"Show terrain") { var fresh=e; let _h=edit::put(fresh,"hide",""); edit::set(fresh); forge::DIRTY=true; } return; }
+	let g=landscape::ground(); let minimum=max(0.1,max(e.s.x,e.s.z) as real*editview::LANDS[g].f.cell);
+	let mode=landscape::TIP.mode; let paint=mode>=soil::ROCK;
+	studio::layout(c,29.0,[0,85]); studio::label(c,if paint { "layers" } else { "land" },str(soil::TITLES[mode]," brush")[..],landscape::TINT[mode]);
+	if studio::tool(c,"","Reset",false) { landscape::TIP=soil::Tip { mode:mode,.. }; landscape::SAMPLE=true; }
+	if landscape::PICK>=0 {
+		let j=edit::idx(landscape::PICK); if j>=0 { let original=edit::E[j]; desk::heading(c,original.name[..],studio::TEAL);
+			studio::layout(c,31.0,[0,85,31]); if studio::tool(c,"check","Update",true) {
+				var changed=original; if edit::put(changed,"brush",soil::header(landscape::TIP)[..]) { edit::set(changed); forge::DIRTY=true; inform("Updated stroke"); }
+			}
+			if studio::tool(c,"","Delete",false) { edit::remove(landscape::PICK); landscape::PICK= -1; forge::DIRTY=true; }
+			if studio::tool(c,"minus","",false) { landscape::PICK= -1; }
+			row(c,27.0,2); for name,k in ["Apply earlier","Apply later"] { if studio::tool(c,"",name,false) { if soil::reorder(landscape::PICK,k*2-1) { forge::DIRTY=true; inform("Stroke moved"); } else { inform("Already at the end of the stack"); } } }
+		}
+	}
+	landscape::TIP.radius=brush_value(c,"Radius (m)",landscape::TIP.radius,minimum,max(minimum+1.0,max(landscape::TIP.radius,min(100.0,max(e.s.x,e.s.z) as real*0.35))),0.1);
+	if mode<soil::FLAT { landscape::TIP.power=brush_value(c,"Height (m)",landscape::TIP.power,0.05,50.0,0.05); }
+	else { landscape::TIP.power=brush_value(c,"Strength (%)",landscape::TIP.power*100.0,1.0,100.0,1.0)*0.01; }
+	if mode==soil::FLAT {
+		row(c,27.0,1); let _sample=ui::checkbox_label(c,"Sample height at start",landscape::SAMPLE);
+		if !landscape::SAMPLE { row(c,27.0,1); var h=landscape::TIP.level as f32; if prop(c,"Height (m)",h,-1000.0,1000.0,0.1) { landscape::TIP.level=h as real; } }
+	}
+	landscape::TIP.soft=brush_value(c,"Falloff (%)",landscape::TIP.soft*100.0,0.0,100.0,1.0)*0.01;
+	profile(c,mode);
+	row(c,29.0,3); for title,k in ["Hard","Firm","Soft"] { let v=[0.07,0.5,1.0][k]; if studio::tool(c,"",title,abs(landscape::TIP.soft-v)<0.001) { landscape::TIP.soft=v; } }
+	desk::heading(c,"Local brush suggestion",studio::TEAL);
+	studio::layout(c,31.0,[0,81]); let was=EDITING; let _q=search(c,landscape::ASK,"Soft beach radius 3");
+	if studio::tool(c,"","Suggest",true) || !was && EDITING && gfx::key_pressed("Return") { landscape::suggest(); }
+	row(c,27.0,2); for title,k in ["Alpine ridge","Sandy trail"] {
+		if studio::tool(c,"",title,false) { landscape::ASK.clear(); landscape::ASK.append(if k==0 { "Raise ridge radius 7 height 3" } else { "Soft sand radius 2" }); landscape::suggest(); }
+	}
+	row(c,45.0,1); ui::label_wrap(c,"Suggestions set the brush locally. Drag on the ground to make a stroke.");
+	desk::heading(c,"Viewport",studio::BLUE);
+	row(c,27.0,2); survey_tools(c);
+	if landscape::LINES { studio::layout(c,29.0,[0,49,49,49]); studio::label(c,"","Interval",studio::SOFT); for v in [1,2,5] { if studio::tool(c,"",str(v," m")[..],landscape::INTERVAL==v) { landscape::INTERVAL=v; } } }
+	if landscape::PICK>=0 { row(c,31.0,1); if ui::button_label(c,"Frame stroke") { landscape::spot(CAM,landscape::PICK); } }
+	row(c,31.0,1); if ui::button_label(c,"Edit base terrain in Level") { SEL=landscape::TARGET; REQUEST=desk::LEVEL; }
+}
+fn brush_tile(c ui::Context,r ui::Rect,k int) {
+	let col=landscape::TINT[k]; let bg=0x111a25; studio::solid(c,r,4.0,bg);
+	if k>=soil::ROCK && k<soil::ERASE {
+		let i=landscape::index(); var name byte[>..]=[]; if i>=0 { let list=edit::val(edit::E[i].props[..],"layers"); let fields=split(list[..],44); if k-soil::ROCK<fields.len { name.append(fields[k-soil::ROCK]); } }
+		if name.len==0 { name.append(if k==soil::ROCK+2 { "forest" } else { soil::TOOLS[k] }); }
+		for item,j in library::ITEMS { if item.tex[..]==name[..] { let w=min(r.w,r.h*1.28); let h=w/1.28; thumbnail(c,studio::box(r.x+(r.w-w)*0.5,r.y+(r.h-h)*0.5,w,h),j,false); return; } }
+	}
+	let w=r.w-11.0; let x=r.x+5.0; let y=r.y+r.h*0.5;
+	if k==soil::ERASE { studio::icon(c,x+w*0.5,y,"undo",col); return; }
+	for row_ in 7 { var last=0.0 as f32;
+		for j in 31 { let u=j as real/30.0; let z=row_ as real/3.0-1.0; let q=(u-0.5)*2.0; let a=max(0.0,1.0-q*q-z*z); let shape=if k==soil::RAISE { a*a } else if k==soil::LOWER { -a*a } else if k==soil::FLAT { min(0.71,a*1.75) } else if k==soil::SMOOTH { sin(q*4.0+z)*0.33 } else { sin(q*9.0+z*3.0)*0.19 };
+			let h=y+(z*0.27-shape*0.31) as f32*r.h; let at=x+(0.07+u*0.85-z*0.07) as f32*w;
+			if j>0 { ui::stroke_line(c,at-w*0.85/30.0,last,at,h,1.5,studio::rgb(if row_==3 { 0xffffff } else { col })); } last=h;
+		}
+	}
+}
+fn brush_shelf(c ui::Context,w int) {
+	let all=w>=915; let paint=landscape::TIP.mode>=soil::ROCK; let start=if all || !paint { 0 } else { soil::ROCK }; let count=if all { soil::TOOLS.len } else if paint { soil::TOOLS.len-soil::ROCK } else { soil::ROCK };
+	studio::layout(c,27.0,[111,83,79,0]); studio::label(c,"layers","Brushes",landscape::MAIN);
+	if studio::tool(c,"","Sculpt",!paint) && paint { landscape::change(soil::RAISE); }
+	if studio::tool(c,"","Paint",paint) && !paint { landscape::change(soil::ROCK+1); }
+	studio::label(c,"",if landscape::PICK>=0 && w>739 { "Drag a gold point to reshape    /    Ctrl + click cycles strokes" } else if w>827 { "Drag to draw   /   Shift to reverse   /   Ctrl + click picks a stroke   /   Esc to cancel" } else { "" },studio::SOFT);
+	let h=clamp(LOW-82,87,175) as f32; row(c,h,count);
+	for j in count { let k=start+j; let s,r=ui::widget(c); if s==0 { continue; } let active=landscape::TIP.mode==k;
+		studio::solid(c,r,5.0,if active { studio::ACTIVE } else if s==1 { studio::HOT } else { studio::FILL });
+		brush_tile(c,studio::box(r.x+3.0,r.y+3.0,r.w-2.0*3.0,h-34.0),k);
+		studio::solid(c,studio::box(r.x+3.0,r.y+h-31.0,r.w-2.0*3.0,2.0),0.0,landscape::TINT[k]);
+		studio::text(c,studio::box(r.x,r.y+h-27.0,r.w,25.0),7.0,soil::TITLES[k],studio::TEXT,14.0);
+		if active { ui::stroke_rect(c,r,5.0,2.0,studio::rgb(landscape::TINT[k])); } if studio::pressed(c,s) { landscape::change(k); }
+	}
+}
 fn toolbar(c ui::Context, w int) {
 	let wide = w > 700; let mid = w > 495; let person_ = !MULTI && edit::idx(SEL) >= 0 && people::body_of(SEL) >= 0;
 	if w<301 { return; } if dock(c,"Viewport",W-w,47,w,43,false) {
+		if desk::PAGE==desk::TERRAIN { terrain_bar(c,w); ui::end(c); return; }
 		if desk::PAGE==desk::LOGIC || STORY { if STORY { studio::layout(c,31.0,[0,35]); studio::label(c,"",if w<475 { "Wheel to zoom" } else { "Drag cards to arrange   /   Drag links to connect" },studio::SOFT); } else { EDITING=desk::draft_bar(c,SEL,w); } if studio::tool(c,"wide","",FOCUS) { FOCUS= !FOCUS; } ui::end(c); return; }
 		if desk::PAGE==desk::MATERIAL { studio::layout(c,31.0,[0,if mid { 91 } else { 35 },35]); let i=edit::idx(SEL); studio::label(c,"layers",if i>=0 { edit::E[i].name[..] } else { "Select a mesh" },studio::TEAL); if studio::tool(c,"frame",if mid { "Focus" } else { "" },false) && i>=0 { lang::frame_on(CAM,SEL); } if studio::tool(c,"wide","",FOCUS) { FOCUS= !FOCUS; } ui::end(c); return; }
 		let choices=level() && w>=775; let a = if wide { 87 } else { 33 }; studio::layout(c,31.0,[a,a,a,if person_ { if mid { 71 } else { 33 } } else { -1 },0,if mid { 77 } else { 33 },if choices { 93 } else { -1 },if mid { 77 } else { 33 },if mid { 85 } else { 33 },33]);
@@ -614,25 +718,28 @@ fn monitor(c ui::Context) {
 }
 fn panels(c ui::Context) {
 	if play::ON { monitor(c); return; }
-	studio::TIP.clear(); studio::LOCK = GAMES; EDITING = false; desk::settle(); sync_picks(); bar(c); if play::ON { return; }
+	studio::TIP.clear(); studio::LOCK = GAMES; EDITING = false; desk::settle(); if desk::PAGE==desk::TERRAIN { landscape::prepare(SEL); } sync_picks(); bar(c); if play::ON { return; }
 	let width=if W>=1130 { 643 } else if W>=905 { 553 } else { 483 };
 	if dock(c,"Workspaces",0,47,width,43,false) { let k=desk::nav(c,W); if k!=desk::PAGE { REQUEST=k; } } ui::end(c); toolbar(c,W-width);
 	if LEFT > 0 {
+		if desk::PAGE==desk::TERRAIN { if dock(c,"Landscape",0,TOP,LEFT,H-TOP-LOW,true) { landscape::stack(c,CAM,LEFT,H-TOP-LOW,SEL); } ui::end(c); }
+		else {
 		if dock(c,"Outliner",0,TOP,LEFT,73,false) { studio::layout(c,27.0,[0,51]); studio::label(c,"layers","Outliner",studio::BLUE); studio::label(c,"",str(edit::E.len)[..],studio::SOFT); row(c,29.0,1); if search(c,FIND,"Search scene") { BROWSED = -1; } } ui::end(c);
 		if dock(c,"Hierarchy",0,TOP+73,LEFT,H-TOP-73-LOW,true) { if BROWSED < 0 { ui::window_set_scroll(c,0,0); BROWSED = 0; } outliner(c); } ui::end(c);
+		}
 	}
 	if RIGHT > 0 {
-		if dock(c,"Inspector",W-RIGHT,TOP,RIGHT,40,false) { studio::layout(c,28.0,[0,115]); studio::label(c,"sliders",if ARRAYS { "Array preview" } else if MULTI { "Multi-edit" } else if desk::PAGE==desk::LOGIC { "Node editor" } else if desk::PAGE==desk::MATERIAL { "Surface" } else if desk::PAGE==desk::SEQUENCE { "Sequence" } else if edit::idx(SEL) < 0 { "World Settings" } else { "Details" },studio::BLUE); let i = edit::idx(SEL); if i >= 0 { let e = edit::E[i]; let icon,col = studio::kind(e); studio::label(c,icon,proper(edit::kind_name(e.kind))[..],col); } else { studio::label(c,"sun","Scene",studio::AMBER); } } ui::end(c);
-		if dock(c,"Properties",W-RIGHT,TOP+40,RIGHT,H-TOP-40-29,true) { if VISITED != SEL { ui::window_set_scroll(c,0,0); VISITED = SEL; TYPING = false; } if level() && ARRAYS { array_details(c); } else if level() && MULTI { batch_details(c); } else if desk::PAGE==desk::LOGIC { desk::logic_details(c,SEL); TYPING=desk::TYPING; } else { if desk::PAGE==desk::MATERIAL { desk::copy_surface(c,SEL,ATLAS); } if desk::PAGE==desk::SEQUENCE { desk::sequence_controls(c,SEL,CAM); if !key_details(c) { details(c); } } else { details(c); } } } ui::end(c);
+		if dock(c,"Inspector",W-RIGHT,TOP,RIGHT,40,false) { studio::layout(c,28.0,[0,115]); studio::label(c,"sliders",if desk::PAGE==desk::TERRAIN { "Brush settings" } else if ARRAYS { "Array preview" } else if MULTI { "Multi-edit" } else if desk::PAGE==desk::LOGIC { "Node editor" } else if desk::PAGE==desk::MATERIAL { "Surface" } else if desk::PAGE==desk::SEQUENCE { "Sequence" } else if edit::idx(SEL) < 0 { "World Settings" } else { "Details" },studio::BLUE); let i = edit::idx(SEL); if i >= 0 { let e = edit::E[i]; let icon,col = studio::kind(e); studio::label(c,icon,proper(edit::kind_name(e.kind))[..],col); } else { studio::label(c,"sun","Scene",studio::AMBER); } } ui::end(c);
+		if dock(c,"Properties",W-RIGHT,TOP+40,RIGHT,H-TOP-40-29,true) { if VISITED != SEL { ui::window_set_scroll(c,0,0); VISITED = SEL; TYPING = false; } if desk::PAGE==desk::TERRAIN { brush_details(c); } else if level() && ARRAYS { array_details(c); } else if level() && MULTI { batch_details(c); } else if desk::PAGE==desk::LOGIC { desk::logic_details(c,SEL); TYPING=desk::TYPING; } else { if desk::PAGE==desk::MATERIAL { desk::copy_surface(c,SEL,ATLAS); } if desk::PAGE==desk::SEQUENCE { desk::sequence_controls(c,SEL,CAM); if !key_details(c) { details(c); } } else { details(c); } } } ui::end(c);
 	}
 	if PROP_DRAG && !gfx::mouse_down(1) { edit::drag_end(); PROP_DRAG = false; }
 	if desk::PAGE==desk::LOGIC { if dock(c,"LogicGraph",LEFT,TOP,W-LEFT-RIGHT,H-TOP-29,false) { desk::logic(c,SEL,H-TOP-29); } ui::end(c); }
-	if LOW > 29 { if dock(c,"Shelf",0,H-LOW,W-RIGHT,LOW-29,false) { if desk::PAGE==desk::MATERIAL { desk::material(c,SEL,LOW-29,ATLAS); } else if desk::PAGE==desk::SEQUENCE { desk::timeline(c,SEL,CAM,W-RIGHT,LOW-29); } else { shelf(c,W-RIGHT); } } ui::end(c); }
+	if LOW > 29 { if dock(c,"Shelf",0,H-LOW,W-RIGHT,LOW-29,false) { if desk::PAGE==desk::TERRAIN { brush_shelf(c,W-RIGHT); } else if desk::PAGE==desk::MATERIAL { desk::material(c,SEL,LOW-29,ATLAS); } else if desk::PAGE==desk::SEQUENCE { desk::timeline(c,SEL,CAM,W-RIGHT,LOW-29); } else { shelf(c,W-RIGHT); } } ui::end(c); }
 	if desk::PICK_CUE>=0 { SEL=desk::PICK_CUE; desk::PICK_CUE= -1; REQUEST=desk::LOGIC; }
 	if desk::DIRTY { forge::DIRTY=true; desk::DIRTY=false; } if desk::MESSAGE.len>0 { inform(desk::MESSAGE[..]); desk::MESSAGE.clear(); }
 	if dock(c,"Status",0,H-29,W,29,false) {
 		studio::layout(c,17.0,[0,119,131,137]); let active = CARRY >= 0;
-		var msg byte[>..] = []; if active { msg.append(str("Drop ",library::ITEMS[CARRY].name[..]," in the viewport   /   Esc cancels")); } studio::label(c,"",if active { msg[..] } else if ATTACH >= 0 { "Drop on a parent object, or on World to detach" } else if gfx::time() < UNTIL { STATUS[..] } else if studio::TIP.len > 0 { studio::TIP[..] } else if SPLIT>0 || border()>0 { "Drag to resize   /   Ctrl + 0 resets the layout" } else if FOCUS { "F11   Restore panels" } else if desk::PAGE==desk::LOGIC { "Choose an event and add actions in the node editor" } else if desk::PAGE==desk::MATERIAL { "Drag between matching sockets to swap inputs" } else if desk::PAGE==desk::SEQUENCE { "Drag keys to retime   /   Teal keys fire events   /   Scrub to preview" } else if STORY { "Story graph" } else if SHELF == 4 { "Click to apply to selection or drop onto a mesh" } else if MULTI { "Ctrl + G   Group    /    Ctrl + D   Duplicate    /    Shift + scale   Uniform" } else { "Drag to select    /    Ctrl + click   Toggle    /    Alt + click   Group    /    Shift + click   Range" },if active || gfx::time() < UNTIL { studio::TEAL } else { studio::SOFT });
+		var msg byte[>..] = []; if active { msg.append(str("Drop ",library::ITEMS[CARRY].name[..]," in the viewport   /   Esc cancels")); } studio::label(c,"",if active { msg[..] } else if ATTACH >= 0 { "Drop on a parent object, or on World to detach" } else if gfx::time() < UNTIL { STATUS[..] } else if studio::TIP.len > 0 { studio::TIP[..] } else if SPLIT>0 || border()>0 { "Drag to resize   /   Ctrl + 0 resets the layout" } else if FOCUS { "F11   Restore panels" } else if desk::PAGE==desk::LOGIC { "Choose an event and add actions in the node editor" } else if desk::PAGE==desk::MATERIAL { "Drag between matching sockets to swap inputs" } else if desk::PAGE==desk::SEQUENCE { "Drag keys to retime   /   Teal keys fire events   /   Scrub to preview" } else if desk::PAGE==desk::TERRAIN { if W>911 { "Click the map to pan    /    Pick a stroke to adjust it    /    F fits terrain" } else { "Map to pan   /   Ctrl + click to pick   /   F to fit" } } else if STORY { "Story graph" } else if SHELF == 4 { "Click to apply to selection or drop onto a mesh" } else if MULTI { "Ctrl + G   Group    /    Ctrl + D   Duplicate    /    Shift + scale   Uniform" } else { "Drag to select    /    Ctrl + click   Toggle    /    Alt + click   Group    /    Shift + click   Range" },if active || gfx::time() < UNTIL { studio::TEAL } else { studio::SOFT });
 		studio::label(c,"",if forge::DIRTY { "Unsaved" } else { "Saved" },if forge::DIRTY { studio::AMBER } else { studio::TEAL });
 		if studio::tool(c,"terminal","Output Log",SHELF == 5 && !COLLAPSE && !FOCUS) { FOCUS = false; choose_page(5); REQUEST=desk::LEVEL; }
 		studio::label(c,"",if forge::PAUSED { "Agents paused" } else if forge::ON { "Agents online" } else { "Agents offline" },if forge::ON && !forge::PAUSED { studio::TEAL } else { studio::SOFT });
@@ -852,6 +959,97 @@ fn duplicates() {
 		for index in source { var item=s3d::items[index]; item.place=gfx::mul(m,item.place); item.prev_place=item.place; s3d::items.push(item); }
 	}
 }
+fn pick_stroke() {
+	let i=landscape::index(); if i<0 { return; } let e=edit::E[i]; let x=(landscape::AT.x*e.s.x) as real; let z=(landscape::AT.z*e.s.z) as real;
+	let at=edit::idx(landscape::PICK); var s=soil::Stroke {};
+	for k in edit::E.len {
+		let j=((if at<0 { edit::E.len } else { at })+edit::E.len-k-1)%edit::E.len; let q=edit::E[j];
+		if q.parent!=e.id || !soil::stroke(q) || edit::has(q.props[..],"hide") || !soil::read(s,q) { continue; }
+		for p,u in s.points { let a=s.points[max(0,u-1)];
+			if seg_dist(x,z,a.x as real,a.y as real,p.x as real,p.y as real)<=s.tip.radius { landscape::PICK=q.id; landscape::TIP=s.tip; landscape::SAMPLE=false; inform("Stroke selected   /   Ctrl + click again for the layer below"); return; }
+		}
+	} landscape::PICK= -1; inform("No stroke at this point");
+}
+fn contours(vs TextVtx[>..]&,g int,e const edit::Ent&) {
+	landscape::survey(g,e.s.y,editview::LANDS[g].f); let m=edit::world(e.id);
+	for edge in landscape::EDGES {
+		let x,y,a=curve_point(CAM,linalg::point(m,edge.a)); if !a { continue; }
+		let u,v,b=curve_point(CAM,linalg::point(m,edge.b)); if !b || max(x,u)<0.0 || min(x,u)>VW as real || max(y,v)<0.0 || min(y,v)>VH as real { continue; }
+		if edge.major { quad(vs,x,y,u,v,2.0,[255,211,123,193]); } else { quad(vs,x,y,u,v,1.1,[218,255,235,139]); }
+	}
+}
+fn start_handle(mx real,my real) bool {
+	let j=edit::idx(landscape::PICK); let i=landscape::index(); if i<0 || j<0 { return false; } let g=landscape::ground(); let e=edit::E[i]; var s=soil::Stroke {};
+	if !soil::read(s,edit::E[j]) { return false; } var best=121.0; var which= -1;
+	for v,k in s.points {
+		let x,y,ok=curve_point(CAM,landscape::point(g,(v.x/e.s.x) as real,(v.y/e.s.z) as real)); let d=(mx-x)*(mx-x)+(my-y)*(my-y);
+		if ok && d<best { best=d; which=k; }
+	}
+	if which<0 { return false; } landscape::HANDLE=which; landscape::START=gfx::mouse_pos(); landscape::MOVED=false; true
+}
+fn handle_position(e const edit::Ent&) float2 { float2 { landscape::AT.x*e.s.x,landscape::AT.z*e.s.z } }
+fn ground_input(mx real,my real,over bool,busy bool) bool {
+	landscape::update(CAM,mx,my,over); if gfx::key_pressed("Escape") { landscape::stop(); landscape::PICK= -1; return true; }
+	if landscape::HANDLE>=0 {
+		let delta=gfx::mouse_pos()-landscape::START; if delta.x*delta.x+delta.y*delta.y>9.0 { landscape::MOVED=true; }
+		if !gfx::mouse_down(1) {
+			let i=landscape::index();
+			if landscape::MOVED && i>=0 && landscape::CURSOR {
+				if soil::move_point(landscape::PICK,landscape::HANDLE,handle_position(edit::E[i])) { forge::DIRTY=true; inform("Stroke reshaped"); } else { inform("Could not move this point"); }
+			}
+			landscape::HANDLE= -1; landscape::MOVED=false;
+		} return true;
+	}
+	if landscape::HELD { if !gfx::mouse_down(1) { landscape::end(); } else { landscape::extend(); } return true; }
+	if gfx::mouse_pressed(1) && !over && !busy {
+		if landscape::CURSOR && control() { pick_stroke(); } else if landscape::CURSOR { if shift_key() || !start_handle(mx,my) { landscape::begin(shift_key()); } } else { inform("Start the stroke on visible terrain"); } return true;
+	} false
+}
+fn ground_overlay(target gfx::Texture) {
+	let i=landscape::index(); if i<0 { return; } let g=landscape::ground(); let e=edit::E[i]; let mode=landscape::TIP.mode;
+	let col=studio::rgb(landscape::TINT[mode]); let accent=[col.r,col.g,col.b,255 as byte]; var vs TextVtx[>..]=[];
+	if landscape::LINES && !edit::has(e.props[..],"hide") { contours(vs,g,e); }
+	let id=if landscape::HOVER>=0 && landscape::HANDLE<0 { landscape::HOVER } else { landscape::PICK }; let a=edit::idx(id);
+	if landscape::CURSOR || a>=0 {
+		var count=1; var s=soil::Stroke {}; let history=a>=0 && soil::read(s,edit::E[a]);
+		if history {
+			if landscape::HANDLE>=0 && landscape::HANDLE<s.points.len && landscape::MOVED && landscape::CURSOR { s.points[landscape::HANDLE]=handle_position(e); }
+			count+=min(2,s.points.len); var last=false; var prevx=0.0; var prevy=0.0;
+			for v in s.points { let p=landscape::point(g,(v.x/e.s.x) as real,(v.y/e.s.z) as real); let x,y,ok=curve_point(CAM,p);
+				if last && ok { quad(vs,prevx,prevy,x,y,5.0,[11,27,37,215]); quad(vs,prevx,prevy,x,y,2.5,[255,211,123,255]); } last=ok; prevx=x; prevy=y;
+			}
+		}
+		for k in count {
+			if k==0 && (!landscape::CURSOR || landscape::HANDLE>=0) { continue; }
+			let q=if k==0 { handle_position(e) } else { s.points[if k==1 { 0 } else { s.points.len-1 }] };
+			let tip=if k==0 { landscape::TIP } else { s.tip }; let color=if k==0 { accent } else { [255 as byte,211,123,255] };
+			for ring in 2 { let r=tip.radius*(if ring==0 { 1.0 } else { 1.0-tip.soft }); if r<0.001 || ring==1 && (k>0 || tip.soft<0.07) { continue; }
+				var last=false; var ax=0.0; var ay=0.0;
+				for j in 121 {
+					let angle=j as real*6.283185307179586/120.0; let u=(q.x as real+r*cos(angle))/e.s.x as real; let v=(q.y as real+r*sin(angle))/e.s.z as real;
+					if abs(u)>0.5 || abs(v)>0.5 { last=false; continue; } let x,y,ok=curve_point(CAM,landscape::point(g,u,v));
+					if ok && last && (ring==0 || j%4<2) { quad(vs,ax,ay,x,y,4.0,[7,17,25,151]); quad(vs,ax,ay,x,y,if k==0 { 2.0 } else { 1.5 },if ring==0 { color } else { [255 as byte,255,255,219] }); } last=ok; ax=x; ay=y;
+				}
+			}
+			let x,y,ok=curve_point(CAM,landscape::point(g,(q.x/e.s.x) as real,(q.y/e.s.z) as real)); if ok { sdf_rect(vs,x as f32-5.0,y as f32-5.0,10.0,10.0,[13,25,32,231]); sdf_rect(vs,x as f32-3.0,y as f32-3.0,7.0,7.0,color); }
+		}
+		if history && id==landscape::PICK {
+			let mp=gfx::mouse_pos(); var lx= -1000.0; var ly= -1000.0;
+			for v,k in s.points {
+				let x,y,ok=curve_point(CAM,landscape::point(g,(v.x/e.s.x) as real,(v.y/e.s.z) as real)); if !ok { continue; }
+				let dx=(mp.x-LEFT as f32) as real-x; let dy=(mp.y-TOP as f32) as real-y;
+				let hot=landscape::HANDLE==k || landscape::HANDLE<0 && dx*dx+dy*dy<121.0;
+				if !hot && k<s.points.len-1 && (x-lx)*(x-lx)+(y-ly)*(y-ly)<225.0 { continue; } lx=x; ly=y;
+				let w=if hot { 7.0 as f32 } else { 5.0 as f32 };
+				sdf_rect(vs,x as f32-w,y as f32-w,w*2.0,w*2.0,[13,25,32,231]); sdf_rect(vs,x as f32-w+2.0,y as f32-w+2.0,w*2.0-4.0,w*2.0-4.0,if hot { [255 as byte,255,255,255] } else { [255 as byte,211,123,255] });
+			}
+		}
+	}
+	let active=if landscape::HELD { soil::INK.tip.mode } else { mode }; var t byte[>..]=[]; t.append(str(soil::TITLES[active],"    /    ")); edit::short(t,landscape::TIP.radius); t.append(" m");
+	if landscape::CURSOR && VW>470 { t.append("    /    Y  "); edit::short(t,soil::sample(editview::LANDS[g].f,landscape::AT.x as real,landscape::AT.z as real)*e.s.y as real); t.append(" m"); }
+	sdf_rect(vs,13.0,13.0,sdf_text_w(t[..],10.0)+29.0,29.0,[11,22,35,237]); sdf_rect(vs,13.0,13.0,3.0,29.0,accent);
+	sdf_text(vs,25.0,21.0,10.0,t[..],accent,1,false); sdf_draw(target,VW,VH,vs);
+}
 fn layout_overlay(target gfx::Texture) {
 	if !level() { return; } var vs TextVtx[>..]=[];
 	if BOXING {
@@ -930,6 +1128,7 @@ fn input(c ui::Context) {
 	if !play::ON && !TYPING && !EDITING { if gfx::key_pressed("F11") { FOCUS = !FOCUS; } if ctrl && gfx::key_pressed("Space") { FOCUS=false; if desk::PAGE!=desk::LEVEL { REQUEST=desk::LEVEL; COLLAPSE=false; } else { COLLAPSE= !COLLAPSE; } } }
 	if MODE == SHAPE && (edit::idx(SEL) < 0 || !people::is(edit::E[edit::idx(SEL)])) { MODE = MOVE; } if gfx::key_pressed("F5") { toggle_play(); return; }
 	if play::ON { game_input(over); return; }
+	if desk::PAGE==desk::TERRAIN && ground_input(mx,my,over,busy) { return; }
 	if array_input(mx,my,over) || path_input(mx,my,over) { return; }
 	let graph=desk::PAGE==desk::LOGIC; let preview=desk::PAGE==desk::SEQUENCE && desk::PREVIEW;
 	if desk::PAGE==desk::MATERIAL && !over && gfx::mouse_pressed(1) { SEL=edit::pick(CAM,mx,my,true); } else if graph || preview { if gfx::key_pressed("Escape") { desk::PREVIEW=false; desk::RUN=false; } } else if STORY { if !over || PULL >= 0 { story_input(mp.x as real, mp.y as real); } } else if AXIS >= 0 { if gfx::key_pressed("Escape") { if GROUP_DRAG { for f in FRAMES { edit::set(f.e); } } else { spline::change(START); } edit::drag_end(); AXIS= -1; } else if gfx::mouse_down(1) && edit::idx(SEL) >= 0 { apply_drag(mx, my); } else { edit::drag_end(); AXIS = -1; } return; } else if gfx::mouse_pressed(1) && !over { let h = if level() && (ARRAYS || control() || alt_key()) { -1 } else { hover_axis(mx,my) }; let knot = if MULTI { -1 } else { knot_at(mx,my) }; if knot >= 0 && (knot != SEL || h < 0) { SEL = knot; MODE = MOVE; } else if h >= 0 { AXIS=h; READOUT.clear(); HANDLE=pivot(); GRAB_X=mx; GRAB_Y=my; START=edit::E[edit::idx(SEL)]; GROUP_DRAG=level() && !shaping() && ROOTS.len>0; if GROUP_DRAG { layout::capture(ROOTS[..],FRAMES); } if shaping() { people::grab(START, people::body_of(SEL), h, CAM); } edit::drag_begin(); } else if level() { BOXING=true; X0=mx; Y0=my; KEEP=ctrl; ADDING=shift_key(); } else { SEL=edit::pick(CAM,mx,my,true); } }
@@ -937,10 +1136,11 @@ fn input(c ui::Context) {
 	if busy || EDITING { return; }
 	if gfx::mouse_down(3) && !STORY && !graph && !preview { let f, s, _u = edit::basis(CAM); let a = (if gfx::key_down("W") { 1.0 } else { 0.0 }) - (if gfx::key_down("S") { 1.0 } else { 0.0 }); let b = (if gfx::key_down("D") { 1.0 } else { 0.0 }) - (if gfx::key_down("A") { 1.0 } else { 0.0 }); let g = edit::radd(edit::rmul(f, a), edit::rmul(s, b)); let k = 0.17 * (if gfx::key_down("Left Shift") { 3.0 } else { 1.0 }); let d = float3 { (g.x * k) as f32, (g.y * k) as f32, (g.z * k) as f32 }; CAM.eye = CAM.eye + d; CAM.target = CAM.target + d; return; }
 	if level() && gfx::key_pressed("Escape") { if ARRAYS { ARRAYS=false; } else { only(-1); } return; }
-	if ctrl { if level() && gfx::key_pressed("A") { all_visible(); } if level() && gfx::key_pressed("G") { if shift_key() { ungroup_selection(); } else { group_selection(); } } if gfx::key_pressed("0") { SIDE=0; DETAIL=0; for j in TRAY.len { TRAY[j]=0; } FOCUS=false; COLLAPSE=false; } if gfx::key_pressed("Z") { cmd("undo"); } if gfx::key_pressed("Y") { cmd("redo"); } if gfx::key_pressed("S") { cmd("save"); } if gfx::key_pressed("D") && edit::idx(SEL)>=0 { create_copies(false); } return; }
+	if desk::PAGE==desk::TERRAIN && !ctrl { if gfx::key_pressed("F") { landscape::aim(CAM,0.0,0.0,true); } return; }
+	if ctrl { if level() && gfx::key_pressed("A") { all_visible(); } if level() && gfx::key_pressed("G") { if shift_key() { ungroup_selection(); } else { group_selection(); } } if gfx::key_pressed("0") { SIDE=0; DETAIL=0; for j in TRAY.len { TRAY[j]=0; } FOCUS=false; COLLAPSE=false; } if gfx::key_pressed("Z") { cmd("undo"); } if gfx::key_pressed("Y") { cmd("redo"); } if gfx::key_pressed("S") { cmd("save"); } if desk::PAGE!=desk::TERRAIN && gfx::key_pressed("D") && edit::idx(SEL)>=0 { create_copies(false); } return; }
 	if graph || preview { return; } if gfx::key_pressed("W") { MODE = MOVE; } if gfx::key_pressed("E") { MODE = TURN; } if gfx::key_pressed("R") { MODE = SIZE; } if gfx::key_pressed("Delete") && edit::idx(SEL)>=0 { erase_selection(); } if gfx::key_pressed("F") && edit::idx(SEL)>=0 { if ARRAYS { frame_array(); } else { frame_selection(); } }
 }
-var SPLIT=0; var SIDE=0; var DETAIL=0; var TRAY=[0,0,0,0,0];
+var SPLIT=0; var SIDE=0; var DETAIL=0; var TRAY=[0,0,0,0,0,0];
 fn border() int {
 	if GAMES || FOCUS || play::ON || LEFT==0 { return 0; }
 	let mp=gfx::mouse_pos(); let x=mp.x as int; let y=mp.y as int;
@@ -979,13 +1179,13 @@ fn composite(target gfx::Texture, tex gfx::Texture, x f32, y f32, w f32, h f32, 
 	let i = hud::IMGS.len; hud::IMGS.push(tex); hud::draw_images(target,W,H,[a0,a1,a2,a0,a2,a3],[i]); hud::IMGS.pop();
 }
 fn draw(c ui::Context, target gfx::Texture, live bool) {
-	if REQUEST>=0 && !play::ON { let from=desk::PAGE; let k=REQUEST; REQUEST= -1; desk::switch_to(k); STORY=k==desk::STORY; FOCUS=false; VISITED= -2; TYPING=false; if k==desk::LOGIC || k==desk::MATERIAL { SEL=desk::candidate(k,SEL); } if k==desk::LOGIC && desk::QUEUED.len>0 { desk::select(SEL); desk::EVENT=desk::QUEUED; desk::QUEUED=""; } else if k==desk::SEQUENCE { if SEL<0 { for e in edit::E { let id=takes::target(e); if id!=takes::NONE { SEL=id; break; } } } desk::activate(SEL); let i=edit::idx(desk::FROM_CUE); if from==desk::LOGIC && i>=0 && takes::target(edit::E[i])==SEL { desk::cue(desk::FROM_CUE); } desk::FROM_CUE= -1; } else { desk::FROM_CUE= -1; } if MODE==SHAPE { MODE=MOVE; } }
+	if REQUEST>=0 && !play::ON { let from=desk::PAGE; if from==desk::TERRAIN { landscape::depart(); } let k=REQUEST; REQUEST= -1; desk::switch_to(k); STORY=k==desk::STORY; FOCUS=false; VISITED= -2; TYPING=false; if k==desk::LOGIC || k==desk::MATERIAL { SEL=desk::candidate(k,SEL); } if k==desk::LOGIC && desk::QUEUED.len>0 { desk::select(SEL); desk::EVENT=desk::QUEUED; desk::QUEUED=""; } else if k==desk::SEQUENCE { if SEL<0 { for e in edit::E { let id=takes::target(e); if id!=takes::NONE { SEL=id; break; } } } desk::activate(SEL); let i=edit::idx(desk::FROM_CUE); if from==desk::LOGIC && i>=0 && takes::target(edit::E[i])==SEL { desk::cue(desk::FROM_CUE); } desk::FROM_CUE= -1; } else { desk::FROM_CUE= -1; } if MODE==SHAPE { MODE=MOVE; } }
 	arrange(); panels(c); let playing = play::ON; if !playing && desk::PAGE==desk::LOGIC { ui::render(c,target); guide(target); return; } let w = if playing { W } else { max(1,W-LEFT-RIGHT) }; let h = if playing { H } else { max(1,H-TOP-LOW) };
 	if w != VW || h != VH { if STAGE.id > 0 { gfx::release(STAGE); STAGE = gfx::Texture { 0 }; } VW = w; VH = h; CAM.w = w as f32; CAM.h = h as f32; editview::size(w,h); }
 	if !playing && STAGE.id == 0 { STAGE = gfx::render_target(w,h,gfx::RGBA8); }
-	var cam = forge::view_cam(CAM); if playing && INSPECT { SCOUT.w=cam.w; SCOUT.h=cam.h; cam=SCOUT; } if !playing { takes::DISPLAY=if desk::PAGE==desk::SEQUENCE && desk::PREVIEW { desk::NOW } else { -1.0 }; if takes::DISPLAY>=0.0 { let _lens=takes::lens(cam,desk::NOW); } } editview::camera(cam); let original=editview::SELF; if playing && INSPECT { editview::SELF= -1; } editview::sync(); editview::SELF=original; if shaping() && !playing { people::hold(editview::ROW[SEL],people::body_of(SEL),CAM.eye); }
+	var cam = forge::view_cam(CAM); if playing && INSPECT { SCOUT.w=cam.w; SCOUT.h=cam.h; cam=SCOUT; } if !playing { takes::DISPLAY=if desk::PAGE==desk::SEQUENCE && desk::PREVIEW { desk::NOW } else { -1.0 }; if takes::DISPLAY>=0.0 { let _lens=takes::lens(cam,desk::NOW); } } editview::camera(cam); let original=editview::SELF; if playing && INSPECT { editview::SELF= -1; } editview::sync(if !playing && desk::PAGE==desk::TERRAIN && landscape::SOLO { landscape::TARGET } else { -1 }); editview::SELF=original; if shaping() && !playing { people::hold(editview::ROW[SEL],people::body_of(SEL),CAM.eye); }
 	let scene = if playing { target } else { STAGE }; let keep=s3d::items.len; duplicates(); s3d::render(scene); while s3d::items.len>keep { s3d::items.pop(); } if playing && INSPECT { var vs TextVtx[>..]=[]; mark(cam,vs,SUBJECT); if vs.len>0 { sdf_draw(scene,w,h,vs); } } else if playing || SHOW_HUD { play::hud(scene,cam); }
-	if !playing { if STORY { story_map(target); } else { if takes::DISPLAY<0.0 && desk::PAGE!=desk::MATERIAL { badges(scene); let mp = gfx::mouse_pos(); if !ARRAYS { draw_gizmo(scene,if live { hover_axis((mp.x-LEFT as f32) as real,(mp.y-TOP as f32) as real) } else { -1 }); } if path_visible() { trail(scene); } layout_overlay(scene); } composite(target,STAGE,LEFT as f32,TOP as f32,w as f32,h as f32,-1); } }
+	if !playing { if STORY { story_map(target); } else { if takes::DISPLAY<0.0 && desk::PAGE==desk::TERRAIN { ground_overlay(scene); } else if takes::DISPLAY<0.0 && desk::PAGE!=desk::MATERIAL { badges(scene); let mp = gfx::mouse_pos(); if !ARRAYS { draw_gizmo(scene,if live { hover_axis((mp.x-LEFT as f32) as real,(mp.y-TOP as f32) as real) } else { -1 }); } if path_visible() { trail(scene); } layout_overlay(scene); } composite(target,STAGE,LEFT as f32,TOP as f32,w as f32,h as f32,-1); } }
 	ui::render(c,target); if !playing { guide(target); }
 	if CARRY >= 0 && ATLAS.id > 0 && !playing { let p = gfx::mouse_pos(); if !ui::input_is_mouse_hovering_rect(c,TILE) { composite(target,ATLAS,min(p.x+15.0,(W-95) as f32),max(1.0 as f32,p.y-77.0),89.0,70.0,CARRY); } }
 }
@@ -995,12 +1195,12 @@ fn main() {
 	var shot byte[>..] = []; let headless = env("EDIT_SHOT", shot); var serve byte[>..] = []; let server = env("FORGE_HEADLESS", serve); var port byte[>..] = []; var portn = 41770; if env("FORGE_PORT", port) { let n, ok = parse_int(port[..]); if ok { portn = n; } }
 	var dims byte[>..] = []; if headless && env("EDIT_SIZE",dims) { let parts = split(dims[..],120); if parts.len == 2 { let x,ok = parse_int(parts[0]); let y,valid = parse_int(parts[1]); if ok && valid { W = clamp(x,800,4096); H = clamp(y,540,4096); } } }
 	if headless || server { if !gfx::open_headless(64, 64) { print("forge: no GPU device"); exit(1); } play::SHUT = true; } else if !gfx::open("Helium Forge", W, H) { print("forge: cannot open a window: ", gfx::error()[..]); exit(1); }
-	forge::open_doc(path[..]); forge::HEADLESS = server; editview::sky(); let _f = sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf")); if !lang::load_file(forge::DOC[..]) { cmd("new blank"); if !headless && !server { open_games(); } forge::FEED.clear(); } else { let _intro=takes::recall(CAM); } editview::size(W, H); let c = ui::create_from_memory(embed_file("../../lib/uikit/fonts/Inter-Medium.ttf"), 14.0); ui::style_from_table(c, THEME[..]); ui::style_shape(c, 4.0, 1.0); var skin = ui::style(c); skin.combo.sym_normal = ui::SYMBOL_CHEVRON_DOWN; skin.combo.sym_hover = ui::SYMBOL_CHEVRON_DOWN; skin.combo.sym_active = ui::SYMBOL_CHEVRON_DOWN; skin.combo.button_padding = float2 { 0.0,5.0 }; skin.combo.button.padding = float2 { 3.0,3.0 }; skin.property.dec_button.padding = float2 { 3.0,3.0 }; skin.property.inc_button.padding = float2 { 3.0,3.0 }; skin.combo.content_padding = float2 { 7.0,3.0 }; skin.property.sym_left = ui::SYMBOL_CHEVRON_LEFT; skin.property.sym_right = ui::SYMBOL_CHEVRON_RIGHT; skin.property.label_normal = studio::rgb(studio::SOFT); skin.slider.bar_height = 3.0; skin.slider.bar_normal = studio::rgb(0x374354); skin.slider.bar_filled = studio::rgb(0x388ed9); skin.slider.cursor_size = float2 { 11.0,11.0 }; skin.slider.cursor_normal = ui::style_item_color(studio::rgb(studio::BLUE)); skin.window.padding = float2 { 7.0, 5.0 }; skin.window.spacing = float2 { 4.0, 3.0 }; skin.window.scrollbar_size = float2 { 7.0, 7.0 }; ui::set_style(c, skin); if !server { assets(); } var show byte[>..] = []; if env("EDIT_VIEW", show) { REQUEST=if contains(show[..],"logic") { desk::LOGIC } else if contains(show[..],"material") && !contains(show[..],"materials") { desk::MATERIAL } else if contains(show[..],"sequence") { desk::SEQUENCE } else if contains(show[..],"story") { desk::STORY } else { -1 }; if headless && contains(show[..],"array") { let _plan=env("EDIT_IDEA",ASK); } if REQUEST==desk::LOGIC && headless { desk::PRELOAD=env("EDIT_IDEA",desk::ASK); } FOCUS = contains(show[..], "wide"); SHOW_HUD = contains(show[..], "hud"); COLLAPSE = contains(show[..], "compact"); if contains(show[..], "materials") { SHELF = 4; } if contains(show[..], "games") { open_games(); if headless && env("EDIT_IDEA", PROMPT) { suggest_game(); } } ZONE = if contains(show[..], "face") { 1 } else if contains(show[..], "body") { 2 } else { 0 }; if contains(show[..], "shape") { MODE = SHAPE; } } var todo byte[>..] = []; if env("EDIT_DO", todo) { cmd(todo[..]); for l in forge::FEED { print(l.t[..]); } } if headless && contains(show[..],"array") { sync_picks(); ARRAYS=ROOTS.len>0; if ASK.len>0 { suggest_pattern(); } }
+	forge::open_doc(path[..]); forge::HEADLESS = server; editview::sky(); let _f = sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf")); if !lang::load_file(forge::DOC[..]) { cmd("new blank"); if !headless && !server { open_games(); } forge::FEED.clear(); } else { let _intro=takes::recall(CAM); } editview::size(W, H); let c = ui::create_from_memory(embed_file("../../lib/uikit/fonts/Inter-Medium.ttf"), 14.0); ui::style_from_table(c, THEME[..]); ui::style_shape(c, 4.0, 1.0); var skin = ui::style(c); skin.combo.sym_normal = ui::SYMBOL_CHEVRON_DOWN; skin.combo.sym_hover = ui::SYMBOL_CHEVRON_DOWN; skin.combo.sym_active = ui::SYMBOL_CHEVRON_DOWN; skin.combo.button_padding = float2 { 0.0,5.0 }; skin.combo.button.padding = float2 { 3.0,3.0 }; skin.property.dec_button.padding = float2 { 3.0,3.0 }; skin.property.inc_button.padding = float2 { 3.0,3.0 }; skin.combo.content_padding = float2 { 7.0,3.0 }; skin.property.sym_left = ui::SYMBOL_CHEVRON_LEFT; skin.property.sym_right = ui::SYMBOL_CHEVRON_RIGHT; skin.property.label_normal = studio::rgb(studio::SOFT); skin.slider.bar_height = 3.0; skin.slider.bar_normal = studio::rgb(0x374354); skin.slider.bar_filled = studio::rgb(0x388ed9); skin.slider.cursor_size = float2 { 11.0,11.0 }; skin.slider.cursor_normal = ui::style_item_color(studio::rgb(studio::BLUE)); skin.window.padding = float2 { 7.0, 5.0 }; skin.window.spacing = float2 { 4.0, 3.0 }; skin.window.scrollbar_size = float2 { 7.0, 7.0 }; ui::set_style(c, skin); if !server { assets(); } var show byte[>..] = []; if env("EDIT_VIEW", show) { REQUEST=if contains(show[..],"logic") { desk::LOGIC } else if contains(show[..],"material") && !contains(show[..],"materials") { desk::MATERIAL } else if contains(show[..],"sequence") { desk::SEQUENCE } else if contains(show[..],"story") { desk::STORY } else if contains(show[..],"terrain") { desk::TERRAIN } else { -1 }; if headless && REQUEST==desk::TERRAIN && env("EDIT_IDEA",landscape::ASK) && landscape::ASK.len>0 { landscape::suggest(); } if headless && contains(show[..],"array") { let _plan=env("EDIT_IDEA",ASK); } if REQUEST==desk::LOGIC && headless { desk::PRELOAD=env("EDIT_IDEA",desk::ASK); } FOCUS = contains(show[..], "wide"); SHOW_HUD = contains(show[..], "hud"); COLLAPSE = contains(show[..], "compact"); if contains(show[..], "materials") { SHELF = 4; } if contains(show[..], "games") { open_games(); if headless && env("EDIT_IDEA", PROMPT) { suggest_game(); } } ZONE = if contains(show[..], "face") { 1 } else if contains(show[..], "body") { 2 } else { 0 }; if contains(show[..], "shape") { MODE = SHAPE; } } var todo byte[>..] = []; if env("EDIT_DO", todo) { cmd(todo[..]); for l in forge::FEED { print(l.t[..]); } } if headless && contains(show[..],"array") { sync_picks(); ARRAYS=ROOTS.len>0; if ASK.len>0 { suggest_pattern(); } }
 	if headless { let t = gfx::render_target(W, H, gfx::RGBA8); var many = 4; var fr byte[>..] = []; if env("EDIT_FRAMES", fr) { let n, ok = parse_int(fr[..]); if ok { many = max(n, 1); } } var took real[>..] = []; var script byte[>..] = []; let _m = env("EDIT_MOUSE", script); let moves = split(script[..], 32); many = if script.len > 0 { max(many, moves.len + 12) } else { many }; for k in many { let a = gfx::time(); if k < 10 || k - 10 >= moves.len { ui::input_begin(c); ui::input_end(c); } else { act(c, moves[k - 10]); } advance(0.016); draw(c, t, moves.len > 0); gfx::finish(); gfx::PBTN = 0; gfx::RBTN = 0; gfx::EVS.clear(); if k >= 10 { let ms = (gfx::time() - a) * 1000.0; var at = took.len; took.push(ms); while at > 0 && took[at - 1] > ms { took[at] = took[at - 1]; at -= 1; } took[at] = ms; } if script.len == 0 && gfx::time() - a > 0.7 && k > 3 { print("forge: a frame took ", (gfx::time() - a) * 1000.0, " ms, stopping"); break; } } if took.len > 0 { print("forge: ", took[took.len / 2], " ms a frame, ", took[took.len / 10], " at best"); } for l in forge::FEED { if moves.len > 1 { print(l.t[..]); } } if edit::idx(SEL) >= 0 && moves.len > 1 { print("forge: selected ", edit::E[edit::idx(SEL)].props[..]); } let _p = gfx::save_png(t, shot[..]); print("forge: picture saved to ", shot[..]); }
 	else {
 		if portn <= 0 { forge::configure(portn); } else if !forge::start(portn) { print("forge: agent port busy"); } var last = time_ns();
 		if server { while gfx::frame() && !forge::QUIT { forge::pump(CAM, SEL); sleep(0.004); } }
 		else { while gfx::frame() { let n = time_ns(); let dt = min((n - last) as real * 1.0e-9, 0.1); last = n; if gfx::SW != W || gfx::SH != H { W = gfx::SW; H = gfx::SH; } forge::pump(CAM, SEL); ui::input_from_gfx(c); drops(); input(c); advance(dt); draw(c, gfx::screen(), true); } }
 	}
-	if STARTERS.id > 0 { gfx::release(STARTERS); } if STAGE.id > 0 { gfx::release(STAGE); } if ATLAS.id > 0 { gfx::release(ATLAS); } if play::ON { play::stop(); } editview::reset(); gfx::close();
+	landscape::reset(); if STARTERS.id > 0 { gfx::release(STARTERS); } if STAGE.id > 0 { gfx::release(STAGE); } if ATLAS.id > 0 { gfx::release(ATLAS); } if play::ON { play::stop(); } editview::reset(); gfx::close();
 }

@@ -20,17 +20,18 @@ import edit.gait;
 import edit.people;
 import edit.build;
 import edit.scene;
+import edit.soil;
 import edit.takes;
 namespace editview;
 struct Mesh { path byte[..240], asset int, stamp int }
 struct Rig { id int, row int, at float3, nose float3, roll real, turn real, seen bool }
 struct Made { key uint, asset int, ground int }
 struct Tex { name byte[..240], base int, orm int, normal int, mean float3 }
-struct Land { f terrain::Field, seed int }
+let LAND_STEP=64;
 struct Live { id int, asset int, mat uint, anim f32, blend f32, used bool, seen bool, air f32 = 0.0 }
 struct Puff { id int, key uint, handle int }
 let SHAPES = [edit::CUBE, edit::SPHERE, edit::PLANE, edit::CYLINDER, edit::CONE, edit::CAPSULE, edit::TORUS];
-var MESHES Mesh[>..] = []; var MADE Made[>..] = []; var TEXS Tex[>..] = []; var LANDS Land[>..] = []; var LIVE Live[>..] = []; var PUFFS Puff[>..] = [];
+var MESHES Mesh[>..] = []; var MADE Made[>..] = []; var TEXS Tex[>..] = []; var LANDS soil::Land[>..] = []; var LIVE Live[>..] = []; var PUFFS Puff[>..] = [];
 var BASE byte[>..] = []; var TIME = 0.0; var DT = 0.0; var SKY uint = 0; var FIELD uint = 0; var FX_NAMES byte[..16][>..] = []; var FX_IDS int[>..] = []; var RAIN = -1; var SNOW = -1; var HOUR = -1.0; var SPEED f32[>..] = []; var BOUNCE = false; var VIEW byte[..16]; var DIST = 8.0; var SHAKE = 0.0; var AIR = -1; var SELF = -1; var ROW int[>..] = []; var ROW int[>..] = []; var SPOTS gfx::mat4[>..] = []; var OUTFIT uint = 0; var RIGS Rig[>..] = []; let ROWS = ["#efe3c8 tex:plaster", "#b0a390 tex:cliff", "tex:rooftile", "#a5672e tex:planks", "#b0a390 tex:cliff", "#2a2623 metal:1 rough:.5", "#11181c rough:.06", "#fc8", "#d9cfbd tex:fabric", "#fff tex:planks", "#fff rough:.6", "tex:paving", "tex:asphalt", "#17171a rough:.85", "#d0d4d8 metal:1 rough:.17", "#0b0f14 rough:.05 coat:1", "#e8e6dc rough:.7"];
 var QUALITY = 3; var TOP = 3; var KIT byte[..240]; var USED byte[..240][>..] = []; var W = 0; var H = 0; var FRESH = true; var STILL = false; var BED uint = 0;
 fn seen(file const byte[:]) { for u in USED { if u[..] == file { return; } } var n byte[..240]; n = file[..min(file.len, 240)]; USED.push(n); }
@@ -98,26 +99,49 @@ fn land(e const edit::Ent&) int {
 	var f = terrain::from_noise(q, n, n, cell, high); let rf = terrain::from_noise(rq, n, n, cell, 1.0);
 	for iz in n { for ix in n { let x = ix as real * cell - 0.5; let z = iz as real * cell - 0.5; let d = sqrt(x * x + z * z); let k = if flat > 0.0 { clamp((d - flat) / max(flat, 1.0e-6), 0.0, 1.0) } else { 1.0 }; let y = terrain::at(f, ix, iz); let up = clamp(y / max(high, 1.0e-6) * 2.0, 0.0, 1.0); terrain::put(f, ix, iz, (y + terrain::at(rf, ix, iz) * high * crag * up * up) * k * k * (3.0 - 2.0 * k)); } }
 	if crag > 0.0 { terrain::thermal(f, 0.9 * max(e.s.x as real, 1.0e-6) * cell / max(e.s.y as real, 1.0e-6), 0.4, 7); }
-	LANDS.push(Land { f: copy(f), seed: 0 }); LANDS.len - 1
+	LANDS.push(soil::Land { f:copy(f),.. }); let g=LANDS.len-1; let _r=soil::rebuild(LANDS[g],e); g
+}
+fn surface(e const edit::Ent&,g int,v0 int,box soil::Span,initial bool) f32,f32 {
+	let p = e.props[..]; let n = LANDS[g].f.w; let cell = LANDS[g].f.cell;  let snow_h = edit::of(p, "snowline", 0, 1.0e9); let sand_h = edit::of(p, "sand", 0, -1.0e9); let sx = max(e.s.x as real, 1.0e-6); var lo = 1.0e30; var hi = -1.0e30; let sz=max(e.s.z as real,1.0e-6);
+	for iz in box.z..box.v+1 { for ix in box.x..box.u+1 {
+		let y = terrain::at(LANDS[g].f, ix, iz); lo = min(lo, y); hi = max(hi, y); let hl = terrain::at(LANDS[g].f, max(ix - 1, 0), iz); let hr = terrain::at(LANDS[g].f, min(ix + 1, n - 1), iz); let hd = terrain::at(LANDS[g].f, ix, max(iz - 1, 0)); let hu = terrain::at(LANDS[g].f, ix, min(iz + 1, n - 1));
+		let nx = (hl - hr) / (2.0 * cell); let nz = (hd - hu) / (2.0 * cell); let l = sqrt(nx * nx + 1.0 + nz * nz); let wx = nx * e.s.y as real / sx; let wz = nz * e.s.y as real / sz; let up = 1.0 / sqrt(wx * wx + 1.0 + wz * wz);
+		let offset=(v0+iz*n+ix)*gltf::VERTEX_FLOATS;
+		if initial { shapes::vertex(float3 { (ix as real * cell - 0.5) as f32, y as f32, (iz as real * cell - 0.5) as f32 }, float3 { (nx / l) as f32, (1.0 / l) as f32, (nz / l) as f32 }, ix as f32 / (n - 1) as f32, iz as f32 / (n - 1) as f32, float4 { 1.0, 0.0, 0.0, 1.0 }); }
+		else { gltf::verts[offset+1]=y as f32; let at=offset+gltf::AT_NRM; gltf::verts[at]=(nx/l) as f32; gltf::verts[at+1]=(1.0/l) as f32; gltf::verts[at+2]=(nz/l) as f32; }
+		let rock = clamp((0.88 - up) * 7.0, 0.0, 1.0); let mix = noise::perlin3(77, double3 { ix as real * cell * sx * 0.11, 0.0, iz as real * cell * sx * 0.11 }) + 0.5 * noise::perlin3(78, double3 { ix as real * cell * sx * 0.37, 0.0, iz as real * cell * sx * 0.37 }); let snow = clamp((y - snow_h) * 0.7 + mix, 0.0, 1.0) * (1.0 - rock * 0.7); let sand = clamp((sand_h - y) * 0.7 + 0.5 + mix * 0.7, 0.0, 1.0); let bare = clamp(mix * 2.2 - 0.7, 0.0, 0.6);
+		var c = [1.0, 0.0, 0.0, 0.0]; let to = [0.0, bare, sand, snow]; let at=offset+gltf::AT_COL; for w in 1..4 { for k in 4 { c[k] = c[k] * (1.0 - to[w]); } c[w] += to[w]; } let coat=if LANDS[g].layer.active { LANDS[g].layer.paint[iz*n+ix] } else { soil::Coat {} };
+		let v=coat.color; let rgba=[v.x,v.y,v.z,v.w]; for k in 4 { gltf::verts[at+k]=(c[k]*(1.0-rock)) as f32*coat.base+rgba[k]; }
+	} }
+	return lo as f32,hi as f32;
+}
+fn relief(m const gltf::Material&,v0 int,v1 int,n int,box soil::Span,initial bool) {
+	let step = max((n - 1) / LAND_STEP, 1); let w = (n - 1) / step + 1;  let tones = [tone(m.base_tex), tone(m.sp_base[0]), tone(m.sp_base[1]), tone(m.sp_base[2]), tone(m.sp_base[3])];
+	for iz in (box.z+step-1)/step..box.v/step+1 { for ix in (box.x+step-1)/step..box.u/step+1 { let from = (v0 + iz * step * n + ix * step) * gltf::VERTEX_FLOATS; let at=(v1+iz*w+ix)*gltf::VERTEX_FLOATS; for k in gltf::VERTEX_FLOATS { let f = gltf::verts[from + k]; if initial { gltf::verts.push(f); } else { gltf::verts[at+k]=f; } } var c = float3 { 0.0, 0.0, 0.0 }; var rest f32 = 1.0; for k in 4 { let v = gltf::verts[from + gltf::AT_COL + k]; let t = if k == 0 { m.sp_tint[0] } else { float4 { 1.0, 1.0, 1.0, 1.0 } }; c = c + float3 { tones[k + 1].x * t.x, tones[k + 1].y * t.y, tones[k + 1].z * t.z } * v; rest -= v; } c = c + tones[0] * max(rest, 0.0); gltf::verts[at + gltf::AT_COL] = c.x; gltf::verts[at + gltf::AT_COL + 1] = c.y; gltf::verts[at + gltf::AT_COL + 2] = c.z; gltf::verts[at + gltf::AT_COL + 3] = 1.0; } }
+}
+fn refresh(e const edit::Ent&,g int) {
+	if LANDS[g].layer.version==edit::SURFACES && LANDS[g].layer.live==soil::CHANGE { return; }
+	let box=soil::rebuild(LANDS[g],e); if box.x>box.u { return; }
+	let n=LANDS[g].f.w; let a=LANDS[g].near; let b=LANDS[g].proxy; let v0=gltf::prims[a].vfirst; let v1=gltf::prims[b].vfirst;
+	let region=soil::Span { max(0,box.x-1),max(0,box.z-1),min(n-1,box.u+1),min(n-1,box.v+1) };
+	let lo,hi=surface(e,g,v0,region,false); let mat=gltf::prims[a].material;
+	relief(gltf::materials[mat],v0,v1,n,region,false);
+	for p in [a,b] { gltf::prims[p].lo.y=min(gltf::prims[p].lo.y,lo); gltf::prims[p].hi.y=max(gltf::prims[p].hi.y,hi); }
+	s3d::touch_verts(v0+region.z*n,(region.v-region.z+1)*n); s3d::touch_verts(v1,gltf::prims[b].vcount);
+	if soil::OWNER<0 { FIELD=0; s3d::gi_soon=true; }
 }
 fn land_mesh(e const edit::Ent&, g int) int {
-	let p = e.props[..]; let n = LANDS[g].f.w; let cell = LANDS[g].f.cell; let v0 = gltf::verts.len / gltf::VERTEX_FLOATS; let i0 = gltf::indices.len; let snow_h = edit::of(p, "snowline", 0, 1.0e9); let sand_h = edit::of(p, "sand", 0, -1.0e9); let sx = max(e.s.x as real, 1.0e-6); var lo = 1.0e30; var hi = -1.0e30; let base = e.color;
-	for iz in n { for ix in n {
-		let y = terrain::at(LANDS[g].f, ix, iz); lo = min(lo, y); hi = max(hi, y); let hl = terrain::at(LANDS[g].f, max(ix - 1, 0), iz); let hr = terrain::at(LANDS[g].f, min(ix + 1, n - 1), iz); let hd = terrain::at(LANDS[g].f, ix, max(iz - 1, 0)); let hu = terrain::at(LANDS[g].f, ix, min(iz + 1, n - 1));
-		let nx = (hl - hr) / (2.0 * cell); let nz = (hd - hu) / (2.0 * cell); let l = sqrt(nx * nx + 1.0 + nz * nz); let wx = nx / sx; let wz = nz / sx; let up = 1.0 / sqrt(wx * wx + 1.0 + wz * wz);
-		shapes::vertex(float3 { (ix as real * cell - 0.5) as f32, y as f32, (iz as real * cell - 0.5) as f32 }, float3 { (nx / l) as f32, (1.0 / l) as f32, (nz / l) as f32 }, ix as f32 / (n - 1) as f32, iz as f32 / (n - 1) as f32, float4 { 1.0, 0.0, 0.0, 1.0 });
-		let rock = clamp((0.88 - up) * 7.0, 0.0, 1.0); let mix = noise::perlin3(77, double3 { ix as real * cell * sx * 0.11, 0.0, iz as real * cell * sx * 0.11 }) + 0.5 * noise::perlin3(78, double3 { ix as real * cell * sx * 0.37, 0.0, iz as real * cell * sx * 0.37 }); let snow = clamp((y - snow_h) * 0.7 + mix, 0.0, 1.0) * (1.0 - rock * 0.7); let sand = clamp((sand_h - y) * 0.7 + 0.5 + mix * 0.7, 0.0, 1.0); let bare = clamp(mix * 2.2 - 0.7, 0.0, 0.6);
-		var c = [1.0, 0.0, 0.0, 0.0]; let to = [0.0, bare, sand, snow]; let at = gltf::verts.len - gltf::VERTEX_FLOATS + gltf::AT_COL; for w in 1..4 { for k in 4 { c[k] = c[k] * (1.0 - to[w]); } c[w] += to[w]; } for k in 4 { gltf::verts[at + k] = (c[k] * (1.0 - rock)) as f32; }
-	} }
+	let p=e.props[..]; let n=LANDS[g].f.w; let v0=gltf::verts.len/gltf::VERTEX_FLOATS; let i0=gltf::indices.len; let base=e.color; let all=soil::Span { 0,0,n-1,n-1 };
+	let lo,hi=surface(e,g,v0,all,true);
 	for iz in n - 1 { for ix in n - 1 { let a = (iz * n + ix) as u32; let b = a + n as u32; gltf::indices.append([a, b, a + 1, a + 1, b, b + 1]); } }
 	var m = shapes::material(float3 { 1.0, 1.0, 1.0 }, 0.0, 1.0); var names = edit::val(p, "layers"); if names.len == 0 { names.append("rock,grass,forest,sand,snow"); } var from = 0; var k = 0;
 	for i in names.len + 1 { if i == names.len || names[i] == 44 { if k == 0 { let t = texture(names[from..i]); m.base_tex = gltf::TexRef { TEXS[t].base, 0 }; m.mr_tex = gltf::TexRef { TEXS[t].orm, 0 }; m.normal_tex = gltf::TexRef { TEXS[t].normal, 0 }; m.metallic = 1.0; } else if k < 5 { let t = texture(names[from..i]); m.sp_base[k - 1] = gltf::TexRef { TEXS[t].base, 0 }; m.sp_mr[k - 1] = gltf::TexRef { TEXS[t].orm, 0 }; m.sp_normal[k - 1] = gltf::TexRef { TEXS[t].normal, 0 }; } k += 1; from = i + 1; } }
 	let tile = edit::of(p, "tile", 0, 1.0) as f32; m.tri = 0.14 * tile; m.sp_flat = 0.7; m.sp_scale = float4 { 0.4 * tile, 0.4 * tile, 0.4 * tile, 0.27 * tile }; let gt = tone(m.sp_base[0]); m.sp_tint[0] = float4 { min(base.x * 1.15 / max(gt.x, 0.02), 3.0), min(base.y * 1.15 / max(gt.y, 0.02), 3.0), min(base.z * 1.15 / max(gt.z, 0.02), 3.0), 1.0 }; m.sp_detile = true; m.sp_height = QUALITY > 1;
 	let whole = shapes::finish(v0, i0, float3 { -0.5, lo as f32, -0.5 }, float3 { 0.5, hi as f32, 0.5 }, m); let near = gltf::prims.len - 1;
-	let step = max((n - 1) / 64, 1); let w = (n - 1) / step + 1; let v1 = gltf::verts.len / gltf::VERTEX_FLOATS; let i1 = gltf::indices.len; let tones = [tone(m.base_tex), tone(m.sp_base[0]), tone(m.sp_base[1]), tone(m.sp_base[2]), tone(m.sp_base[3])];
-	for iz in w { for ix in w { let from = (v0 + iz * step * n + ix * step) * gltf::VERTEX_FLOATS; let at = gltf::verts.len; for k in gltf::VERTEX_FLOATS { let f = gltf::verts[from + k]; gltf::verts.push(f); } var c = float3 { 0.0, 0.0, 0.0 }; var rest f32 = 1.0; for k in 4 { let v = gltf::verts[from + gltf::AT_COL + k]; let t = if k == 0 { m.sp_tint[0] } else { float4 { 1.0, 1.0, 1.0, 1.0 } }; c = c + float3 { tones[k + 1].x * t.x, tones[k + 1].y * t.y, tones[k + 1].z * t.z } * v; rest -= v; } c = c + tones[0] * max(rest, 0.0); gltf::verts[at + gltf::AT_COL] = c.x; gltf::verts[at + gltf::AT_COL + 1] = c.y; gltf::verts[at + gltf::AT_COL + 2] = c.z; gltf::verts[at + gltf::AT_COL + 3] = 1.0; } }
+	let step = max((n - 1) / LAND_STEP, 1); let w = (n - 1) / step + 1; let v1 = gltf::verts.len / gltf::VERTEX_FLOATS; let i1 = gltf::indices.len;
+	relief(m,v0,v1,n,all,true);
 	for iz in w - 1 { for ix in w - 1 { let a = (iz * w + ix) as u32; let b = a + w as u32; gltf::indices.append([a, b, a + 1, a + 1, b, b + 1]); } }
-	let _p = shapes::finish(v1, i1, float3 { -0.5, lo as f32, -0.5 }, float3 { 0.5, hi as f32, 0.5 }, shapes::material(float3 { 1.0, 1.0, 1.0 }, 0.0, 0.9)); s3d::gi_proxy.insert(near, gltf::prims.len - 1); whole
+	let _p = shapes::finish(v1, i1, float3 { -0.5, lo as f32, -0.5 }, float3 { 0.5, hi as f32, 0.5 }, shapes::material(float3 { 1.0, 1.0, 1.0 }, 0.0, 0.9)); LANDS[g].near=near; LANDS[g].proxy=gltf::prims.len-1; s3d::gi_proxy.insert(near, gltf::prims.len - 1); whole
 }
 fn tone(r gltf::TexRef) float3 { if r.texture < 0 || gltf::textures[r.texture].image < 0 { return float3 { 0.3, 0.3, 0.3 }; } s3d::image_avg(gltf::textures[r.texture].image) }
 fn crowns(a int, ms const gfx::mat4[:]) {
@@ -144,8 +168,8 @@ fn grown(e const edit::Ent&) int {
 fn outfit() uint { if OUTFIT != 0 { return OUTFIT; } var h = 23 as uint; for k in build::SLOTS.len + 1 { let d = edit::find_name(if k < build::SLOTS.len { build::SLOTS[k] } else { "turf" }); if d >= 0 && edit::E[d].kind == edit::DEF { h = mark(mark(h, str(k)[..]), edit::E[d].props[..]); } } for w in edit::E { if w.kind == edit::WORLD { h = mark(h, edit::val(w.props[..], "hour")[..]); } } OUTFIT = mark(h, str(QUALITY > 0)[..]); OUTFIT }
 fn made(e const edit::Ent&) int {
 	let skin = skinned(e); let boxy = !skin && (e.kind == edit::CUBE || e.kind == edit::CYLINDER); var s = [1.0, 1.0, 1.0]; var r = 0.0; if boxy || skin { let m = edit::world(e.id); let q = if skin { 8.0 } else { 2.0 }; s = if e.id < 0 { [e.s.x as real, e.s.y as real, e.s.z as real] } else { [step_of(size3(float3 { m.c0.x, m.c0.y, m.c0.z }), q), step_of(size3(float3 { m.c1.x, m.c1.y, m.c1.z }), q), step_of(size3(float3 { m.c2.x, m.c2.y, m.c2.z }), q)] }; r = if skin { 0.0 } else { min(step_of(bevel(e) as f32, 2.0), min(s[0], min(s[1], s[2])) * 0.5) }; }
-	let key = if e.kind == edit::BUILD { mark(mark(23, e.props[..]), str(OUTFIT == 0, " ", outfit())[..]) } else if skin { var h = 29 as uint; for n in ["build", "seed", "tex", "tile"] { h = mark(mark(h, edit::val(e.props[..], n)[..]), ";"); } mark(h, str(s[0], " ", s[1], " ", s[2], " ", outfit())[..]) } else if boxy { mark(mark(19, edit::kind_name(e.kind)), str(s[0], " ", s[1], " ", s[2], " ", r)[..]) } else if e.kind == edit::TERRAIN || e.kind == edit::PLANT { mark(mark(17, edit::kind_name(e.kind)), str(e.props[..], (e.color.x * 255.0) as int, (e.color.y * 255.0) as int, (e.color.z * 255.0) as int, " ", e.s.x)[..]) } else if e.kind == edit::WATER { if edit::has(e.props[..], "waves") { 13 } else { 14 } } else { e.kind as uint };
-	for i in MADE.len { if MADE[i].key == key { return i; } }
+	let key = if e.kind == edit::TERRAIN { mark(mark(37,e.props[..]),str(e.id," ",e.color.x," ",e.color.y," ",e.color.z," ",e.s.x," ",e.s.y," ",e.s.z," ",QUALITY>1)[..]) } else if e.kind == edit::BUILD { mark(mark(23, e.props[..]), str(OUTFIT == 0, " ", outfit())[..]) } else if skin { var h = 29 as uint; for n in ["build", "seed", "tex", "tile"] { h = mark(mark(h, edit::val(e.props[..], n)[..]), ";"); } mark(h, str(s[0], " ", s[1], " ", s[2], " ", outfit())[..]) } else if boxy { mark(mark(19, edit::kind_name(e.kind)), str(s[0], " ", s[1], " ", s[2], " ", r)[..]) } else if e.kind == edit::PLANT { mark(mark(17, edit::kind_name(e.kind)), str(e.props[..], (e.color.x * 255.0) as int, (e.color.y * 255.0) as int, (e.color.z * 255.0) as int, " ", e.s.x)[..]) } else if e.kind == edit::WATER { if edit::has(e.props[..], "waves") { 13 } else { 14 } } else { e.kind as uint };
+	for i in MADE.len { if MADE[i].key == key { if MADE[i].ground>=0 { refresh(e,MADE[i].ground); } return i; } }
 	let g = if e.kind == edit::TERRAIN { land(e) } else { -1 }; let plain = shapes::material(float3 { 0.8, 0.8, 0.8 }, 0.0, 0.6);
 	let a = if skin || e.kind == edit::BUILD { built(e, s[..]) } else if e.kind == edit::CUBE { slab(s[..], r, plain) } else if e.kind == edit::CYLINDER { drum(max(s[0], s[2]), s[1], r, plain) } else if e.kind == edit::TERRAIN { land_mesh(e, g) } else if e.kind == edit::PLANT { grown(e) } else if e.kind == edit::WATER { if key == 13 { ocean() } else { shapes::water(0.5) } } else { shape_mesh(e.kind) };
 	MADE.push(Made { key: key, asset: a, ground: g }); MADE.len - 1
@@ -156,7 +180,16 @@ fn ocean() int { let a = shapes::sea(0.5, if QUALITY > 1 { 257 } else { 129 }); 
 fn drawn(k int) bool { edit::solid(k) || k == edit::MODEL || k == edit::TERRAIN || k == edit::WATER || k == edit::PLANT || k == edit::BUILD }
 fn ground(i int, x real, z real) real {
 	let e = edit::E[i]; let q = linalg::point(linalg::inverse(edit::world(e.id)), float3 { x as f32, 0.0, z as f32 }); let g = MADE[made(e)].ground; if g < 0 { return 0.0; }
-	let y = terrain::height(LANDS[g].f, clamp(q.x as real + 0.5, 0.0, 1.0), clamp(q.z as real + 0.5, 0.0, 1.0)); linalg::point(edit::world(e.id), float3 { q.x, y as f32, q.z }).y as real
+	let y = soil::sample(LANDS[g].f,q.x as real,q.z as real); linalg::point(edit::world(e.id), float3 { q.x, y as f32, q.z }).y as real
+}
+fn terrain_hit(cam edit::Cam,x real,y real) int,real {
+	let o,d=edit::ray(cam,x,y); var depth=1.0e20; var land= -1;
+	for e,i in edit::E {
+		if e.kind!=edit::TERRAIN || edit::has(e.props[..],"hide") { continue; }
+		let g=MADE[made(e)].ground; let m=edit::world(e.id); let q,hit=soil::locate(LANDS[g].f,m,cam,x,y); if !hit { continue; }
+		let t=edit::rdot(edit::rsub(edit::r3(linalg::point(m,q)),o),d); if t>0.0 && t<depth { depth=t; land=i; }
+	}
+	return land,if land>=0 { depth } else if d.y< -0.0001 { -o.y/d.y } else { -1.0 };
 }
 fn gridded(n int, kind int) int { var px byte[>..] = []; px.resize(n * n * 4, 255); for y in n { for x in n { let o = (y * n + x) * 4; let a = x * 8 % n; let b = y * 8 % n; let edge = min(min(a, n - 1 - a), min(b, n - 1 - b)); let bold = min(min(x, n - 1 - x), min(y, n - 1 - y)) * 256 / n < 1; let line = bold || edge * 256 / n < 2; let dust = (noise::perlin3(5, double3 { x as real * 0.05, y as real * 0.05, 0.0 }) * 9.0) as int; let v = if kind == 0 { if bold { 205 } else if line { 148 } else { 118 + dust + ((x * 8 / n + y * 8 / n) % 2) * 7 } } else { 0 }; px[o] = (if kind == 0 { v } else if kind == 1 { 128 } else { 255 }) as byte; px[o + 1] = (if kind == 0 { v } else if kind == 1 { 128 } else { 150 + dust * 3 }) as byte; px[o + 2] = (if kind == 0 { v + 3 } else if kind == 1 { 255 } else { 0 }) as byte; } } gltf::add_texture_rgba(px[..], n, n, 10497) }
 fn texture(name const byte[:]) int {
@@ -307,8 +340,8 @@ fn wheels() {
 		for j in 4 { let side = if j % 2 == 0 { -1.0 } else { 1.0 }; let s = RIGS[k].row + j; let q = linalg::qmul(linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, (if j < 2 { -RIGS[k].turn } else { 0.0 }) as f32), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, -RIGS[k].roll as f32)), linalg::qaxis(float3 { 0.0, 0.0, 1.0 }, (side * -1.5707963267948966) as f32)); var base = gfx::mat4_identity; base.c0 = float4 { x.x, x.y, x.z, 0.0 }; base.c1 = float4 { y.x, y.y, y.z, 0.0 }; base.c2 = float4 { z.x, z.y, z.z, 0.0 }; base.c3 = float4 { o.x, o.y, o.z, 1.0 }; s3d::place(s, gfx::mul(base, linalg::compose(float3 { (side * 0.84) as f32, lift, (if j < 2 { -1.24 } else { 1.24 }) as f32 }, q, float3 { 0.77, 0.27, 0.77 }))); s3d::items[s].visible = true; LIVE[s].seen = true; }
 	} for k in RIGS.len { if !RIGS[k].seen { RIGS[k].id = -1; for j in 4 { s3d::items[RIGS[k].row + j].visible = false; } } }
 }
-fn sync() { if takes::DISPLAY < 0.0 { sync_scene(); return; } takes::pose(takes::DISPLAY); sync_scene(); takes::restore(); }
-fn sync_scene() {
+fn sync(isolated int= -1) { if takes::DISPLAY < 0.0 { sync_scene(isolated); return; } takes::pose(takes::DISPLAY); sync_scene(); takes::restore(); }
+fn sync_scene(isolated int= -1) {
 	OUTFIT = 0; if stale() { reset(); }
 	s3d::node_ov.clear(); weather(); s3d::world_time = TIME as f32; s3d::fx_dt = DT as f32; s3d::wind.time = TIME as f32;
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }
@@ -323,6 +356,10 @@ fn sync_scene() {
 		else if e.kind == edit::AREA { s3d::add_rect(p, p + down, linalg::unit3(float3 { m.c0.x, m.c0.y, m.c0.z }), e.s.x, e.s.z, c, far, edit::has(q, "shadow")); }
 		else { var tn = edit::val(q, "tex"); let t = texture(if e.asset.len > 0 { e.asset[..] } else { tn[..] }); s3d::add_decal(s3d::Decal { pos: p, rot: edit::placed(e, -1, m).r, size: e.s, base: TEXS[t].base, normal: TEXS[t].normal, opacity: edit::of(q, "alpha", 0, 1.0) as f32 }); }
 	}
-	indoor(); scatter(); puffs(); DT = 0.0;
+	indoor();
+	if isolated>=0 {
+		for k in LIVE.len { if LIVE[k].id!=isolated { s3d::items[k].visible=false; } }
+		if FIELD!=0 || s3d::instances.len>0 { FIELD=0; BED=0; s3d::clear_instances(); SPOTS.clear(); s3d::gi_blockers.clear(); s3d::gi_soon=true; } s3d::clear_decals();
+	} else { scatter(); puffs(); } DT=0.0;
 }
 fn tick(dt real) { TIME += dt; DT += dt; }

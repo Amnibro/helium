@@ -45,6 +45,28 @@ The agent gets one tool named `forge`. **Pause agents** in Output Log stops it a
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Sculpt a playable landscape
+
+Open [Cloudpass](Cloudpass.forge) and choose **Terrain**. The valley starts with ten editable strokes. The first three raise hills. The next two carve a river. A flat path and four coats of paint finish the trail. Press **F5** and follow the seven gold lights. **Escape** returns to the editor.
+
+- Click **+** in Landscape to create flat ground at the camera target. Click the relief map to pan. **Top** looks down and **Fit** or **F** frames the landscape. **Isolate** hides the other objects while you work. **Contours** draws through the scene at the selected interval. The gold lines mark every fifth interval. Both views are temporary.
+- Select **Raise**, **Lower**, **Flatten**, **Smooth** or **Restore**. Drag the profile or use the falloff presets. Flatten samples the initial height unless you specify a target. Restore blends the surface back toward its procedural height.
+- Paint **Rock**, **Grass**, **Soil**, **Sand** or **Snow**. These refer to the five material slots in `layers`. **Erase** restores automatic material blending. Hold Shift at mouse-down to reverse Raise or Lower, sample a Flatten height or erase paint.
+- Drag on the terrain. Each point gets the strongest coverage within a drag. Release to commit one edit or press **Escape** to cancel. **Ctrl+Z** and **Ctrl+Y** undo and redo a whole stroke. Scatter placement refreshes on release. Play uses the edited mesh for collision.
+- Click a stroke in the stack or **Ctrl+click** its footprint. Repeat to cycle through overlapping strokes. Drag a gold control point to preview a new route. Release on the ground to reshape the stroke or press **Escape** to discard it. Use the eye to mute a stroke and the frame icon to center it. Change its brush and press **Update** to reuse the same path. **Apply earlier** and **Apply later** change its order. **Delete** removes its entire path.
+
+Try `raise ridge radius 7 height 3`, `flatten height 0` or `soft beach radius 3 strength 85` in **Local brush suggestion**. **Suggest** uses a signed 8-bit classifier on your CPU to choose a brush. Settings use whole numbers. A suggestion leaves the scene unchanged until you draw.
+
+Use `help terrain` in Output Log for the command syntax. Run each line on terrain named Highlands.
+
+```text
+brush Highlands raise 5 3 .75 0,0 7,3
+brush Highlands flatten 5 1 .7 @1 0,0
+brush Highlands sand 2 .9 .75 0,0 9,3
+```
+
+The first number is radius in scene meters. The second is the height change for Raise or Lower and the strength from 0 to 1 for other brushes. The third is falloff from 0 to 1. Flatten also takes an `@height`. Each `x,z` is a point relative to the center along the terrain axes. Heights are offsets from the terrain origin. The terrain grid sets the smallest detail the mesh can represent. The editor limits the radius to at least one grid cell.
+
 ## Build a layout
 
 Open [Prism](Prism.forge) with `hc hc/apps/editor/editor.amni hc/apps/editor/Prism.forge`. Press F5 and steer the explorer through all seven gold shards. Escape returns to the level. The towers, markers, sockets and shards use the same array command available in the Output Log.
@@ -324,6 +346,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Run `hc hc/test/edit/soil_test.amni /tmp/forge-surface.forge hc/apps/editor/Cloudpass.forge` with a fresh scratch path. The second path enables the Cloudpass isolation and win tests. Use `offline` as the first argument to test just the local brush prompts. Timing covers 10,000 warm repetitions of one prompt and excludes rendering.
 
 Run `hc hc/test/edit/layout_test.amni /tmp/layout-check.forge` with a fresh scratch path. This exercises selection, world transforms, grouping, animation, arrays, history, persistence and offline suggestions. Its timing covers 10,000 warm repetitions of the same grid prompt. To render an interactive preview from the Linux bundle use `EDIT_VIEW=array EDIT_DO="sel Spire" EDIT_IDEA="Ring of 13 radius 11" EDIT_SHOT=/tmp/array.png ./Helium-Forge Prism-Starter.forge`.
 

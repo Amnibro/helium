@@ -1,0 +1,169 @@
+use std
+into landscape.amni
+```amni
+namespace landscape;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import terrain.terrain;
+import ui;
+import edit.scene;
+import edit.view;
+import edit.idea;
+import edit.desk;
+import edit.soil;
+import edit.studio;
+let TINT=[0x84dca8,0x59baff,0xffcc85,0xb6a2f9,0x9fb4cb,0x9daec4,0x99c870,0xbd9369,0xf7cf83,0xc8e9ff,0xff8cb2];
+let MAIN=0x90e3ad;
+let DIM=211;
+let LABELS=["Sculpt","Paint"];
+var TARGET= -1; var PICK= -1; var STAMP= -1; var TIP=soil::Tip {}; var ASK byte[>..]=[]; var HELD=false;
+var HANDLE= -1; var START float2; var MOVED=false; var BED terrain::Field; var SOLO=false; var LINES=false; var INTERVAL=2;
+var MAP gfx::Texture; var LAST= -1; var KEY= -1; var DRAFT= -1; var CURSOR=false; var AT float3; var SAMPLE=true; var HOVER= -1;
+fn index() int { let i=edit::idx(TARGET); if i>=0 && edit::E[i].kind==edit::TERRAIN { i } else { -1 } }
+fn ground() int { let i=index(); if i<0 { return -1; } let k=editview::made(edit::E[i]); editview::MADE[k].ground }
+fn stop() { HANDLE= -1; MOVED=false; soil::cancel(); HELD=false; CURSOR=false; }
+fn reset() { stop(); if MAP.id>0 { gfx::release(MAP); MAP=gfx::Texture { 0 }; } LAST= -1; }
+fn depart() { stop(); SOLO=false; LINES=false; PICK= -1; TARGET= -1; }
+fn select(id int) { stop(); TARGET=id; PICK= -1; LAST= -1; }
+fn prepare(sel int&) {
+	if STAMP!=edit::GENERATION { depart(); STAMP=edit::GENERATION; }
+	let i=edit::idx(sel);
+	if i>=0 && edit::E[i].kind==edit::TERRAIN && TARGET!=sel { select(sel); }
+	if index()<0 { select(-1); for e in edit::E { if e.kind==edit::TERRAIN && !edit::has(e.props[..],"hide") { select(e.id); break; } } }
+	let j=edit::idx(PICK); if j<0 || edit::E[j].parent!=TARGET || !soil::stroke(edit::E[j]) { PICK= -1; HANDLE= -1; }
+	sel=TARGET; HOVER= -1;
+}
+fn aim(cam edit::Cam&,x real,z real,fit bool=false,top bool=false) {
+	let i=index(); let g=ground(); if g<0 { return; }
+	let p=point(g,x,z); let v=cam.eye-cam.target; cam.target=p;
+	let size=max(edit::E[i].s.x,edit::E[i].s.z); let d=max(size*0.87 as f32,size*cam.h/max(1.0 as f32,cam.w)*0.87 as f32);
+	cam.eye=p+(if top { float3 { 0.0,d*1.21,d*0.001 } } else if fit { float3 { d*0.23,d*0.77,d*0.93 } } else { v });
+}
+fn point(g int,x real,z real) float3 {
+	let h=soil::sample(editview::LANDS[g].f,x,z);
+	linalg::point(edit::world(TARGET),float3 { x as f32,h as f32,z as f32 })
+}
+fn update(cam edit::Cam,mx real,my real,over bool) {
+	CURSOR=false; let i=index(); if i<0 || over || mx<0.0 || my<0.0 || mx>=cam.w as real || my>=cam.h as real || edit::has(edit::E[i].props[..],"hide") { return; }
+	if HELD { let p,on=soil::locate(BED,edit::world(TARGET),cam,mx,my); CURSOR=on; AT=p; return; }
+	let g=ground(); let q,ok=soil::locate(editview::LANDS[g].f,edit::world(TARGET),cam,mx,my); CURSOR=ok; AT=q;
+}
+fn change(mode int) {
+	if TIP.mode==mode { return; }
+	if mode>=soil::FLAT && TIP.mode<soil::FLAT { TIP.power=1.0; } else if mode<soil::FLAT && TIP.mode>=soil::FLAT { TIP.power=1.5; }
+	TIP.mode=mode;
+}
+fn suggest() {
+	let b=idea::brush(ASK[..]); if b.mode<0 { desk::tell("Try one tool with a radius and strength"); return; }
+	TIP=soil::Tip { b.mode,b.radius as real,b.strength as real/(if b.mode<soil::FLAT { 1.0 } else { 100.0 }),b.soft as real/100.0,b.height as real };
+	SAMPLE=b.sample; PICK= -1; desk::tell("Local brush ready   /   Drag over terrain to apply");
+}
+fn begin(shift bool) {
+	if !CURSOR { return; } let i=index(); if i<0 { return; } PICK= -1;
+	let e=edit::E[i]; let g=ground(); var t=TIP; let size=max(e.s.x,e.s.z) as real*editview::LANDS[g].f.cell;
+	t.radius=max(size,t.radius); TIP.radius=t.radius;
+	if shift && t.mode<soil::FLAT { t.mode=1-t.mode; } else if shift && t.mode>=soil::ROCK { t.mode=soil::ERASE; }
+	if t.mode==soil::FLAT && (SAMPLE || shift) { t.level=soil::precise((AT.y*e.s.y) as real); TIP.level=t.level; }
+	BED=copy(editview::LANDS[g].f); soil::cancel(); soil::INK.tip=t; soil::OWNER=TARGET; HELD=true; extend();
+}
+fn extend() {
+	let i=index(); if !HELD || !CURSOR || i<0 || TARGET!=soil::OWNER { return; }
+	let e=edit::E[i]; let x=AT.x*e.s.x; let z=AT.z*e.s.z; let n=soil::INK.points.len;
+	if n>0 { let v=soil::INK.points[n-1]; let dx=x-v.x; let dz=z-v.y; let min_step=min(0.35,soil::INK.tip.radius*0.07); if (dx*dx+dz*dz) as real<min_step*min_step { return; } }
+	if soil::add_point(soil::INK,x as real,z as real) { soil::CHANGE+=1; }
+}
+fn end() {
+	if !HELD { return; } HELD=false;
+	if soil::OWNER!=TARGET || index()<0 { stop(); return; }
+	let id=soil::finish(); if id>=0 { desk::DIRTY=true; desk::tell("Stroke added   /   Ctrl + Z to undo"); }
+}
+fn spot(cam edit::Cam&,id int) {
+	let j=edit::idx(id); let i=index(); if j<0 || i<0 { return; } var s=soil::Stroke {}; if !soil::read(s,edit::E[j]) { return; }
+	let p=s.points[s.points.len/2]; let e=edit::E[i]; aim(cam,(p.x/e.s.x) as real,(p.y/e.s.z) as real);
+}
+fn elevation(g int,e const edit::Ent&) {
+	if MAP.id==0 { MAP=gfx::texture2d(DIM,DIM); }
+	if LAST==g && KEY==edit::SURFACES && DRAFT==soil::CHANGE { return; }
+	LAST=g; KEY=edit::SURFACES; DRAFT=soil::CHANGE;
+	var px byte[>..]=[]; px.resize(DIM*DIM*4,255); let w=editview::LANDS[g].f.w; let m=edit::world(e.id);
+	var sea= -1.0e20; for a in edit::E { if a.kind==edit::WATER && !edit::has(a.props[..],"hide") { sea=edit::world(a.id).c3.y as real; break; } }
+	var lo=1.0e20; var hi= -1.0e20; for a in editview::LANDS[g].f.y { lo=min(lo,a as real); hi=max(hi,a as real); }
+	let colors=[[31,77,72],[49,104,78],[119,139,84],[179,155,107],[175,157,137],[230,231,219]];
+	for row in DIM { let b=row*(w-1)/(DIM-1);
+		for col in DIM { let a=col*(w-1)/(DIM-1); let i=b*w+a; let v=editview::LANDS[g].f.y[i] as real;
+			let north=editview::LANDS[g].f.y[max(0,b-1)*w+a] as real; let west=editview::LANDS[g].f.y[b*w+max(0,a-1)] as real;
+			let h=clamp((v-lo)/max(0.01,hi-lo)*5.0,0.0,4.999); let k=h as int; let t=h-k as real;
+			let contour=floor(v/2.5)!=floor(north/2.5) || floor(v/2.5)!=floor(west/2.5);
+			let shade=clamp(1.0+(v*2.0-west-north)*0.57,0.5,1.31)*(if contour { 0.79 } else { 1.0 });
+			let wet=m.c3.y as real+v*m.c1.y as real<sea;
+			for j in 3 { let c=if wet { [27,85,119][j] as real } else { (colors[k][j] as real*(1.0-t)+colors[k+1][j] as real*t)*shade };
+				px[(row*DIM+col)*4+j]=clamp(c,0.0,255.0) as byte;
+			}
+		}
+	}
+	let _m=gfx::update_texture(MAP,px[..]);
+}
+struct Edge { a float3,b float3,major bool }
+var EDGES Edge[>..]=[]; var GRID= -1; var EPOCH= -1; var LIVE= -1; var GAP= -1;
+fn slice(a float3,b float3,c float3,step f32) {
+	let lo=floor((min(a.y,min(b.y,c.y))/step) as real) as int; let hi=floor((max(a.y,max(b.y,c.y))/step) as real) as int;
+	if hi==lo { return; } let ps=[a,b,c,a];
+	for k in lo+1..min(hi,lo+31)+1 { let plane=k as f32*step; var first=false; var v=a;
+		for j in 3 { let p=ps[j]; let q=ps[j+1]; if (p.y<plane)==(q.y<plane) { continue; }
+			let pt=p+(q-p)*((plane-p.y)/(q.y-p.y));
+			if first { EDGES.push(Edge { v,pt,k%5==0 }); break; } v=pt; first=true;
+		}
+	}
+}
+fn survey(g int,sy f32,f const terrain::Field&) {
+	if GRID==g && EPOCH==edit::SURFACES && LIVE==soil::CHANGE && GAP==INTERVAL { return; }
+	GRID=g; EPOCH=edit::SURFACES; LIVE=soil::CHANGE; GAP=INTERVAL; EDGES.clear();
+	let n=f.w; let skip=max(1,(n+255)/257); let size=(n-2)/skip+1; let step=INTERVAL as f32/max(sy,0.001 as f32);
+	for row in size { let z=row*skip; let v=min(n-1,z+skip); let az=(z as real*f.cell-0.5) as f32; let bz=(v as real*f.cell-0.5) as f32;
+		for col in size { let x=col*skip; let u=min(n-1,x+skip); let ax=(x as real*f.cell-0.5) as f32; let bx=(u as real*f.cell-0.5) as f32;
+			let a=float3 { ax,f.y[z*n+x],az }; let b=float3 { ax,f.y[v*n+x],bz }; let c=float3 { bx,f.y[z*n+u],az }; let d=float3 { bx,f.y[v*n+u],bz };
+			slice(a,b,c,step); slice(c,b,d,step); if EDGES.len>97500 { return; }
+		}
+	}
+}
+fn map_panel(c ui::Context,cam edit::Cam&,side int,high int) {
+	let g=ground(); let i=index(); if g<0 { return; } let e=edit::E[i]; let h=max(87,min(side-23,high/3));
+	desk::row(c,h as f32,1); let s,r=ui::widget(c); if s==0 { return; } elevation(g,e);
+	let w=min(r.w,r.h); let b=studio::box(r.x+(r.w-w)*0.5,r.y,w,w); studio::solid(c,r,5.0,0x10151d);
+	ui::draw_image(c,b,ui::subimage_id(MAP.id,DIM as u16,DIM as u16,ui::rect(0,0,DIM,DIM)),studio::rgb(0xffffff));
+	let inv=linalg::inverse(edit::world(TARGET)); let q=linalg::point(inv,cam.target); let eye=linalg::point(inv,cam.eye); let x=b.x+w*clamp(q.x+0.5,0.0 as f32,1.0 as f32); let y=b.y+w*clamp(q.z+0.5,0.0 as f32,1.0 as f32);
+	let ax=b.x+w*clamp(eye.x+0.5,0.0 as f32,1.0 as f32); let ay=b.y+w*clamp(eye.z+0.5,0.0 as f32,1.0 as f32);
+	ui::stroke_line(c,ax,ay,x,y,1.5,studio::rgb(0xfcf0c7)); studio::disc(c,x,y,9.0,0x122631); studio::disc(c,x,y,5.0,0xffffff); studio::disc(c,ax,ay,9.0,studio::AMBER);
+	if CURSOR { let u=b.x+w*(AT.x+0.5); let v=b.y+w*(AT.z+0.5); let d=max(5.0 as f32,w*TIP.radius as f32/e.s.x); ui::stroke_circle(c,studio::box(u-d,v-d,d*2.0,d*2.0),1.5,studio::rgb(MAIN)); }
+	let mp=gfx::mouse_pos(); if desk::inside(b,mp) && studio::pressed(c,s) { aim(cam,((mp.x-b.x)/w-0.5) as real,((mp.y-b.y)/w-0.5) as real); }
+}
+fn stack(c ui::Context,cam edit::Cam&,side int,high int,sel int&) {
+	studio::layout(c,29.0,[0,39]); studio::label(c,"land","Landscape",MAIN);
+	if studio::tool(c,"plus","",false) {
+		let name=edit::unique("Terrain"); var e=edit::shape(edit::TERRAIN,name[..]); e.s=float3 { 97.0,1.0,97.0 }; e.props="height:0 cells:257 crags:0"; e.t=cam.target;
+		let id=edit::add(e); sel=id; select(id); desk::DIRTY=true; aim(cam,0.0,0.0,true);
+	}
+	if index()<0 { desk::row(c,77.0,1); ui::label_wrap(c,"Use + to create a flat landscape at the camera target."); return; }
+	desk::row(c,29.0,1);
+	for e in edit::E { if e.kind!=edit::TERRAIN { continue; } if studio::tool(c,"layers",e.name[..],TARGET==e.id) { sel=e.id; select(e.id); aim(cam,0.0,0.0,true); } }
+	map_panel(c,cam,side,high); let i=index(); let g=ground(); let n=editview::LANDS[g].f.w;
+	desk::row(c,21.0,1); studio::label(c,"",str(round(edit::E[i].s.x as real) as int," x ",round(edit::E[i].s.z as real) as int," m  /  ",n," grid")[..],studio::SOFT);
+	var ids int[>..]=[]; for item in edit::E { if item.parent==TARGET && soil::stroke(item) { ids.push(item.id); } }
+	desk::heading(c,str("Strokes    ",ids.len)[..],MAIN);
+	if ids.len==0 { desk::row(c,51.0,1); ui::label_wrap(c,"Drag over the ground to add a stroke."); }
+	for k in ids.len {
+		let j=ids.len-1-k; let id=ids[j]; let e=edit::E[edit::idx(id)]; let t=soil::read_tip(e); if !soil::valid(t) { continue; }
+		let muted=edit::has(e.props[..],"hide"); studio::layout(c,29.0,[0,29,29]); let s,r=ui::widget(c);
+		if s>0 {
+			if s==1 || id==PICK { studio::solid(c,r,3.0,if PICK==id { studio::ACTIVE } else { studio::FILL }); }
+			studio::disc(c,r.x+9.0,r.y+14.0,9.0,if muted { studio::EDGE } else { TINT[t.mode] });
+			studio::text(c,r,19.0,str(j+1,"   ",soil::TITLES[t.mode])[..],if muted { studio::SOFT } else { studio::TEXT },14.0);
+			if s==1 { HOVER=id; } if studio::pressed(c,s) { if PICK==id { PICK= -1; } else { PICK=id; TIP=t; SAMPLE=false; } }
+		}
+		if studio::tool(c,"frame","",false) { spot(cam,id); }
+		if studio::tool(c,if muted { "hidden" } else { "eye" },"",false) { var q=e; if edit::put(q,"hide",if muted { "" } else { "hide" }) { edit::set(q); desk::DIRTY=true; } }
+	}
+}
+```

@@ -10,6 +10,7 @@ import gfx.linalg;
 import edit.scene;
 import edit.spline;
 import edit.layout;
+import edit.soil;
 import edit.view;
 import edit.kits;
 import edit.people;
@@ -19,6 +20,7 @@ struct Knob { k byte[..24], v byte[..120] }
 struct Var { name byte[..32], v real }
 struct Word { key const byte[:], use const byte[:], about const byte[:] }
 let WORDS = [
+	Word { "brush","terrain","brush:tool,radius,strength,softness,height" },Word { "sweep","terrain","sweep:x,z|x,z" },
 	Word { "ease","cinema","ease:x1,y1,x2,y2 for custom timing" }, Word { "bookmark","camera","bookmark:lookX,lookY,lookZ,fov" }, Word { "cineloop","cinema","repeat the sequence in play" }, Word { "cinehold","cinema","keep animated objects at their final poses" }, Word { "cue","cinema","fire on.cue or on.name at an object key" },
 	Word { "shot", "cinema", "shot:time,aimX,aimY,aimZ,fov" }, Word { "pose", "cinema", "pose:time" }, Word { "linear", "cinema", "linear interpolation" }, Word { "cut", "cinema", "hold until next key" }, Word { "cinema", "cinema", "play sequence on start" },
 	Word { "curve", "spline", "curve:dots|loop|span|spanloop" }, Word { "knot", "spline", "knot control point" }, Word { "along", "spline", "along follows the curve" },
@@ -215,6 +217,10 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if v == "+" { let id = add(rest); if id < 0 { return false; } sel = id; return ERR.len == 0; }
 	if v == "rep" { var nx = 0; var nz = 1; for k in w.len { if w[k] == 120 { nz = max(edit::num(w[k + 1..], 1.0) as int, 1); nx = edit::num(w[..k], 0.0) as int; } } if nx == 0 { nx = edit::num(w, 0.0) as int; } if nx == 0 && w[..1] == "0" { return true; } if nx <= 0 || nx * nz > 7000 { return fail("rep takes 0 to 7000"); } let mark = NOTE.len; for z in nz { for x in nx { COUNT = (nx * nz) as real; IX = x as real; IZ = z as real; var t = fill(more); if !exec(t[..], cam, sel) { COUNT = 0.0; return false; } } } while NOTE.len > mark { NOTE.pop(); } COUNT = 0.0; return true; }
 	if v == "var" || v == "keep" || v == "state" || v == "bag" { let e, f = edit::token(l, d); let x = eval(l[e..f]); if w.len == 0 { return fail("var name value"); } if v == "bag" { store(BAG, w, x); return true; } put(w, x); return v == "state" || hold(if v == "var" { "vars" } else { "keep" }, w, x); }
+	if v=="brush" {
+		let i=named(w); var s=soil::Stroke {}; if i<0 || edit::E[i].kind!=edit::TERRAIN || !soil::parse(s,more) { return fail(soil::HELP); }
+		let before=edit::E.len; let id=edit::E[i].id; if soil::save(id,s)<0 { return fail(soil::HELP); } sel=id; ADDED+=edit::E.len-before; return true;
+	}
 	if v == "array" || v == "align" || v == "bundle" { return arrange(v,w,more,sel); }
 	if v == "spline" { return curve(w, more, sel); }
 	if v == "gen" { return stamp(w, trim(more), cam, sel); }
@@ -232,7 +238,7 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if picks(v).len > 0 { return exec(str("= ", l)[..], cam, sel); }
 	fail(str("unknown command ", v, if edit::kind_of(v) >= 0 || kits::part(v).len > 0 { ", start with +" } else { "" })[..])
 }
-fn help(out byte[>..]&, topic const byte[:]) { if topic == "spline" { out.append(SPLINE); return; } if topic=="layout" { out.append(ARRANGE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
+fn help(out byte[>..]&, topic const byte[:]) { if topic == "spline" { out.append(SPLINE); return; } if topic=="terrain" { out.append(soil::HELP); return; } if topic=="layout" { out.append(ARRANGE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
 let ARRANGE="array Post 7 3,0,0 | array Post 9 ring 5 | align Post* x min|center|max|space | bundle Post*\nUse a name, prefix* or tag:name. Count includes the originals. A ring starts on the positive Z side.\n";
 fn replicate(ids const int[:],total int,step float3,radius f32,turn bool,cols int=1) int[>..] {
 	var made int[>..]=[]; if ids.len==0 || total<2 || total>99 || radius<0.0 || layout::copies(ids,total)>layout::MAX_NEW { return made; }

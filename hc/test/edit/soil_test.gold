@@ -1,0 +1,88 @@
+use std
+into soil_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.scene3d;
+import gfx.linalg;
+import edit.soil;
+import edit.idea;
+import edit.scene;
+import edit.view;
+import edit.lang;
+import edit.play;
+var CAM=edit::Cam { eye:float3 { 0.0,15.0,7.0 },target:float3 { 0.0,0.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:1.0,w:800.0,h:500.0 };
+var SEL= -1;
+fn check(ok bool,text const byte[:]) { if !ok { print("FAIL ",text); exit(1); } print("PASS ",text); }
+fn go(t const byte[:]) bool { lang::ERR.clear(); lang::exec(t,CAM,SEL) }
+fn high(x real,z real) real { editview::ground(edit::find_name("Hills"),x,z) }
+fn close(a real,b real) bool { abs(a-b)<0.001 }
+fn color(g int,k int) real { let p=editview::LANDS[g].near; gltf::verts[(gltf::prims[p].vfirst+gltf::prims[p].vcount/2)*gltf::VERTEX_FLOATS+gltf::AT_COL+k] as real }
+fn main() {
+	for name,k in soil::TOOLS { check(idea::brush(name).mode==k,name); }
+	check(idea::brush("flatten").sample && !idea::brush("flatten height 0").sample,"automatic and explicit flatten heights");
+	let path=idea::brush("Soft beach radius 7 strength 85"); let ridge=idea::brush("raise a ridge radius 9 height 3");
+	check(path.mode==soil::ROCK+3 && path.radius==7 && path.strength==85 && path.soft==100 && ridge.mode==soil::RAISE && ridge.radius==9 && ridge.strength==3,"local terrain suggestions");
+	for bad in ["erase and flatten","raise 999 hills","sand radius -7","lower height 500","mud strength 101","nope","do not paint grass","delete scene","sand; save"] { check(idea::brush(bad).mode<0,bad); }
+	let time=time_ns(); var hits=0; for k in 10000 { if idea::brush("sandy beach radius 3").mode==soil::ROCK+3 { hits+=1; } }
+	check(hits==10000,"warm local brush suggestions"); print(hits," local suggestions, ",(time_ns()-time)/10000," ns per warm request");
+	if arg_count()>1 { var first byte[>..]=[]; arg(1,first); if first[..]=="offline" { return; } }
+	check(gfx::open_headless(64,64),"device"); editview::sky(); editview::size(800,500); play::SHUT=true;
+	check(go("+ terrain Hills *32,2,32 cells:129 height:0 crags:0") && close(high(0.0,0.0),0.0),"flat terrain");
+	let id=SEL; let i=edit::idx(id); let cached=editview::made(edit::E[i]); let g=editview::MADE[cached].ground; let n=gltf::verts.len;
+	check(go("brush Hills raise 5 3 .5 -7,0 7,0 0,0") && close(high(0.0,0.0),3.0) && close(high(-5.0,0.0),3.0),"continuous path without double counting");
+	check(close(high(0.0,3.75),1.5) && close(high(0.0,5.0),0.0),"falloff and limit");
+	let near=editview::LANDS[g].near; let far=editview::LANDS[g].proxy;
+	for p in [near,far] { let v=gltf::prims[p]; check(close(gltf::verts[(v.vfirst+v.vcount/2)*gltf::VERTEX_FLOATS+1] as real,1.5) && v.hi.y>=1.5,"mesh height and bound"); }
+	check(edit::undo() && close(high(0.0,0.0),0.0) && edit::redo() && close(high(0.0,0.0),3.0),"rebuild on history changes");
+	check(go("brush Hills lower 2 1 .7 0,0") && close(high(0.0,0.0),2.0),"lower");
+	check(go("brush Hills smooth 2 1 .7 0,0") && high(0.0,0.0)>2.0,"smooth uses neighbor heights");
+	check(go("brush Hills flatten 3 1 .7 @5 0,0") && close(high(0.0,0.0),5.0),"level across y scaling");
+	check(go("brush Hills restore 3 1 .5 0,0") && close(high(0.0,0.0),0.0),"restore procedural height");
+	check(go("brush Hills snow 3 1 .5 0,0") && close(high(0.0,0.0),0.0) && close(color(g,3),1.0),"snow material");
+	check(go("brush Hills sand 3 .5 .5 0,0") && close(high(0.0,0.0),0.0) && close(color(g,2),0.5) && close(color(g,3),0.5),"mix layers");
+	check(go("brush Hills erase 3 1 .5 0,0") && close(high(0.0,0.0),0.0) && close(color(g,3),0.0),"restore automatic paint");
+	check(go("brush Hills rock 3 1 .5 0,0") && close(high(0.0,0.0),0.0) && close(color(g,0)+color(g,1)+color(g,2)+color(g,3),0.0),"rock residual");
+	let before=edit::steps(); let ents=edit::E.len;
+	for bad in ["brush Hills raise -1 5 0 1,2","brush Hills sand 7 1.5 0 1,2","brush Hills flatten 3 1 .5 0,0","brush Hills brush 7 1 0 1,2","brush Hills raise 3 1 0 w,3","brush Missing raise 3 1 0 0,0","brush Hills raise 3 1 .7"] { check(!go(bad) && edit::steps()==before && edit::E.len==ents,bad); }
+	lang::ERR.clear(); soil::INK.tip=soil::Tip { mode:soil::RAISE,power:3.0,.. }; soil::OWNER=id; soil::CHANGE+=1; let _hit=soil::add_point(soil::INK,0.0,0.0);
+	check(close(high(0.0,0.0),3.0) && edit::steps()==before,"preview without history");
+	soil::CHANGE+=1; let _b=soil::add_point(soil::INK,7.0,0.0); check(close(high(0.0,0.0),3.0) && close(high(7.0,0.0),6.0),"continued preview preserves existing heights");
+	soil::cancel(); check(close(high(0.0,0.0),0.0) && edit::steps()==before,"preview cancels cleanly");
+	let before9=high(9.0,0.0); check(close(before9,3.0),"end cap reaches the outer sample"); var pen=soil::Stroke {}; pen.tip.power=3.0; for k in 201 { let _pt=soil::add_point(pen,(k-100) as real/10.0,0.0); }
+	let mark=soil::save(id,pen); var fresh=soil::Stroke {}; check(mark>=0 && edit::E.len>ents+1 && soil::read(fresh,edit::E[edit::idx(mark)]) && fresh.points.len==201,"long stroke chunks");
+	check(soil::move_point(mark,177,float2 { 7.7,9.0 }) && soil::read(fresh,edit::E[edit::idx(mark)]) && fresh.points.len==201 && close(fresh.points[177].y as real,9.0) && close(high(7.7,9.0),3.0),"drag a control point in a continuation");
+	check(!soil::move_point(mark,201,float2 { 7.7,9.0 }) && edit::undo() && close(high(7.7,9.0),0.0),"undo reshaping and reject a missing point");
+	check(close(high(9.0,0.0),before9+3.0) && edit::undo() && edit::E.len==ents && edit::redo() && close(high(0.0,0.0),3.0),"one undo for all chunks");
+	let repaint=soil::save(id,soil::Stroke { tip:soil::Tip { mode:soil::FLAT,level:1.0,.. },points:copy(pen.points),.. });
+	check(repaint>=0 && close(high(0.0,0.0),1.0) && soil::reorder(mark,1) && close(high(0.0,0.0),4.0),"reorder changes the result");
+	check(!soil::reorder(mark,1) && edit::undo() && close(high(0.0,0.0),1.0) && edit::undo() && close(high(0.0,0.0),3.0),"undo reorder and flatten");
+	check(gltf::verts.len==n && editview::made(edit::E[i])==cached,"stable geometry across edits");
+	let x,y=edit::project(CAM,edit::R3 { 0.0,3.0,0.0 }); let p,ok=soil::locate(editview::LANDS[g].f,edit::world(id),CAM,x,y);
+	check(ok && close(p.y as real,1.5) && close(p.x as real,0.0) && close(p.z as real,0.0),"ray lands on sculpted face");
+	let _none,miss=soil::locate(editview::LANDS[g].f,edit::world(id),CAM,-10000.0,0.0); check(!miss,"reject ray outside terrain");
+	let land,dist=editview::terrain_hit(CAM,x,y); check(land==i && close(dist,sqrt(193.0)),"asset placement on visible terrain");
+	let _paint=soil::add_point(soil::INK,0.0,0.0); soil::OWNER=id; soil::INK.tip=soil::Tip { mode:soil::ROCK+4,power:0.5,.. }; soil::CHANGE+=1;
+	check(close(high(0.0,0.0),3.0) && close(color(g,3),0.5),"preview paint before release"); soil::CHANGE+=1; let _move=soil::add_point(soil::INK,7.0,0.0);
+	check(close(high(0.0,0.0),3.0) && close(color(g,3),0.5),"preview paint stays at selected strength"); soil::cancel();
+	check(close(high(0.0,0.0),3.0) && close(color(g,3),0.0),"cancel restores previous paint");
+	if arg_count()>1 {
+		var file byte[>..]=[]; arg(1,file); let count=edit::E.len; check(lang::save_file(file[..]) && lang::load_file(file[..]) && edit::E.len==count,"save and reopen");
+		check(close(high(0.0,0.0),3.0) && close(high(9.0,0.0),before9+3.0),"height survives text round trip");
+	}
+	play::start(CAM,""); let h,on=play::floor_at(float3 { 0.0,3.0,0.0 }); check(on==edit::E[edit::find_name("Hills")].id && close(h,3.0),"collision agrees with surface"); play::stop();
+	check(close(high(0.0,0.0),3.0),"stop restores painted level");
+	if arg_count()>2 {
+		var scene byte[>..]=[]; arg(2,scene); check(lang::load_file(scene[..]),"open Cloudpass"); let count=edit::E.len; let hill=edit::E[edit::find_name("Highlands")].id; let cabin=edit::E[edit::find_name("Cabin")].id;
+		editview::sync(); let trees=s3d::instances.len; check(trees>0 && s3d::items[editview::ROW[cabin]].visible,"valley and trees visible");
+		editview::sync(hill); check(s3d::items[editview::ROW[hill]].visible && !s3d::items[editview::ROW[cabin]].visible && s3d::instances.len==0,"isolate terrain");
+		editview::sync(); check(s3d::instances.len==trees && s3d::items[editview::ROW[cabin]].visible,"restore full valley");
+		play::start(CAM,scene[..]); var report byte[>..]=[]; play::sim(report,"1 >Spark,1.5 >Spark2,1.5 >Spark3,1.5 >Spark4,1.5 >Spark5,1.5 >Spark7,1.5 >Spark8"); check(play::WON && lang::get("score")==7.0,"collect seven lights and win Cloudpass"); play::stop();
+		check(edit::E.len==count && edit::find_name("Spark")>=0,"Cloudpass restored on stop");
+	}
+	editview::reset(); gfx::close();
+}
+```

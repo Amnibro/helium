@@ -1,0 +1,166 @@
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import terrain.terrain;
+import edit.scene;
+namespace soil;
+let RAISE=0; let LOWER=1; let FLAT=2; let SMOOTH=3; let RESTORE=4; let ROCK=5; let ERASE=10;
+let TOOLS=["raise","lower","flatten","smooth","restore","rock","grass","soil","sand","snow","erase"];
+let TITLES=["Raise","Lower","Flatten","Smooth","Restore","Rock","Grass","Soil","Sand","Snow","Erase"];
+let HELP="brush Terrain tool radius strength softness [@height] x,z [x,z ...]\nraise lower flatten smooth restore | rock grass soil sand snow erase\nUse centered terrain coordinates. Strength is distance for raise or lower, otherwise 0 to 1. Flatten requires @height.\n";
+struct Tip { mode int=0,radius real=4.0,power real=1.0,soft real=0.75,level real=0.0 }
+struct Stroke { tip Tip=Tip {},points float2[>..]=[] }
+struct Coat { color float4=float4 { 0.0,0.0,0.0,0.0 },base f32=1.0 }
+struct Span { x int=2147483647,z int=2147483647,u int= -1,v int= -1 }
+struct Pixel { i int,y f32,c Coat }
+struct Layer { under Pixel[>..]=[],draft Span=Span {},original f32[>..]=[],paint Coat[>..]=[],weights f32[>..]=[],region Span=Span {},version int= -1,live int= -1,active bool=false }
+struct Land { f terrain::Field,layer Layer=Layer {},near int= -1,proxy int= -1 }
+var INK Stroke; var OWNER= -1; var CHANGE=0;
+fn tool(s const byte[:]) int { for v,k in TOOLS { if s==v { return k; } } -1 }
+fn stroke(e const edit::Ent&) bool { e.kind==edit::RULE && edit::has(e.props[..],"brush") }
+fn hidden(e const edit::Ent&) bool { e.kind==edit::RULE && (edit::has(e.props[..],"brush") || edit::has(e.props[..],"sweep")) }
+fn valid(t Tip) bool { t.mode>=0 && t.mode<TOOLS.len && t.radius>=0.01 && t.radius<=10000.0 && t.power>0.0 && t.power<=(if t.mode<FLAT { 500.0 } else { 1.0 }) && t.soft>=0.0 && t.soft<=1.0 && abs(t.level)<=10000.0 }
+fn precise(v real) real { round(v*1000.0)/1000.0 }
+fn add_point(s Stroke&,x real,z real) bool {
+	if !(abs(x)<=100000.0 && abs(z)<=100000.0) { return false; }
+	let p=float2 { precise(x) as f32,precise(z) as f32 };
+	s.points.push(p); true
+}
+fn number(t const byte[:]) real { let n,ok=parse_flt(t); if ok { n } else { 1.0e20 } }
+fn pair(s Stroke&,text const byte[:]) bool { let i=find(text,","); if i<=0 || i>=text.len-1 { return false; } add_point(s,number(text[..i]),number(text[i+1..])) }
+fn parse(s Stroke&,line const byte[:]) bool {
+	var at=0; var n=0; var target=false; s.points.clear(); s.tip=Tip {};
+	while at<line.len {
+		let a,b=edit::token(line,at); if a==b { break; } at=b; let w=line[a..b];
+		if n==0 { s.tip.mode=tool(w); } else if n==1 { s.tip.radius=number(w); } else if n==2 { s.tip.power=number(w); } else if n==3 { s.tip.soft=number(w); }
+		else if n==4 && w[0]==64 && s.tip.mode==FLAT { s.tip.level=number(w[1..]); target=true; } else if !pair(s,w) { return false; }
+		n+=1;
+	} valid(s.tip) && (s.tip.mode!=FLAT || target) && s.points.len>0
+}
+fn header(t Tip) byte[>..] {
+	var text byte[>..]=[]; text.append(str("brush:",TOOLS[t.mode])); for v in [t.radius,t.power,t.soft,t.level] { text.push(44); edit::short(text,v); } text
+}
+fn read_tip(e const edit::Ent&) Tip {
+	let data=edit::val(e.props[..],"brush"); let parts=split(data[..],44); if parts.len!=5 { return Tip { mode: -1,.. }; }
+	Tip { tool(parts[0]),number(parts[1]),number(parts[2]),number(parts[3]),number(parts[4]) }
+}
+fn read_points(s Stroke&,e const edit::Ent&) bool {
+	let data=edit::val(e.props[..],"sweep"); if data.len==0 { return false; }
+	for p in split(data[..],124) { if !pair(s,p) { return false; } } true
+}
+fn read(s Stroke&,e const edit::Ent&) bool {
+	s.tip=read_tip(e); s.points.clear(); if !valid(s.tip) || !read_points(s,e) { return false; }
+	for child in edit::E { if child.parent==e.id && hidden(child) && !read_points(s,child) { return false; } } true
+}
+fn coordinates(out byte[>..]&,p float2) { edit::short(out,p.x as real); out.push(44); edit::short(out,p.y as real); }
+fn move_point(id int,index int,p float2) bool {
+	let i=edit::idx(id); if i<0 || !stroke(edit::E[i]) || index<0 || !(abs(p.x as real)<=100000.0 && abs(p.y as real)<=100000.0) { return false; }
+	var pos=index; var parts int[>..]=[i]; for v,j in edit::E { if v.parent==id && hidden(v) { parts.push(j); } }
+	for j in parts {
+		var e=edit::E[j]; let data=edit::val(e.props[..],"sweep"); let items=split(data[..],124);
+		if pos>=items.len { pos-=items.len; continue; }
+		var line byte[>..]=[]; line.append("sweep:");
+		for v,k in items { if k>0 { line.push(124); } if k==pos { coordinates(line,p); } else { line.append(v); } }
+		if !edit::put(e,"sweep",line[..]) { return false; } if e.props[..]!=edit::E[j].props[..] { edit::set(e); } return true;
+	} false
+}
+fn save(id int,s const Stroke&) int {
+	let i=edit::idx(id); if i<0 || edit::E[i].kind!=edit::TERRAIN || !valid(s.tip) || s.points.len==0 || precise(s.tip.power)<=0.0 { return -1; }
+	var base= -1; var at=0; edit::begin();
+	while at<s.points.len {
+		let name=edit::unique(if base<0 { "Stroke" } else { "Trace" }); var e=edit::ent(edit::RULE,name[..]); e.parent=if base<0 { id } else { base };
+		var line byte[>..]=[]; if base<0 { line.append(header(s.tip)); line.push(32); } line.append("sweep:"); let start=at;
+		while at<s.points.len {
+			let p=s.points[at]; var word byte[>..]=[]; if at>start { word.push(124); } coordinates(word,p);
+			if line.len+word.len>417 { break; } line.append(word[..]); at+=1;
+		}
+		e.props=line[..]; let made=edit::add(e); if base<0 { base=made; }
+	} edit::commit(); base
+}
+fn reorder(id int,direction int) bool {
+	let i=edit::idx(id); if i<0 || !stroke(edit::E[i]) || abs(direction as real)!=1.0 { return false; }
+	let original=edit::E[i]; var j=i+direction;
+	while j>=0 && j<edit::E.len {
+		let other=edit::E[j];
+		if other.parent==original.parent && stroke(other) {
+			edit::begin(); edit::rec(0,i,original,other); edit::rec(0,j,other,original); edit::E[i]=other; edit::E[j]=original; edit::commit(); return true;
+		} j+=direction;
+	} false
+}
+fn cancel() { if OWNER>=0 { CHANGE+=1; } OWNER= -1; INK.points.clear(); }
+fn finish() int { let id=save(OWNER,INK); cancel(); id }
+fn expand(b Span&,a Span) { b.x=min(b.x,a.x); b.z=min(b.z,a.z); b.u=max(b.u,a.u); b.v=max(b.v,a.v); }
+fn apply(land Land&,e const edit::Ent&,s const Stroke&,preview bool=false) {
+	let n=land.f.w; let t=s.tip; let r=t.radius; let sx=max(0.001,e.s.x as real); let sz=max(0.001,e.s.z as real); let sy=max(0.001,e.s.y as real); let dx=sx*land.f.cell; let dz=sz*land.f.cell;
+	var box=Span {};
+	for end,j in s.points {
+		let start=s.points[max(0,j-1)]; let x=start.x as real; let z=start.y as real; let a=end.x as real; let b=end.y as real; let vx=a-x; let vz=b-z; let inv=1.0/max(1.0e-12,vx*vx+vz*vz);
+		let x0=max(0,ceil((min(x,a)-r+sx*0.5)/dx) as int); let x1=min(n-1,floor((max(x,a)+r+sx*0.5)/dx) as int);
+		let z0=max(0,ceil((min(z,b)-r+sz*0.5)/dz) as int); let z1=min(n-1,floor((max(z,b)+r+sz*0.5)/dz) as int);
+		if x0>x1 || z0>z1 { continue; } expand(box,Span { x0,z0,x1,z1 });
+		for iz in z0..z1+1 { let qz=iz as real*dz-sz*0.5-z;
+			for ix in x0..x1+1 { let qx=ix as real*dx-sx*0.5-x; let k=clamp((qx*vx+qz*vz)*inv,0.0,1.0);
+				let ox=qx-k*vx; let oz=qz-k*vz; let dd=ox*ox+oz*oz; if dd>r*r { continue; }
+				let u=clamp((1.0-sqrt(dd)/r)/max(0.00001,t.soft),0.0,1.0); let i=iz*n+ix; land.layer.weights[i]=max(land.layer.weights[i],(u*u*(3.0-2.0*u)) as f32);
+			}
+		}
+	}
+	if box.x>box.u { return; } if preview { land.layer.draft=box; } else { expand(land.layer.region,box); } var old f32[>..]=[]; if t.mode==SMOOTH { old.append(land.f.y[..]); }
+	for iz in box.z..box.v+1 { for ix in box.x..box.u+1 {
+		let i=iz*n+ix; let w=land.layer.weights[i]*t.power as f32; if w<=0.0 { continue; } land.layer.weights[i]=0.0;
+		if preview { land.layer.under.push(Pixel { i,land.f.y[i],land.layer.paint[i] }); }
+		if t.mode>=ROCK {
+			let remove=t.mode==ERASE; var c=land.layer.paint[i]; let q=t.mode-ROCK; let rgb=float4 { if q==1 { w } else { 0.0 },if q==2 { w } else { 0.0 },if q==3 { w } else { 0.0 },if q==4 { w } else { 0.0 } };
+			c.color=c.color*(1.0-w)+rgb; c.base=c.base*(1.0-w)+(if remove { w } else { 0.0 }); land.layer.paint[i]=c;
+		} else if t.mode<FLAT { land.f.y[i]+=w*(if t.mode==RAISE { 1.0/sy } else { -1.0/sy }) as f32; }
+		else {
+			var h=if t.mode==FLAT { (t.level/sy) as f32 } else { land.layer.original[i] };
+			if t.mode==SMOOTH { h=0.0; for z in -2..3 { for x in -2..3 { h+=old[clamp(iz+z,0,n-1)*n+clamp(ix+x,0,n-1)]; } } h*=0.04; }
+			land.f.y[i]+=(h-land.f.y[i])*w;
+		}
+	} }
+}
+fn rebuild(land Land&,e const edit::Ent&) Span {
+	var dirty=land.layer.draft; land.layer.draft=Span {}; land.layer.live=CHANGE;
+	let transient=OWNER==e.id; let stale=land.layer.version!=edit::SURFACES;
+	if !stale {
+		for p in land.layer.under { land.f.y[p.i]=p.y; land.layer.paint[p.i]=p.c; }
+		if !transient { land.layer.under.clear(); return dirty; }
+	}
+	land.layer.under.clear();
+	if stale || !land.layer.active {
+		land.layer.version=edit::SURFACES; expand(dirty,land.layer.region); land.layer.region=Span {};
+		var active=transient; if !active { for v in edit::E { if v.parent==e.id && stroke(v) && !edit::has(v.props[..],"hide") { active=true; break; } } }
+		if !active && !land.layer.active { return dirty; }
+		if land.layer.original.len==0 { land.layer.original.append(land.f.y[..]); land.layer.weights.resize(land.f.y.len,0.0); }
+		land.f.y.clear(); land.f.y.append(land.layer.original[..]); land.layer.paint.clear(); land.layer.paint.resize(land.f.y.len,Coat {}); land.layer.active=active;
+		var s=Stroke {};
+		for v in edit::E { if v.parent==e.id && stroke(v) && !edit::has(v.props[..],"hide") && read(s,v) { apply(land,e,s); } }
+		expand(dirty,land.layer.region);
+	}
+	if transient { apply(land,e,INK,true); expand(dirty,land.layer.draft); } dirty
+}
+fn sample(f const terrain::Field&,x real,z real) real {
+	let n=f.w; let u=clamp((x+0.5)/f.cell,0.0,(n-1) as real); let v=clamp((z+0.5)/f.cell,0.0,(n-1) as real);
+	let ix=min(n-2,u as int); let iz=min(n-2,v as int); let i=iz*n+ix; let a=u-ix as real; let b=v-iz as real;
+	let h=f.y[i+1] as real; let k=f.y[i+n] as real;
+	if a+b<=1.0 { f.y[i] as real*(1.0-a-b)+h*a+k*b } else { f.y[i+n+1] as real*(a+b-1.0)+h*(1.0-b)+k*(1.0-a) }
+}
+fn locate(f const terrain::Field&,m gfx::mat4,cam edit::Cam,x real,y real) float3,bool {
+	let eye,dir=edit::ray(cam,x,y); let inv=linalg::inverse(m); let o=edit::xform(inv,eye,1.0); let d=edit::xform(inv,dir,0.0); var a=0.0; var b=1.0e7;
+	for k in 2 { let u=if k==0 { o.x } else { o.z }; let v=if k==0 { d.x } else { d.z };
+		if abs(v)<1.0e-12 { if abs(u)>0.5 { return float3 { 0.0,0.0,0.0 },false; } continue; }
+		let l=(-0.5-u)/v; let h=(0.5-u)/v; a=max(a,min(l,h)); b=min(b,max(l,h));
+	}
+	if b<=a { return float3 { 0.0,0.0,0.0 },false; }
+	var prev=o.y+d.y*a-sample(f,o.x+d.x*a,o.z+d.z*a); let stride=f.cell*0.4/max(1.0e-12,max(abs(d.x),abs(d.z)));
+	while a<b {
+		let t=min(b,a+stride); let h=o.y+d.y*t-sample(f,o.x+d.x*t,o.z+d.z*t);
+		if prev>=0.0 && h<=0.0 {
+			var l=a; var u=t; for j in 37 { let k=(l+u)*0.5; if o.y+d.y*k>sample(f,o.x+d.x*k,o.z+d.z*k) { l=k; } else { u=k; } }
+			return float3 { (o.x+d.x*u) as f32,(o.y+d.y*u) as f32,(o.z+d.z*u) as f32 },true;
+		}
+		prev=h; a=t;
+	} return float3 { 0.0,0.0,0.0 },false;
+}
