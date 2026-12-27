@@ -58,31 +58,31 @@ fn references(a Entry&) {
 		if hit { a.refs.push(e.id); }
 	}
 }
-fn entry(kind int,key const byte[:],name const byte[:],slot int= -1) {
+fn entry(kind int,key const byte[:],name const byte[:],slot int= -1,links bool=true) {
 	if key.len>240 || name.len==0 || name.len>240 { return; } var a=Entry { kind:kind,slot:slot,.. }; a.key=key; a.name=name;
-	let tags=fold(str(name," ",GROUPS[kind]," ",key)[..]); a.tags=tags[..min(tags.len,480)]; references(a);
+	let tags=fold(str(name," ",GROUPS[kind]," ",key)[..]); a.tags=tags[..min(tags.len,480)]; if links { references(a); }
 	a.favorite=position(PINS[..],key)>=0; a.recent=position(HISTORY[..],key)+1; ITEMS.push(copy(a));
 }
-fn scan(folder const byte[:],depth int) {
+fn scan(folder const byte[:],depth int,links bool=true) {
 	if depth>9 || DIRS.len>777 || ITEMS.len>7000 { return; }
 	var names byte[>..]=[]; if !list_dir(project(folder)[..],names) { return; }
 	for part in split(names[..],10) {
 		if part.len==0 || part[0]==46 || ITEMS.len>=7000 { continue; }
 		let path=if folder.len==0 { str(part) } else { str(folder,"/",part) }; let key=path[..]; let kind=ext(key);
 		if depth==0 && part!="Content" && kind<0 || !confined(key) { continue; }
-		if is_dir(project(key)[..]) { if DIRS.len>=777 { continue; } var d byte[..240]; d=key; DIRS.push(d); scan(key,depth+1); continue; }
+		if is_dir(project(key)[..]) { if DIRS.len>=777 { continue; } var d byte[..240]; d=key; DIRS.push(d); scan(key,depth+1,links); continue; }
 		if kind<0 { continue; }
 		if depth==0 && kind==IMAGE { var used=false; for e in edit::E { if e.asset[..]==key || contains(e.props[..],key) { used=true; break; } } if !used { continue; } }
-		entry(kind,key,title(key)[..]);
+		entry(kind,key,title(key)[..],-1,links);
 	}
 }
-fn refresh(root const byte[:]) {
+fn refresh(root const byte[:],links bool=true) {
 	let full=proc::realpath(root); ROOT=copy(full); ITEMS.clear(); DIRS.clear(); PINS.clear(); HISTORY.clear(); REV+=1;
 	var file_=str(ROOT[..],"/.forge-browser"); var t byte[>..]=[]; if full.len>1 && proc::realpath(file_[..])[..]==file_[..] && read_file(file_[..],t) {
 		for l in split(t[..],10) { if l.len<2 || l.len>241 { continue; } var v byte[..240]; v=l[1..]; if l[0]==43 { PINS.push(v); } else if l[0]==42 && HISTORY.len<31 { HISTORY.push(v); } }
 	}
-	library::load(); for a,k in library::ITEMS { entry(a.group,str("Kit/",library::GROUPS[a.group],"/",a.name[..])[..],a.name[..],k); }
-	if full.len>1 { scan("",0); }
+	library::load(); for a,k in library::ITEMS { entry(a.group,str("Kit/",library::GROUPS[a.group],"/",a.name[..])[..],a.name[..],k,links); }
+	if full.len>1 { scan("",0,links); }
 }
 fn remember(k int,pin bool) bool {
 	if k<0 || k>=ITEMS.len || ROOT.len<2 { return false; }

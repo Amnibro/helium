@@ -1,0 +1,92 @@
+use std
+into finder_test.amni
+```amni
+import std;
+import gfx;
+import gfx.scene3d;
+import edit.view;
+import edit.takes;
+import os;
+import edit.scene;
+import edit.desk;
+import edit.lang;
+import edit.library;
+import edit.catalog;
+import edit.finder;
+import edit.projects;
+import edit.turntable;
+import edit.prefab;
+fn check(ok bool,msg const byte[:]) { if !ok { print("FAIL ",msg); exit(1); } print("PASS ",msg); }
+fn top(t const byte[:],group int,id int,tab int=0) bool {
+	finder::search(t,tab,desk::LEVEL,-1); finder::HITS.len>0 && finder::HITS[0].group==group && finder::HITS[0].id==id
+}
+fn main() {
+	var folder byte[>..]=[]; var game byte[>..]=[]; arg(1,folder); arg(2,game); projects::HOME=copy(folder);
+	check(folder.len>1 && folder[0]==47 && !is_dir(folder[..]) && projects::ready(),"use a new layout folder");
+	finder::load(); check(finder::PINS.len==4,"starter pins"); finder::pin(desk::LOGIC); finder::pin(desk::ROUTES);
+	check(finder::PINS.len==4 && finder::PINS[3]==desk::ROUTES && finder::PINS[1]==desk::MATERIAL,"ordered pins");
+	finder::recent(desk::HUD); finder::recent(desk::LIGHTING); finder::recent(desk::HUD);
+	let a=finder::order(desk::LEVEL); check(a.len==desk::MODES.len && a[4]==desk::HUD && a[5]==desk::LIGHTING,"recent workspaces fill open slots once");
+	var valid=true; for page in desk::MODES.len { for n in 1..desk::MODES.len+1 { let b=finder::strip(page,n); if b.len!=n || finder::index(b[..],page)<0 { valid=false; } for j in b.len { if finder::index(b[..],b[j])!=j { valid=false; } } } }
+	check(valid,"active workspace always visible without duplicate pins");
+	finder::PANELS[desk::LEVEL]=finder::Panel { 255,371,255,1 }; finder::PANELS[desk::ROUTES]=finder::Panel { 231,379,333,5 };
+	let encoded=finder::encode(); check(finder::persist(),"atomic preference save"); finder::defaults(); finder::load();
+	check(finder::encode()[..]==encoded[..] && finder::PANELS[desk::PHYSICS].side==0,"per-workspace dimensions and visibility reopen");
+	for t in ["x","pins Level Level","pins Light","pins\nLevel 1 2 3","pins\nLevel 1 2 3 9","pins\nHUD 3 4 -1 0","pins\nHUD 3 4 5 0\nHUD 3 4 5 0"] { check(!finder::decode(str(finder::HEADER,t)[..]) && finder::encode()[..]==encoded[..],"invalid layout cannot partially apply"); }
+	let path=finder::path(); check(write_file(path[..],"Unrelated document"),"unknown settings fixture"); finder::load(); var src byte[>..]=[];
+	check(!finder::persist() && read_file(path[..],src) && src[..]=="Unrelated document","protect foreign file"); finder::defaults();
+	check(lang::load_file(game[..]),"open Citadel"); catalog::refresh(folder[..]); let id=edit::E[edit::find_name("Scout")].id; let before=edit::REVISION;
+	check(top("sCoUt",finder::ACTOR,id),"exact actor outranks descendants and tags");
+	check(top("sct",finder::ACTOR,id,finder::ACTOR),"abbreviated actor name");
+	check(top("scout visor",finder::ACTOR,edit::E[edit::find_name("Visor")].id),"combine parent and object name");
+	check(top("navmesh",finder::SPACE,desk::ROUTES),"navigation vocabulary");
+	check(top("blueprint",finder::SPACE,desk::LOGIC),"visual scripting vocabulary");
+	check(top("ctrl + b",finder::COMMAND,0,finder::COMMAND),"find by keyboard shortcut");
+	check(top("support",finder::COMMAND,16),"find the supporter board");
+	check(top("house",finder::ASSET,catalog::index("Kit/Props/House"),finder::ASSET),"built-in asset by name");
+	check(top("patrol the perimeter",finder::LOCAL,desk::ROUTES),"route assistant ranks first on a request");
+	check(finder::classify("do not patrol the perimeter")== -1 && finder::classify("forest patrol")== -1 && finder::classify("zxy")== -1,"decline negative, tied or unknown local intents");
+	for demo,k in finder::DEMOS { if demo.len>0 { check(finder::classify(demo)==k,str("offline routing for ",desk::MODES[k])[..]); } }
+	finder::search("",finder::SPACE,desk::MATERIAL,id); check(finder::HITS.len==desk::MODES.len && finder::HITS[0].id==0,"workspace grid keeps a stable order");
+	finder::search("",finder::ACTOR,0,id); check(finder::HITS.len==edit::E.len && finder::HITS[0].id==id,"selected actor leads the hierarchy list");
+	finder::move_to(999,7); check(finder::POS==edit::E.len-1 && finder::FIRST==edit::E.len-7,"bottom of actor list reachable");
+	finder::move_to(-1,7); check(finder::POS==0 && finder::FIRST==0,"return to first result");
+	finder::search("zzxxyy",0,0,id); finder::move_to(19,7); check(finder::HITS.len==0 && finder::FIRST==0 && finder::POS==0,"empty state");
+	finder::search("",0,0,-1); check(finder::HITS.len==edit::E.len+catalog::ITEMS.len+desk::MODES.len+finder::OPS.len+finder::DEMOS.len-1,"all sources counted once");
+	check(edit::REVISION==before,"no search changes the scene");
+	check(finder::related(id)==desk::ROUTES && finder::related(-1)<0,"actor opens a matching workspace");
+	var sample edit::Ent[>..]=[]; check(prefab::capture([id],sample) && sample.len==4,"isolated Scout with all three attachments");
+	check(gfx::open_headless(64,64),"preview device"); editview::sky(); editview::size(839,713);
+	var camera=edit::Cam { eye:float3 { 9.0,7.0,14.0 },target:float3 { 0.0,0.5,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.9,w:839.0,h:713.0 };
+	let _home=takes::recall(camera); let scene=gfx::render_target(839,713,gfx::RGBA8);
+	for step in 3 { editview::camera(camera); editview::sync(); s3d::render(scene); gfx::finish(); }
+	let portrait=gfx::render_target(turntable::WIDTH,turntable::HEIGHT,gfx::RGBA8); var lowest=turntable::WIDTH*turntable::HEIGHT;
+	let house=catalog::index("Kit/Props/House"); var home edit::Ent[>..]=[];
+	check(turntable::build(house,home),"assemble a house from the asset library");
+	for n in 7 {
+		let drawn=turntable::render(portrait,home[..],0.55,0.33,1.0); let pixels=gfx::read_pixels(portrait); var good=0;
+		for i in pixels.len/4 { if pixels[i*4] as int>pixels[i*4+2] as int+13 { good+=1; } }
+		check(drawn==1 && good>1000,str("House preview visible at sample ",n+1)[..]);
+	}
+	for step in 15 {
+		let total=turntable::render(portrait,sample[..],[2.83,0.55,0.17,-0.75,2.97][step%5],0.19,1.0); let raw=gfx::read_pixels(portrait); var gold=0;
+		for j in raw.len/4 { if raw[j*4] as int>raw[j*4+2] as int+37 { gold+=1; } }
+		check(total==4 && gold>1000,str("Scout and attachments visible at orbit sample ",step+1)[..]); lowest=min(lowest,gold);
+	}
+	gfx::release(portrait); gfx::release(scene); editview::reset(); gfx::close(); print("minimum gold pixels ",lowest);
+	var snapshot byte[>..]=[]; edit::save(snapshot); let history=edit::CUR; edit::OMIT.resize(edit::NEXT,false); edit::OMIT[id]=true; let generation=edit::GENERATION;
+	check(finder::related(id)<0,"hidden actor has no workspace jump");
+	check(turntable::build(catalog::index("Kit/Props/House"),sample),"build asset preview");
+	var after byte[>..]=[]; edit::save(after); check(after[..]==snapshot[..] && edit::CUR==history && generation==edit::GENERATION,"asset preview preserves history and contents");
+	print("preview revision ",before," -> ",edit::REVISION,", hidden=",edit::filtered(id));
+	check(edit::REVISION==before && edit::filtered(id),"asset preview preserves revision and layer filter");
+	edit::reset(); for j in 7000 { var actor=edit::ent(edit::CUBE,str("Window",j)[..]); actor.props="tex:wood metal:.7"; let _id=edit::add(actor); }
+	let start=time_ns(); catalog::refresh(folder[..]); let scan=time_ns()-start; var keys byte[..240][>..]=[]; for entry in catalog::ITEMS { keys.push(entry.key); }
+	let fast=time_ns(); catalog::refresh(folder[..],false); let lite=time_ns()-fast; var same=keys.len==catalog::ITEMS.len; for entry,j in catalog::ITEMS { if j>=keys.len || keys[j][..]!=entry.key[..] || entry.refs.len!=0 { same=false; } }
+	check(same,"accelerated catalog retains every asset in order"); let t=time_ns(); let found=top("Window5177",finder::ACTOR,5178); let elapsed=time_ns()-t; check(found,"exact match across 7000 actors");
+	print("7000 actors    Full catalog ns ",scan,"    Quick Find catalog ns ",lite,"    Search ns ",elapsed);
+	finder::search("window",finder::ACTOR,0,-1); check(finder::HITS.len==7000 && finder::HITS[6999].id==7000,"stable ties across 7000 actors");
+	let begin=time_ns(); var n=0; for j in 10000 { var k=j%finder::DEMOS.len; if k==desk::STORY { k=desk::LOGIC; } if finder::classify(finder::DEMOS[k])==k { n+=1; } }
+	print("warm routing ns per phrase ",(time_ns()-begin)/10000); check(n==10000,"ten thousand warm draft requests match their workspaces");
+}
+```

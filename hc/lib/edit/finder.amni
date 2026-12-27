@@ -1,0 +1,201 @@
+import std;
+import math;
+import os;
+import edit.scene;
+import edit.desk;
+import edit.catalog;
+import edit.idea;
+import edit.projects;
+import edit.takes;
+import edit.soil;
+import edit.poly;
+import edit.widgets;
+import edit.routing;
+import edit.plumes;
+import edit.kinetics;
+import edit.people;
+namespace finder;
+let ALL=0; let SPACE=1; let ACTOR=2; let ASSET=3; let COMMAND=4; let LOCAL=5;
+let TABS=["All","Workspaces","Actors","Content","Commands","Local drafts"];
+let ICONS=["find","layers","cube","folder","terminal","spark"];
+let LABELS=["","Workspace","Actor","Content","Command","Local draft"];
+let INFO=["Build and arrange your scene","Connect events and actions","Design procedural surfaces","Direct shots and animation","Write conversations and quests","Sculpt and paint the landscape","Build an in-game interface","Paint trees and ground cover","Design particles and trails","Pose and animate a character","Build and edit meshes","Mix lights and set the time of day","Simulate and bake collisions","Edit and rehearse patrols"];
+let RELATED=["world transform hierarchy outliner scene objects","blueprint script code programming events gameplay nodes wires graph","shader surface textures procedural graph nodes","movie cinematic storyboard film camera sequencer animation","dialogue narrative choices quest conversation","landscape sculpt mountain brush heightmap paint","overlay heads up display widget menu interface screen designer ui","forest trees scatter nature vegetation grass plants","niagara effects fx particles emitter smoke fire explosion","character skeleton bones animation pose skin","geometry modeling modelling mesh polygon extrude shape","light sky environment exposure shadow shadows sun","rigid body constraint simulation collision gravity joint","patrol navigation navmesh crowd ai pathfinding path waypoints"];
+let KEYS=["","","","","","","","Shift + 3","Shift + 4","Shift + 5","Shift + 7","Shift + 8","Shift + 9","Shift + 0"];
+let DEMOS=["ring of 9 radius 11","On touch heal 2","rusty copper","push in","","raise radius 7 strength 2","health bar top left","autumn forest","blue comet with pink sparks on death","wave hand","hollow pipe","golden sunset","bouncy rubber","patrol the perimeter"];
+let TOPICS=[
+	idea::Style { "array","grid ring line row stairs copies radius spacing layout" },
+	idea::Style { "logic","touch press points heal toggle damage win score key spawn click event" },
+	idea::Style { "material","rusty copper stone marble brick bricks rock wood weathered tile metal" },
+	idea::Style { "shot","dolly crane push pull orbit truck camera pan cinematic tracking" },
+	idea::Style { "story","dialogue choice conversation" },
+	idea::Style { "terrain","raise lower sculpt soften brush flatten smooth height strength" },
+	idea::Style { "hud","bar health label text button widget compass minimap corner interface" },
+	idea::Style { "foliage","pine meadow trees leaves autumn forest flowers grove grass snowy firs" },
+	idea::Style { "particles","comet sparks particle smoke firework explosion fire trail magic rain" },
+	idea::Style { "pose","wave hand wrist finger kneel fist elbow pointing gesture arm" },
+	idea::Style { "model","lighthouse pawn chess hollow pipe column vase bottle mesh tower" },
+	idea::Style { "lighting","sunrise sunset moonlit golden daylight moonlight noon dusk night dawn" },
+	idea::Style { "physics","bouncy rubber ball heavy crate iron friction spring slippery ice" },
+	idea::Style { "patrol","perimeter path sentry shuttle loop crossing route guard circuit" }
+];
+struct Action { name const byte[:],icon const byte[:],keys const byte[:],about const byte[:] }
+let OPS=[
+	Action { "Content Browser","folder","Ctrl + B","Browse, import and organize project assets" },
+	Action { "Project library","folder","Ctrl + O","Open projects and playable samples" },
+	Action { "World settings","sun","","Inspect the sky, rendering and gravity" },
+	Action { "Scene layers","layers","Ctrl + L","Manage visibility and group actors" },
+	Action { "Output Log","terminal","","Run commands and inspect agent edits" },
+	Action { "Frame selection","frame","F","Focus the camera on the selection" },
+	Action { "Four viewports","grid","Shift + Space","Toggle split view in the level editor" },
+	Action { "Maximize viewport","wide","F11","Hide or restore the editor panels" },
+	Action { "Toggle snapping","grid","","Align transforms to increments" },
+	Action { "Toggle HUD","eye","","Preview the game interface in the level" },
+	Action { "Save scene","save","Ctrl + S","Write changes to the active project" },
+	Action { "Undo","undo","Ctrl + Z","Undo the last scene edit" },
+	Action { "Redo","redo","Ctrl + Y","Restore an undone edit" },
+	Action { "Play in editor","play","F5","Launch the current game" },
+	Action { "Array preview","grid","","Arrange copies of the selection" },
+	Action { "Create prefab","cube","","Capture the selection as a reusable asset" },
+	Action { "Support the Developer","spark","","Open the supporter leaderboard" },
+	Action { "Restore layout","wide","Ctrl + 0","Reset panel sizes and visibility" },
+	Action { "Opening view","frame","","Return to the opening camera" },
+	Action { "New project","plus","","Choose a game template" },
+	Action { "Duplicate selection","cube","Ctrl + D","Copy the selected objects" },
+	Action { "Group selection","layers","Ctrl + G","Make a parent for the selected objects" },
+	Action { "Ungroup selection","layers","Ctrl + Shift + G","Dissolve a plain group" },
+	Action { "Show all layers","eye","Ctrl + H","Restore actor visibility in the level" },
+	Action { "Storyboard","film","","Open camera cards and shot controls" },
+	Action { "Render sequence","film","","Review frame range and render settings" },
+	Action { "Save current view","save","","Add a bookmark with this camera" },
+	Action { "Perspective","cube","Alt + 1","Switch the active level viewport" },
+	Action { "Top view","cube","Alt + 2","Switch the active level viewport" },
+	Action { "Front view","cube","Alt + 3","Switch the active level viewport" },
+	Action { "Right view","cube","Alt + 4","Switch the active level viewport" },
+	Action { "Bottom view","cube","Alt + 5","Switch the active level viewport" },
+	Action { "Back view","cube","Alt + 6","Switch the active level viewport" },
+	Action { "Left view","cube","Alt + 7","Switch the active level viewport" }
+];
+let HEADER="Helium Forge Layout 1\n";
+struct Panel { side int=0,detail int=0,shelf int=0,hidden int=0 }
+var PANELS=[Panel {};14]; var PINS int[>..]=[]; var RECENT int[>..]=[]; var ERROR byte[>..]=[];
+fn index(ids const int[:],k int) int { for v,j in ids { if v==k { return j; } } -1 }
+fn recent(k int) {
+	var a int[>..]=[]; a.push(k); for v in RECENT { if k!=v { a.push(v); } } RECENT=copy(a);
+}
+fn order(page int) int[>..] {
+	var a=copy(PINS); if index(a[..],page)<0 { a.push(page); }
+	for k in RECENT { if index(a[..],k)<0 { a.push(k); } }
+	for k in desk::MODES.len { if index(a[..],k)<0 { a.push(k); } }
+	a
+}
+fn strip(page int,count int) int[>..] {
+	var a=order(page); let n=clamp(count,1,a.len);
+	while a.len>n { a.pop(); } if index(a[..],page)<0 { a[n-1]=page; } a
+}
+fn pin(k int) {
+	if k<0 || k>=desk::MODES.len { return; }
+	let j=index(PINS[..],k); if j<0 { PINS.push(k); } else { for i in j..PINS.len-1 { PINS[i]=PINS[i+1]; } PINS.pop(); }
+}
+fn reset() { for k in PANELS.len { PANELS[k]=Panel {}; } }
+fn defaults() { reset(); RECENT.clear(); PINS.clear(); for k in [desk::LEVEL,desk::LOGIC,desk::MATERIAL,desk::SEQUENCE] { PINS.push(k); } }
+fn encode() byte[>..] {
+	var t=str(HEADER,"pins"); for k in PINS { t.append(str(" ",desk::MODES[k])); } t.push(10);
+	for p,k in PANELS { t.append(str(desk::MODES[k]," ",p.side," ",p.detail," ",p.shelf," ",p.hidden,"\n")); } t
+}
+fn mode(s const byte[:]) int { for v,k in desk::MODES { if v==s { return k; } } -1 }
+fn decode(t const byte[:]) bool {
+	if !starts_with(t,HEADER) || t.len>4095 { return false; }
+	var ids int[>..]=[]; var sizes=[Panel {};14]; var seen=[false;14]; var first=true;
+	for line in split(t[HEADER.len..],10) {
+		if line.len==0 { continue; } let a=split(line,32); if a.len==0 { return false; }
+		if first {
+			if a[0]!="pins" { return false; } first=false;
+			for j in 1..a.len { let k=mode(a[j]); if k<0 || index(ids[..],k)>=0 { return false; } ids.push(k); }
+		} else {
+			let k=mode(a[0]); if k<0 || seen[k] || a.len!=5 { return false; } seen[k]=true; var v=[0;4];
+			for j in 4 { if a[j+1].len>5 { return false; } let x,ok=parse_int(a[j+1]); if !ok || x<0 || x>9999 || j==3 && x>7 { return false; } v[j]=x; }
+			sizes[k]=Panel { v[0],v[1],v[2],v[3] };
+		}
+	}
+	if first { return false; } PINS=copy(ids); PANELS=sizes; true
+}
+fn path() byte[>..] { str(projects::HOME[..],"/.forge-layout") }
+var SAFE=true;
+fn load() {
+	defaults(); ERROR.clear(); SAFE=true; if projects::HOME.len<2 { return; } let file=path(); if !file_exists(file[..]) { return; }
+	var t byte[>..]=[]; SAFE=read_file_range(file[..],0,4097,t) && decode(t[..]);
+	if !SAFE { ERROR=str("Unknown layout file. Changes stay in this session."); }
+}
+fn persist() bool {
+	if !SAFE { return false; } if !projects::ready() { ERROR=str("Cannot save layout. Changes stay in this session."); return false; } let file=path(); var old byte[>..]=[];
+	if file_exists(file[..]) && (!read_file_range(file[..],0,HEADER.len,old) || old[..]!=HEADER) { SAFE=false; ERROR=str("Unknown layout file. Changes stay in this session."); return false; }
+	let t=encode(); let ok=write_file_atomic(file[..],t[..]); ERROR.clear(); if !ok { ERROR=str("Cannot save layout. Changes stay in this session."); } ok
+}
+struct Hit { group int,id int,score int }
+var HITS Hit[>..]=[]; var COUNT=[0;7]; var SCOPE=0; var POS=0; var FIRST=0; var PROMPT byte[>..]=[]; var AI=idea::Rank {};
+fn lower_text(s const byte[:]) byte[>..] { var a byte[>..]=[]; for c in s { a.push(lower(c)); } a }
+fn match_(s const byte[:],t const byte[:]) int {
+	if s.len==0 || t.len>s.len { return 0; }
+	let j=find(s,t); if j==0 { return if s.len==t.len { 11 } else { 9 }; }
+	if j>0 { return if !isalpha(s[j-1]) { 8 } else { 7 }; }
+	if t.len<3 || s[0]!=t[0] { return 0; }
+	var i=0; for c in s { if c==t[i] { i+=1; if i==t.len { return 3; } } } 0
+}
+var TERMS byte[>..][>..]=[];
+fn add(group int,id int,name const byte[:],about const byte[:],priority int=0) {
+	var score=0;
+	if TERMS.len>0 {
+		let s=lower_text(name); var extra byte[>..]=[]; score=11;
+		for t in TERMS {
+			var rank=match_(s[..],t[..]); if rank==0 { if extra.len==0 { extra=lower_text(about); } if !contains(extra[..],t[..]) { return; } rank=5; }
+			score=min(score,rank);
+		}
+		if TERMS.len>1 && s[..]==PROMPT[..] { score=11; }
+	}
+	COUNT[group]+=1; COUNT[0]+=1; if SCOPE==0 || SCOPE==group { HITS.push(Hit { group,id,score*4+priority }); }
+}
+fn classify(s const byte[:]) int { if s.len==0 || s.len>700 { return -1; } let ts=idea::words(s);
+	for w in ts { let t=w[..]; if t=="not" || t=="no" || t=="dont" || t=="don" || t=="never" || t=="without" || t=="except" || t=="avoid" { return -1; } }
+	var y=idea::scores(AI,false,ts[..],TOPICS[..]); for topic,j in TOPICS { for w in ts { if w[..]==topic.name && j<y.len { y[j]-=1.0; break; } } } let k=idea::winner(y[..]); if k==desk::STORY { -1 } else { k } }
+fn related(id int) int {
+	let i=edit::idx(id); if i<0 { return -1; } let e=edit::E[i];
+	if edit::obscured(e) || edit::filtered(id) || takes::bookmark(e) { return -1; }
+	if routing::agent(e) { return desk::ROUTES; }
+	if edit::lamp(e.kind) || e.kind==edit::WORLD { return desk::LIGHTING; }
+	if e.kind==edit::TERRAIN { return desk::TERRAIN; }
+	if widgets::kind(e)>=0 { return desk::HUD; }
+	if people::is(e) { return desk::RIG; }
+	if poly::owned(e) { return desk::MODEL; }
+	if kinetics::editable(e) && kinetics::mode(e)==1 { return desk::PHYSICS; }
+	if plumes::active(e) { return desk::VFX; }
+	if e.kind==edit::CAMERA { return desk::SEQUENCE; }
+	if desk::mesh(e) { return desk::MATERIAL; }
+	-1
+}
+fn listed(e const edit::Ent&) bool { !(soil::hidden(e) || takes::target(e)!=takes::NONE || e.kind==edit::RULE && (edit::has(e.props[..],"joint") || edit::has(e.props[..],"flow") || poly::part(e))) }
+fn search(query const byte[:],tab int,page int,sel int) {
+	HITS.clear(); TERMS.clear(); POS=0; FIRST=0; SCOPE=tab; for k in COUNT.len { COUNT[k]=0; }
+	PROMPT=lower_text(trim(query)); for t in split(PROMPT[..],32) { if t.len>0 { TERMS.push(str(t)); } }
+	let a=order(page); for j,k in a { let id=if tab==SPACE && TERMS.len==0 { k } else { j }; add(SPACE,id,desk::MODES[id],str(INFO[id]," ",RELATED[id])[..],if TERMS.len==0 { 0 } else { 1 }); }
+	for op,k in OPS { add(COMMAND,k,op.name,str(op.about," ",op.keys)[..]); }
+	for e in edit::E {
+		if !listed(e) { continue; } let j=edit::idx(e.parent); let kind=edit::kind_name(e.kind); let parent=if j<0 { "" } else { edit::E[j].name[..] };
+		add(ACTOR,e.id,e.name[..],str(kind," ",parent," ",e.props[..])[..],if sel==e.id { 3 } else { 0 });
+	}
+	for a_,k in catalog::ITEMS { add(ASSET,k,a_.name[..],str(catalog::TYPES[a_.kind]," ",a_.tags[..]," ",a_.key[..])[..],if a_.favorite { 1 } else { 0 }); }
+	let choice=if TERMS.len>0 { classify(query) } else { -1 };
+	for demo,k in DEMOS {
+		if demo.len==0 || TERMS.len>0 && choice!=k { continue; }
+		COUNT[LOCAL]+=1; COUNT[0]+=1; if tab==LOCAL || tab==ALL { HITS.push(Hit { LOCAL,k,if TERMS.len>0 { 39 } else { 0 } }); }
+	}
+	var buckets=[0;49]; for h in HITS { buckets[h.score]+=1; }
+	var total=0; for j in buckets.len { let k=buckets.len-1-j; let n=buckets[k]; buckets[k]=total; total+=n; }
+	var out Hit[>..]=[]; out.resize(HITS.len,Hit { 0,0,0 }); for h in HITS { out[buckets[h.score]]=h; buckets[h.score]+=1; } HITS=copy(out);
+}
+fn move_to(k int,rows int) {
+	POS=clamp(k,0,max(0,HITS.len-1)); FIRST=clamp(FIRST,max(0,POS-rows+1),min(POS,max(0,HITS.len-rows)));
+}
+fn action(h Hit) const byte[:] {
+	if h.group==SPACE { "Open workspace" } else if h.group==ACTOR { let j=edit::idx(h.id); if j>=0 && takes::bookmark(edit::E[j]) { "Go to bookmark" } else { "Select in Level" } } else if h.group==COMMAND { "Run command" } else if h.group==LOCAL { "Review in editor" } else if catalog::ITEMS[h.id].kind==catalog::LEVEL { "Show in Content" } else if catalog::ITEMS[h.id].kind==4 || catalog::ITEMS[h.id].kind==catalog::IMAGE { "Apply to selection" } else { "Place in level" }
+}

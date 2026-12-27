@@ -92,19 +92,20 @@ fn border(target gfx::Texture,w int,h int,i int) {
 fn projection(c edit::Cam) gfx::mat4 {
 	let y=c.ortho*0.5; let x=y*c.w/c.h; gfx::ortho(-x,x,-y,y,0.1,2100.0)
 }
-fn render(target gfx::Texture,c edit::Cam,k int) {
-	let debug_=s3d::debug_view; s3d::debug_view=DEBUG[SHADES[k]];
-	if c.ortho<=0.0 { s3d::render(target); s3d::debug_view=debug_; return; }
+fn render(target gfx::Texture,c edit::Cam,k int= -1) {
+	let portrait=k<0;
+	let debug_=s3d::debug_view; s3d::debug_view=if portrait { 0 } else { DEBUG[SHADES[k]] };
+	if !portrait && c.ortho<=0.0 { s3d::render(target); s3d::debug_view=debug_; return; }
 	let sky=s3d::sky; let sun=s3d::sun; let view=s3d::view; let look=s3d::look; let on=s3d::capturing; let ao=s3d::ssgi_on; let gi=s3d::gi_on; let ssr=s3d::ssr_on;
 	let vm=s3d::view_mat; let pm=s3d::proj_mat; let vp=s3d::view_proj; let nj=s3d::view_proj_nj; let tmp=s3d::temporal; let used=s3d::temporal_used; let matte=s3d::matte_live; let plain=s3d::ml_plain;
 	s3d::view=s3d::Camera { eye:c.eye,target:c.target,up:c.up,fov_y:c.fov_y,near:0.1,far:2100.0 };
-	s3d::view_mat=gfx::look_at(c.eye,c.target,c.up); s3d::proj_mat=projection(c);
+	s3d::view_mat=gfx::look_at(c.eye,c.target,c.up); s3d::proj_mat=if portrait { gfx::perspective(c.fov_y,c.w/c.h,0.1,2100.0) } else { projection(c) };
 	s3d::view_proj=gfx::mul(s3d::proj_mat,s3d::view_mat); s3d::view_proj_nj=s3d::view_proj;
 	s3d::capturing=true; s3d::temporal=0; s3d::temporal_used=false; s3d::matte_live=false; s3d::ml_plain=true; s3d::ssgi_on=false; s3d::ssr_on=false; s3d::gi_on=false;
 	s3d::sun.shadows=false; s3d::sun.virt=false; s3d::sky.draw=false; s3d::sky.backdrop_on=true; s3d::sky.backdrop=float3 { 0.011,0.017,0.029 };
 	s3d::look.bloom=0.0; s3d::look.auto_exposure=false; s3d::look.ssao=false;
 	var hidden int[>..]=[]; var fields int[>..]=[];
-	if elevation(c) {
+	if !portrait && elevation(c) {
 		for a,i in editview::LIVE { let j=edit::idx(a.id); if j<0 || !s3d::items[i].visible { continue; } let t=edit::E[j].kind; if t==edit::TERRAIN || t==edit::WATER { hidden.push(i); s3d::items[i].visible=false; } }
 		for a,i in s3d::instances { if a.visible { fields.push(i); s3d::instances[i].visible=false; } }
 	}

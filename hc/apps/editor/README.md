@@ -56,6 +56,8 @@ The world stores `nav:radius,height,step,slope` in meters and degrees. Each patr
 
 ### Record a workspace walkthrough
 
+In `EDIT_MOUSE`, mix pointer samples with `tap.Ctrl+K`, `type.scout`, `tap.Down` and `tap.Return`. Text samples turn underscores into spaces. Use `tap.Shift+Return` for a secondary action. Keyboard samples run through the editor input handlers.
+
 For headless UI captures set `EDIT_SHOT` to the final screenshot and `EDIT_RECORD` to an existing writable directory with an absolute path. Forge creates a new numbered take in its `Renders` folder. It saves one PNG per frame at a fixed 24 fps after ten warmup frames. The capture includes the editor panels and a pointer when a mouse script is present. It has no audio.
 
 For example, from the extracted Linux folder run `EDIT_SHOT="$PWD/patrol.png" EDIT_RECORD="$PWD" EDIT_SIZE=1478x974 EDIT_VIEW=routes EDIT_MOUSE="61,739,1 61,739,0" EDIT_FRAMES=131 ./Helium-Forge Citadel.forge`. The two mouse samples press and release **Rehearse**. The numbered frames start at `Editor-00001.png`. Use a copy of your project for scripts that perform edits or save files.
@@ -69,6 +71,31 @@ Open [Cascade](Cascade.forge) and choose **Physics** or press **Shift+9**. Press
 - **Keep poses** makes the displayed transforms the starting poses for the whole scene. Launch velocities and dynamics remain in the scene. **Bake selected** or **Bake all** replaces dynamics through the current frame with editable linear keys and opens **Sequence**. Choose **Play at game start** and **Hold end** there to play the take once in the game. **Ctrl+Z** undoes the whole operation. A bake stops before making changes if a body has a conflicting track, scripted motion, a moving parent or an external joint that depends on it. A single bake can create up to 2,077 keys.
 
 The preview uses the gameplay solver at 60 Hz with four substeps. It runs without scripts or a player. Recording lasts up to 12 seconds and supports up to 257 dynamic bodies. The impact list keeps the first 8,192 qualifying contacts. Editing the scene, entering Play or leaving Physics clears the recording. Save after keeping poses or baking keys to preserve the result.
+
+## Quick Find and workspace layout
+
+Press **Ctrl+K** or click the search field at the top of the editor. Choose **Workspaces** on the second row for a grid of every editor. On narrow windows this button is a grid icon. Opening a workspace keeps the current scene. The artwork illustrates the tools.
+
+- Type a name, a few letters in order or a combination like `scout visor`. Use **Tab** and **Shift+Tab** to change categories. Use the arrow keys to select a result and **Enter** to open it. Click a result to run it directly. **Escape** or a click outside closes Quick Find.
+- **Actors** searches the Outliner by name, type, parent and properties. Select an actor to see it in Level. A saved view restores its camera. Hidden actors stay hidden. When a matching workspace is available, use its button or press **Shift+Enter**. For example, search for Scout in Citadel and choose Routes to edit that patrol.
+- **Content** lists built-in and project assets. Use **Browse** to locate one in the Content Browser. The main action places an asset at the camera target or applies a material to the selection. Undo with **Ctrl+Z**. Press **Shift+Enter** to browse instead of placing an asset.
+- **Commands** searches by name, description or shortcut. Try `four viewports`, `create prefab`, `storyboard` or `support`. The panel shows what the command does before you run it.
+
+Drag across a 3D preview to orbit and use the wheel to zoom. The preview includes supported child objects. Some actors have no mesh. On short screens the actor inspector prioritizes properties.
+
+### Personalize the editor
+
+Click a star on a workspace card to pin or unpin it. Right-click a tab in the toolbar for the same action. The toolbar shows pinned workspaces first and fills remaining slots with recent workspaces. The current workspace always has a tab. Unpin and pin again to move a favorite to the end of the pinned list.
+
+Choose **Layout** in Quick Find to show or hide the left panel, inspector and shelf for the current workspace. Click panels in the preview or use their buttons. Logic uses the full height for its graph. Drag panel borders in the editor to resize. Press **Escape** during a drag to cancel. **Reset this workspace** restores its panels. **Ctrl+0** in the editor resets panels across workspaces and keeps pins. **F11** gives a temporary full viewport.
+
+Pins, panel sizes and visibility live in `.forge-layout` under the project library folder. Set `FORGE_PROJECTS` to choose a different library. Recent workspaces last for the session. Layout edits leave the scene and undo history untouched.
+
+### Local drafts
+
+Open **Local drafts** for examples or type a short request in Quick Find. Try `patrol the perimeter` in Citadel, `bouncy rubber` in Cascade or `wave hand` in Beacon. The on-device classifier matches a request to an editor. Select the proposal to review the result there. The scene changes when you use the tool's apply, placement or paint controls. For lighting choose **Relight** to apply the suggested look.
+
+This search uses local text matching and a small quantized classifier. It sends no prompts to a provider. An unclear request can return no draft. Some tools require a compatible selection, such as a character for Rig or a patrol for Routes.
 
 ## Editor workspace
 
@@ -84,6 +111,7 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 | W, E, R | Move, rotate or scale |
 | F | Frame the selection |
 | F11 | Expand the viewport or restore the panels |
+| Ctrl+K | Find commands, workspaces, actors, assets and local drafts |
 | Drag a panel border | Resize the Outliner, inspector or lower panel |
 | Ctrl+0 | Restore default panel sizes |
 | Ctrl+Space | Toggle the content shelf |
