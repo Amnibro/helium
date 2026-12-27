@@ -1,0 +1,48 @@
+use std
+into previews.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import edit.library;
+import edit.scene;
+import edit.lang;
+import edit.view;
+import edit.kits;
+fn starter(k int,cam edit::Cam&,id int&) {
+	let game = kits::GAMES[k]; lang::LEAD.clear(); lang::VARS.clear(); lang::ERR.clear(); let t = lang::shaped(kits::text(game.name),"");
+	cam.eye = float3 { 9.0,7.0,14.0 }; cam.target = float3 { 0.0,0.5,0.0 }; cam.fov_y = 0.9;
+	for l in split(t[..],10) { if !lang::exec(l,cam,id) { print(game.name," ",lang::ERR[..]); exit(1); } }
+	for e in edit::E { if !edit::has(e.props[..],"player") || game.name == "boardwalk" { continue; }
+		let m = edit::world(e.id); cam.target = float3 { m.c3.x,m.c3.y+1.0,m.c3.z-1.0 }; cam.eye = cam.target + (if game.name == "mystery" { float3 { 0.7,1.1,3.4 } } else if game.name == "racer" { float3 { -3.0,3.0,8.0 } } else { float3 { 1.0,2.1,5.0 } }); break;
+	}
+	if game.name == "puzzle" || game.name == "maze" { cam.eye = cam.target + float3 { 3.0,11.0,4.0 }; }
+	if game.name == "boardwalk" { cam.eye = float3 { 1.0,7.0,19.0 }; cam.target = float3 { 1.0,0.5,0.0 }; }
+	editview::camera(cam); editview::sync();
+}
+fn main() {
+	if (arg_count() != 2 && arg_count() != 3) || !gfx::open_headless(64, 64) { print("usage: previews browser.png  or  previews starters.png games"); exit(1); }
+	var path byte[>..] = []; arg(1, path); library::load(); let games = arg_count() == 3; let w = if games { 420 } else { library::WIDTH }; let h = if games { 189 } else { library::HEIGHT }; let cols = if games { 3 } else { library::COLS }; let n = if games { kits::GAMES.len } else { library::ITEMS.len };
+	var g = gfx::Shot { w: w * cols, h: h * ((n+cols-1)/cols), .. }; g.px.resize(g.w * g.h * 4, 0);
+	let t = gfx::render_target(w, h, gfx::RGBA8); editview::sky(); editview::size(w, h);
+	var cam = edit::Cam { eye: float3 { 1.0, 1.0, 2.0 }, target: float3 { 0.0, 0.0, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.57, w: w as f32, h: h as f32 };
+	for k in n {
+		edit::reset(); var id = -1;
+		if games { starter(k,cam,id); for j in 3 { s3d::render(t); gfx::flush(); } }
+		else { let a = library::ITEMS[k]; if !lang::exec(a.line[..], cam, id) { print(a.name[..], " ", lang::ERR[..]); exit(1); }
+		editview::sync(); let i = edit::idx(id); let e = edit::E[i]; let lo, hi = s3d::asset_box(editview::asset(e));
+		let span = (hi - lo) * e.s; cam.target = e.t + (lo + hi) * e.s * 0.5;
+		let radius = max(max(span.x as real, span.z as real) * 0.97, span.y as real + (span.x + span.z) as real * 0.24) as f32;
+		let dir = linalg::unit3(if a.group == 3 || e.kind == edit::MODEL { float3 { 0.27, 0.1, -1.0 } } else { float3 { 0.59, 0.49, 1.0 } }); cam.eye = cam.target + dir * (if a.group == 4 { 2.11 } else { radius * 2.11 });
+		editview::camera(cam); s3d::sky.draw = false; s3d::sky.backdrop_on = true; s3d::sky.backdrop = float3 { 0.027, 0.034, 0.047 }; s3d::sun.shadows = false; s3d::temporal = 0; s3d::look.auto_exposure = false; s3d::look.bloom = 0.17;
+			s3d::render(t); gfx::flush(); }
+		var src = gfx::grab(t); g.pf = src.pf;
+		for y in h { let dst = ((k / cols * h + y) * g.w + k % cols * w) * 4; for x in w * 4 { g.px[dst + x] = src.px[y * w * 4 + x]; } }
+		if games || library::ITEMS[k].group == 3 || k % cols == cols - 1 { editview::reset(); }
+	}
+	if !gfx::save_shot(g, path[..]) { exit(1); } print("Rendered ", n, " content previews."); editview::reset(); gfx::close();
+}
+```

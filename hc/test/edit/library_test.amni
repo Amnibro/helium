@@ -1,0 +1,23 @@
+import std;
+import os;
+import gfx;
+import gfx.codec_png;
+import edit.scene;
+import edit.lang;
+import edit.library;
+import edit.kits;
+fn check(ok bool, name const byte[:]) { if !ok { print("FAIL ",name); exit(1); } }
+fn main() {
+	library::load(); let n = library::ITEMS.len; library::load(); check(n == library::ITEMS.len && n > 0,"stable catalog");
+	var px byte[>..] = []; let w,h,ok = codec_png::decode(embed_file("../../apps/editor/browser.png"),px); check(ok && w == library::WIDTH*library::COLS && h == library::HEIGHT*library::rows(),"atlas size");
+	var games byte[>..] = []; let wide,high,good = codec_png::decode(embed_file("../../apps/editor/starters.png"),games); check(good && wide == 420*3 && high == 189*((kits::GAMES.len+2)/3),"starter sheet");
+	for k in kits::GAMES.len { let start = (k/3*189*wide+k%3*420)*4; check(games[start+3] > 0,"starter preview"); }
+	var cam = edit::Cam { eye: float3 { 0.0,0.0,7.0 }, target: float3 { 0.0,0.0,0.0 }, up: float3 { 0.0,1.0,0.0 }, fov_y: 0.9,w: 800.0,h: 500.0 }; var id = -1;
+	for a,j in library::ITEMS {
+		edit::reset(); id = -1; lang::ERR.clear(); check(lang::exec(a.line[..],cam,id) && edit::idx(id) >= 0 && lang::ERR.len == 0,a.name[..]);
+		let tile = (j/library::COLS*library::HEIGHT*w+j%library::COLS*library::WIDTH)*4; check(px[tile+3] > 0,"populated preview");
+		if a.tex.len > 0 { check(edit::val(edit::E[edit::idx(id)].props[..],"tex")[..] == a.tex[..],"surface token"); }
+	}
+	edit::reset(); check(lang::exec("+ cube Back @0,0,0",cam,id),"back cube"); let back = id; check(lang::exec("+ cube Front @0,0,3 hide",cam,id),"front cube");
+	check(edit::pick(cam,400.0,250.0) == id && edit::pick(cam,400.0,250.0,true) == back,"visible picking"); check(edit::reparent(back,id) && !edit::reparent(id,back) && edit::world(back).c3.z == 0.0,"hierarchy and cycle prevention"); check(edit::undo() && edit::E[edit::idx(back)].parent == -1,"undo reparent"); print("PASS ",n," content items, ",kits::GAMES.len," starter previews, visible picking and parenting");
+}

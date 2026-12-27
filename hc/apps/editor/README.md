@@ -12,7 +12,7 @@ hc hc/apps/editor/editor.amni
 
 Pick a starter game, press **F5** to play and **Escape** to stop. Your scene goes back to how it was when play ends.
 
-In **New**, type `Race cars in the snow for 5 laps` and press **Suggest**. Check the proposed game, theme and settings before pressing **Create**. The same request in the command field starts with `idea` and prints `new racer theme=snow laps=5` for review.
+In **New**, type `Race cars in the snow for 5 laps` and press **Suggest**. Check the proposed game, theme and settings before pressing **Create game**. The same request in the command field starts with `idea` and prints `new racer theme=snow laps=5` for review.
 
 Suggestions run on your CPU. Forge builds a small word classifier from the game titles and [English examples](../../lib/edit/kits/ideas.txt). It uses Helium's signed 8-bit linear layer to rank games and themes separately. A second pass reads supported counts such as laps, gems and houses. Unknown words are ignored. A tie or a weak match asks for a clearer goal. It can select built-in games and settings. It cannot invent a new mechanic. There is no network request or API fee for this step. A separate agent can still bill for its own model use.
 
@@ -22,7 +22,26 @@ Forge listens for agents on `http://127.0.0.1:41770/mcp`, on this computer only.
 claude mcp add --transport http forge http://127.0.0.1:41770/mcp
 ```
 
-The agent gets one tool named `forge`. **Pause agents** in the window stops it at any time.
+The agent gets one tool named `forge`. **Pause agents** in Output Log stops it at any time.
+
+## Editor workspace
+
+**Content** shows the props, gameplay objects, shapes, people and materials included with Forge. Search across all categories or switch pages with the arrows. Click to add at the camera target or drag into the viewport to place on terrain or the ground plane. A material click changes the selected shape or model. Drag it onto a mesh to change the object under the pointer. Escape cancels a drag. Ctrl+Z undoes one placement or material change.
+
+**Outliner** searches names, types and properties. Expand a group with its arrow. Drag an object onto a parent to keep its world transform while attaching it. Drop it on World to detach. Spline children stay with their path during tree drags. The eye changes saved visibility, including during play. Hidden objects remain in the Outliner and can still participate in simulation.
+
+**Details** edits the selection. Expand Transform, Material, Gameplay or Advanced to adjust individual properties. Deselect to edit World Settings. Drag a slider or edit the number beside it. Use the HUD switch to inspect game overlays while editing.
+
+| Control | Action |
+| --- | --- |
+| Right drag or middle drag | Orbit or pan |
+| W, E, R | Move, rotate or scale |
+| F | Frame the selection |
+| F11 | Expand the viewport or restore the panels |
+| Ctrl+Space | Toggle the content shelf |
+| Output Log | Run commands, read results or pause agent edits |
+
+The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
 ## Start from a finished game
 
@@ -218,6 +237,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+`hc/test/edit/library_test` checks catalog entries, preview coverage and visible-only picking. For a local interaction check use `EDIT_SHOT=/tmp/forge-place.png EDIT_DO="new blank" EDIT_MOUSE="52,679 52,679,1 533,400,1 533,400 undo" ./Helium-Forge`. The log should show the house added and undone. Set `EDIT_SIZE=1024x640` for a smaller test viewport.
 
 `hc/test/edit/idea_test` checks the starter and theme combinations, example phrases, ties and unsupported requests. It also times 10,000 warm suggestions. `hc/test/edit/spline_test` checks path spacing and editing, save and reload, agent pause, scene changes and a winning playthrough of Harbor Lights.
 
