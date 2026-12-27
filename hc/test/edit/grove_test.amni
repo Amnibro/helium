@@ -1,0 +1,93 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.scene3d;
+import gfx.linalg;
+import edit.soil;
+import edit.grove;
+import edit.scene;
+import edit.view;
+import edit.lang;
+import edit.play;
+var CAM=edit::Cam { eye:float3 { 0.0,15.0,7.0 },target:float3 { 0.0,0.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:1.0,w:800.0,h:500.0 };
+var SEL= -1;
+fn check(ok bool,text const byte[:]) { if !ok { print("FAIL ",text); exit(1); } print("PASS ",text); }
+fn go(t const byte[:]) bool { lang::ERR.clear(); lang::exec(t,CAM,SEL) }
+fn redraw() { editview::camera(CAM); editview::sync(); }
+fn total(k int) int { var n=0; for p in grove::PLANTS { if p.kind==k { n+=1; } } n }
+fn equal(a const grove::Plant[:]) bool {
+	if a.len!=grove::PLANTS.len { return false; }
+	for p,i in a { let q=grove::PLANTS[i]; let u=p.m; let v=q.m;
+		if p.kind!=q.kind || p.x!=q.x || p.z!=q.z || p.solid!=q.solid || u.c3.x!=v.c3.x || u.c3.y!=v.c3.y || u.c3.z!=v.c3.z || u.c0.x!=v.c0.x || u.c0.y!=v.c0.y || u.c0.z!=v.c0.z { return false; }
+	} true
+}
+fn ideas() {
+	for w,k in grove::WORDS { check(grove::suggest(w.name).mask==1<<k,w.name); }
+	let mixed=grove::suggest("sparse autumn woodland with pines radius 11 gap 3"); check(mixed.mask==7 && mixed.radius==11.0 && mixed.gap==3.0 && mixed.density==23,"mixed species and dimensions");
+	check(grove::suggest("meadow").mask==96 && grove::suggest("forest").mask==3,"habitat suggestions");
+	for bad in ["delete forest","no rocks","forest gap -2","snow density 111","flower radius 1 radius 2","metal","grass; save","fir slope 91"] { check(grove::suggest(bad).mask==0,bad); }
+	let start=time_ns(); var n=0;
+	for j in 10000 { if grove::suggest("autumn forest radius 7").mask==7 { n+=1; } }
+	check(n==10000,"warm local palette"); print(n," local foliage drafts, ",(time_ns()-start)/10000," ns per warm request");
+}
+fn main() {
+	ideas(); var path byte[>..]=[]; if arg_count()>1 { arg(1,path); } if path[..]=="offline" { return; }
+	check(path.len>0 && gfx::open_headless(800,500),"open GPU"); editview::sky(); editview::size(800,500); play::SHUT=true;
+	check(go("+ terrain Hills *35,2,35 cells:129 height:0 crags:0"),"create base"); let id=SEL; redraw(); let before=edit::steps();
+	for bad in ["paint tree 1 0 1 3 0,0","paint none 1 77 1 7 0,0","paint oak 2 71 2 3","bad tree 3 79 3 7 0,0","fill grass 2 71 0 7","single fern 1 77 1 3 1,2 3,4","paint grass 1 77 1 0 nope","select tree 3 55 1 1 0,0"] { check(!go(str("foliage Hills ",bad)[..]) && edit::steps()==before,bad); }
+	check(go("+ scatter Existing *23,1,23 use:fir count:5 seed:7"),"legacy scatter"); redraw(); let base=s3d::inst_m.len; check(base==5,"scatter count");
+	let b=grove::Brush { mask:7,small:0.5,large:0.9,gap:1.5,radius:5.0,density:83,solid:true,.. }; let step=edit::steps();
+	grove::start(id,b); grove::extend(-9.0,-2.0); grove::extend(9.0,2.0); redraw(); let draft=copy(grove::PLANTS);
+	check(draft.len>17 && total(0)>0 && total(1)>0 && total(2)>0 && edit::steps()==step,"live stroke without history");
+	var spaced=true; var inside=true;
+	for p,i in draft {
+		for q in draft[..i] { let dx=p.x-q.x; let dz=p.z-q.z; if dx*dx+dz*dz<2.25 { spaced=false; } }
+		inside=inside && grove::covers(grove::PATH,p.x,p.z,b.radius+0.0001) && p.m.c1.y>=0.499 && p.m.c1.y<=0.901;
+	}
+	check(spaced && inside,"minimum separation, stroke bounds and scale"); check(s3d::inst_m.len==base+draft.len && editview::SPOTS.len==base+draft.len,"GPU and collision matrices");
+	grove::cancel(); redraw(); check(grove::PLANTS.len==0 && s3d::inst_m.len==base && edit::steps()==step && editview::SPOTS.len==base,"preview cancel preserves other batches");
+	grove::start(id,b); grove::extend(-9.0,-2.0); grove::extend(9.0,2.0); let stroke=grove::finish(); redraw(); check(stroke>0 && equal(draft[..]) && edit::steps()==step+1,"committed preview is identical");
+	let t=gfx::render_target(800,500,gfx::RGBA8); s3d::render(t); gfx::finish(); var shown=0;
+	for k in editview::SET_BASE..s3d::instances.len { shown+=s3d::instance_drawn(k,0)+s3d::instance_drawn(k,1); }
+	check(shown>0 && s3d::instances.len==editview::SET_BASE+3,"visible grouped GPU draws"); let rev=s3d::inst_rev; redraw(); check(rev==s3d::inst_rev,"stable instances between frames");
+	check(go("foliage Hills erase fir 27 100 1 7 0,0"),"save selective erase"); redraw(); check(total(1)==0 && total(0)>0 && total(2)>0,"erase only chosen species");
+	check(edit::undo(),"undo erase"); redraw(); check(equal(draft[..]),"undo restores all transforms");
+	check(edit::redo(),"redo erase"); redraw(); check(total(1)==0 && edit::undo(),"redo retains mask"); redraw();
+	var e=edit::E[edit::idx(stroke)]; check(edit::put(e,"hide","hide"),"mute stroke"); edit::set(e); redraw(); check(s3d::inst_m.len==base && edit::undo(),"hidden layer removed"); redraw();
+	check(go("foliage Hills reapply tree+fir+maple 27 100 1 27 0,0"),"reapply variation"); redraw();
+	check(!equal(draft[..]) && grove::PLANTS.len==draft.len && grove::PLANTS[0].x==draft[0].x && editview::SPOTS.len==base,"reapply keeps positions and updates collisions");
+	check(edit::undo(),"undo reapply"); redraw(); let top=edit::steps(); let a=grove::promote(0); redraw();
+	check(a>0 && edit::E[edit::idx(a)].kind==edit::PLANT && grove::PLANTS.len==draft.len-1 && edit::steps()==top+1,"promote a single instance as an actor");
+	check(edit::undo(),"undo promotion"); redraw(); check(equal(draft[..]) && edit::idx(a)<0,"promotion undo restores one instance");
+	check(go("foliage Hills single flower 2 100 .11 3 11,11"),"single point"); redraw(); let last=grove::PLANTS.len-1;
+	check(total(5)==1 && grove::PLANTS[last].x==11.0 && grove::PLANTS[last].z==11.0,"exact single point");
+	check(go("brush Hills raise 3 5 1 11,11"),"sculpt after placement"); redraw(); let h=editview::ground(edit::idx(id),11.0,11.0); check(h>4.77 && abs(grove::PLANTS[last].m.c3.y as real-h)<0.001,"instances follow surface edits");
+	let state=copy(grove::PLANTS); check(lang::save_file(path[..]) && lang::load_file(path[..]),"save and reload"); redraw(); check(equal(state[..]),"all instances survive file round trip");
+	let n=edit::E.len; let terrain=edit::E[edit::find_name("Hills")].id; grove::start(terrain,grove::Brush { mask:17,gap:0.9,radius:1.0,.. });
+	for k in 177 { grove::extend((k-87) as real*0.15,-13.0); } let long=grove::finish(); var s=soil::Stroke {};
+	check(edit::E.len>n+1 && long>0 && soil::read_path(s,edit::E[edit::idx(long)]) && s.points.len==177,"long stroke split without losing points");
+	check(soil::move_point(long,117,float2 { 5.0,-11.0 }) && edit::undo() && edit::undo() && edit::E.len==n,"edit split stroke and undo whole stroke");
+	check(go("foliage Hills fill grass+fern 1 79 1 77"),"surface fill"); redraw(); check(total(4)>50 && total(6)>50,"instanced ground cover"); let old=copy(grove::PLANTS);
+	play::start(CAM,path[..]); check(play::ON,"enter play"); redraw(); check(equal(old[..]),"play uses editor placement"); play::stop(); redraw(); check(equal(old[..]),"stop restores foliage");
+	check(go("+ terrain Shelf @0,5,0 *35,1,35 cells:77 height:0 crags:0"),"second surface"); let two=SEL;
+	grove::start(two,grove::Brush { mode:grove::ONE,min_y:7.0,.. }); grove::extend(0.0,0.0); let _a=grove::finish(); redraw(); check(grove::terrain_total(two)==0,"height mask rejects low spots");
+	check(go("foliage Shelf single rock 1 79 1 3 0,0"),"second terrain independent"); redraw(); check(grove::terrain_total(two)==1 && grove::terrain_total(terrain)==old.len,"surface isolation");
+check(go("brush Shelf raise 7 5 1 0,0"),"sculpt slope"); redraw();
+	var prop=grove::Brush { mode:grove::ONE,mask:1<<grove::CUSTOM,asset:"rock.glb",align:true,slope:0.0,gap:0.1,.. };
+	grove::start(two,prop); grove::extend(3.0,0.0); let wall=grove::finish(); redraw(); check(wall>0 && total(grove::CUSTOM)==0,"reject a steep slope");
+	prop.slope=90.0; grove::start(two,prop); grove::extend(3.0,0.0); let stone=grove::finish(); redraw();
+	check(stone>0 && total(grove::CUSTOM)==1,"accept a mesh on the hillside"); let mesh=grove::PLANTS[grove::PLANTS.len-1];
+	check(abs(mesh.m.c1.x as real)>0.07 && grove::actor(mesh).asset[..]=="rock.glb" && editview::model(grove::actor(mesh))>=0,"custom mesh follows the surface normal");
+	check(lang::save_file(path[..]) && lang::load_file(path[..]),"reload mesh layer"); redraw();
+	check(total(grove::CUSTOM)==1 && grove::actor(grove::PLANTS[grove::PLANTS.len-1]).asset[..]=="rock.glb","mesh reference saved");
+	if arg_count()>2 {
+		var scene byte[>..]=[]; arg(2,scene); check(lang::load_file(scene[..]),"open Ember Vale"); redraw();
+		let count=edit::E.len; let grove_=copy(grove::PLANTS); check(grove_.len==288 && s3d::instances.len==9,"Ember Vale species and batches");
+		play::start(CAM,scene[..]); var report byte[>..]=[]; play::sim(report,"1 >EmberA,1.5 >EmberB,1.5 >EmberC");
+		check(play::WON && lang::get("score")==3.0,"gather three embers and win"); play::stop(); redraw();
+		check(edit::E.len==count && edit::find_name("EmberA")>=0 && equal(grove_[..]),"Ember Vale restored on stop");
+	}
+	gfx::release(t); editview::reset(); gfx::close();
+}

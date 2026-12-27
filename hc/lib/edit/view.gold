@@ -25,6 +25,7 @@ import edit.people;
 import edit.build;
 import edit.scene;
 import edit.soil;
+import edit.grove;
 import edit.takes;
 struct Mesh { path byte[..240], asset int, stamp int }
 struct Rig { id int, row int, at float3, nose float3, roll real, turn real, seen bool }
@@ -306,17 +307,51 @@ fn strew(i int) {
 			let s = (0.7 + 0.5 * r + patch * 0.3) as f32; ms.push(linalg::compose(float3 { x as f32, (y - 0.02) as f32, z as f32 }, linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, turn as f32), float3 { s, s, s })); } }
 		if ms.len > 0 { let s = s3d::add_instances(a, ms[..]); s3d::instances[s].sway = 0.25; s3d::instances[s].shadow = false; if kind == 0 { s3d::instances[s].lod_asset = tuft(blade, true); s3d::instances[s].lod_distance = 14.0; } } }
 }
+var SET_BASE= -1; var MAT_BASE=0; var TREE_BASE=0; var PROXY_BASE=0; var PLANTED uint=0;
+fn forest(one const edit::Ent&,ms const gfx::mat4[:],kin int,wood bool,detail f32) {
+	var w = stem(one); for v in kin { var part gfx::mat4[>..] = []; for q, j in ms { if j % kin == v { part.push(q); } } if part.len == 0 { continue; } let nm = str(w[..], if v > 0 { str(v) } else { str("") }); let mine = if kin > 1 { stock(nm[..]) } else { -1 }; let a = if mine >= 0 { mine } else { asset(one) }; if a<0 { continue; } let s = s3d::add_instances(a, part[..]); if one.kind == edit::PLANT && wood { crowns(a, part[..]); } s3d::instances[s].sway = if one.kind == edit::PLANT && w[..]!="rock" && w[..]!="boulder" { 0.25 } else { 0.0 }; if one.kind == edit::PLANT { let far = stock(str(nm[..], "_far")[..]); if far >= 0 { s3d::instances[s].lod_asset = far; s3d::instances[s].lod_distance = detail; } s3d::instances[s].shadow = w[..] != "grass" && w[..] != "flower"; } }
+}
+fn gardens() {
+	var key=mark(19,str(edit::SURFACES," ",grove::CHANGE," ",edit::GENERATION)[..]); var has=false;
+	for e in edit::E { if e.kind!=edit::TERRAIN { continue; } let m=edit::world(e.id); has=true;
+		key=mark(mark(key,e.props[..]),str(e.id," ",m.c0.x," ",m.c0.y," ",m.c0.z," ",m.c1.x," ",m.c1.y," ",m.c1.z," ",m.c2.x," ",m.c2.y," ",m.c2.z," ",m.c3.x," ",m.c3.y," ",m.c3.z)[..]);
+	}
+	if SET_BASE<0 {
+		SET_BASE=s3d::instances.len; MAT_BASE=s3d::inst_m.len; TREE_BASE=SPOTS.len; PROXY_BASE=s3d::gi_blockers.len;
+	} else if PLANTED==key { return; }
+	PLANTED=key; grove::PLANTS.clear(); grove::FULL=false;
+	if s3d::instances.len>SET_BASE {
+		while s3d::instances.len>SET_BASE { s3d::instances.pop(); }
+		while s3d::inst_m.len>MAT_BASE { s3d::inst_m.pop(); s3d::inst_c.pop(); }
+		while SPOTS.len>TREE_BASE { SPOTS.pop(); } while s3d::gi_blockers.len>PROXY_BASE { s3d::gi_blockers.pop(); }
+		s3d::inst_dirty=true; s3d::inst_rev+=1; s3d::gi_soon=true;
+	}
+	if !has { return; }
+	for e in edit::E {
+		if e.kind!=edit::TERRAIN || edit::has(e.props[..],"hide") { continue; }
+		let g=MADE[made(e)].ground; if g>=0 { grove::replay(LANDS[g].f,e); }
+	}
+	if grove::PLANTS.len==0 { return; } s3d::gi_soon=true;
+	var models edit::Ent[>..]=[]; var batches gfx::mat4[>..][>..]=[];
+	for plant in grove::PLANTS {
+		let one=grove::actor(plant); var slot= -1;
+		for e,k in models { if e.kind==one.kind && e.props[..]==one.props[..] && e.asset[..]==one.asset[..] { slot=k; break; } }
+		if slot<0 { slot=models.len; models.push(one); var empty gfx::mat4[>..]=[]; batches.push(copy(empty)); }
+		batches[slot].push(plant.m); if plant.solid { SPOTS.push(plant.m); }
+	}
+	for e,k in models { let wood=e.kind==edit::PLANT && gait::has_any(e.props[..],["tree","fir","maple","frost"]); forest(e,batches[k][..],1,wood,29.0); }
+}
 fn scatter() {
 	var key uint = 5; var bed uint = 7; for i in edit::E.len { let k = edit::E[i].kind; if k == edit::SCATTER || k == edit::TERRAIN || k == edit::DEF || edit::has(edit::E[i].props[..], "lush") { let e = edit::E[i]; key = mark(mark(key, str(e.t.x, " ", e.t.y, " ", e.t.z, " ", e.s.x, " ", e.s.y, " ", e.s.z)[..]), e.props[..]) ^ look_key(e); bed = mark(bed, str(key)[..]); } else if !STILL && calm(i) { let m = edit::world(edit::E[i].id); key = mark(key, str((m.c3.x * 2.0) as int, " ", (m.c3.y * 2.0) as int, " ", (m.c3.z * 2.0) as int, " ", (m.c0.x * 2.0) as int, " ", (m.c2.z * 2.0) as int)[..]); } }
-	if key == FIELD || STILL && FIELD != 0 && (BED == 0 || bed == BED) { BED = if STILL { bed } else { 0 }; return; } FIELD = key; BED = if STILL { bed } else { 0 }; s3d::clear_instances(); SPOTS.clear(); s3d::gi_blockers.clear(); s3d::gi_soon = true; var on = -1; for i in edit::E.len { if edit::E[i].kind == edit::TERRAIN { on = i; } }
+	if key == FIELD || STILL && FIELD != 0 && (BED == 0 || bed == BED) { BED = if STILL { bed } else { 0 }; return; } FIELD = key; BED = if STILL { bed } else { 0 }; SET_BASE= -1; s3d::clear_instances(); SPOTS.clear(); s3d::gi_blockers.clear(); s3d::gi_soon = true; var on = -1; for i in edit::E.len { if edit::E[i].kind == edit::TERRAIN { on = i; } }
 	for i in edit::E.len { if QUALITY > 0 && edit::has(edit::E[i].props[..], "lush") { strew(i); } if edit::E[i].kind != edit::SCATTER { continue; }
 		let e = edit::E[i]; let p = e.props[..]; var u = edit::val(p, "use"); var src = edit::find_name(u[..]); var one = edit::shape(edit::PLANT, ""); if src >= 0 && !edit::note(edit::E[src].kind) { one = edit::E[src]; } else { let _p = edit::put(one, "plant", str("plant:", if u.len > 0 { u[..] } else { "tree" })[..]); }
 		grow::seed(edit::of(p, "seed", 0, 11.0) as int); let n = clamp(edit::of(p, "count", 0, 100.0) as int, 1, 100000); let steep = cos(edit::of(p, "slope", 0, 35.0) * 0.017453292519943295); let vary = edit::of(p, "vary", 0, 0.3); let keep = edit::of(p, "flat", 0, 0.0); var ms gfx::mat4[>..] = []; let m0 = edit::world(e.id);
 		var tries = 0; while ms.len < n && tries < n * 4 { tries += 1; let lx = grow::rnd() - 0.5; let lz = grow::rnd() - 0.5; let q = linalg::point(m0, float3 { lx as f32, 0.0, lz as f32 }); if keep > 0.0 && (q.x as real - m0.c3.x as real) * (q.x as real - m0.c3.x as real) + (q.z as real - m0.c3.z as real) * (q.z as real - m0.c3.z as real) < keep * keep { continue; } var y = q.y as real; if on >= 0 { y = ground(on, q.x as real, q.z as real); let dx = ground(on, q.x as real + 0.3, q.z as real) - y; let dz = ground(on, q.x as real, q.z as real + 0.3) - y; let rise = y - edit::world(edit::E[on].id).c3.y as real; if 0.3 / sqrt(dx * dx + 0.09 + dz * dz) < steep || rise < edit::of(p, "sand", 0, -1.0e9) || rise > edit::of(p, "snowline", 0, 1.0e9) { continue; } } let sz = (1.0 + (grow::rnd() * 2.0 - 1.0) * vary) as f32; ms.push(linalg::compose(float3 { q.x, y as f32, q.z }, linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, (grow::rnd() * 6.283) as f32), one.s * sz)); }
-		if ms.len > 0 { let wood = u.len == 0 || gait::has_any(u[..], ["tree", "fir", "pine", "maple", "frost"]); let kin = if wood && one.kind == edit::PLANT && !edit::has(one.props[..], "simple") { 3 } else { 1 }; if edit::has(p, "solid") || wood { SPOTS.append(ms[..]); } var w = stem(one); for v in kin { var part gfx::mat4[>..] = []; for q, j in ms { if j % kin == v { part.push(q); } } if part.len == 0 { continue; } let nm = str(w[..], if v > 0 { str(v) } else { str("") }); let mine = if kin > 1 { stock(nm[..]) } else { -1 }; let a = if mine >= 0 { mine } else { asset(one) }; let s = s3d::add_instances(a, part[..]); if one.kind == edit::PLANT && wood { crowns(a, part[..]); } s3d::instances[s].sway = if one.kind == edit::PLANT { 0.25 } else { 0.0 }; if one.kind == edit::PLANT { let far = stock(str(nm[..], "_far")[..]); if far >= 0 { s3d::instances[s].lod_asset = far; s3d::instances[s].lod_distance = edit::of(p, "detail", 0, 27.0) as f32; } s3d::instances[s].shadow = w[..] != "grass" && w[..] != "flower"; } } }
+		if ms.len > 0 { let wood = u.len == 0 || gait::has_any(u[..], ["tree", "fir", "pine", "maple", "frost"]); let kin = if wood && one.kind == edit::PLANT && !edit::has(one.props[..], "simple") { 3 } else { 1 }; if edit::has(p, "solid") || wood { SPOTS.append(ms[..]); } forest(one,ms[..],kin,wood,edit::of(p,"detail",0,27.0) as f32); }
 	}
 }
-fn reset() { people::reset(); build::HULLS.clear(); ROW.clear(); MADE.clear(); TEXS.clear(); LANDS.clear(); LIVE.clear(); RIGS.clear(); MESHES.clear(); s3d::gi_proxy.clear(); s3d::gi_blockers.clear(); edit::BOXES.clear(); edit::FITS.clear(); FIELD = 0; SKY = 0; s3d::clear_scene(); gltf::reset(); s3d::forget(); s3d::day_bakes = 0; }
+fn reset() { people::reset(); build::HULLS.clear(); ROW.clear(); MADE.clear(); TEXS.clear(); LANDS.clear(); LIVE.clear(); RIGS.clear(); MESHES.clear(); s3d::gi_proxy.clear(); s3d::gi_blockers.clear(); edit::BOXES.clear(); edit::FITS.clear(); SET_BASE= -1; grove::PLANTS.clear(); FIELD = 0; SKY = 0; s3d::clear_scene(); gltf::reset(); s3d::forget(); s3d::day_bakes = 0; }
 fn camera(c edit::Cam) { let v = s3d::Camera { eye: c.eye, target: c.target, up: c.up, fov_y: c.fov_y, near: 0.1, far: 2100.0 }; s3d::view = if SHAKE > 0.0 { s3d::handheld(v, TIME as f32, SHAKE as f32) } else { v }; if RAIN >= 0 { fx::emitters[RAIN].pos = c.eye; fx::dirty = true; } if SNOW >= 0 { fx::emitters[SNOW].pos = c.eye; fx::dirty = true; } }
 fn clip(a int, w const byte[:]) int { let s = gltf::assets[a].animations; let n, ok = parse_int(w); if ok && n < s.count { return s.first + n; } for k in s.count { if gltf::text_of(gltf::animations[s.first + k].name) == w { return s.first + k; } } for k in s.count { var x byte[>..] = []; for c in gltf::text_of(gltf::animations[s.first + k].name) { x.push(lower(c)); } if contains(x[..], w) { return s.first + k; } } -1 }
 fn animate(k int, i int) {
@@ -362,8 +397,8 @@ fn sync_scene(isolated int= -1) {
 	indoor();
 	if isolated>=0 {
 		for k in LIVE.len { if LIVE[k].id!=isolated { s3d::items[k].visible=false; } }
-		if FIELD!=0 || s3d::instances.len>0 { FIELD=0; BED=0; s3d::clear_instances(); SPOTS.clear(); s3d::gi_blockers.clear(); s3d::gi_soon=true; } s3d::clear_decals();
-	} else { scatter(); puffs(); } DT=0.0;
+		if FIELD!=0 || s3d::instances.len>0 { FIELD=0; BED=0; SET_BASE= -1; s3d::clear_instances(); SPOTS.clear(); s3d::gi_blockers.clear(); s3d::gi_soon=true; } s3d::clear_decals();
+	} else { scatter(); gardens(); puffs(); } DT=0.0;
 }
 fn tick(dt real) { TIME += dt; DT += dt; }
 ```

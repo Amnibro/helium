@@ -1,0 +1,134 @@
+use std
+into foliage.amni
+```amni
+namespace foliage;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import ui;
+import edit.scene;
+import edit.soil;
+import edit.grove;
+import edit.view;
+import edit.studio;
+import edit.desk;
+import edit.catalog;
+import edit.turntable;
+import edit.landscape;
+let MINT=0x9ade71; let COLORS=[0xa9d879,0x75cfaa,0xffa557,0xb6d9ff,0x8ed88e,0xffb6cd,0xc7d773,0xb0c0cf,0xb89e8e,0x83b9fa];
+var THUMBS gfx::Texture[10]; var FILE byte[..240]=""; var MESH byte[..240]=""; var LAST_PROJECT= -1; var PAGE=0; var SHOW=true; var GUARD= -1; var OPEN=false;
+fn clear() {
+	for a,k in THUMBS { if a.id>0 { gfx::release(a); THUMBS[k]=gfx::Texture { 0 }; } } FILE="";
+}
+fn thumb(k int) {
+	if k==grove::CUSTOM && MESH[..]!=FILE[..] {
+		if THUMBS[k].id>0 { gfx::release(THUMBS[k]); THUMBS[k]=gfx::Texture { 0 }; } FILE=MESH;
+	}
+	if THUMBS[k].id>0 || grove::OWNER>=0 || edit::TX>0 { return; }
+	var e=edit::shape(if k==grove::CUSTOM { edit::MODEL } else { edit::PLANT },"Preview"); e.id=1;
+	if k==grove::CUSTOM { if FILE.len==0 { return; } e.asset=FILE; } else { e.props=str("plant:",grove::KEYS[k])[..]; }
+	let w=257; let h=199; let t=gfx::render_target(w,h,gfx::RGBA8);
+	let n=turntable::render(t,[e],0.57,if k<4 { 0.17 } else { 0.39 },0.93,w,h); if n>0 { THUMBS[k]=t; } else { gfx::release(t); }
+}
+fn preset(text const byte[:]) {
+	let config=grove::suggest(text); if config.mask==0 { desk::tell("Try autumn forest, snowy firs or a flower meadow"); return; }
+	landscape::PICK= -1; landscape::SEEDLING= -1; landscape::PLANT=config; PAGE=if config.mask&31==0 { 1 } else { 0 }; desk::tell("Local palette ready   /   Drag over terrain to apply");
+}
+fn mode(k int) {
+	landscape::stop(); landscape::SEEDLING= -1; landscape::PLANT.mode=k; if k==grove::PICK { landscape::PICK= -1; }
+}
+fn selected() int {
+	let j=landscape::SEEDLING; if j<0 || j>=grove::PLANTS.len || GUARD!=edit::SURFACES || grove::PLANTS[j].terrain!=landscape::TARGET { return -1; } j
+}
+fn closest(cam edit::Cam,x real,y real) int {
+	let forward,_r,_u=edit::basis(cam); let o=edit::r3(cam.eye); var best= -1; var score=39.0;
+	for p,j in grove::PLANTS {
+		if p.terrain!=landscape::TARGET { continue; }
+		let m=p.m; let a=edit::R3 { m.c3.x as real,m.c3.y as real,m.c3.z as real }; let dist=edit::rdot(forward,edit::rsub(a,o)); if dist<0.1 { continue; }
+		let b=edit::r3(linalg::point(m,float3 { 0.0,if p.kind<4 { 5.5 } else { 0.5 },0.0 })); let sx,sy=edit::project(cam,a); let tx,ty=edit::project(cam,b);
+		let err=grove::seg_dist(x,y,sx,sy,tx,ty)+min(11.0,dist*0.11); if err<score { best=j; score=err; }
+	} best
+}
+fn pick(cam edit::Cam,x real,y real,layer bool) {
+	let j=closest(cam,x,y); landscape::PICK= -1; landscape::SEEDLING= -1;
+	if j<0 { desk::tell("No painted instance here"); return; }
+	if layer { landscape::select_stroke(grove::PLANTS[j].stroke); } else { landscape::SEEDLING=j; GUARD=edit::SURFACES; }
+}
+fn plant(shift bool) {
+	let i=landscape::index(); if i<0 || !landscape::CURSOR { return; }
+	var t=landscape::PLANT; if shift { t.mode=grove::WIPE; }
+	if !grove::valid(t) { desk::tell("Choose a species and check the placement range"); return; }
+	landscape::PICK= -1; landscape::SEEDLING= -1; grove::start(landscape::TARGET,t);
+}
+fn extend() {
+	let i=landscape::index(); if i<0 || landscape::TARGET!=grove::OWNER { grove::cancel(); return; }
+	if landscape::CURSOR { let e=edit::E[i]; grove::extend((landscape::AT.x*e.s.x) as real,(landscape::AT.z*e.s.z) as real); }
+}
+fn finish() {
+	if grove::OWNER<0 { return; } let id=grove::finish();
+	if id>=0 { desk::DIRTY=true; desk::tell("Foliage stroke added   /   Ctrl + Z to undo"); }
+}
+fn bar(c ui::Context,w int,cam edit::Cam&,focus bool&) {
+	let wide=w>=557; let medium=w>=439; let extra=w>=701;
+	if !medium {
+		studio::layout(c,31.0,[0,37,37]); if ui::combo_begin_label(c,grove::TITLES[landscape::PLANT.mode],float2 { 157.0,231.0 }) {
+			desk::row(c,29.0,1); for name,k in grove::TITLES { if ui::combo_item_label(c,name,ui::TEXT_LEFT as int) { mode(k); } } ui::combo_end(c);
+		}
+	} else {
+		let a=if wide { 73 } else { 55 }; studio::layout(c,31.0,[a,a,a,a-9,a+11,a,0,if extra { 73 } else { -1 },if wide { 37 } else { -1 },35]);
+		for name,k in grove::TITLES { if studio::tool(c,"",name,landscape::PLANT.mode==k) { mode(k); } }
+		studio::label(c,"","",studio::SOFT);
+		if extra && studio::tool(c,"grid","Top") { landscape::aim(cam,0.0,0.0,true,true); }
+	}
+	if (wide || !medium) && studio::tool(c,"frame","") { landscape::aim(cam,0.0,0.0,true); }
+	if studio::tool(c,"wide","",focus) { focus= !focus; }
+}
+fn count(k int) int {
+	var n=0; for p in grove::PLANTS { if p.terrain==landscape::TARGET && p.kind==k { n+=1; } } n
+}
+fn choose(k int,solo bool) {
+	let mask=1<<k; let dirty=landscape::PLANT.mask; landscape::SEEDLING= -1;
+	if solo || k==grove::CUSTOM || dirty==1<<grove::CUSTOM { landscape::PLANT.mask=mask; } else if mask!=dirty { landscape::PLANT.mask=dirty^mask; }
+	if k==grove::CUSTOM { landscape::PLANT.asset=MESH; } else { landscape::PLANT.asset=""; }
+	if landscape::PLANT.mode==grove::PICK { mode(grove::PAINT); }
+}
+fn shelf(c ui::Context,w int,h int,solo bool) {
+	if LAST_PROJECT!=edit::GENERATION { MESH=""; LAST_PROJECT=edit::GENERATION; }
+	if landscape::PLANT.asset.len>0 { MESH=landscape::PLANT.asset; }
+	let total=if MESH.len>0 { 10 } else { 9 }; let more=w<total*91; let page=if more { 5 } else { total };
+	let start=if more { PAGE*page } else { 0 }; let n=min(total-start,page); let wide=w>775;
+	studio::layout(c,27.0,[if wide { 147 } else { 97 },0,if more { 73 } else { -1 },if more { 75 } else { -1 },if wide { 83 } else { -1 },if wide { 83 } else { -1 }]);
+	studio::label(c,"pine","Palette",MINT); studio::label(c,"",if wide { "Click to mix species   /   Ctrl + click for one" } else { "Ctrl + click for one" },studio::SOFT);
+	if more { for label,k in ["Woods","Ground"] { if studio::tool(c,"",label,PAGE==k) { PAGE=k; } } }
+	if wide { if studio::tool(c,"","Forest") { preset("forest"); } if studio::tool(c,"","Meadow") { preset("meadow"); } }
+	let height=min(197,h-47) as f32; desk::row(c,height,n); var made=false;
+	for j in n {
+		let k=start+j; let s,r=ui::widget(c); if s==0 { continue; }
+		let on=grove::member(landscape::PLANT.mask,k); let col=COLORS[k]; let ink=if on { col } else { studio::SOFT };
+		studio::solid(c,r,5.0,if on { 0x24394a } else if s==1 { studio::HOT } else { studio::FILL });
+		if !made && (THUMBS[k].id==0 || k==grove::CUSTOM && FILE[..]!=MESH[..]) { thumb(k); made=true; }
+		let area=r.h-35.0; let th=min(area,r.w*0.77); let tw=th*1.29;
+		if THUMBS[k].id>0 { ui::draw_image(c,studio::box(r.x+(r.w-tw)*0.5,r.y+(area-th)*0.5,tw,th),ui::image_id(THUMBS[k].id),studio::rgb(0xffffff)); }
+		let b=studio::box(r.x+7.0,r.y+7.0,17.0,17.0); studio::solid(c,b,4.0,if on { ink } else { 0x111b27 });
+		ui::stroke_rect(c,b,4.0,1.0,studio::rgb(ink)); if on { studio::line(c,b.x,b.y,[3,9,7,13,14,4],0x15212b); }
+		let qty=count(k); if qty>0 { let tag=str(qty); let x=r.x+r.w-ui::text_width(ui::font(c),tag[..])-17.0;
+			let badge=studio::box(x,r.y+5.0,r.x+r.w-x-5.0,21.0); studio::solid(c,badge,5.0,0x0d1923); studio::text(c,badge,5.0,tag[..],studio::TEXT,14.0);
+		}
+		studio::solid(c,studio::box(r.x+3.0,r.y+area,r.w-3.0*2.0,2.0),0.0,col);
+		studio::text(c,studio::box(r.x,r.y+area,r.w,35.0),9.0,grove::NAMES[k],if on { ink } else { studio::TEXT },14.0);
+		if on || s==1 { ui::stroke_rect(c,r,5.0,2.0,studio::rgb(if s==1 { studio::BLUE } else { ink })); }
+		if studio::pressed(c,s) { choose(k,solo); }
+	}
+}
+fn stats(c ui::Context) {
+	let total=grove::terrain_total(landscape::TARGET); let groups=max(0,s3d_groups());
+	studio::layout(c,43.0,[0,117]); let s,r=ui::widget(c); if s>0 {
+		studio::solid(c,r,5.0,0x142b28); studio::text(c,r,11.0,str(total,"  planted")[..],MINT,17.0);
+	}
+	let u,b=ui::widget(c); if u>0 { studio::solid(c,b,5.0,studio::FILL); studio::text(c,b,11.0,str(groups,"  batches")[..],studio::TEXT,14.0); }
+	if grove::FULL { desk::row(c,29.0,1); studio::label(c,"","Plant limit reached. Increase spacing.",studio::AMBER); }
+}
+fn s3d_groups() int { if editview::SET_BASE<0 { 0 } else { s3d::instances.len-editview::SET_BASE } }
+```

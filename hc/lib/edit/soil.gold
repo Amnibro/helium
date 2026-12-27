@@ -22,7 +22,7 @@ struct Land { f terrain::Field,layer Layer=Layer {},near int= -1,proxy int= -1 }
 var INK Stroke; var OWNER= -1; var CHANGE=0;
 fn tool(s const byte[:]) int { for v,k in TOOLS { if s==v { return k; } } -1 }
 fn stroke(e const edit::Ent&) bool { e.kind==edit::RULE && edit::has(e.props[..],"brush") }
-fn hidden(e const edit::Ent&) bool { e.kind==edit::RULE && (edit::has(e.props[..],"brush") || edit::has(e.props[..],"sweep")) }
+fn hidden(e const edit::Ent&) bool { e.kind==edit::RULE && (edit::has(e.props[..],"brush") || edit::has(e.props[..],"sweep") || edit::has(e.props[..],"foliage")) }
 fn valid(t Tip) bool { t.mode>=0 && t.mode<TOOLS.len && t.radius>=0.01 && t.radius<=10000.0 && t.power>0.0 && t.power<=(if t.mode<FLAT { 500.0 } else { 1.0 }) && t.soft>=0.0 && t.soft<=1.0 && abs(t.level)<=10000.0 }
 fn precise(v real) real { round(v*1000.0)/1000.0 }
 fn add_point(s Stroke&,x real,z real) bool {
@@ -53,12 +53,15 @@ fn read_points(s Stroke&,e const edit::Ent&) bool {
 	for p in split(data[..],124) { if !pair(s,p) { return false; } } true
 }
 fn read(s Stroke&,e const edit::Ent&) bool {
-	s.tip=read_tip(e); s.points.clear(); if !valid(s.tip) || !read_points(s,e) { return false; }
+	s.tip=read_tip(e); valid(s.tip) && read_path(s,e)
+}
+fn read_path(s Stroke&,e const edit::Ent&) bool {
+	s.points.clear(); if !read_points(s,e) { return false; }
 	for child in edit::E { if child.parent==e.id && hidden(child) && !read_points(s,child) { return false; } } true
 }
 fn coordinates(out byte[>..]&,p float2) { edit::short(out,p.x as real); out.push(44); edit::short(out,p.y as real); }
 fn move_point(id int,index int,p float2) bool {
-	let i=edit::idx(id); if i<0 || !stroke(edit::E[i]) || index<0 || !(abs(p.x as real)<=100000.0 && abs(p.y as real)<=100000.0) { return false; }
+	let i=edit::idx(id); if i<0 || !hidden(edit::E[i]) || index<0 || !(abs(p.x as real)<=100000.0 && abs(p.y as real)<=100000.0) { return false; }
 	var pos=index; var parts int[>..]=[i]; for v,j in edit::E { if v.parent==id && hidden(v) { parts.push(j); } }
 	for j in parts {
 		var e=edit::E[j]; let data=edit::val(e.props[..],"sweep"); let items=split(data[..],124);
@@ -69,11 +72,14 @@ fn move_point(id int,index int,p float2) bool {
 	} false
 }
 fn save(id int,s const Stroke&) int {
-	let i=edit::idx(id); if i<0 || edit::E[i].kind!=edit::TERRAIN || !valid(s.tip) || s.points.len==0 || precise(s.tip.power)<=0.0 { return -1; }
+	if !valid(s.tip) || precise(s.tip.power)<=0.0 { return -1; } save_path(id,s,header(s.tip)[..],"Stroke","")
+}
+fn save_path(id int,s const Stroke&,prefix const byte[:],label const byte[:],asset const byte[:]) int {
+	let i=edit::idx(id); if i<0 || edit::E[i].kind!=edit::TERRAIN || s.points.len==0 || prefix.len>317 || asset.len>240 { return -1; }
 	var base= -1; var at=0; edit::begin();
 	while at<s.points.len {
-		let name=edit::unique(if base<0 { "Stroke" } else { "Trace" }); var e=edit::ent(edit::RULE,name[..]); e.parent=if base<0 { id } else { base };
-		var line byte[>..]=[]; if base<0 { line.append(header(s.tip)); line.push(32); } line.append("sweep:"); let start=at;
+		let name=edit::unique(if base<0 { label } else { "Trace" }); var e=edit::ent(edit::RULE,name[..]); e.parent=if base<0 { id } else { base };
+		var line byte[>..]=[]; if base<0 { e.asset=asset; line.append(prefix); line.push(32); } line.append("sweep:"); let start=at;
 		while at<s.points.len {
 			let p=s.points[at]; var word byte[>..]=[]; if at>start { word.push(124); } coordinates(word,p);
 			if line.len+word.len>417 { break; } line.append(word[..]); at+=1;
@@ -82,11 +88,11 @@ fn save(id int,s const Stroke&) int {
 	} edit::commit(); base
 }
 fn reorder(id int,direction int) bool {
-	let i=edit::idx(id); if i<0 || !stroke(edit::E[i]) || abs(direction as real)!=1.0 { return false; }
+	let i=edit::idx(id); if i<0 || !hidden(edit::E[i]) || abs(direction as real)!=1.0 { return false; }
 	let original=edit::E[i]; var j=i+direction;
 	while j>=0 && j<edit::E.len {
 		let other=edit::E[j];
-		if other.parent==original.parent && stroke(other) {
+		if other.parent==original.parent && hidden(other) && (stroke(original) && stroke(other) || edit::has(original.props[..],"foliage") && edit::has(other.props[..],"foliage")) {
 			edit::begin(); edit::rec(0,i,original,other); edit::rec(0,j,other,original); edit::E[i]=other; edit::E[j]=original; edit::commit(); return true;
 		} j+=direction;
 	} false

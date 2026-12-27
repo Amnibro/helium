@@ -1,0 +1,174 @@
+use std
+into grove.amni
+```amni
+namespace grove;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import grow.grow;
+import terrain.terrain;
+import edit.scene;
+import edit.soil;
+import edit.idea;
+let PAINT=0; let ONE=1; let WIPE=2; let FILL=3; let APPLY=4; let PICK=5;
+let TOOLS=["paint","single","erase","fill","reapply","select"];
+let TITLES=["Paint","Single","Erase","Fill","Reapply","Select"];
+let NAMES=["Oak","Fir","Maple","Frost fir","Fern","Flowers","Grass","Rock","Boulder","Mesh"];
+let KEYS=["tree","fir","maple","frost","fern","flower","grass","rock","boulder","mesh"];
+let CUSTOM=9; let ALL=(1<<CUSTOM)-1; let CAP=17000;
+let HELP="foliage Terrain paint|single|erase|fill|reapply tree+fir radius density gap seed x,z [x,z ...]\nUse tree fir maple frost fern flower grass rock boulder. Density is 1 to 100. Coordinates use the centered terrain plane. Fill uses the whole surface.\n";
+struct Brush { mode int=0,mask int=3,radius real=5.0,density int=79,gap real=2.5,seed int=17,small real=0.7,large real=1.1,slope real=37.0,min_y real= -1000.0,max_y real=1000.0,align bool=false,solid bool=false,fade real=0.35,asset byte[..240]="" }
+struct Plant { terrain int,stroke int,kind int,x real,z real,m gfx::mat4,solid bool,chain int }
+var PLANTS Plant[>..]=[]; var FULL=false; var OWNER= -1; var DRAFT Brush; var PATH soil::Stroke; var CHANGE=0;
+fn layer(e const edit::Ent&) bool { e.kind==edit::RULE && edit::has(e.props[..],"foliage") }
+fn member(mask int,k int) bool { mask&(1<<k)!=0 }
+fn choose(key const byte[:]) int { for n,i in KEYS { if n==key { return i; } } -1 }
+fn types(text const byte[:]) int {
+	var mask=0; for tok in split(text,43) { let k=choose(tok); if k<0 { return 0; } mask=mask|(1<<k); } mask
+}
+var MODEL=idea::Rank {};
+let WORDS=[idea::Style { "oak","oaks broadleaf trees tree forest woodland woods" },idea::Style { "fir","firs pine pines evergreen pinewood forest woods conifer spruce" },idea::Style { "maple","maples autumn fall red orange autumnal" },idea::Style { "frost","snow snowy frozen winter frosted icy alpine" },idea::Style { "fern","ferns understory undergrowth jungle" },idea::Style { "flower","blooms bloom meadow flowers floral wildflowers wildflower" },idea::Style { "grass","lawn prairie grassland meadow grasses turf" },idea::Style { "rock","rocks stone stones rocky gravel" },idea::Style { "boulder","boulders crag crags cliffs scree" }];
+fn suggest(text const byte[:]) Brush {
+	let bad=Brush { mask:0,.. }; if text.len==0 || text.len>700 || contains(text,"-") || contains(text,";") || contains(text,".") { return bad; }
+	let ts=idea::words(text); let scores=idea::scores(MODEL,false,ts[..],WORDS[..]); var mask=0;
+	for s,k in scores { if s>=0.49 { mask=mask|(1<<k); } }
+	if mask==0 { return bad; } let wood=mask&15!=0; let high=wood || member(mask,8);
+	var out=Brush { mask:mask,radius:if high { 7.0 } else { 3.0 },gap:if wood { 3.0 } else if high { 1.5 } else { 0.53 },align: !wood,.. };
+	var seen=0;
+	for v,i in ts {
+		let w=v[..]; if w=="delete" || w=="remove" || w=="erase" || w=="no" || w=="not" || w=="without" || w=="never" || w=="don" || w=="dont" || w=="except" { return bad; }
+		if w=="dense" || w=="thick" { out.density=97; } if w=="sparse" || w=="sparsely" || w=="scattered" { out.density=23; }
+		if w.len==0 || w[0]<48 || w[0]>57 { continue; }
+		let n,ok=parse_int(w); if !ok || n<1 || n>100 || i==0 { return bad; } let key=ts[i-1][..];
+		let flag=if key=="gap" || key=="spacing" { 1 } else if key=="radius" { 2 } else if key=="density" { 4 } else if key=="slope" && n<=90 { 8 } else { 0 };
+		if flag==0 || seen&flag!=0 { return bad; } seen=seen|flag;
+		if flag==1 { out.gap=n as real; } else if flag==2 { out.radius=n as real; } else if flag==4 { out.density=n; } else { out.slope=n as real; }
+	} out
+}
+fn valid(t const Brush&) bool {
+	if t.mode<0 || t.mode>=PICK || t.mask<=0 || t.mask>ALL+1 || t.density<1 || t.density>100 || t.seed<0 || t.seed>999999 { return false; }
+	if member(t.mask,CUSTOM) && (t.asset.len==0 || contains(t.asset[..]," ") || !ends_with(t.asset[..],".glb") && !ends_with(t.asset[..],".gltf")) { return false; }
+	t.radius>=0.01 && t.radius<=1000.0 && t.gap>=0.07 && t.gap<=1000.0 && t.small>=0.01 && t.large>=t.small && t.large<=100.0 && t.slope>=0.0 && t.slope<=90.0 && t.min_y>= -100000.0 && t.max_y<=100000.0 && t.min_y<=t.max_y && t.fade>=0.0 && t.fade<=1.0
+}
+fn header(t const Brush&) byte[>..] {
+	var out=str("foliage:",TOOLS[t.mode],","); var n=0;
+	for key,k in KEYS { if member(t.mask,k) { if n>0 { out.push(43); } out.append(key); n+=1; } }
+	out.append(str(",",t.density,",",t.seed,",",if t.align { 1 } else { 0 },",",if t.solid { 1 } else { 0 }));
+	for f in [t.radius,t.gap,t.small,t.large,t.slope,t.min_y,t.max_y,t.fade] { out.push(44); edit::short(out,f); } out
+}
+fn tool(s const byte[:]) int { for name,j in TOOLS { if name==s { return j; } } -1 }
+fn read(e const edit::Ent&) Brush {
+	let a=edit::val(e.props[..],"foliage"); let p=split(a[..],44); let bad=Brush { mask:0,.. }; if p.len!=14 { return bad; }
+	let density,ok=parse_int(p[2]); let seed,yes=parse_int(p[3]); if !ok || !yes || p[4]!="0" && p[4]!="1" || p[5]!="0" && p[5]!="1" { return bad; }
+	Brush { tool(p[0]),types(p[1]),soil::number(p[6]),density,soil::number(p[7]),seed,soil::number(p[8]),soil::number(p[9]),soil::number(p[10]),soil::number(p[11]),soil::number(p[12]),p[4]=="1",p[5]=="1",soil::number(p[13]),e.asset }
+}
+fn save(id int,t const Brush&,path const soil::Stroke&) int { if !valid(t) { return -1; } soil::save_path(id,path,header(t)[..],"Grove",t.asset[..]) }
+fn command(id int,line const byte[:]) int {
+	var t=Brush {}; var path=soil::Stroke {}; var n=0; var pos=0;
+	while pos<line.len {
+		let a,b=edit::token(line,pos); if a==b { break; } let w=line[a..b]; pos=b;
+		if n==0 { t.mode=tool(w); } else if n==1 { t.mask=types(w); } else if n==2 { t.radius=soil::number(w); } else if n==4 { t.gap=soil::number(w); }
+		else if n==3 || n==5 { let v,ok=parse_int(w); if !ok { return -1; } if n==3 { t.density=v; } else { t.seed=v; } } else if !soil::pair(path,w) { return -1; } n+=1;
+	}
+	if n<6 || t.mode==ONE && n!=7 { return -1; } if t.mode==FILL && n==6 { path.points.push(float2 { 0.0,0.0 }); } save(id,t,path)
+}
+fn cancel() { if OWNER>=0 { CHANGE+=1; } OWNER= -1; PATH.points.clear(); }
+fn start(id int,t const Brush&) { cancel(); if valid(t) { OWNER=id; DRAFT=t; CHANGE+=1; } }
+fn extend(x real,z real) {
+	if OWNER<0 { return; } let n=PATH.points.len;
+	if n>0 { if DRAFT.mode==ONE || DRAFT.mode==FILL { return; } let p=PATH.points[n-1]; let dx=x-p.x as real; let dz=z-p.y as real; let step=max(0.07,min(0.5,DRAFT.radius*0.13)); if dx*dx+dz*dz<step*step { return; } }
+	if soil::add_point(PATH,x,z) { CHANGE+=1; }
+}
+fn finish() int { let id=save(OWNER,DRAFT,PATH); cancel(); id }
+fn seg_dist(px real, py real, ax real, ay real, bx real, by real) real { let dx = bx - ax; let dy = by - ay; let l = dx * dx + dy * dy; let t = if l > 0.0 { clamp(((px - ax) * dx + (py - ay) * dy) / l, 0.0, 1.0) } else { 0.0 }; let qx = ax + dx * t - px; let qy = ay + dy * t - py; sqrt(qx * qx + qy * qy) }
+fn covers(path const soil::Stroke&,x real,z real,r real) bool {
+	for b,j in path.points { let a=path.points[max(0,j-1)]; if seg_dist(x,z,a.x as real,a.y as real,b.x as real,b.y as real)<=r { return true; } } false
+}
+fn matches(p const Plant&,t const Brush&) bool {
+	if !member(t.mask,p.kind) { return false; } if p.kind!=CUSTOM { return true; }
+	let j=edit::idx(p.stroke); if j<0 { return p.stroke<0 && DRAFT.asset[..]==t.asset[..]; } edit::E[j].asset[..]==t.asset[..]
+}
+fn place(f const terrain::Field&,e const edit::Ent&,m gfx::mat4,t const Brush&,x real,z real) gfx::mat4,bool {
+	let sx=e.s.x as real; let sz=e.s.z as real; let u=x/sx; let v=z/sz; if abs(u)>0.5 || abs(v)>0.5 { return gfx::mat4_identity,false; }
+	let h=soil::sample(f,u,v); let q=linalg::point(m,float3 { u as f32,h as f32,v as f32 });
+	if q.y as real<t.min_y || q.y as real>t.max_y { return gfx::mat4_identity,false; }
+	let du=f.cell*0.5; let l=max(-0.5,u-du); let r=min(0.5,u+du); let a=max(-0.5,v-du); let b=min(0.5,v+du);
+	let dx=linalg::direction(m,float3 { (r-l) as f32,(soil::sample(f,r,v)-soil::sample(f,l,v)) as f32,0.0 });
+	let dz=linalg::direction(m,float3 { 0.0,(soil::sample(f,u,b)-soil::sample(f,u,a)) as f32,(b-a) as f32 });
+	let up=linalg::unit3(linalg::cross3(dz,dx)); if up.y as real+0.000001<cos(t.slope*0.017453292519943295) { return gfx::mat4_identity,false; }
+	let s=grow::range(t.small,t.large) as f32; var rot=linalg::qaxis(float3 { 0.0,1.0,0.0 },(grow::rnd()*6.283185307179586) as f32);
+	if t.align { rot=linalg::qmul(linalg::qnorm(linalg::Quat { up.z,0.0,-up.x,1.0+up.y }),rot); }
+	return linalg::compose(q,rot,float3 { s,s,s }),true
+}
+fn bucket(x int,z int,n int) int { ((x*8731)^(z*1753))&(n-1) }
+fn link(head int[>..]&,id int,gap real) {
+	let p=PLANTS[id]; let i=bucket(floor(p.x/gap) as int,floor(p.z/gap) as int,head.len); PLANTS[id].chain=head[i]; head[i]=id;
+}
+fn room(head const int[:],x real,z real,gap real) bool {
+	let u=floor(x/gap) as int; let v=floor(z/gap) as int;
+	for a in 3 { for b in 3 {
+		var j=head[bucket(u+a-1,v+b-1,head.len)]; while j>=0 { let p=PLANTS[j]; let dx=p.x-x; let dz=p.z-z; if dx*dx+dz*dz<gap*gap { return false; } j=p.chain; }
+	} } true
+}
+fn apply(f const terrain::Field&,e const edit::Ent&,m gfx::mat4,id int,t const Brush&,path const soil::Stroke&,first int) {
+	if !valid(t) || path.points.len==0 || e.s.x<0.001 || e.s.z<0.001 { return; }
+	grow::seed(t.seed);
+	if t.mode==WIPE || t.mode==APPLY {
+		var at=first;
+		for j in first..PLANTS.len { var p=PLANTS[j];
+			if matches(p,t) && covers(path,p.x,p.z,t.radius) {
+				if t.mode==WIPE { continue; }
+				let xform,ok=place(f,e,m,t,p.x,p.z); if !ok { continue; } p.m=xform; p.solid=t.solid;
+			} PLANTS[at]=p; at+=1;
+		}
+		while PLANTS.len>at { PLANTS.pop(); } return;
+	}
+	var kinds int[>..]=[]; for k in KEYS.len { if member(t.mask,k) { kinds.push(k); } }
+	var head int[>..]=[]; var n=1<<8; while n<(PLANTS.len-first)*2+min(17000,(t.radius*t.radius/(t.gap*t.gap)) as int) && n<(1<<15) { n*=2; }
+	if t.mode==FILL { n=1<<15; } head.resize(n,-1); for j in first..PLANTS.len { link(head,j,t.gap); }
+	let sx=e.s.x as real; let sz=e.s.z as real; let fill=t.mode==FILL; let single=t.mode==ONE;
+	let cols=max(1,ceil(sx/t.gap) as int); let rows=max(1,ceil(sz/t.gap) as int);
+	let area=(t.radius/t.gap)*(t.radius/t.gap); let density=t.density as real*0.01;
+	var budget=CAP*9; var carry=0.0; let spacing=max(t.radius*0.33,t.gap*0.27);
+	for end,j in path.points {
+		let begin=path.points[max(0,j-1)]; let vx=(end.x-begin.x) as real; let vz=(end.y-begin.y) as real; let dist=sqrt(vx*vx+vz*vz);
+		let stamps=if j==0 { 1 } else { floor((dist+carry)/spacing) as int };
+		for stamp in stamps {
+			let k=if j==0 { 0.0 } else { ((stamp+1) as real*spacing-carry)/max(0.00001,dist) }; let cx=begin.x as real+vx*k; let cz=begin.y as real+vz*k;
+			let count=if single { 1 } else if fill { min(budget,cols*rows) } else { max(1,ceil(area*density*(if j==0 { 4.7 } else { 1.1 })) as int) };
+			for sample in count {
+				if PLANTS.len-first>=CAP || budget<=0 { FULL=true; return; } budget-=1; var x=cx; var z=cz;
+				if fill {
+					if grow::rnd()>density { continue; } let wide=cols*rows>CAP*9;
+					x=((if wide { grow::rnd() } else { ((sample%cols) as real+grow::rnd())/cols as real })-0.5)*sx;
+					z=((if wide { grow::rnd() } else { ((sample/cols) as real+grow::rnd())/rows as real })-0.5)*sz;
+				} else if !single {
+					let d=sqrt(grow::rnd()); if d>1.0-t.fade && grow::rnd()*t.fade>1.0-d { continue; }
+					let a=grow::rnd()*6.283185307179586; x+=cos(a)*t.radius*d; z+=sin(a)*t.radius*d;
+				}
+				if !room(head[..],x,z,t.gap) { continue; } let pose,ok=place(f,e,m,t,x,z); if !ok { continue; }
+				PLANTS.push(Plant { e.id,id,kinds[grow::pick(kinds.len)],x,z,pose,t.solid,-1 }); link(head,PLANTS.len-1,t.gap);
+			}
+		} if fill || single { return; } if j>0 { carry=max(0.0,carry+dist-stamps as real*spacing); }
+	}
+}
+fn replay(f const terrain::Field&,e const edit::Ent&) {
+	let m=edit::world(e.id); let first=PLANTS.len; let prev=grow::st; let state=grow::nseed;
+	for v in edit::E { if v.parent!=e.id || !layer(v) || edit::has(v.props[..],"hide") { continue; }
+		var path=soil::Stroke {}; if soil::read_path(path,v) { apply(f,e,m,v.id,read(v),path,first); }
+	}
+	if OWNER==e.id { apply(f,e,m,-1,DRAFT,PATH,first); } grow::st=prev; grow::nseed=state;
+}
+fn terrain_total(id int) int { var n=0; for p in PLANTS { if p.terrain==id { n+=1; } } n }
+fn actor(p const Plant&) edit::Ent {
+	var e=edit::shape(if p.kind==CUSTOM { edit::MODEL } else { edit::PLANT },NAMES[p.kind]);
+	if p.kind==CUSTOM { let i=edit::idx(p.stroke); e.asset=if i<0 { DRAFT.asset } else { edit::E[i].asset }; } else { e.props=str("plant:",KEYS[p.kind])[..]; } e
+}
+fn promote(index int,keep bool=true) int {
+	if index<0 || index>=PLANTS.len || OWNER>=0 { return -1; } let p=PLANTS[index]; if edit::idx(p.stroke)<0 { return -1; }
+	var e=edit::placed(actor(p),-1,p.m); let name=edit::unique(if p.kind==CUSTOM { "Prop" } else { KEYS[p.kind] }); e.name=name[..];
+	let t=Brush { mode:WIPE,radius:0.011,mask:1<<p.kind,asset:e.asset,.. }; var path=soil::Stroke {}; if !soil::add_point(path,p.x,p.z) { return -1; }
+	edit::begin(); let removed=save(p.terrain,t,path); let id=if removed>=0 && keep { edit::add(e) } else { removed }; edit::commit(); id
+}
+```

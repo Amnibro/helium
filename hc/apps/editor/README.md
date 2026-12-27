@@ -46,6 +46,19 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Paint a landscape
+
+Open `Autumn.forge` and press **Shift+3** or click **Foliage**. Choose a landscape on the left. Use the map to pan, **F** to fit and **Top** for an overhead view. Press **F5** to play Ember Vale and collect the three orange gems.
+
+- Click species to mix them. Ctrl+click a tile to use it alone. Under **Project mesh**, choose an imported static GLB or glTF file with a space-free path. Custom meshes use their own brush.
+- Try `autumn forest radius 7` or `wildflower meadow` in **Local palette suggestion**. The local classifier changes your brush. Drag on terrain to add the plants. Use **[** and **]** to adjust radius. Press **Escape** to cancel a stroke.
+- **Single** places one instance. **Fill** covers the selected landscape. **Shift** or **Erase** clears the checked species. **Reapply** adjusts variation, alignment and collision while retaining locations that pass the filters.
+- Ctrl+click a painted instance or click its stroke on the left. Drag a path handle, mute the stroke, change its order or adjust the settings and click **Update**. **Select** lets you remove one plant or convert it into an actor. Undo restores the original instance.
+
+The scene stores seeded strokes in landscape coordinates. Terrain edits update the height and slope under each plant. The editor and player group repeated meshes into GPU batches. Each landscape allows 17,000 painted instances. The brush targets terrain. It leaves existing scatter actors alone.
+
+Try `foliage Vale paint fir+maple 5 79 3 17 -11,9 -9,3` in Output Log. After the species list, enter the radius, density percentage, minimum spacing, seed and one or more X,Z pairs. The scene uses meters. Use `foliage Vale fill grass+fern 1 71 1 7` to cover the surface.
+
 ## Edit from four angles
 
 Press **Shift+Space** over the level to switch between a single viewport and four views. The blue edge marks the active view. Click in a view to work there or use its top-left menus to choose a camera and inspect the lighting. A small editor window shows one view until there is room to split again.
@@ -407,6 +420,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Run `hc hc/test/edit/grove_test.amni scratch.forge hc/apps/editor/Autumn.forge` with a fresh scratch path to check painting, promotion, GPU batches, surface updates, saving and the Ember Vale win. Use `offline` in place of the paths for the local foliage classifier.
 
 Build with `hc build hc/test/edit/catalog_test.amni -o catalog-test`. Run `./catalog-test /path/to/empty-directory hc/apps/editor/Wayfinder.forge` with a fresh writable directory. It creates fixtures and the seven example prefabs, checks import collisions, tests a copied switch and door and verifies that GPU previews leave the level intact. Run `./catalog-test offline` to check local content searches without a project or GPU.
 
