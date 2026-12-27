@@ -16,13 +16,21 @@ import nav.crowd;
 import audio;
 import codec_vorbis;
 import edit.scene;
+import edit.takes;
 import edit.view;
 import edit.lang;
 import edit.story;
 struct Base { id int, props byte[..480], color float3 }
 struct Act { id int, key uint, live bool, dyn bool, body physics::Body, t0 float3, r0 linalg::Quat, born real, next real, was bool, crowd int, leg int, wait real, at float3, shot real }
 struct Pair { a int, b int, seen int }
-struct Later { at real, me int, it int, t byte[..480] }
+struct Later { at real, me int, it int, t byte[..480], pass int, index int }
+var WATCH= -1; var SIGNAL byte[..64]=""; var SCRIPT byte[..480]=""; var EXECUTED bool[>..]=[]; var FIRED=0; var POINTS=0.0;
+fn watch(id int,key const byte[:]) { WATCH=id; SIGNAL=key[..min(64,key.len)]; EXECUTED.clear(); SCRIPT=""; FIRED=0; POINTS=0.0; }
+fn signal(id int,key const byte[:],other int,script const byte[:],offset int) {
+	var pass=0;
+	if WATCH==id && SIGNAL[..]==key && script.len<=480 { FIRED+=1; pass=FIRED; SCRIPT=script; EXECUTED.clear(); EXECUTED.resize(script.len+1,false); EXECUTED[0]=true; }
+	run(script[offset..],id,other,pass);
+}
 struct Clip { name byte[..240], s audio::Sound, ok bool }
 struct Hum { id int, v audio::Voice }
 struct Say { t byte[..120], until real }
@@ -142,13 +150,14 @@ fn start(cam edit::Cam, doc const byte[:]) {
 	if ON { return; } NOW.clear(); KEEP.clear(); lang::BAG.clear(); lang::VARS.clear(); DOC.clear(); DOC.append(doc); edit::shelve(KEPT); CAM = cam; ON = true; begin();
 }
 fn begin() {
+	takes::start();
 	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); LOG.clear(); SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
 	var d = physics::WorldDef {}; d.gravity = float3 { 0.0, gravity() as f32, 0.0 }; d.hit_event_threshold = 1.5; W = physics::create_world(d); editview::STILL = false; editview::sync(); editview::STILL = true;
 	for m in editview::SPOTS { var b = physics::BodyDef {}; b.position = float3 { m.c3.x, m.c3.y, m.c3.z }; let s = mag(float3 { m.c1.x, m.c1.y, m.c1.z }) as f32; let _s = physics::create_capsule_shape(physics::create_body(W, b), physics::ShapeDef {}, physics::Capsule { center1: float3 { 0.0, 0.2, 0.0 }, center2: float3 { 0.0, s * 3.0, 0.0 }, radius: s * 0.17 }); }
 	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0);
 }
 fn wipe() { for h in HUMS { audio::stop(h.v); } HUMS.clear(); physics::destroy(W); ACTS.clear(); }
-fn stop() { if !ON { return; } wipe(); ON = false; editview::STILL = false; HELD = false; if LOUD { audio::stop_all(); } edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
+fn stop() { if !ON { return; } wipe(); takes::DISPLAY = -1.0; takes::AUTO = false; ON = false; editview::STILL = false; HELD = false; if LOUD { audio::stop_all(); } edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
 fn kept(all const lang::Var[:], name const byte[:]) bool { for v in all { if v.name[..] == name { return true; } } false }
 fn passing(n const byte[:]) bool { n == "time" || n == "win" || n == "lose" || n == "speed" }
 fn again(file const byte[:]) {
@@ -189,11 +198,12 @@ fn beside() { NEXT_TO = -1; let i = edit::idx(ME); if i < 0 || TALK >= 0 || OVER
 fn kill(id int) { var i = edit::E.len - 1; while i >= 0 { if i < edit::E.len && edit::under(edit::E[i].id, id) { edit::del(i); } i -= 1; } }
 fn born(e0 edit::Ent) int { var e = e0; e.id = edit::NEXT; edit::NEXT += 1; edit::E.push(e); SPAWNED += 1; e.id }
 fn change(i int, key const byte[:], tok const byte[:]) { var e = edit::E[i]; let _p = edit::put(e, key, tok); edit::E[i] = e; }
-fn fire(id int, key const byte[:], other int) { let i = edit::idx(id); if i < 0 { return; } var a = edit::val(props(i), key); if a.len == 0 { return; } var nm byte[>..] = []; nm.append(edit::E[i].name[..]); let o = edit::idx(other); log(str(nm[..], " ", key, if o >= 0 { str(" by ", edit::E[o].name[..]) } else { str("") })[..]); run(a[..], id, other); }
-fn run(t const byte[:], id int, other int) { if DEPTH > 32 { log("actions loop"); return; } DEPTH += 1; steps(t, id, other); DEPTH -= 1; }
-fn steps(t const byte[:], id int, other int) {
+fn fire(id int, key const byte[:], other int) { let i = edit::idx(id); if i < 0 { return; } var a = edit::val(props(i), key); if a.len == 0 { return; } var nm byte[>..] = []; nm.append(edit::E[i].name[..]); let o = edit::idx(other); log(str(nm[..], " ", key, if o >= 0 { str(" by ", edit::E[o].name[..]) } else { str("") })[..]); signal(id,key,other,a[..],0); }
+fn run(t const byte[:], id int, other int, pass int=0, index int=0) { if DEPTH > 32 { log("actions loop"); return; } DEPTH += 1; steps(t, id, other,pass,index); if pass>0 && pass==FIRED { POINTS=lang::get("score"); } DEPTH -= 1; }
+fn steps(t const byte[:], id int, other int, pass int, index int) {
+	var node=index;
 	var a = 0; var q = 0; var skip = false;
-	for k in t.len + 1 { if k < t.len && t[k] == 40 { q += 1; } if k < t.len && t[k] == 41 { q -= 1; } if k == t.len || t[k] == 59 && q == 0 { lang::ME = id; lang::IT = other; let w = trim(t[a..k]); if w.len > 0 { if skip { skip = w != "else"; } else if w == "else" { return; } else if w == "once" { let o = edit::idx(id); let nm = str("~", editview::mark(editview::mark(editview::mark(3, NOW[..]), if o >= 0 { edit::E[o].name[..] } else { "" }), t)); if lang::get(nm[..]) > 0.0 { return; } lang::put(nm[..min(nm.len, 32)], 1.0); } else if w[0] == 63 { skip = !lang::holds(w[1..]); } else if starts_with(w, "wait=") { var l = Later { at: T + lang::eval(w[5..]), me: id, it: other, t: "" }; let r = t[min(k + 1, t.len)..]; l.t = r[..min(r.len, 480)]; QUEUE.push(l); return; } else { verb(w, id, other); } } a = k + 1; } }
+	for k in t.len + 1 { if k < t.len && t[k] == 40 { q += 1; } if k < t.len && t[k] == 41 { q -= 1; } if k == t.len || t[k] == 59 && q == 0 { lang::ME = id; lang::IT = other; let w = trim(t[a..k]); if w.len > 0 { node+=1; if pass>0 && pass==FIRED && node<EXECUTED.len { EXECUTED[node]=if skip { w=="else" } else { w!="else" }; } if skip { skip = w != "else"; } else if w == "else" { return; } else if w == "once" { let o = edit::idx(id); let nm = str("~", editview::mark(editview::mark(editview::mark(3, NOW[..]), if o >= 0 { edit::E[o].name[..] } else { "" }), t)); if lang::get(nm[..]) > 0.0 { return; } lang::put(nm[..min(nm.len, 32)], 1.0); } else if w[0] == 63 { skip = !lang::holds(w[1..]); } else if starts_with(w, "wait=") { var l = Later { at: T + lang::eval(w[5..]), me: id, it: other, t: "", pass: pass, index: node }; let r = t[min(k + 1, t.len)..]; l.t = r[..min(r.len, 480)]; QUEUE.push(l); return; } else { verb(w, id, other); } } a = k + 1; } }
 }
 fn verb(w0 const byte[:], id int, other int) {
 	var w = w0; var ids int[>..] = []; ids.push(id); var stop_ = 0; while stop_ < w.len && (lang::letter(w[stop_]) || w[stop_] >= 48 && w[stop_] <= 57 || w[stop_] == 42 && stop_ + 1 < w.len && w[stop_ + 1] == 46) { stop_ += 1; }
@@ -301,14 +311,14 @@ fn tick() {
 	touches(); events(); goals(); beside(); if LEVEL.len > 0 { var l byte[>..] = []; l.append(LEVEL[..]); LEVEL.clear(); again(l[..]); } adopt();
 }
 fn events() {
-	var q = 0; while q < QUEUE.len { if QUEUE[q].at <= T { let l = QUEUE[q]; QUEUE[q] = QUEUE[QUEUE.len - 1]; QUEUE.pop(); run(l.t[..], l.me, l.it); } else { q += 1; } }
+	var q = 0; while q < QUEUE.len { if QUEUE[q].at <= T { let l = QUEUE[q]; QUEUE[q] = QUEUE[QUEUE.len - 1]; QUEUE.pop(); run(l.t[..], l.me, l.it,l.pass,l.index); } else { q += 1; } }
 	var ids int[>..] = []; for a in ACTS { ids.push(a.id); }
 	for id in ids { let i = edit::idx(id); let k = act(id); if i < 0 || k < 0 { continue; } let p = props(i);
 		if edit::has(p, "life") && T - ACTS[k].born >= edit::of(p, "life", 0, 1.0) { if edit::has(p, "dead") { fire(id, "dead", -1); } kill(id); continue; }
 		if edit::has(p, "shoot") && TALK < 0 && !OVER { var s = edit::val(p, "shoot"); var tag = part(s[..], 3); let far = edit::list(s[..], 2, 21.0); let me = edit::idx(ME); let g = if tag.len > 0 { lock(i, tag[..], far, -1.0, 0.0) } else if me >= 0 && lang::field(i, "near") < far && sight(i, me) { me } else { -1 };
 			if g >= 0 { point_at(i, g); edit::E[i].r = linalg::qslerp(edit::E[i].r, facing(i, SHOT_YAW), 0.2); if T - ACTS[k].shot >= max(edit::list(s[..], 1, 1.0), 0.05) { ACTS[k].shot = T; var d = part(s[..], 0); SHOT = true; spawn(d[..], i); SHOT = false; sfx("shoot", id, 0.4); } } }
-		if edit::has(p, "every") { var v = edit::val(p, "every"); let c = find(v[..], ";"); let s = max(lang::eval(v[..if c < 0 { v.len } else { c }]), 0.05); if T - ACTS[k].next >= s { ACTS[k].next = T; if c >= 0 { run(v[c + 1..], id, -1); } } }
-		let i2 = edit::idx(id); if i2 >= 0 && edit::has(props(i2), "when") { var v = edit::val(props(i2), "when"); let c = find(v[..], ";"); lang::ME = id; let on = lang::holds(v[..if c < 0 { v.len } else { c }]); let k2 = act(id); if on && !ACTS[k2].was && c >= 0 { ACTS[k2].was = true; log(str(edit::E[i2].name[..], " when")[..]); run(v[c + 1..], id, -1); } else { ACTS[k2].was = on; } } }
+		if edit::has(p, "every") { var v = edit::val(p, "every"); let c = find(v[..], ";"); let s = max(lang::eval(v[..if c < 0 { v.len } else { c }]), 0.05); if T - ACTS[k].next >= s { ACTS[k].next = T; if c >= 0 { signal(id,"every",-1,v[..],c+1); } } }
+		let i2 = edit::idx(id); if i2 >= 0 && edit::has(props(i2), "when") { var v = edit::val(props(i2), "when"); let c = find(v[..], ";"); lang::ME = id; let on = lang::holds(v[..if c < 0 { v.len } else { c }]); let k2 = act(id); if on && !ACTS[k2].was && c >= 0 { ACTS[k2].was = true; log(str(edit::E[i2].name[..], " when")[..]); signal(id,"when",-1,v[..],c+1); } else { ACTS[k2].was = on; } } }
 }
 fn press(n const byte[:]) { if OVER { if n == "Return" || n == "Enter" { LEVEL.clear(); LEVEL.append(if GOTO.len > 0 { GOTO[..] } else if WON { "!!" } else { "!" }); } return; } if TALK >= 0 { let d = if n.len == 1 { n[0] as int - 49 } else { -1 }; if d >= 0 && d < 9 { pick(d); } else if n == "E" || n == "Return" || n == "Enter" || n == "Click" || n == "Space" { pick(PICK); } return; } if n == "E" && edit::idx(NEXT_TO) >= 0 { let w = NEXT_TO; var b = edit::val(props(edit::idx(w)), "talk"); talk(b[..], w); return; } var key byte[>..] = []; key.append(str("key.", n)); var all int[>..] = []; for e in edit::E { if !edit::note(e.kind) && edit::has(e.props[..], key[..]) { all.push(e.id); } } for x in all { fire(x, key[..], -1); } }
 fn click(px real, py real) { var i = edit::idx(edit::pick(CAM, px, py)); var n = 0; while i >= 0 && n < 32 { if edit::has(props(i), "click") { fire(edit::E[i].id, "click", ME); return; } i = edit::idx(edit::E[i].parent); n += 1; } }
@@ -325,7 +335,7 @@ fn camera(k real) {
 	if v == "follow" { var near = 1.0; for q in 2 * 3 { let side = (q % 3 - 1) as real * 0.31; let o = float3 { head.x + (cos(YAW) * side) as f32, head.y - (if q < 3 { 0.0 } else { tall * 0.7 }) as f32, head.z + (sin(YAW) * side) as f32 }; let dip = float3 { 0.0, (if q < 3 { 0.0 } else { max(0.0, min(0.45, (want.y - head.y) as real)) }) as f32, 0.0 }; let h = physics::cast_ray_closest(W, o, want - dip - o, physics::QueryFilter { mask_bits: 8 }); if h.hit { near = min(near, h.fraction as real * 0.92); } } want = head + (want - head) * max(near, 0.12) as f32; }
 	EYE = EYE + (want - EYE) * min(k, 1.0) as f32; CAM.eye = EYE; CAM.target = head;
 }
-fn step(dt real) { ACC += min(dt, 0.1) * RATE; while ACC >= STEP { ACC -= STEP; tick(); } editview::tick(dt * RATE); camera(dt * 12.0); if LOUD { let d = linalg::unit3(CAM.target - CAM.eye); audio::set_listener(CAM.eye.x as real, CAM.eye.y as real, CAM.eye.z as real, d.x as real, d.y as real, d.z as real, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0); audio::pump(); } hums(); }
+fn step(dt real) { ACC += min(dt, 0.1) * RATE; while ACC >= STEP { ACC -= STEP; tick(); } editview::tick(dt * RATE); camera(dt * 12.0); takes::advance(CAM,T); if LOUD { let d = linalg::unit3(CAM.target - CAM.eye); audio::set_listener(CAM.eye.x as real, CAM.eye.y as real, CAM.eye.z as real, d.x as real, d.y as real, d.z as real, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0); audio::pump(); } hums(); }
 fn poll() {
 	IN_X = (if gfx::key_down("D") || gfx::key_down("Right") { 1.0 } else { 0.0 }) - (if gfx::key_down("A") || gfx::key_down("Left") { 1.0 } else { 0.0 }); IN_Z = (if gfx::key_down("W") || gfx::key_down("Up") { 1.0 } else { 0.0 }) - (if gfx::key_down("S") || gfx::key_down("Down") { 1.0 } else { 0.0 }); IN_JUMP = gfx::key_down("Space") || gfx::pad_down(0); IN_RUN = gfx::key_down("Left Shift") || gfx::pad_down(9);
 	let ax = gfx::pad_axis(0) as real; let az = gfx::pad_axis(1) as real; if abs(ax) > 0.17 { IN_X = ax; } if abs(az) > 0.17 { IN_Z = -az; } let md = gfx::mouse_delta(); let look = 0.0027 * (if edit::idx(ME) >= 0 { edit::of(props(edit::idx(ME)), "sense", 0, 1.0) } else { 1.0 }); if gfx::mouse_relative() || gfx::mouse_down(3) { YAW += md.x as real * look; PITCH = clamp(PITCH + md.y as real * look, if mode() == "first" { -1.5 } else { -0.3 }, 1.4); }

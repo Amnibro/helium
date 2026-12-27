@@ -1,0 +1,65 @@
+import std;
+import math;
+import edit.scene;
+import edit.spline;
+namespace wires;
+struct Op { label const byte[:], word const byte[:], kind int }
+let EVENTS = ["key.F","touch","click","start","key.Space","key.E","key.R","key.Click","hit","dead","every","when"];
+let TITLES = ["Press F","Touch","Click object","Begin play","Press Space","Press E","Press R","Click anywhere","Impact","Destroyed","Repeat","Condition"];
+let OPS = [
+	Op { "Add score","score+1",1 },Op { "Effect","fx=magic",2 },Op { "Sound","sfx=coin",2 },Op { "Message","say=Welcome",3 },Op { "Delay","wait=1",4 },Op { "Once","once",4 },
+	Op { "Branch","?score>=3",4 },Op { "Otherwise","else",4 },Op { "Win","win=Success",3 },Op { "Lose","lose=Try again",3 },Op { "Hide","hide",1 },Op { "Show","show",1 },
+	Op { "Toggle","toggle",1 },Op { "Spin","set=spin:0,90,0",1 },Op { "Glow","set=glow:3",1 },Op { "Jump","player.push=0,7,0",1 },Op { "Heal","player.heal=1",1 },Op { "Damage","player.hurt=1",1 },
+	Op { "Destroy","kill",1 },Op { "Slow motion","slow=0.5",4 },Op { "Normal speed","slow=1",4 },Op { "Camera","cam=Camera",3 },Op { "Spawn","spawn=coin",1 },Op { "Restart","restart",4 }
+];
+let PORTS = ["tex","top","rough","metal","coat","wet"];
+let NAMES = ["Base texture","Layer texture","Roughness","Metallic","Clear coat","Wetness"];
+let FALLBACK = ["planks","mossy","0.5","0.7","0.8","0.4"];
+struct Flow { event byte[..64] = "", prefix byte[..480] = "", nodes byte[..480][>..] = [] }
+fn trigger(key const byte[:]) bool { for n in EVENTS { if n == key { return true; } } starts_with(key,"key.") || starts_with(key,"on.") }
+fn title(key const byte[:]) const byte[:] { for n,k in EVENTS { if n == key { return TITLES[k]; } } key }
+fn events(e const edit::Ent&, out byte[..64][>..]&) {
+	out.clear(); var p = 0; while p < e.props.len { let a,b = edit::token(e.props[..],p); if b <= p { break; } p = b; let w = e.props[a..b]; let n = find(w,":"); if n < 1 || n > 64 || !trigger(w[..n]) { continue; } var s byte[..64]; s = w[..n]; out.push(s); }
+}
+fn read(e const edit::Ent&, key const byte[:], f Flow&) {
+	f.nodes.clear(); f.event = key; f.prefix = ""; var t = edit::val(e.props[..],key); let special = key == "every" || key == "when";
+	if special { f.prefix = if key == "every" { "2" } else { "score>=3" }; }
+	var a = 0; var depth = 0;
+	for i in t.len+1 { if i < t.len { if t[i] == 40 { depth += 1; } else if t[i] == 41 { depth -= 1; } if t[i] != 59 || depth != 0 { continue; } }
+		if i > a { var w byte[..480]; w = t[a..i]; if special && a == 0 { f.prefix = w; } else { f.nodes.push(w); } } a = i+1;
+	}
+}
+fn valid(f const Flow&) bool {
+	var questions = 0; var other = false;
+	for w in f.nodes { if w.len == 0 || contains(w[..],"\n") || contains(w[..],"\"") { return false; } if w[0] == 63 { questions += 1; } if w[..] == "else" { if questions == 0 || other { return false; } other = true; } }
+	true
+}
+fn publish(id int, f const Flow&) bool {
+	let i = edit::idx(id); if i < 0 || !trigger(f.event[..]) || !valid(f) { return false; }
+	var e = edit::E[i]; var word byte[>..] = [];
+	if f.nodes.len > 0 { word.append(f.event[..]); word.append(":\""); if f.prefix.len > 0 { word.append(f.prefix[..]); word.push(59); } for n,k in f.nodes { if k > 0 { word.push(59); } word.append(n[..]); } word.push(34); }
+	if !edit::put(e,f.event[..],word[..]) { return false; }
+	spline::change(e); true
+}
+fn insert(f Flow&, at int, w const byte[:]) bool { if at < 0 || at > f.nodes.len || w.len == 0 || w.len > 475 || contains(w,";") { return false; } var a byte[..480]; a = w; f.nodes.push(a); var j = f.nodes.len-1; while j > at { f.nodes[j] = f.nodes[j-1]; j -= 1; } f.nodes[at] = a; true }
+fn erase(f Flow&, k int) { if k < 0 || k >= f.nodes.len { return; } for i in k..f.nodes.len-1 { f.nodes[i] = f.nodes[i+1]; } f.nodes.pop(); }
+fn move(f Flow&, k int, at int) bool { if k < 0 || k >= f.nodes.len || at < 0 || at >= f.nodes.len || at == k { return false; } let w = f.nodes[k]; erase(f,k); insert(f,at,w[..]) }
+fn classify(w const byte[:]) int {
+	for op,i in OPS { if op.word == w { return i; } }
+	if starts_with(w,"?") { return 6; }
+	for op,i in OPS { let sep = find(op.word,"="); if sep > 0 && starts_with(w,op.word[..sep+1]) { return i; } if ends_with(w,str(".",op.word)[..]) { return i; } }
+	if starts_with(w,"score+") { 0 } else { -1 }
+}
+fn set_port(e edit::Ent&, k int, val const byte[:]) bool { if k < 0 || k >= PORTS.len { return false; } let name = PORTS[k]; var w byte[>..] = []; if val.len > 0 { w.append(str(name,":",val)); } edit::put(e,name,w[..]) }
+fn connect(id int, src int, dst int) bool {
+	let i = edit::idx(id); if i < 0 || src < 0 || src >= PORTS.len || dst >= PORTS.len || dst >= 0 && (src < 2) != (dst < 2) { return false; }
+	var e = edit::E[i]; var v = edit::val(e.props[..],PORTS[src]); if v.len == 0 { v.append(FALLBACK[src]); }
+	if src != dst { var prev byte[>..] = []; if dst >= 0 { prev = edit::val(e.props[..],PORTS[dst]); } if !set_port(e,src,prev[..]) { return false; } }
+	if dst >= 0 && !set_port(e,dst,v[..]) { return false; }
+	spline::change(e); true
+}
+fn transfer(id int, src const edit::Ent&) bool {
+	let i = edit::idx(id); if i < 0 { return false; } var e = edit::E[i]; e.color = src.color;
+	for key in ["tex","top","tile","rough","metal","coat","wet","glow","depth","cover","glass","sheen","alpha"] { let a,b = edit::span(src.props[..],key); if !edit::put(e,key,if a < 0 { "" } else { src.props[a..b] }) { return false; } }
+	spline::change(e); true
+}

@@ -20,6 +20,7 @@ import edit.gait;
 import edit.people;
 import edit.build;
 import edit.scene;
+import edit.takes;
 namespace editview;
 struct Mesh { path byte[..240], asset int, stamp int }
 struct Rig { id int, row int, at float3, nose float3, roll real, turn real, seen bool }
@@ -306,7 +307,8 @@ fn wheels() {
 		for j in 4 { let side = if j % 2 == 0 { -1.0 } else { 1.0 }; let s = RIGS[k].row + j; let q = linalg::qmul(linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, (if j < 2 { -RIGS[k].turn } else { 0.0 }) as f32), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, -RIGS[k].roll as f32)), linalg::qaxis(float3 { 0.0, 0.0, 1.0 }, (side * -1.5707963267948966) as f32)); var base = gfx::mat4_identity; base.c0 = float4 { x.x, x.y, x.z, 0.0 }; base.c1 = float4 { y.x, y.y, y.z, 0.0 }; base.c2 = float4 { z.x, z.y, z.z, 0.0 }; base.c3 = float4 { o.x, o.y, o.z, 1.0 }; s3d::place(s, gfx::mul(base, linalg::compose(float3 { (side * 0.84) as f32, lift, (if j < 2 { -1.24 } else { 1.24 }) as f32 }, q, float3 { 0.77, 0.27, 0.77 }))); s3d::items[s].visible = true; LIVE[s].seen = true; }
 	} for k in RIGS.len { if !RIGS[k].seen { RIGS[k].id = -1; for j in 4 { s3d::items[RIGS[k].row + j].visible = false; } } }
 }
-fn sync() {
+fn sync() { if takes::DISPLAY < 0.0 { sync_scene(); return; } takes::pose(takes::DISPLAY); sync_scene(); takes::restore(); }
+fn sync_scene() {
 	OUTFIT = 0; if stale() { reset(); }
 	s3d::node_ov.clear(); weather(); s3d::world_time = TIME as f32; s3d::fx_dt = DT as f32; s3d::wind.time = TIME as f32;
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }

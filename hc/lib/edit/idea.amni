@@ -4,7 +4,26 @@ import edit.kits;
 import infer.linear;
 namespace idea;
 struct Guess { game int = -1, theme int = -1, options byte[>..] = [] }
-var VOCAB byte[..32][>..] = []; var W i8[>..] = []; var SCALE f32[>..] = []; var BIAS f32[>..] = [];
+struct Rank { vocab byte[..32][>..]=[], w i8[>..]=[], scale f32[>..]=[], bias f32[>..]=[] }
+struct Pattern { name const byte[:], examples const byte[:], before const byte[:], amount int, after const byte[:] }
+let RULES=[
+	Pattern { "win","victory finish complete goal points score reach charges","score+1;fx=magic;?score>=",3,";win=You win!;else;say=Keep going" },
+	Pattern { "earn","add points point score award gain increment increase","score+",1,";sfx=coin" },
+	Pattern { "collect","pickup collectable collectible coins treasure gem gems grab","once;score+",1,";sfx=coin;fx=magic;kill" },
+	Pattern { "heal","restore recover healing health regeneration potion","player.heal=",1,";fx=magic" },
+	Pattern { "damage","harm hurt injure hit trap damage health","player.hurt=",1,";fx=sparks" },
+	Pattern { "boost","bounce launch jump spring trampoline push","player.push=0,",9,",0;fx=magic" },
+	Pattern { "toggle","switch flip visibility invisible visible","toggle",0,"" },
+	Pattern { "hide","disappear vanish invisible","hide",0,"" },
+	Pattern { "show","appear reveal visible","show",0,"" },
+	Pattern { "spawn","create drop summon coin coins","spawn=coin",0,"" },
+	Pattern { "spin","rotate rotation turn rotating spinning","set=spin:0,",90,",0" },
+	Pattern { "glow","shine illuminate brightness light glowing","set=glow:",3,"" },
+	Pattern { "explode","destroy explosion boom blast","fx=fire;sfx=boom;kill",0,"" },
+	Pattern { "slow","slowdown bullet motion freeze","slow=0.3;wait=",3,";slow=1" },
+	Pattern { "restart","reset retry respawn","restart",0,"" }
+];
+var STARTER=Rank {}; var ACTION=Rank {};
 fn words(text const byte[:]) byte[..32][>..] {
 	var out byte[..32][>..] = []; var token byte[>..] = [];
 	for k in text.len + 1 { let c = if k < text.len { text[k] } else { 32 as byte };
@@ -12,31 +31,50 @@ fn words(text const byte[:]) byte[..32][>..] {
 		else if token.len > 0 { var s byte[..32]; s = token[..]; out.push(s); token.clear(); }
 	} out
 }
-fn column(w const byte[:]) int { for v, i in VOCAB { if w == v[..] { return i; } } -1 }
-fn fit() bool {
-	if W.len > 0 { return true; } let data = embed_file("kits/ideas.txt"); let games = kits::GAMES.len; let rows = games + kits::THEMES.len;
-	var corpus byte[>..] = []; corpus.append(data); for g in kits::GAMES { corpus.push(32); corpus.append(g.title); }
-	for w in words(corpus[..]) { if column(w[..]) < 0 { VOCAB.push(w); } }
-	let n = VOCAB.len; var wt f32[>..] = []; wt.resize(n * rows, 0.0); var df int[>..] = []; df.resize(n, 0);
+fn column(m const Rank&,w const byte[:]) int { for v,i in m.vocab { if w==v[..] { return i; } } -1 }
+fn fit(m Rank&,rules bool) bool {
+	if m.w.len>0 { return true; } let data=embed_file("kits/ideas.txt"); let games=kits::GAMES.len; let rows=if rules { RULES.len } else { games+kits::THEMES.len };
+	var corpus byte[>..]=[];
+	if rules { for op in RULES { corpus.append(str(op.name," ",op.examples," ")); } } else { corpus.append(data); for g in kits::GAMES { corpus.push(32); corpus.append(g.title); } }
+	for w in words(corpus[..]) { if column(m,w[..])<0 { m.vocab.push(w); } }
+	let n=m.vocab.len; var wt f32[>..]=[]; wt.resize(n*rows,0.0); var df int[>..]=[]; df.resize(n,0);
 	for k in rows {
-		let label = if k < games { kits::GAMES[k].name } else { kits::THEMES[k - games] }; let j = column(label); if j < 0 { return false; }
-		let example = str(kits::row(data, label, 32), " ", if k < games { kits::GAMES[k].title } else { "" });
-		for w in words(example[..]) { let i = column(w[..]); if i < 0 { return false; } if wt[k * n + i] == 0.0 { df[i] += 1; } wt[k * n + i] += 1.0; }
-		wt[k * n + j] = 2.0;
+		let label=if rules { RULES[k].name } else if k<games { kits::GAMES[k].name } else { kits::THEMES[k-games] }; let j=column(m,label); if j<0 { return false; }
+		let example=str(if rules { RULES[k].examples } else { kits::row(data,label,32) }," ",if !rules && k<games { kits::GAMES[k].title } else { "" });
+		for w in words(example[..]) { let i=column(m,w[..]); if i<0 { return false; } if wt[k*n+i]==0.0 { df[i]+=1; } wt[k*n+i]+=1.0; }
+		wt[k*n+j]=2.0;
 	}
-	for k in rows { for i in n { wt[k * n + i] *= (1.0 / max(1, df[i]) as real) as f32; } }
-	W.resize(wt.len, 0 as i8); SCALE.resize(rows, 0.0); BIAS.resize(rows, 0.0); linear::quantize(wt[..], W[..], SCALE[..])
+	for k in rows { for i in n { wt[k*n+i]*=(1.0/max(1,df[i]) as real) as f32; } }
+	m.w.resize(wt.len,0 as i8); m.scale.resize(rows,0.0); m.bias.resize(rows,0.0); linear::quantize(wt[..],m.w[..],m.scale[..])
+}
+fn scores(m Rank&,rules bool,ts const byte[..32][:]) f32[>..] {
+	var y f32[>..]=[]; if !fit(m,rules) { return y; }
+	var x f32[>..]=[]; x.resize(m.vocab.len,0.0); y.resize(m.scale.len,0.0);
+	for t in ts { let j=column(m,t[..]); if j>=0 { x[j]=1.0; } }
+	if !linear::affine_i8(x[..],m.w[..],m.scale[..],m.bias[..],y[..]) { y.clear(); } y
 }
 fn winner(y const f32[:]) int {
 	var best = -1; var high f32 = 0.0; var next f32 = 0.0;
 	for score, k in y { if score > high { best = k; next = high; high = score; } else { next = max(next, score); } }
 	if high >= 0.7 && high - next > 0.17 { best } else { -1 }
 }
+fn draft(text const byte[:],fallback const byte[:]) byte[>..] {
+	var out byte[>..]=[]; if text.len==0 || text.len>700 { return out; }
+	let ts=words(text); let y=scores(ACTION,true,ts[..]); let k=winner(y[..]); if k<0 { return out; }
+	let op=RULES[k]; var event byte[..64]; event=""; var amount=op.amount; var interval=2;
+	for word,i in ts { let w=word[..]; let next=if i+1<ts.len { ts[i+1][..] } else { "" };
+		if w=="not" || w=="never" || w=="without" || w=="dont" || w=="don" { return out; }
+		let key=if w=="press" || w=="key" || w=="pressing" { if next=="f" { "key.F" } else if next=="e" { "key.E" } else if next=="r" { "key.R" } else if next=="space" { "key.Space" } else { return out; } } else if w=="touch" || w=="contact" || w=="touching" { "touch" } else if w=="click" || w=="clicked" { "click" } else if w=="every" { "every" } else if w=="start" || w=="begin" { "start" } else { "" };
+		if key.len>0 { if event.len>0 && event[..]!=key { return out; } event=key; }
+		if w.len>0 && w[0]>=48 && w[0]<=57 { if w.len>3 { return out; } let n,ok=parse_int(w); if !ok || n<1 { return out; } if i>0 && ts[i-1][..]=="every" { interval=n; } else if op.amount>0 { amount=n; } }
+	}
+	if event.len==0 { event=fallback[..min(64,fallback.len)]; } if event.len==0 { return out; }
+	out.append(str(event[..],":\"")); if event[..]=="every" { out.append(str(interval,";")); } else if event[..]=="when" { out.append("score>=3;"); }
+	out.append(op.before); if op.amount>0 { out.append(str(amount)); } out.append(op.after); out.push(34); out
+}
 fn infer(text const byte[:]) Guess {
-	var g = Guess {}; if text.len == 0 || text.len > 700 || !fit() { return g; }
-	let ts = words(text); var x f32[>..] = []; x.resize(VOCAB.len, 0.0); var y f32[>..] = []; y.resize(SCALE.len, 0.0);
-	for t in ts { let j = column(t[..]); if j >= 0 { x[j] = 1.0; } }
-	if !linear::affine_i8(x[..], W[..], SCALE[..], BIAS[..], y[..]) { return g; }
+	var g=Guess {}; if text.len==0 || text.len>700 { return g; }
+	let ts=words(text); let y=scores(STARTER,false,ts[..]); if y.len==0 { return g; }
 	let cut = kits::GAMES.len; g.game = winner(y[..cut]); g.theme = winner(y[cut..]); if g.game < 0 { return g; }
 	if g.theme >= 0 { g.options.append(str(" theme=", kits::THEMES[g.theme])); }
 	let game = kits::GAMES[g.game].name;

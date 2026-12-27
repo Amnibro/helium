@@ -1,0 +1,51 @@
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+namespace takes;
+let LENS = -1; let NONE = -2; let LIMIT = 300.0;
+var DISPLAY = -1.0; var AUTO = false; var LENGTH = 0.0;
+var BACK edit::Ent[>..] = [];
+fn target(e const edit::Ent&) int { if e.kind != edit::RULE { NONE } else if edit::has(e.props[..],"shot") { LENS } else if e.parent >= 0 && edit::has(e.props[..],"pose") { e.parent } else { NONE } }
+fn time(e const edit::Ent&) real { edit::of(e.props[..],if target(e) == LENS { "shot" } else { "pose" },0,0.0) }
+fn ease(e const edit::Ent&) int { if edit::has(e.props[..],"cut") { 2 } else if edit::has(e.props[..],"linear") { 1 } else { 0 } }
+fn enabled() bool { for e in edit::E { if e.kind == edit::WORLD && edit::has(e.props[..],"cinema") { return true; } } false }
+fn enable(on bool) bool { for e,i in edit::E { if e.kind == edit::WORLD { var w = edit::E[i]; if !edit::put(w,"cinema",if on { "cinema" } else { "" }) { return false; } edit::set(w); return true; } } false }
+fn length() real { var t = 0.0; for e in edit::E { if target(e) != NONE { t = max(t,time(e)); } } t }
+fn bounds(track int, at real) int, int, f32 {
+	var l = -1; var r = -1; var a = -1.0; var b = LIMIT+1.0;
+	for e,i in edit::E { if target(e) != track { continue; } let t = time(e); if t <= at && t > a { l = i; a = t; } if t >= at && t < b { r = i; b = t; } }
+	if l < 0 { return r,r,0.0; } if r < 0 || a == b { return l,l,0.0; }
+	let u = (at-a)/(b-a); let mode = ease(edit::E[l]); return l,r,(if mode == 2 { 0.0 } else if mode == 1 { u } else { u*u*(3.0-2.0*u) }) as f32;
+}
+fn aim(e const edit::Ent&) float3 { let p = e.props[..]; float3 { edit::of(p,"shot",1,0.0) as f32,edit::of(p,"shot",2,0.0) as f32,edit::of(p,"shot",3,0.0) as f32 } }
+fn lens(cam edit::Cam&, at real) bool {
+	let i,j,u = bounds(LENS,at); if i < 0 { return false; } let a = edit::E[i]; let b = edit::E[j];
+	let eye = linalg::mix3(a.t,b.t,u); let look = linalg::mix3(aim(a),aim(b),u); let delta = eye-look;
+	if abs(delta.x)+abs(delta.z) < 0.0001 { return false; }
+	cam.eye = eye; cam.target = look; let f = edit::of(a.props[..],"shot",4,0.9); let g = edit::of(b.props[..],"shot",4,0.9); cam.fov_y = clamp(f+(g-f)*u as real,0.17,2.5) as f32; true
+}
+fn tween(track int, at real, out edit::Ent&) bool {
+	let k = edit::idx(track); if k < 0 { return false; } let i,j,u = bounds(track,at); if i < 0 { return false; }
+	let a = edit::E[i]; let b = edit::E[j]; out = edit::E[k]; out.t = linalg::mix3(a.t,b.t,u); out.s = linalg::mix3(a.s,b.s,u); out.r = linalg::qslerp(a.r,b.r,u); true
+}
+fn pose(at real) {
+	if at < 0.0 { return; }
+	for frame in edit::E { let id = target(frame); if id < 0 { continue; } var seen = false; for e in BACK { if e.id == id { seen = true; break; } } if seen { continue; }
+		let i = edit::idx(id); if i < 0 { continue; } var e = edit::E[i]; if tween(id,at,e) { BACK.push(edit::E[i]); edit::E[i] = e; }
+	}
+}
+fn restore() { for e in BACK { let i = edit::idx(e.id); if i >= 0 { edit::E[i] = e; } } BACK.clear(); }
+fn key(track int, at real) int { for e in edit::E { if target(e) == track && abs(time(e)-at) < 0.0007 { return e.id; } } -1 }
+fn stamp(track int, at real, mode int, cam edit::Cam, replace int = -1) int {
+	if at < 0.0 || at > LIMIT { return -1; } let found = key(track,at); if replace >= 0 && found >= 0 && found != replace { return -1; }
+	let i = edit::idx(if replace >= 0 { replace } else { found }); if i >= 0 && target(edit::E[i]) != track { return -1; }
+	let name = edit::unique(if track == LENS { "LensKey" } else { "PoseKey" }); var frame = if i >= 0 { edit::E[i] } else { edit::ent(edit::RULE,name[..]) }; var p byte[>..] = [];
+	if track == LENS { p.append("shot:"); edit::short(p,at); p.push(44); if replace >= 0 && i >= 0 { edit::trio(p,aim(frame)); p.push(44); edit::short(p,edit::of(frame.props[..],"shot",4,0.9)); } else { frame.t = cam.eye; edit::trio(p,cam.target); p.push(44); edit::short(p,cam.fov_y as real); } }
+	else { let j = edit::idx(track); if j < 0 || edit::E[j].kind == edit::RULE { return -1; } frame.parent = track; if replace < 0 { frame.t = edit::E[j].t; frame.s = edit::E[j].s; frame.r = edit::E[j].r; } p.append("pose:"); edit::short(p,at); }
+	if mode == 1 { p.append(" linear"); } else if mode == 2 { p.append(" cut"); }
+	frame.props = p[..]; if i >= 0 { edit::set(frame); return frame.id; } edit::add(frame)
+}
+fn start() { DISPLAY = -1.0; LENGTH = length(); AUTO = enabled() && LENGTH > 0.0; }
+fn advance(cam edit::Cam&, at real) { DISPLAY = if AUTO && at <= LENGTH { at } else { -1.0 }; if DISPLAY >= 0.0 { let _ok = lens(cam,at); } }

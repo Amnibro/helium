@@ -1,0 +1,32 @@
+use std
+into workspace_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.lang;
+import edit.view;
+import edit.play;
+import edit.wires;
+import edit.takes;
+fn check(ok bool, label const byte[:]) { if !ok { print("FAIL ",label); exit(1); } print("PASS ",label); }
+fn main() {
+	check(gfx::open_headless(64,64),"device"); play::SHUT = true; editview::sky(); editview::size(800,500);
+	var cam = edit::Cam { eye: float3 { 0.0,2.0,5.0 },target: float3 { 0.0,0.0,0.0 },up: float3 { 0.0,1.0,0.0 },w: 800.0,h: 500.0,fov_y: 0.9 };
+	var id = -1; check(lang::exec("sky hour:11",cam,id) && lang::exec("+ cube Beacon tex:planks top:snow rough:.3 metal:.9",cam,id),"scene");
+	var f = wires::Flow {}; wires::read(edit::E[edit::idx(id)],"key.F",f);
+	for w in ["score+1","?score>=2","win=Gate opened","else","say=One more"] { check(wires::insert(f,f.nodes.len,w),w); }
+	check(wires::publish(id,f),"publish logic"); wires::read(edit::E[edit::idx(id)],"key.F",f); check(f.nodes.len == 5 && f.nodes[4][..] == "say=One more","read back message");
+	check(wires::move(f,0,1) && f.nodes[1][..] == "score+1" && wires::move(f,1,0),"wire order"); wires::erase(f,1); check(!wires::publish(id,f),"reject loose else");
+	check(wires::connect(id,0,1) && edit::val(edit::E[edit::idx(id)].props[..],"tex")[..] == "snow","swap textures"); check(!wires::connect(id,1,3),"typed material ports"); check(wires::connect(id,2,3) && abs(edit::of(edit::E[edit::idx(id)].props[..],"metal",0,0.0)-0.3)<0.001,"scalar rewire"); check(edit::undo() && edit::redo(),"undo and redo");
+	let a = takes::stamp(-1,0.0,1,cam); cam.eye.x = 10.0; let b = takes::stamp(-1,5.0,0,cam); check(a >= 0 && b >= 0 && takes::stamp(-1,0.0,1,cam,b)<0,"camera key collision"); check(takes::lens(cam,2.5) && abs(cam.eye.x-5.0)<0.001,"interpolated camera"); check(takes::stamp(-1,7.0,2,cam,b)==b && takes::length()==7.0,"retime");
+	let p = takes::stamp(id,0.0,0,cam); var e = edit::E[edit::idx(id)]; e.t.x = 10.0; edit::set(e); check(p>=0 && takes::stamp(id,5.0,0,cam)>0 && takes::enable(true),"transform track");
+	takes::pose(2.5); check(abs(edit::E[edit::idx(id)].t.x-5.0)<0.001,"pose playback"); takes::restore(); check(edit::E[edit::idx(id)].t.x==10.0,"base pose restored");
+	var path byte[>..] = []; arg(1,path); check(path.len>0 && lang::save_file(path[..]) && lang::load_file(path[..]),"scene round trip");
+	let hero = edit::E[edit::find_name("Beacon")].id; check(takes::enabled() && takes::key(hero,5.0)>0 && takes::length()==7.0,"animation persisted"); play::watch(hero,"key.F"); play::start(cam,path[..]); play::step(0.05); check(takes::DISPLAY>=0.0 && play::CAM.eye.x<1.0,"in-game camera"); play::press("F"); check(lang::get("score")==1.0 && !play::OVER,"false path"); check(play::FIRED==1 && play::EXECUTED[1] && play::EXECUTED[2] && !play::EXECUTED[3] && play::EXECUTED[4] && play::EXECUTED[5],"false path trace"); play::press("F"); check(play::WON && play::OVER,"true path"); play::stop(); check(play::FIRED==2 && play::POINTS==2.0 && play::EXECUTED[3] && !play::EXECUTED[4] && !play::EXECUTED[5],"inspect last execution after play"); check(takes::DISPLAY<0.0 && edit::E[edit::idx(hero)].t.x==10.0,"stop restores scene"); play::watch(-1,""); if arg_count()>2 { var file byte[>..]=[]; arg(2,file); check(lang::load_file(file[..]) && edit::find_name("Star")>=0,"open Sunspire"); let star=edit::E[edit::find_name("Star")].id; play::watch(star,"key.F"); play::start(cam,file[..]); for i in 3 { play::step(0.1); play::press("F"); check(play::OVER==(i==2) && play::POINTS==(i+1) as real,"charge Sunspire"); } check(play::WON && play::EXECUTED[4],"win Sunspire"); play::stop(); }
+	editview::reset(); gfx::close();
+}
+```

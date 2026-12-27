@@ -9,7 +9,21 @@ var FAILS = 0;
 fn expect(text const byte[:], answer const byte[:]) {
 	let got = idea::suggest(text); let ok = got[..] == answer; if !ok { FAILS += 1; } print(if ok { "PASS " } else { "FAIL " }, text, " -> ", got[..]);
 }
+fn rule(text const byte[:],answer const byte[:]) {
+	let got=idea::draft(text,"key.F"); let ok=got[..]==answer; if !ok { FAILS+=1; } print(if ok { "PASS " } else { "FAIL " },text," -> ",got[..]);
+}
 fn main() {
+	rule("Press F to win after 5 points","key.F:\"score+1;fx=magic;?score>=5;win=You win!;else;say=Keep going\"");
+	rule("On touch heal 2 health","touch:\"player.heal=2;fx=magic\"");
+	rule("click to toggle visibility","click:\"toggle\"");
+	rule("every 3 seconds spawn a coin","every:\"3;spawn=coin\"");
+	rule("press Space to jump","key.Space:\"player.push=0,9,0;fx=magic\"");
+	rule("Earn 3 points","key.F:\"score+3;sfx=coin\"");
+	rule("press F to heal and damage","");
+	rule("do not restart","");
+	rule("on touch or click explode","");
+	rule("delete files","");
+	rule("press N to win","");
 	expect("Jump across icy cliffs in winter", "new platformer theme=snow");
 	expect("A town of 9 houses with branching conversations at sunset", "new village theme=dusk houses=9");
 	expect("Find the culprit using evidence in a green garden", "new mystery theme=meadow");
@@ -31,7 +45,10 @@ fn main() {
 	expect("I want a toaster", "Name one game type or goal.");
 	expect("RACE 999 laps, quit, save", "new racer");
 	for g in kits::GAMES { for t in kits::THEMES { expect(str(g.name, " ", t)[..], str("new ", g.name, " theme=", t)[..]); } }
-	let n = 10000; let now = time_ns(); var good = 0; for _k in n { var x = idea::infer("Race cars in the snow for 5 laps"); if x.game >= 0 && x.theme >= 0 { good += 1; } }
-	print(good, " matches, ", (time_ns() - now) / n, " ns per warm request, ", idea::W.len, " packed weights"); exit(if FAILS == 0 && good == n { 0 } else { 1 });
+	let n = 10000; let started=time_ns(); var hits=0;
+	for _k in n { let got=idea::draft("Press F to win after 5 points","touch"); if got[..]=="key.F:\"score+1;fx=magic;?score>=5;win=You win!;else;say=Keep going\"" { hits+=1; } }
+	print(hits," correct action drafts, ",(time_ns()-started)/n," ns per warm request, ",idea::ACTION.w.len," packed weights"); if hits!=n { FAILS+=1; }
+	let now = time_ns(); var good = 0; for _k in n { var x = idea::infer("Race cars in the snow for 5 laps"); if x.game >= 0 && x.theme >= 0 { good += 1; } }
+	print(good, " matches, ", (time_ns() - now) / n, " ns per warm request, ", idea::STARTER.w.len, " packed weights"); exit(if FAILS == 0 && good == n { 0 } else { 1 });
 }
 ```

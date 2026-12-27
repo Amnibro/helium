@@ -38,10 +38,38 @@ The agent gets one tool named `forge`. **Pause agents** in Output Log stops it a
 | W, E, R | Move, rotate or scale |
 | F | Frame the selection |
 | F11 | Expand the viewport or restore the panels |
+| Drag a panel border | Resize the Outliner, inspector or lower panel |
+| Ctrl+0 | Restore default panel sizes |
 | Ctrl+Space | Toggle the content shelf |
 | Output Log | Run commands, read results or pause agent edits |
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
+
+## Workspaces
+
+Open [Sunspire](Sunspire.forge) with `hc hc/apps/editor/editor.amni hc/apps/editor/Sunspire.forge`. The first camera key sets the opening view. **Level** edits the scene. Use **Story** for conversations and quests.
+
+### Logic
+
+Try **Local draft** with `Press F to win after 5 points`, `On touch heal 2`, `Click to toggle visibility` or `Every 3 seconds spawn a coin`. Review the proposed cards. **Apply** adds a new event. **Replace** overwrites that event's actions. **Discard** keeps the original. Press Ctrl+Z to undo a change. Play uses the saved or applied graph.
+
+The local classifier selects one of 15 built-in behaviors. It recognizes a single trigger and action plus optional whole numbers. Without a trigger it uses the selected event. It constructs actions from fixed templates and never executes the prompt. Ambiguous matches can produce an unwanted proposal. A weak match produces no draft. The classifier uses no API, model download or network connection.
+
+Select **Star**, open **Logic** and choose **Press F**. Press Play, use F once and stop with Escape. Check marks trace the last execution through the message branch. Repeat with three presses to follow the win branch. The header shows the trigger count and score on larger screens. Editing the event hides its old trace.
+
+Choose an event on the right. Pick an action to append it or select a card to insert after it. Drag an output pin onto the action that should run next. Drag cards to arrange them, right drag to pan and use the wheel to zoom. Positions are temporary. The event and ordered actions save on the object. Select a branch to change its comparison and threshold or a message to edit its text. Apply commits a typed field. The graph displays the first conditional split. Additional guards follow Forge's ordered action rules.
+
+### Material
+
+Select **Meridian** and choose **Material**. Pick the base or layer input and a texture thumbnail. Drag a number horizontally to change it. Drag its output pin to a surface socket to swap inputs of the same type. Right click to clear an input. Copy a surface, select another mesh and paste to transfer its appearance. This graph edits Forge's built-in material channels.
+
+### Sequence
+
+Choose **Run** or drag across the ruler to preview. Click a diamond to inspect a key. Drag it to change its time. Choose Smooth, Linear or Hold to change interpolation toward the next key. Use the zoom controls to change the visible time range. Scroll the track list when it overflows.
+
+For a camera shot, set the playhead and choose **Use camera pose** or turn Preview off. Position the view and click **Camera key**. For an object, select it and use **Apply pose to object** to start from its current animation pose. This changes its base transform. Move, rotate or scale it and choose **Object key**. Recording at an occupied time replaces that key. Dragging one key onto another is rejected.
+
+**Play at game start** runs a sequence during play. After the final key the game resumes its regular camera and object transforms. Animated transforms affect rendering. Physics and event collision tests use the simulation pose. Save writes camera keys as `shot` rules and local transforms as `pose` rules parented to objects. The world stores the `cinema` switch. These edits run locally with no model requests.
 
 ## Start from a finished game
 
@@ -237,6 +265,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+`hc/test/edit/workspace_test` takes a writable scratch file path and an optional path to Sunspire.forge. It exercises both paths of a conditional, execution tracing, material connections, undo, shot timing, animation, save and reload. The first path is overwritten. To render the editor locally set `EDIT_SHOT` to the output PNG and `EDIT_VIEW` to `logic`, `material`, `sequence` or `story`. In Logic, `EDIT_IDEA` supplies a draft to preview.
 
 `hc/test/edit/library_test` checks catalog entries, preview coverage and visible-only picking. For a local interaction check use `EDIT_SHOT=/tmp/forge-place.png EDIT_DO="new blank" EDIT_MOUSE="52,679 52,679,1 533,400,1 533,400 undo" ./Helium-Forge`. The log should show the house added and undone. Set `EDIT_SIZE=1024x640` for a smaller test viewport.
 
