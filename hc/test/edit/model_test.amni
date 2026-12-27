@@ -1,0 +1,90 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.gltf;
+import gfx.scene3d;
+import edit.scene;
+import edit.poly;
+import edit.lang;
+import edit.agent;
+import edit.view;
+import edit.play;
+import edit.prefab;
+var CAM=edit::Cam { eye:float3 { 2.0,2.7,3.51 },target:float3 { 0.0,1.41,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var SEL= -1;
+fn check(ok bool,msg const byte[:]) { if !ok { print("FAIL ",msg," ",lang::ERR[..]); exit(1); } print("PASS ",msg); }
+fn closed(m const edit::Mesh&) bool {
+	var edges=0; var sum=0.0;
+	for f in m.faces {
+		for i in f.v.len { let a=f.v[i]; let b=f.v[(i+1)%f.v.len]; var rev=0;
+			for g in m.faces { for j in g.v.len { if g.v[j]==b && g.v[(j+1)%g.v.len]==a { rev+=1; } } }
+			if rev!=1 || a==b { return false; } edges+=1;
+		}
+		if f.v.len<3 { continue; } for j in 1..f.v.len-1 { sum+=edit::rdot(m.pts[f.v[0]],edit::rcross(m.pts[f.v[j]],m.pts[f.v[j+1]])); }
+	}
+	sum>0.001 && edges%2==0 && m.tris==edges-m.count*2
+}
+fn local() {
+	var r=poly::Recipe {}; var m=edit::Mesh {};
+	for name,k in ["square block","octagonal cylinder","lighthouse","quartz shard","street lamp","rocket ship","doorway","hollow pipe","chess pawn","plinth"] {
+		check(poly::suggest(name)==k,name); check(poly::preset(k,r) && poly::build(r,m) && closed(m),str("closed ",poly::NAMES[k])[..]);
+		for o in r.ops { let t=poly::token(o); var n=poly::Op {}; if !poly::parse(t[6..],n) || poly::token(n)[..]!=t[..] { check(false,"operation round trip"); } }
+	}
+	for bad in ["","without a lamp","not a tower","unrelated word","arch;erase","delete gate"] { check(poly::suggest(bad)<0,"reject ambiguous or destructive input"); }
+	let start=time_ns(); var count=0; for j in 10000 { if poly::suggest("stone doorway")==6 && poly::preset(6,r) && poly::build(r,m) && m.tris==32 { count+=1; } }
+	let elapsed=time_ns()-start; check(count==10000,"offline drafts and triangulation"); print(count," local mesh drafts, ",elapsed/10000," ns per warm draft and build");
+}
+fn geometry() {
+	var r=poly::Recipe {}; var m=edit::Mesh {}; check(poly::build(r,m) && m.count==6 && m.pts.len==8 && m.tris==12 && closed(m),"unit box");
+	let d=edit::R3 { 0.0,0.0,-1.0 }; let o=edit::R3 { 0.0,0.0,3.0 }; let front,dist=edit::face_hit(m,o,d); check(front==2 && abs(dist-2.5)<0.0001,"nearest front face");
+	r.ops.push(poly::Op { face:2,mode:poly::BORE,scale:71,color:4 }); check(poly::build(r,m) && m.count==16 && closed(m),"bored walls share opposing edges");
+	let through,_t=edit::face_hit(m,o,d); let side,_s=edit::face_hit(m,edit::R3 { 0.41,0.0,3.0 },d); check(through<0 && side>=0,"ray passes through opening and hits frame");
+	r.ops.push(poly::Op { face:2 }); check(!poly::build(r,m),"removed cap unavailable");
+	r.ops.clear(); r.ops.push(poly::Op { face:0,mode:poly::INSET,scale:77 }); r.ops.push(poly::Op { face:0,rise:500,scale:71,x:125,z:75,color:7 });
+	r.ops.push(poly::Op { face:0,mode:poly::ROUND,rise:75,scale:79,steps:5,color:4 }); r.ops.push(poly::Op { face:0,mode:poly::PAINT,color:8 });
+	check(poly::build(r,m) && closed(m) && m.count==34 && m.faces[0].shade==8 && abs(m.hi.y as real-1.075)<0.0001,"inset, skew, bevel and paint");
+	let mid=poly::center(m,m.faces[0]); check(abs(mid.x-0.125)<0.0001 && abs(mid.z+0.075)<0.0001,"face coordinates");
+	for n in [3,5,7,13,23,32] { r.sides=n; check(poly::build(r,m) && closed(m),"arbitrary prism supports stacked edits"); }
+	r.sides=33; check(!poly::build(r,m),"bound polygon size"); r.sides=4;
+	r.ops=[poly::Op { rise: -175 }]; check(!poly::build(r,m),"inward extrusion requires clearance");
+	r.ops=[poly::Op { mode:poly::INSET,scale:75 },poly::Op { rise: -175 }]; check(poly::build(r,m) && closed(m),"inset then recess");
+	r.ops[1].rise= -1001; check(!poly::build(r,m),"recess cannot cross back wall"); r.ops[1].rise= -175; r.ops[1].x=299; check(!poly::build(r,m),"recess cannot cross side wall");
+	for t in ["invalid","1,0,0,100,0,0,1,1","2,1,0,101,0,0,1,1","0,2,37,71,0,0,75,1","7,1,0,15,0,0,1,-1"] { var op=poly::Op {}; check(!poly::parse(t,op),"reject invalid operation"); }
+}
+fn author(path const byte[:]) {
+	check(!lang::load_text("+ rule Bad facet:0,0,75,100,0,0,1,3"),"orphan face rejected"); check(!lang::load_text("+ model Test poly:4,1000,0\n+ rule Bad >Test facet:77,0,75,100,0,0,1,3"),"invalid stack rejected on load");
+	check(lang::load_text("+ cube Box @1,2,3 key.F:\"score+1\""),"scene setup"); let id=edit::E[0].id; let original=edit::E[0]; var r=poly::Recipe {}; var m=edit::Mesh {};
+	check(poly::save(id,r) && poly::owned(edit::E[0]) && edit::has(edit::E[0].props[..],"key.F"),"convert primitive and preserve event"); check(edit::undo() && edit::E[0].kind==edit::CUBE && edit::E[0].props[..]==original.props[..] && edit::redo(),"atomic conversion");
+	check(lang::exec("facet Box 0,0,375,75,0,0,1,4",CAM,SEL) && poly::read(edit::E[0],r) && r.ops.len==1,"command extrusion"); let count=edit::E.len; let cur=edit::CUR;
+	check(!lang::exec("facet Box 711,0,375,75,0,0,1,4",CAM,SEL) && edit::E.len==count && cur==edit::CUR,"invalid face is atomic"); lang::ERR.clear();
+	let a=editview::asset(edit::E[0]); let lo,hi=edit::box(0); check(a>=0 && abs(hi.y as real-0.875)<0.0001 && lo.x<0.0,"model bounds");
+	let start=gltf::verts.len; for i in 37 { r.ops[0].rise=501+i; if !poly::stage(id,r,m) || editview::asset(edit::E[0])!=a { check(false,"preview asset"); } }
+	check(gltf::verts.len==start && edit::CUR==cur,"continuous preview reuses vertex storage without edits");
+	let _a,b=edit::box(0); check(abs(b.y as real-1.037)<0.0001,"preview updates bounds"); poly::PREVIEW= -1;
+	let _asset=editview::asset(edit::E[0]); let _l,h=edit::box(0); check(abs(h.y-hi.y)<0.0001 as f32,"cancel restores mesh");
+	check(poly::save(id,r) && edit::undo() && poly::read(edit::E[0],r) && r.ops[0].rise==375 && edit::redo(),"one history entry per edit");
+	let clone=lang::copy_tree(id,-1,"Twin"); check(poly::read(edit::E[edit::idx(clone)],r) && r.ops[0].rise==537,"copy includes stack"); r.ops.clear(); check(poly::save(clone,r) && poly::read(edit::E[0],r) && r.ops.len==1,"independent copy");
+	check(lang::exec("meshnew Column lighthouse",CAM,SEL),"mesh command"); let index=edit::idx(SEL); check(index>=0 && poly::read(edit::E[index],r) && poly::build(r,m) && closed(m),"generated stack");
+	let bundle=str(path,".prefab"); let ids=[SEL]; var data edit::Ent[>..]=[];
+	check(prefab::save(bundle[..],ids[..]) && prefab::read(bundle[..],data) && data.len==14,"capture mesh and operations");
+	let placed=prefab::place(data[..],"Meshes/Column.prefab","Kit",float3 { 3.0,1.0,1.0 }); let item=edit::idx(placed+1);
+	check(placed>=0 && item>=0 && poly::read(edit::E[item],r) && r.ops.len==13 && poly::build(r,m) && closed(m) && edit::undo(),"placed mesh retains its own editable stack");
+	let file=str(path,".glb"); check(poly::glb(r,file[..]) && !poly::glb(r,file[..]),"GLB export preserves existing files"); let loaded=gltf::load(file[..]); check(loaded>=0,"load exported mesh");
+	var verts float3[>..]=[]; var ix i32[>..]=[]; editview::tris(loaded,gfx::mat4_identity,verts,ix); check(ix.len==m.tris*3,"exported triangle count");
+	let floor,top=s3d::asset_box(loaded); check(abs(floor.y-m.lo.y)<0.0001 as f32 && abs(top.y-m.hi.y)<0.0001 as f32,"GLB bounds");
+	let fp=str(path,".forge"); let json=str(path,".json"); check(lang::save_file(fp[..]) && lang::save_file(json[..]),"persist both formats"); for p in [fp[..],json[..]] { check(lang::load_file(p) && poly::read(edit::E[edit::find_name("Column")],r) && r.ops.len==13 && poly::build(r,m) && closed(m),"restore operation stack"); }
+	forge::PAUSED=true; let size=edit::E.len; forge::run("meshidea blue lantern",-1,"",CAM,SEL); check(size==edit::E.len,"agent previews are read only"); var buf byte[>..]=[]; forge::tools(buf); check(buf.len<770 && contains(buf[..],"meshidea"),"bounded agent tools");
+}
+fn main() {
+	local(); geometry(); var path byte[>..]=[]; if arg_count()>1 { arg(1,path); } if path[..]=="offline" { return; } var scene byte[>..]=[]; if arg_count()>2 { arg(2,scene); }
+	check(gfx::open_headless(71,71),"headless device"); play::SHUT=true; editview::sky(); editview::size(917,553); author(path[..]);
+	check(lang::load_file(scene[..]),"load crossing"); let n=edit::E.len; let gate=edit::find_name("Gate"); let _shape=editview::asset(edit::E[gate]); let ray=edit::R3 { 0.0,0.0,-1.0 };
+	let gap=edit::hit(gate,edit::R3 { 0.0,1.97,5.0 },ray); let frame=edit::hit(gate,edit::R3 { 2.31,1.97,5.0 },ray); print("gate ray ",gap," rim ",frame);
+	check(gap<0.0 && frame>0.0,"level selection ray crosses empty center");
+	play::start(CAM,scene[..]); play::press("F"); check(!play::WON,"premature activation blocked");
+	var report byte[>..]=[]; play::sim(report,"2.7 W"); print(report[..]); check(lang::get("score")==3.0 && play::MV.pos.z< -7.0,"walk through both openings and collect crystals"); play::press("F"); check(play::WON,"activate the crossing"); play::stop();
+	check(edit::E.len==n && edit::find_name("Fire")>=0,"stop restores editable models");
+	let solid=poly::Recipe {}; check(poly::save(edit::E[gate].id,solid),"close the gate"); play::start(CAM,scene[..]); report.clear(); play::sim(report,"2.7 W"); check(lang::get("score")==1.0 && play::MV.pos.z>2.37,"solid wall blocks the same route"); play::stop(); editview::reset(); gfx::close();
+}

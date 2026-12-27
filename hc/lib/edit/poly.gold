@@ -1,0 +1,189 @@
+use std
+into poly.amni
+```amni
+namespace poly;
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.shapes;
+import gfx.gltf;
+import gfx.scene3d;
+import grow.grow;
+import edit.scene;
+import edit.idea;
+let PULL=0; let INSET=1; let ROUND=2; let PAINT=3; let BORE=4;
+let TOOLS=["Extrude","Inset","Bevel","Paint","Bore"];
+let COLORS=[0xffffff,0x18304c,0x577390,0xd8e5e7,0xf0aa55,0xba593e,0x2cbdb4,0x255787,0x89e8ff,0x8351a1,0xe35479,0xb7dc79];
+let LIMIT=97;
+let GUIDE="meshnew <name> <box | prism | tower | crystal | lantern | rocket | arch | pipe | pawn | pedestal>\nfacet <name> <face>,<tool>,<height>,<scale>,<u>,<v>,<segments>,<color>\nTools 0 extrude, 1 inset, 2 bevel, 3 paint, 4 bore. Distances in thousandths of a local unit. Scale in percent. Face 0 is the top, 1 bottom, 2 front.\n";
+struct Op { face int=0, mode int=0, rise int=250, scale int=100, x int=0, z int=0, steps int=1, color int=0 }
+struct Recipe { sides int=4, height int=1000, shade int=0, ops Op[>..]=[] }
+fn owned(e const edit::Ent&) bool { e.kind==edit::MODEL && e.asset.len==0 && edit::has(e.props[..],"poly") }
+fn part(e const edit::Ent&) bool { e.kind==edit::RULE && edit::has(e.props[..],"facet") }
+fn rgb(i int) float3 { let c=COLORS[clamp(i,0,COLORS.len-1)]; float3 { edit::linear((c>>16) as real/255.0),edit::linear((c>>8 & 255) as real/255.0),edit::linear((c & 255) as real/255.0) } }
+fn f3(v edit::R3) float3 { float3 { v.x as f32,v.y as f32,v.z as f32 } }
+fn d3(v edit::R3) double3 { double3 { v.x,v.y,v.z } }
+fn center(m const edit::Mesh&,f const edit::Face&) edit::R3 { var p=edit::R3 { 0.0,0.0,0.0 }; for v in f.v { p=edit::radd(p,m.pts[v]); } edit::rmul(p,1.0/max(1,f.v.len) as real) }
+fn wall(m edit::Mesh&,a int,b int,c int,d int,shade int) { var f=edit::Face { shade:shade }; f.v=[a,b,c,d]; m.faces.push(f); }
+fn base(r const Recipe&,m edit::Mesh&) bool {
+	m.pts.clear(); m.faces.clear(); m.count=0; m.tris=0; let n=r.sides;
+	if n<3 || n>32 || r.height<5 || r.height>10000 || r.shade<0 || r.shade>=COLORS.len || r.ops.len>LIMIT { return false; }
+	let h=r.height as real*0.0005; let radius=if n==4 { sqrt(0.5) } else { 0.5 }; var top=edit::Face { shade:r.shade }; var foot=top;
+	for j in 2 { for i in n { let a=(2.0*i as real-1.0)*PI/n as real-PI*0.5; m.pts.push(edit::R3 { cos(a)*radius,if j==0 { h } else { -h },-sin(a)*radius }); } }
+	for i in n { top.v.push(i); foot.v.push(n+n-1-i); } m.faces.push(top); m.faces.push(foot);
+	for i in n { let j=(i+1)%n; wall(m,n+i,n+j,j,i,r.shade); } true
+}
+fn valid(o const Op&) bool {
+	if o.face<0 || o.mode<0 || o.mode>=TOOLS.len || o.color<0 || o.color>=COLORS.len || o.steps<1 || o.steps>11 || o.rise< -10000 || o.rise>10000 || o.x< -5000 || o.x>5000 || o.z< -5000 || o.z>5000 || o.scale<1 || o.scale>395 { return false; }
+	if o.mode==PULL { o.rise!=0 } else if o.mode==PAINT { true } else { o.scale<100 && (o.mode!=ROUND || o.rise>0) }
+}
+fn sweep(m edit::Mesh&,o Op) {
+	let at=o.face; let src=m.faces[at]; let p=center(m,src); let n=edit::normal(m,src); let u=edit::runit(edit::edge(m,src,0)); let v=edit::rcross(n,u);
+	let shift=if o.mode==PULL { edit::radd(edit::rmul(u,o.x as real*0.001),edit::rmul(v,o.z as real*0.001)) } else { edit::R3 { 0.0,0.0,0.0 } };
+	let steps=if o.mode==ROUND { o.steps } else { 1 };
+	for j in steps {
+		let t=(j+1) as real/steps as real; let a=t*PI*0.5; let s=1.0+(o.scale as real*0.01-1.0)*(if o.mode==ROUND { 1.0-cos(a) } else { t });
+		let rise=if o.mode==INSET || o.mode==BORE { 0.0 } else { o.rise as real*0.001*(if o.mode==ROUND { sin(a) } else { t }) };
+		let c=edit::radd(p,edit::radd(edit::rmul(n,rise),shift)); let old=m.faces[at]; var cap=edit::Face { shade:o.color };
+		for k in src.v { let q=edit::radd(c,edit::rmul(edit::rsub(m.pts[k],p),s)); cap.v.push(m.pts.len); m.pts.push(q); }
+		for k in old.v.len { let b=(k+1)%old.v.len; wall(m,old.v[k],old.v[b],cap.v[b],cap.v[k],o.color); }
+		m.faces[at]=cap;
+	}
+}
+fn opposite(m const edit::Mesh&,a int) int,int {
+	let f=m.faces[a]; let c=center(m,f); let n=edit::normal(m,f); var best=1.0e9; var at= -1; var first= -1;
+	for g,i in m.faces { if g.v.len!=f.v.len || i==a || edit::rdot(n,edit::normal(m,g))> -0.99999 { continue; }
+		let d=edit::rsub(center(m,g),c); let h= -edit::rdot(n,d); if h<0.0001 || h>=best || edit::rdot(d,d)-h*h>1.0e-9 { continue; }
+		for j in g.v.len { var same=true; for k in g.v.len { let delta=edit::rsub(edit::rsub(m.pts[g.v[(j+g.v.len-k)%g.v.len]],m.pts[f.v[k]]),d); if edit::rdot(delta,delta)>1.0e-9 { same=false; break; } }
+			if same { at=i; first=j; best=h; break; }
+		}
+	}
+	return at,first;
+}
+fn apply(m edit::Mesh&,op Op) bool {
+	if !valid(op) || op.face>=m.faces.len || m.faces[op.face].v.len<3 { return false; }
+	let a=op.face; if op.mode==PAINT { m.faces[a].shade=op.color; return true; }
+	if op.mode==PULL && op.rise<0 {
+		let f=m.faces[a]; let n=edit::normal(m,f); let p=center(m,f); let u=edit::runit(edit::edge(m,f,0)); let v=edit::rcross(n,u);
+		let shift=edit::rmul(edit::radd(edit::rmul(n,op.rise as real),edit::radd(edit::rmul(u,op.x as real),edit::rmul(v,op.z as real))),0.001);
+		for j in f.v.len {
+			let i=f.v[j]; let b=f.v[(j+1)%f.v.len]; var flat=false;
+			for side in m.faces { for k in side.v.len { if side.v[k]==b && side.v[(k+1)%side.v.len]==i { flat=edit::rdot(edit::normal(m,side),n)>0.99999; break; } } if flat { break; } }
+			if !flat { return false; }
+			let d=edit::radd(shift,edit::rmul(edit::rsub(m.pts[i],p),op.scale as real*0.01-1.0));
+			let hit,t=edit::face_hit(m,edit::radd(m.pts[i],d),edit::rmul(d,-1.0)); if hit>=0 && t<=1.0 { return false; }
+		}
+		let hit,t=edit::face_hit(m,edit::radd(p,shift),edit::rmul(shift,-1.0)); if hit>=0 && t<=1.0 { return false; }
+	}
+	if op.mode==BORE {
+		let b,start=opposite(m,a); if b<0 { return false; } sweep(m,op); var back=op; back.face=b; sweep(m,back);
+		let f=m.faces[a]; let g=m.faces[b]; let n=f.v.len;
+		for k in n { let j=(k+1)%n; wall(m,f.v[k],f.v[j],g.v[(start+n-j)%n],g.v[(start+n-k)%n],op.color); }
+		m.faces[a].v.clear(); m.faces[b].v.clear();
+	} else { sweep(m,op); }
+	m.faces.len<=4095
+}
+fn build(r const Recipe&,m edit::Mesh&) bool {
+	if !base(r,m) { return false; }
+	for o in r.ops { if !apply(m,o) { return false; } }
+	var lo=m.pts[0]; var hi=lo;
+	for p in m.pts { if !(abs(p.x)<500.0 && abs(p.y)<500.0 && abs(p.z)<500.0) { return false; } lo.x=min(lo.x,p.x); lo.y=min(lo.y,p.y); lo.z=min(lo.z,p.z); hi.x=max(hi.x,p.x); hi.y=max(hi.y,p.y); hi.z=max(hi.z,p.z); }
+	m.lo=f3(lo); m.hi=f3(hi);
+	for f in m.faces { if f.v.len==0 { continue; } let n=edit::normal(m,f); if edit::rdot(n,n)<0.99 { return false; } for i in f.v.len { let a=edit::edge(m,f,i); let b=edit::edge(m,f,(i+1)%f.v.len); if !(edit::rdot(edit::rcross(a,b),n)>1.0e-11) { return false; } } m.count+=1; m.tris+=f.v.len-2; }
+	true
+}
+fn validate_scene() bool {
+	var r=Recipe {}; var mesh=edit::Mesh {};
+	for e in edit::E {
+		if edit::has(e.props[..],"poly") && (!read(e,r) || !build(r,mesh)) { return false; }
+		if edit::has(e.props[..],"facet") { let root=edit::idx(e.parent); if !part(e) || root<0 || !owned(edit::E[root]) { return false; } }
+	} true
+}
+fn token(o Op) byte[>..] { str("facet:",o.face,",",o.mode,",",o.rise,",",o.scale,",",o.x,",",o.z,",",o.steps,",",o.color) }
+fn parse(t const byte[:],o Op&) bool { let p=split(t,44); if p.len!=8 { return false; } var a=[0;8]; for s,j in p { let x,ok=parse_int(s); if !ok { return false; } a[j]=x; } o=Op { a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7] }; valid(o) }
+fn read(e const edit::Ent&,r Recipe&) bool {
+	r.ops.clear(); if !owned(e) { return false; } let raw=edit::val(e.props[..],"poly"); let p=split(raw[..],44); if p.len!=3 { return false; }
+	let n,a=parse_int(p[0]); let h,b=parse_int(p[1]); let shade,c=parse_int(p[2]); if !a || !b || !c { return false; }
+	r.sides=n; r.height=h; r.shade=shade;
+	for x in edit::E { if x.parent!=e.id || !part(x) { continue; } var o=Op {}; let t=edit::val(x.props[..],"facet"); if !parse(t[..],o) || r.ops.len>=LIMIT { return false; } r.ops.push(o); }
+	true
+}
+fn save(id int,r const Recipe&) bool {
+	let i=edit::idx(id); var mesh=edit::Mesh {}; if i<0 || !build(r,mesh) { return false; } var e=edit::E[i]; if !owned(e) && e.kind!=edit::CUBE && e.kind!=edit::CYLINDER { return false; }
+	e.kind=edit::MODEL; let head=str("poly:",r.sides,",",r.height,",",r.shade); let a,b=edit::span(e.props[..],"poly"); if (a<0 || e.props[a..b]!=head[..]) && !edit::put(e,"poly",head[..]) { return false; }
+	var ids int[>..]=[]; for x in edit::E { if x.parent==id && part(x) { ids.push(x.id); } }
+	edit::begin(); if e.kind!=edit::E[i].kind || e.props[..]!=edit::E[i].props[..] { edit::set(e); }
+	for op,j in r.ops { let word=token(op);
+		if j<ids.len { var row=edit::E[edit::idx(ids[j])]; if row.props[..]!=word[..] { row.props=word[..]; edit::set(row); } }
+		else { let name=edit::unique("Facet"); var child=edit::shape(edit::RULE,name[..]); child.parent=id; child.props=word[..]; let _id=edit::add(child); }
+	}
+	if ids.len>r.ops.len { for j in r.ops.len..ids.len { edit::remove(ids[j]); } }
+	edit::commit(); true
+}
+fn create(name const byte[:],r const Recipe&,pos float3) int {
+	var m=edit::Mesh {}; if !build(r,m) || name.len<1 || name.len>55 { return -1; } let nm=edit::unique(name); var e=edit::shape(edit::CUBE,nm[..]); e.t=pos; e.props="metal:.37 rough:.35"; edit::begin(); let id=edit::add(e); let ok=save(id,r); edit::commit(); if ok { id } else { -1 }
+}
+let NAMES=["Box","Prism","Tower","Crystal","Lantern","Rocket","Arch","Pipe","Pawn","Pedestal"];
+let STYLES=[idea::Style { "box","cube block brick crate square" },idea::Style { "prism","hexagonal octagonal cylinder hexagon pillar barrel" },idea::Style { "tower","beacon lookout turret spire steeple lighthouse" },idea::Style { "crystal","gem shard amethyst quartz jewel diamond" },idea::Style { "lantern","lamp light torch lanterns lighting street" },idea::Style { "rocket","spaceship ship launch missile space" },idea::Style { "arch","doorway portal opening gate ring window" },idea::Style { "pipe","tube hollow tunnel conduit plumbing" },idea::Style { "pawn","chess piece chessman" },idea::Style { "pedestal","stand plinth podium base platform" }];
+var RANK=idea::Rank {};
+fn suggest(t const byte[:]) int {
+	if t.len==0 || t.len>377 || contains(t,";") { return -1; } let list=idea::words(t);
+	for w in list { if w[..]=="no" || w[..]=="not" || w[..]=="never" || w[..]=="without" || w[..]=="delete" || w[..]=="replace" { return -1; } }
+	let scores=idea::scores(RANK,false,list[..],STYLES[..]); idea::winner(scores[..])
+}
+fn profile(r Recipe&,values const int[:]) {
+	for i in values.len/4 { let j=i*4; let h=values[j]; let steps=values[j+3]; r.ops.push(Op { mode:if h==0 { INSET } else if steps>1 { ROUND } else { PULL },rise:h,scale:values[j+1],steps:steps,color:values[j+2] }); }
+}
+fn preset(k int,r Recipe&) bool {
+	if k<0 || k>=NAMES.len { return false; } r.ops.clear(); r.sides=[4,8,8,5,8,12,4,21,17,8][k]; r.height=[1000,1000,155,377,95,117,1000,1175,117,149][k]; r.shade=[0,2,1,9,1,1,2,2,1,1][k];
+	if k==2 { profile(r,[71,91,4,3,0,87,1,1,95,97,2,1,571,75,3,1,43,121,4,1,47,100,1,1,0,79,4,1,257,100,7,1,31,131,4,1,71,97,1,1,143,53,7,3,25,57,4,1,307,9,8,1]); }
+	else if k==3 { profile(r,[517,83,7,1,487,3,8,1]); r.ops[1].x=75; r.ops.push(Op { face:1,rise:277,scale:15,color:9 }); }
+	else if k==4 { profile(r,[39,85,4,3,0,77,1,1,89,91,1,1,531,119,8,1,35,121,4,1,71,93,1,1,153,55,7,3,77,51,4,1]); }
+	else if k==5 { profile(r,[191,75,1,1,37,111,4,1,557,100,3,1,119,100,5,1,187,99,3,1,491,7,5,5]); }
+	else if k==6 || k==7 { r.ops.push(Op { face:if k==6 { 2 } else { 0 },mode:BORE,scale:if k==6 { 73 } else { 79 },color:if k==6 { 4 } else { 7 } }); }
+	else if k==8 { profile(r,[111,85,3,5,0,83,4,1,401,53,3,1,71,151,1,1,51,95,4,3,0,73,3,1,81,135,3,1,107,109,3,1,203,7,3,7]); }
+	else if k==9 { profile(r,[59,93,4,3,0,83,1,1,303,93,2,1,71,123,4,1,77,97,1,1,0,83,8,1,13,100,2,1]); }
+	true
+}
+struct Slot { id int, tris int, asset int, prim int }
+var SLOTS Slot[>..]=[]; var PREVIEW= -1; var DRAFT=Recipe {}; var REV=0;
+fn reset() { SLOTS.clear(); edit::POLYS.clear(); PREVIEW= -1; REV+=1; }
+fn stage(id int,r const Recipe&,m edit::Mesh&) bool { if !build(r,m) { PREVIEW= -1; return false; } PREVIEW=id; DRAFT=copy(r); REV+=1; true }
+fn upload(id int,m const edit::Mesh&) int {
+	var at= -1; for item,i in SLOTS { if item.id==id && item.tris==m.tris { at=i; break; } }
+	let fresh=at<0; let first=if fresh { gltf::verts.len/gltf::VERTEX_FLOATS } else { gltf::prims[SLOTS[at].prim].vfirst }; let ix=gltf::indices.len; var j=0;
+	for f in m.faces { if f.v.len<3 { continue; } let n=edit::normal(m,f); let u=edit::runit(edit::edge(m,f,0)); let v=edit::rcross(n,u); let tint=rgb(f.shade);
+		for h in 1..f.v.len-1 { for a in [0,h,h+1] { let p=m.pts[f.v[a]]; let x=edit::rdot(p,u) as f32; let y=edit::rdot(p,v) as f32;
+			if fresh { shapes::vertex(f3(p),f3(n),x,y,float4 { u.x as f32,u.y as f32,u.z as f32,1.0 }); gltf::indices.push(j as u32); }
+			let off=(first+j)*gltf::VERTEX_FLOATS;
+			if !fresh { let pos=[p.x,p.y,p.z]; let nr=[n.x,n.y,n.z]; let tan_=[u.x,u.y,u.z]; for axis in 3 { gltf::verts[off+gltf::AT_POS+axis]=pos[axis] as f32; gltf::verts[off+gltf::AT_NRM+axis]=nr[axis] as f32; gltf::verts[off+gltf::AT_TAN+axis]=tan_[axis] as f32; } gltf::verts[off+gltf::AT_UV0]=x; gltf::verts[off+gltf::AT_UV0+1]=y; }
+			gltf::verts[off+gltf::AT_COL]=tint.x; gltf::verts[off+gltf::AT_COL+1]=tint.y; gltf::verts[off+gltf::AT_COL+2]=tint.z; j+=1;
+		} }
+	}
+	if fresh { let prim=gltf::prims.len; let asset=shapes::finish(first,ix,m.lo,m.hi,shapes::material(float3 { 1.0,1.0,1.0 },0.0,0.5)); SLOTS.push(Slot { id,m.tris,asset,prim }); return asset; }
+	let slot=SLOTS[at]; gltf::prims[slot.prim].lo=m.lo; gltf::prims[slot.prim].hi=m.hi; s3d::touch_verts(first,j); s3d::gi_soon=true; slot.asset
+}
+fn resolve(e const edit::Ent&) int {
+	if !owned(e) { return -1; } let head=edit::val(e.props[..],"poly"); if head.len>48 { return -1; }
+	var k= -1; for item,i in edit::POLYS { if item.id==e.id { k=i; break; } } if k<0 { k=edit::POLYS.len; edit::POLYS.push(edit::PolyCache { id:e.id }); }
+	let rev=if PREVIEW==e.id { REV } else { 0 };
+	if edit::POLYS[k].stamp!=edit::SURFACES || edit::POLYS[k].key[..]!=head[..] || edit::POLYS[k].rev!=rev {
+		edit::POLYS[k].stamp=edit::SURFACES; edit::POLYS[k].key=head[..]; edit::POLYS[k].rev=rev;
+		var r=Recipe {}; let ok=if rev>0 { build(DRAFT,edit::POLYS[k].mesh) } else { read(e,r) && build(r,edit::POLYS[k].mesh) };
+		edit::POLYS[k].asset=if ok { upload(e.id,edit::POLYS[k].mesh) } else { -1 };
+		if ok { let name=str("~",e.id); var box=edit::Box { asset:"",lo:edit::POLYS[k].mesh.lo,hi:edit::POLYS[k].mesh.hi }; box.asset=name[..]; var index= -1; for b,j in edit::BOXES { if b.asset[..]==name[..] { index=j; break; } } if index<0 { edit::BOXES.push(box); } else { edit::BOXES[index]=box; } }
+	}
+	if edit::POLYS[k].asset>=0 { k } else { -1 }
+}
+fn asset(e const edit::Ent&) int { let k=resolve(e); if k<0 { -1 } else { edit::POLYS[k].asset } }
+fn glb(r const Recipe&,path const byte[:],tint float3=float3 { 1.0,1.0,1.0 }) bool {
+	if !ends_with(path,".glb") || file_mtime(path)>=0 { return false; } var m=edit::Mesh {}; if !build(r,m) { return false; } grow::clear();
+	for f in m.faces { if f.v.len<3 { continue; } let n=d3(edit::normal(m,f)); let c=rgb(f.shade); let k=grow::vcount();
+		for i in f.v { let _id=grow::vert(d3(m.pts[i]),n,double3 { (c.x*tint.x) as real,(c.y*tint.y) as real,(c.z*tint.z) as real }); }
+		for i in 1..f.v.len-1 { grow::tri(k,k+i,k+i+1); }
+	}
+	var raw byte[>..]=[]; grow::glb_bytes(raw); grow::clear(); write_file_atomic(path,raw[..])
+}
+```

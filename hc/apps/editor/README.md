@@ -46,6 +46,18 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Model a playable mesh
+
+Open [Span](Span.forge) and press **Shift+7** or select **Model**. Select Watchtower in the scene list. Toggle **Solo** to hide the bridge. Choose a face and drag along the gold arrow to extrude. Hold Ctrl to snap in increments of 0.05 local units. Release to apply. Undo restores the last edit. **F** frames the active mesh.
+
+1. Create a mesh from the shelf or choose **Primitives** to convert a cube or cylinder. **Base** edits the height, side count and starting color. Operations that depend on side face numbers lock the side count.
+2. Choose **Extrude** (E), **Inset** (I), **Bevel** (B), **Paint** (P) or **Bore** (H). The sliders preview changes before you apply. Enter accepts and Escape cancels. Lift, U and V use thousandths of a local unit. To recess a face, inset it first and apply a negative lift. A bore needs two matching parallel faces. Paint applies the chosen swatch when you click a face.
+3. Select a history step to change its parameters. **Update** rebuilds the later steps. **Pop last** removes the newest step. Save the scene to keep the editable stack. **Export GLB** writes the applied local mesh with vertex colors under `Content/Models`. The GLB excludes the history, world transform and gameplay rules.
+4. Type `hollow pipe` and select **Local draft**. Review the highlighted thumbnail and select **Add Pipe**. The CPU word classifier selects among ten editable shapes. No provider call is required. In Output Log, try `meshnew Lookout tower`, `facet Lookout 0,0,375,75,0,0,1,4` and `help mesh`. The agent command `meshidea` previews a suggestion.
+5. Press **F5** in the original scene. Hold **W** through both gates to collect three crystals. Press **F** to open the crossing and Escape to return to editing.
+
+Bases have 3 to 32 sides. Each actor supports up to 97 edits and 4,095 face slots. The editor rejects degenerate faces and checks wall clearance for recesses. Strong offsets and intersecting operations can still overlap. Static collision uses the mesh triangles. Moving physics bodies use their existing collision shapes.
+
 ## Wire a playable event
 
 Open [Power](Power.forge) and choose **Logic**. Core starts with the **Press F** event. Play with **F5**. Press **F**, **F**, **R**, **F** to reach five and start the reactor. Each charge adds two. Each vent removes one. Overshooting the target keeps the game running. Press **Escape** to return to the graph.
@@ -119,7 +131,7 @@ Press **Shift+Space** over the level to switch between a single viewport and fou
 
 ## Support the developer
 
-Choose **Support the Developer** in the status bar to see the local supporter leaderboard. **Support on Ko-fi** opens [Anthony’s Ko-fi page](https://ko-fi.com/amnibro) in the system browser. **Copy link** copies its address. Use **Close** or Escape to return to the editor.
+Choose **Support the Developer** in the status bar to see the local supporter leaderboard. **Support on Ko-fi** opens [Anthony’s Ko-fi page](https://ko-fi.com/amnibro) in the system browser. **Copy link** copies its address. Use **Close** or Escape to return to the editor. Search by display name or page through the rankings. To opt in, include “Credit me as” and a display name in your Ko-fi message. Approved names appear after a rebuild.
 
 The editor embeds `leaderboard.txt` at build time. It lists approved display names ranked by contribution count. Tied counts share a rank. To refresh the list, copy the generated file from the Amni-Scient site’s `offline-app` directory and rebuild the editor.
 

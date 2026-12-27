@@ -1,0 +1,230 @@
+import std;
+import math;
+import os;
+import gfx;
+import gfx.linalg;
+import ui;
+import edit.scene;
+import edit.poly;
+import edit.lang;
+import edit.studio;
+import edit.desk;
+import edit.browser;
+import edit.catalog;
+import edit.foundry;
+namespace modeling;
+let ICE=0x71dded; let GOLD=0xffbd73; let TINT=[0x5edecf,0x79b9ff,0xf9b372,0xec91bd,0xbf9dff]; let ICON=["up","frame","turn","layers","grid"];
+var ID= -1; var STAMP= -1; var POS= -1; var KEY byte[..480]=""; var READY=false; var BASE=poly::Recipe {}; var MESH=edit::Mesh {}; var VIEW=edit::Mesh {}; var ORIG edit::Cam;
+var SOLO=false; var EDGES=true; var FIT=true; var FRONT=0; var FACE=0; var HOT= -1; var TOOL=0; let ROOT_STEP= -2; var STEP= -1; var LIVE=false; var ERROR=false; var OP=poly::Op {};
+var DRAG=false; var MOVED=false; var START=float2 { 0.0,0.0 }; var DIR=float2 { 0.0,0.0 }; var INITIAL=poly::Op {}; var PREV=false; var OFFSET=0; var PAGE=0;
+var ASK byte[>..]=[]; var IDEA= -1; var WRITING=false; var BOOK=gfx::Texture { 0 };
+fn usable(e const edit::Ent&) bool { poly::owned(e) || (e.kind==edit::CUBE || e.kind==edit::CYLINDER) && !edit::has(e.props[..],"build") }
+fn stop() { poly::PREVIEW= -1; LIVE=false; ERROR=false; DRAG=false; MOVED=false; HOT= -1; }
+fn enter(cam edit::Cam,sel int&) {
+	ORIG=cam; ID= -1; STAMP= -1; FIT=true; FRONT=0; PAGE=0; SOLO=false; let i=edit::idx(sel); if i>=0 && usable(edit::E[i]) { return; }
+	sel= -1; for e in edit::E { if poly::owned(e) { sel=e.id; return; } if sel<0 && usable(e) { sel=e.id; } }
+}
+fn leave(cam edit::Cam&) { stop(); cam=ORIG; ID= -1; READY=false; WRITING=false; }
+fn choose(face int,mode int) {
+	stop(); STEP= -1; FACE=face; TOOL=mode; let shade=if READY && face>=0 && face<MESH.faces.len { MESH.faces[face].shade } else { 0 };
+	OP=poly::Op { face:face,mode:mode,rise:if mode==poly::ROUND { 75 } else { 250 },scale:if mode==poly::PULL { 100 } else if mode==poly::ROUND { 85 } else { 73 },steps:if mode==poly::ROUND { 3 } else { 1 },color:shade };
+}
+fn select(face int) int {
+	if face>=0 && face<MESH.faces.len && MESH.faces[face].v.len>=3 { return face; }
+	for f,i in MESH.faces { if f.v.len>=3 { return i; } } -1
+}
+fn prepare(sel int) {
+	let i=edit::idx(sel); let fresh=ID!=sel; WRITING=false;
+	if i<0 { stop(); ID= -1; READY=false; return; }
+	if !fresh && STAMP==edit::SURFACES && POS==edit::CUR && KEY[..]==edit::E[i].props[..] { return; }
+	stop(); ID=sel; STAMP=edit::SURFACES; POS=edit::CUR; KEY=edit::E[i].props; FIT=FIT || fresh;
+	READY=poly::read(edit::E[i],BASE) && poly::build(BASE,MESH); if !READY { return; }
+	if fresh { FRONT=0; OFFSET=0; }
+	choose(select(if fresh { 2 } else { FACE }),if fresh { 0 } else { TOOL });
+}
+fn preview() bool {
+	if !READY || STEP>=BASE.ops.len { return false; } var r=copy(BASE);
+	if STEP==ROOT_STEP { r.sides=OP.face; r.height=OP.rise; r.shade=OP.color; } else if STEP>=0 { r.ops[STEP]=OP; } else { r.ops.push(OP); }
+	LIVE=poly::stage(ID,r,VIEW); ERROR= !LIVE; LIVE
+}
+fn commit() {
+	if !READY { return; } if !LIVE && !preview() { desk::tell("Check the selected face and operation"); return; }
+	let edited=STEP!= -1; if !poly::save(ID,poly::DRAFT) { desk::tell("Cannot store this operation"); return; }
+	stop(); STAMP= -1; prepare(ID); desk::DIRTY=true; desk::tell(if edited { "Updated the stack" } else { "Applied face operation    /    Undo to restore" });
+}
+fn rewind() {
+	if !READY || BASE.ops.len<1 { return; } var r=copy(BASE); r.ops.pop(); if poly::save(ID,r) { desk::DIRTY=true; STAMP= -1; prepare(ID); desk::tell("Removed the last operation"); }
+}
+fn revise(j int) { stop(); STEP=j; OP=BASE.ops[j]; FACE=OP.face; TOOL=OP.mode; }
+fn spawn(k int,sel int&) {
+	var r=poly::Recipe {}; if !poly::preset(k,r) { return; } var p=float3 { 0.0,r.height as f32*0.0005,0.0 };
+	if edit::idx(ID)>=0 { let w=edit::world(ID); p.x=w.c3.x+max(1.47 as f32,linalg::length3(float3 { w.c0.x,w.c0.y,w.c0.z })*0.5+0.95); p.z=w.c3.z; }
+	let id=poly::create(poly::NAMES[k],r,p); if id<0 { desk::tell("Cannot add mesh"); return; }
+	stop(); sel=id; prepare(id); IDEA= -1; ASK.clear(); desk::DIRTY=true; desk::tell("Added editable mesh");
+}
+fn local() { IDEA=poly::suggest(ASK[..]); if IDEA<0 { desk::tell("Try a lighthouse, a chess pawn or a hollow pipe"); } }
+fn center_view(cam edit::Cam&,m const edit::Mesh&) {
+	let world=edit::world(ID); let aim=linalg::point(world,(m.lo+m.hi)*0.5); let d=if FRONT==0 { float3 { -0.57,0.41,1.0 } } else if FRONT==1 { float3 { 0.0,0.0,1.0 } } else if FRONT==2 { float3 { 1.0,0.0,0.0 } } else { float3 { 0.0,1.0,0.0 } };
+	let rot=edit::placed(edit::E[edit::idx(ID)],-1,world).r; let basis=linalg::compose(float3 { 0.0,0.0,0.0 },rot,float3 { 1.0,1.0,1.0 });
+	let dir=linalg::unit3(linalg::direction(basis,d)); cam.target=aim; cam.eye=aim+dir; cam.up=linalg::direction(basis,if FRONT==3 { float3 { 0.0,0.0,-1.0 } } else { float3 { 0.0,1.0,0.0 } }); cam.fov_y=0.77; cam.ortho=0.0;
+	let f,s,u=edit::basis(cam); var distance=0.3; let aspect=cam.h as real/cam.w as real; let scale=1.35/tan(cam.fov_y as real*0.5);
+	for p in m.pts { let v=edit::rsub(edit::xform(world,p,1.0),edit::r3(aim)); distance=max(distance,max(abs(edit::rdot(v,s))*aspect,abs(edit::rdot(v,u)))*scale-edit::rdot(v,f)+0.1); }
+	cam.eye=aim+dir*(distance as f32); FIT=false;
+}
+fn bind(cam edit::Cam&) { if READY && FIT { if LIVE { center_view(cam,VIEW); } else { center_view(cam,MESH); } } }
+fn find_face(cam edit::Cam,m const edit::Mesh&,mx real,my real) int {
+	let o,d=edit::ray(cam,mx,my); let inv=linalg::inverse(edit::world(ID)); let i,_t=edit::face_hit(m,edit::xform(inv,o,1.0),edit::xform(inv,d,0.0)); i
+}
+fn axis(cam edit::Cam,m const edit::Mesh&,face int) float2 {
+	let world=edit::world(ID); let f=m.faces[face]; let c=poly::center(m,f); let n=edit::normal(m,f); let x,y=edit::project(cam,edit::xform(world,c,1.0)); let a,b=edit::project(cam,edit::xform(world,edit::radd(c,edit::rmul(n,0.1)),1.0)); let dx=a-x; let dy=b-y; let length=sqrt(dx*dx+dy*dy);
+	if length<3.0 { float2 { 0.0,-1.0 } } else { float2 { (dx/length) as f32,(dy/length) as f32 } }
+}
+fn pointer(cam edit::Cam,mx real,my real,over bool,busy bool,ctrl bool) bool {
+	HOT= -1; if !READY { return false; }
+	if gfx::key_pressed("Escape") { choose(select(FACE),TOOL); return true; }
+	if DRAG {
+		if !gfx::mouse_down(1) { DRAG=false; if MOVED && LIVE { commit(); } else if MOVED { OP=INITIAL; ERROR=false; if PREV { let _ok=preview(); } } return true; }
+		let p=gfx::mouse_pos()-START; let delta=(p.x*DIR.x+p.y*DIR.y) as real; if abs(delta)<3.0 && !MOVED { return true; } MOVED=true;
+		if TOOL==poly::PULL || TOOL==poly::ROUND { let grid=if ctrl { 50 } else { 1 }; let h=(if PREV || TOOL==poly::ROUND { INITIAL.rise } else { 0 })+round(delta*3.0) as int; OP.rise=clamp(round(h as real/grid as real) as int*grid,if TOOL==poly::ROUND { 1 } else { -3000 },3000); }
+		else { OP.scale=clamp(INITIAL.scale+round(delta*0.3) as int,7,97); }
+		let _ok=preview(); return true;
+	}
+	if busy { return false; }
+	if !ctrl {
+		if gfx::key_pressed("F") { FIT=true; return true; }
+		if gfx::key_pressed("Return") { commit(); return true; }
+		for key,i in ["E","I","B","P","H"] { if gfx::key_pressed(key) { choose(select(FACE),i); return true; } }
+	}
+	if STEP==ROOT_STEP || over || mx<0.0 || my<0.0 || mx>=cam.w as real || my>=cam.h as real { return false; }
+	HOT=if LIVE { find_face(cam,VIEW,mx,my) } else { find_face(cam,MESH,mx,my) };
+	if !gfx::mouse_pressed(1) || HOT<0 { return false; }
+	if HOT>=MESH.faces.len || MESH.faces[HOT].v.len<3 { desk::tell("Apply this preview before picking its new face"); return true; }
+	if HOT!=FACE || STEP!= -1 { let color=OP.color; choose(HOT,TOOL); if TOOL==poly::PAINT { OP.color=color; } }
+	if TOOL==poly::PAINT { commit(); return true; }
+	DIR=if TOOL==poly::INSET || TOOL==poly::BORE { float2 { 1.0,0.0 } } else { axis(cam,MESH,FACE) };
+	START=gfx::mouse_pos(); DRAG=true; MOVED=false; INITIAL=OP; PREV=LIVE; true
+}
+let SIZE=147;
+fn raster(px byte[>..]&,depth real[>..]&,k int,a double3,b double3,c double3,color int) {
+	let e=b-a; let f=c-a; let det=e.x*f.y-e.y*f.x; if abs(det)<0.0001 { return; }
+	let left=max(0,floor(min(a.x,min(b.x,c.x))) as int); let right=min(SIZE,ceil(max(a.x,max(b.x,c.x))) as int);
+	let top=max(0,floor(min(a.y,min(b.y,c.y))) as int); let end=min(SIZE,ceil(max(a.y,max(b.y,c.y))) as int);
+	for y in top..end { for x in left..right { let dx=x as real+0.5-a.x; let dy=y as real+0.5-a.y; let u=(dx*f.y-dy*f.x)/det; let v=(dy*e.x-dx*e.y)/det; if u<0.0 || v<0.0 || u+v>1.0 { continue; }
+		let z=a.z+e.z*u+f.z*v; let at=y*SIZE+x; if depth[at]>=z { continue; } depth[at]=z;
+		let idx=(y*SIZE*poly::NAMES.len+k*SIZE+x)*4; px[idx]=(color>>16 & 255) as byte; px[idx+1]=(color>>8 & 255) as byte; px[idx+2]=(color & 255) as byte; px[idx+3]=255;
+	} }
+}
+fn thumbnails() {
+	if BOOK.id!=0 { return; } var px byte[>..]=[]; px.resize(SIZE*SIZE*poly::NAMES.len*4,0); var depth real[>..]=[];
+	let eye=edit::runit(edit::R3 { -0.57,0.49,1.0 }); let right=edit::runit(edit::rcross(edit::R3 { 0.0,1.0,0.0 },eye)); let up=edit::rcross(eye,right);
+	var r=poly::Recipe {}; var m=edit::Mesh {};
+	for k in poly::NAMES.len { if !poly::preset(k,r) || !poly::build(r,m) { continue; }
+		depth.clear(); depth.resize(SIZE*SIZE,-100.0); var pts double3[>..]=[]; let center=edit::r3((m.lo+m.hi)*0.5); var span=0.0;
+		for v in m.pts { let q=edit::rsub(v,center); let t=double3 { edit::rdot(q,right),-edit::rdot(q,up),edit::rdot(q,eye) }; pts.push(t); span=max(span,max(abs(t.x),abs(t.y))); }
+		for j in pts.len { pts[j]=pts[j]*(SIZE as real*0.45/span)+double3 { SIZE as real*0.5,SIZE as real*0.5,0.0 }; }
+		for face in m.faces { if face.v.len<3 { continue; } let n=edit::normal(m,face); if edit::rdot(n,eye)<=0.0 { continue; }
+			let light=clamp(0.59+n.y*0.39+n.x*0.21+n.z*0.17,0.35,1.0); let ink=poly::COLORS[face.shade]; var color=0;
+			for bits in [16,8,0] { color=color | (((ink>>bits & 255) as real*light) as int<<bits); }
+			for j in 1..face.v.len-1 { raster(px,depth,k,pts[face.v[0]],pts[face.v[j]],pts[face.v[j+1]],color); }
+		}
+	}
+	BOOK=gfx::texture2d(SIZE*poly::NAMES.len,SIZE); let _ok=gfx::update_texture(BOOK,px[..]);
+}
+fn bar(c ui::Context,w int,wide bool&) {
+	let full=w>491; let label=w>337; studio::layout(c,31.0,[if full { 0 } else { -1 },if label { 85 } else { 39 },if label { 79 } else { 39 },if label { 81 } else { 39 },35,35]);
+	if full { let i=edit::idx(ID); studio::label(c,"mesh",if i<0 { "Model" } else { edit::E[i].name[..] },ICE); }
+	if studio::tool(c,"grid",if label { "Edges" } else { "" },EDGES) { EDGES= !EDGES; }
+	if studio::tool(c,"eye",if label { "Solo" } else { "" },SOLO) { SOLO= !SOLO; }
+	if studio::tool(c,"frame",if label { "Focus" } else { "" }) { FIT=true; }
+	if studio::tool(c,"turn","") { FRONT=(FRONT+1)%4; FIT=true; } if studio::tool(c,"wide","",wide) { wide= !wide; }
+}
+fn side(c ui::Context,sel int&) {
+	desk::heading(c,"Scene meshes",ICE); desk::row(c,29.0,2); var any=false;
+	for label,j in ["Editable","Primitives"] { if studio::tool(c,"",label,PAGE==j) { PAGE=j; } }
+	desk::row(c,31.0,1);
+	for e in edit::E { let own=poly::owned(e); if !usable(e) || (PAGE==0)!=own { continue; } any=true;
+		let s,r=ui::widget(c); if s==0 { continue; } let on=ID==e.id; if on || s==1 { studio::solid(c,r,5.0,if on { studio::ACTIVE } else { studio::HOT }); }
+		if on { studio::solid(c,studio::box(r.x,r.y+5.0,3.0,21.0),1.0,ICE); }
+		studio::icon(c,r.x+19.0,r.y+15.0,if own { "mesh" } else { "cube" },if own { ICE } else { GOLD }); studio::text(c,studio::box(r.x,r.y,r.w-77.0,r.h),37.0,e.name[..],studio::TEXT,14.0);
+		if own { studio::text(c,r,r.w-67.0,str(edit::of(e.props[..],"poly",0,0.0) as int," sides")[..],studio::SOFT,13.0); }
+		if studio::pressed(c,s) { sel=e.id; prepare(sel); FIT=true; }
+	}
+	if !any { desk::row(c,59.0,1); ui::label_wrap(c,if PAGE==0 { "Add a mesh from the shelf or convert a primitive." } else { "Cubes and cylinders appear here." }); }
+	desk::heading(c,"View",studio::VIOLET); desk::row(c,29.0,2); for label,k in ["Orbit","Front","Right","Top"] { if studio::tool(c,"",label,FRONT==k) { FRONT=k; FIT=true; } }
+}
+fn shelf(c ui::Context,w int,h int,sel int&) {
+	thumbnails(); let full=w>735; let count=clamp((w-15)/85,3,poly::NAMES.len); let scroll=count<poly::NAMES.len;
+	studio::layout(c,29.0,[if full { 137 } else { -1 },0,if full { 107 } else { 71 },if IDEA>=0 { 137 } else { -1 },if scroll { 33 } else { -1 },if scroll { 33 } else { -1 }]);
+	if full { studio::label(c,"plus","Create mesh",ICE); }
+	let bounds=ui::widget_bounds(c); let length=ASK.len; let flags=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,ASK,ui::FILTER_DEFAULT as int); WRITING=flags&1>0; if length!=ASK.len { IDEA= -1; }
+	if ASK.len==0 && !WRITING { studio::text(c,bounds,9.0,"Try a lighthouse or a hollow pipe",studio::SOFT,14.0); }
+	if studio::tool(c,"spark",if full { "Local draft" } else { "Draft" },IDEA>=0) || flags&16>0 { local(); }
+	if IDEA>=0 { if studio::tool(c,"plus",str("Add ",poly::NAMES[IDEA])[..],true) { spawn(IDEA,sel); } }
+	if scroll { if studio::tool(c,"left","") { OFFSET-=count; } if studio::tool(c,"right","") { OFFSET+=count; } }
+	OFFSET=clamp(OFFSET,0,poly::NAMES.len-count); desk::row(c,max(73,h-53) as f32,count);
+	for k in OFFSET..OFFSET+count { let s,r=ui::widget(c); if s==0 { continue; } let on=k==IDEA; studio::solid(c,r,5.0,if on { studio::ACTIVE } else if s==1 { studio::HOT } else { 0x1c2430 });
+		let side_=min(r.w-7.0,r.h-27.0); vault::atlas(c,studio::box(r.x+(r.w-side_)*0.5,r.y+(r.h-25.0-side_)*0.5,side_,side_),BOOK,k,SIZE,SIZE,poly::NAMES.len,1);
+		let label=poly::NAMES[k]; studio::text(c,studio::box(r.x,r.y+r.h-27.0,r.w,25.0),max(1.0 as f32,(r.w-ui::text_width(ui::font(c),label))*0.5),label,if on { ICE } else { studio::TEXT },14.0);
+		if on || s==1 { ui::stroke_rect(c,r,5.0,1.5,studio::rgb(ICE)); } if studio::pressed(c,s) { spawn(k,sel); return; }
+	}
+}
+fn number(c ui::Context,label const byte[:],a int,lo int,hi int) int {
+	studio::layout(c,27.0,[97,0,83]); studio::label(c,"",label,studio::SOFT); var x=a as f32; var y=a as real;
+	let slide=ui::slider_float(c,lo as f32,x,hi as f32,1.0); let typed=ui::property_double(c,str("##",label)[..],lo as real,y,hi as real,1.0,1.0);
+	if slide { round(x as real) as int } else if typed { clamp(round(y) as int,lo,hi) } else { a }
+}
+fn save(root const byte[:]) {
+	let i=edit::idx(ID); if i<0 || !READY { return; }
+	let e=edit::E[i]; if !foundry::clean(e.name[..]) { desk::tell("Use a short model name with letters, digits, dashes or underscores"); return; }
+	if root!=catalog::ROOT[..] { catalog::refresh(root); } if !catalog::directory("Content/Models") { desk::tell("Cannot open Content/Models"); return; }
+	let key=str("Content/Models/",e.name[..],"_",time_ns(),".glb"); let full=catalog::project(key[..]); let tint=if e.color.x==0.8 as f32 && e.color.y==0.8 as f32 && e.color.z==0.8 as f32 { float3 { 1.0,1.0,1.0 } } else { e.color };
+	if poly::glb(BASE,full[..],tint) { catalog::refresh(root); desk::tell(str("Saved   ",key[..])[..]); } else { desk::tell("GLB could not be written"); }
+}
+fn history(c ui::Context) {
+	studio::layout(c,29.0,[0,93]); studio::label(c,"layers",str("History    ",BASE.ops.len)[..],studio::BLUE); if studio::tool(c,"undo","Pop last") { rewind(); return; }
+	desk::row(c,27.0,1);
+	for j in BASE.ops.len { let k=BASE.ops.len-1-j; let o=BASE.ops[k]; let s,r=ui::widget(c); if s==0 { continue; } if k==STEP || s==1 { studio::solid(c,r,3.0,if k==STEP { studio::ACTIVE } else { studio::HOT }); }
+		studio::text(c,r,7.0,str(k+1)[..],studio::SOFT,13.0); studio::icon(c,r.x+43.0,r.y+13.0,ICON[o.mode],TINT[o.mode]); studio::text(c,r,59.0,poly::TOOLS[o.mode],studio::TEXT,14.0);
+		studio::text(c,r,r.w-113.0,str("Face ",o.face)[..],studio::SOFT,13.0); studio::solid(c,studio::box(r.x+r.w-31.0,r.y+7.0,17.0,13.0),3.0,poly::COLORS[o.color]);
+		if studio::pressed(c,s) { revise(k); }
+	}
+	studio::label(c,"mesh",str("Base     ",BASE.sides," sides")[..],ICE);
+}
+fn details(c ui::Context,root const byte[:]) {
+	let i=edit::idx(ID); if i<0 { desk::row(c,55.0,1); ui::label_wrap(c,"Choose a mesh or add one below."); return; }
+	let e=edit::E[i];
+	if !READY { desk::row(c,51.0,1); ui::label_wrap(c,"Convert a cube or cylinder to edit its faces. Undo restores the original primitive."); desk::row(c,33.0,1);
+		if usable(e) && !poly::owned(e) && studio::tool(c,"mesh","Convert to mesh",true) { var r=poly::Recipe { sides:if e.kind==edit::CUBE { 4 } else { 21 } }; if poly::save(ID,r) { desk::DIRTY=true; prepare(ID); PAGE=0; FIT=true; } } return;
+	}
+	studio::layout(c,29.0,[0,89]); let root_=STEP==ROOT_STEP;
+	let title=if root_ { str("Base geometry") } else { str(if STEP>=0 { str("Edit step ",STEP+1) } else { str("Face ",FACE) },"    /    ",poly::TOOLS[TOOL]) }; studio::label(c,"",title[..],if root_ { ICE } else { TINT[TOOL] });
+	if studio::tool(c,"mesh",if root_ { "Faces" } else { "Base" },root_) {
+		if root_ { choose(select(FACE),TOOL); } else { stop(); STEP=ROOT_STEP; OP=poly::Op { face:BASE.sides,rise:BASE.height,color:BASE.shade }; } return;
+	}
+	let before=poly::token(OP);
+	if root_ {
+		var lock=false; for op in BASE.ops { if op.face>=2 { lock=true; } }
+		if lock { desk::row(c,31.0,1); studio::label(c,"layers",str(BASE.sides," sides fixed by side face edits")[..],studio::SOFT); } else { OP.face=number(c,"Sides",OP.face,3,32); }
+		OP.rise=number(c,"Height / 1000",OP.rise,5,10000);
+	} else {
+	desk::row(c,31.0,3);
+	for name,j in poly::TOOLS { if studio::tool(c,ICON[j],name,TOOL==j) { choose(select(FACE),j); } }
+	if studio::tool(c,"left","Reset") { choose(select(FACE),TOOL); }
+	if TOOL==poly::PULL || TOOL==poly::ROUND { OP.rise=number(c,"Lift / 1000",OP.rise,if TOOL==poly::ROUND { 1 } else { -1500 },1500); }
+	if TOOL!=poly::PAINT { OP.scale=number(c,"Scale %",OP.scale,1,if TOOL==poly::PULL { 235 } else { 99 }); }
+	if TOOL==poly::PULL { OP.x=number(c,"U / 1000",OP.x,-1000,1000); OP.z=number(c,"V / 1000",OP.z,-1000,1000); }
+	if TOOL==poly::ROUND {
+		var lock=false; if STEP>=0 { for op,j in BASE.ops { if j>STEP && op.face>=BASE.sides+2 { lock=true; } } }
+		if lock { desk::row(c,27.0,1); studio::label(c,"layers",str(OP.steps," segments used by later faces")[..],studio::SOFT); } else { OP.steps=number(c,"Segments",OP.steps,1,11); }
+	}
+	if TOOL==poly::BORE { desk::row(c,47.0,1); ui::label_wrap(c,"Cut through matching parallel faces. Scale sets the opening."); }
+	}
+	desk::row(c,27.0,poly::COLORS.len/2); for col,j in poly::COLORS { let state,r=ui::widget(c); if state==0 { continue; } studio::solid(c,studio::box(r.x+3.0,r.y+3.0,r.w-5.0,r.h-5.0),3.0,col); if j==OP.color || state==1 { ui::stroke_rect(c,r,5.0,1.7,studio::rgb(if j==OP.color { ICE } else { studio::SOFT })); } if studio::pressed(c,state) { OP.color=j; } }
+	if poly::token(OP)[..]!=before[..] { let _ok=preview(); }
+	desk::row(c,33.0,2); if studio::tool(c,if LIVE { "undo" } else { "eye" },if LIVE { "Cancel" } else { "Preview" }) { if LIVE { choose(select(FACE),TOOL); } else { let _ok=preview(); } }
+	if studio::tool(c,"check",if STEP!= -1 { "Update" } else { "Apply" },true) { commit(); return; }
+	if ERROR { desk::row(c,47.0,1); ui::label_wrap(c,if root_ { "Base dimensions conflict with a later step." } else if TOOL==poly::BORE { "No matching wall. Choose a straight prism face." } else if TOOL==poly::PULL && OP.rise<0 { "Inset first. Keep the recess inside the walls." } else { "This edit would create invalid geometry." }); }
+	desk::heading(c,"Geometry",ICE); desk::row(c,25.0,2); studio::label(c,"",str(if LIVE { VIEW.count } else { MESH.count }," faces")[..],ICE); studio::label(c,"",str(if LIVE { VIEW.tris } else { MESH.tris }," triangles")[..],studio::TEXT);
+	desk::row(c,29.0,1); if studio::tool(c,"save",if LIVE { "Export applied mesh" } else { "Export GLB" }) { save(root); }
+	history(c);
+}

@@ -16,6 +16,7 @@ import edit.plumes;
 import edit.surface;
 import edit.joints;
 import edit.pins;
+import edit.poly;
 import edit.wires;
 import edit.view;
 import edit.kits;
@@ -26,6 +27,7 @@ struct Knob { k byte[..24], v byte[..120] }
 struct Var { name byte[..32], v real }
 struct Word { key const byte[:], use const byte[:], about const byte[:] }
 let WORDS = [
+	Word { "poly","mesh","poly:sides,height,color on an editable model" },Word { "facet","mesh","facet:face,tool,height,scale,u,v,segments,color on a child rule" },
 	Word { "flow","flow","flow:event on a node rule" },Word { "card","flow","card:id,kind,x,y,next,else,a,b,u,v" },Word { "arg","flow","arg:expression or action" },
 	Word { "rig","motion","rig:frames,mode,weight,rate" },Word { "joint","motion","joint:role,frame,x,y,z,easing on a model child rule" },
 	Word { "surface","look","surface:graph stored by the Material editor or matset" },
@@ -138,6 +140,8 @@ fn tokens(e edit::Ent&, t const byte[:], fresh bool) bool {
 		else if c == 33 { let _d = edit::put(e, r, ""); }
 		else if starts_with(w, "name:") { var u = edit::unique(w[5..]); e.name = u[..min(u.len, 64)]; }
 		else if is_file(w) && !contains(w, ":") { e.asset = w[..min(w.len, 240)]; }
+		else if w=="facet" || starts_with(w,"facet:") { var op=poly::Op {}; if e.kind!=edit::RULE || w.len<7 || !poly::parse(w[6..],op) || !edit::put(e,"facet",w) { ok=fail("invalid face operation"); } }
+		else if w=="poly" || starts_with(w,"poly:") { var sample=poly::Recipe {}; var mesh=edit::Mesh {}; if e.kind!=edit::MODEL || !edit::put(e,"poly",w) || !poly::read(e,sample) || !poly::base(sample,mesh) { ok=fail("invalid polygon base"); } }
 		else if w=="joint" || starts_with(w,"joint:") { var test=e; test.parent=1; if !edit::put(test,"joint",w) || joints::read(test).role<0 { ok=fail("invalid joint key"); } else { e.props=test.props; } }
 		else if w=="surface" || starts_with(w,"surface:") { var g=default<surf::Graph>(); if w.len<=8 || !surf::decode(w[8..],g) || !surf::apply(e,g) { ok=fail("invalid material graph or insufficient property space"); } }
 		else if known(w) { var k = w.len; for i in w.len { if w[i] == 58 { k = i; break; } } if !edit::put(e, w[..k], w) { ok = fail("too many words on one thing"); } }
@@ -185,10 +189,10 @@ fn breed(w const byte[:], e edit::Ent&) bool {
 	if d >= 0 && note || d < 0 && kind < 0 { pre = grown(w); let c, f = edit::token(pre[..], 0); kind = edit::kind_of(pre[c..f]); for k in f { pre[k] = 32; } } else if d >= 0 { e = edit::E[d]; let _h = edit::put(e, "hide", ""); kind = e.kind; }
 	if kind < 0 { return false; } var u = edit::unique(w); if note { e = edit::shape(kind, u[..]); let _p = tokens(e, pre[..], true); } e.name = u[..min(u.len, 64)]; e.parent = -1; true
 }
-fn load_text(t const byte[:]) bool { edit::reset(); var cam = edit::Cam { eye: float3 { 0.0, 0.0, 0.0 }, target: float3 { 0.0, 0.0, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1.0, h: 1.0 }; var sel = -1; ERR.clear(); var ok = true; var u = shaped(t, ""); for l in split(u[..], '\n') { if l.len > 0 { ok = exec(l, cam, sel) && ok; } } clean(); ok && ERR.len == 0 }
+fn load_text(t const byte[:]) bool { edit::reset(); var cam = edit::Cam { eye: float3 { 0.0, 0.0, 0.0 }, target: float3 { 0.0, 0.0, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1.0, h: 1.0 }; var sel = -1; ERR.clear(); var ok = true; var u = shaped(t, ""); for l in split(u[..], '\n') { if l.len > 0 { ok = exec(l, cam, sel) && ok; } } clean(); ok && ERR.len == 0 && (poly::validate_scene() || fail("invalid model or operation history")) }
 fn load_file(path const byte[:]) bool {
 	var t byte[>..] = []; if !read_file(path, t) { return false; } var k = 0; while k < t.len && t[k] <= 32 { k += 1; }
-	if k < t.len && t[k] == 123 { if !edit::load(t[..]) { return false; } for i in edit::E.len { var nm byte[>..] = []; nm.append(edit::E[i].name[..]); edit::E[i].name = ""; var u = edit::unique(nm[..]); edit::E[i].name = u[..min(u.len, 64)]; } return true; }
+	if k < t.len && t[k] == 123 { if !edit::load(t[..]) { return false; } for i in edit::E.len { var nm byte[>..] = []; nm.append(edit::E[i].name[..]); edit::E[i].name = ""; var u = edit::unique(nm[..]); edit::E[i].name = u[..min(u.len, 64)]; } return poly::validate_scene() || fail("invalid model or operation history"); }
 	let ok = load_text(t[..]); if !ok { print("forge: ", ERR[..]); } ok
 }
 fn copy_tree(id int, np int, name const byte[:]) int { var e = edit::E[edit::idx(id)]; e.id = 0; e.parent = np; var u = edit::unique(name); e.name = u[..min(u.len, 64)]; let made = edit::add(e); ADDED += 1; var kids int[>..] = []; for i in edit::E.len { if edit::E[i].parent == id && edit::E[i].id != made { kids.push(edit::E[i].id); } } for k in kids { var n byte[>..] = []; n.append(edit::E[edit::idx(k)].name[..]); let _c = copy_tree(k, made, n[..]); } made }
@@ -231,6 +235,14 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if v == "+" { let id = add(rest); if id < 0 { return false; } sel = id; return ERR.len == 0; }
 	if v == "rep" { var nx = 0; var nz = 1; for k in w.len { if w[k] == 120 { nz = max(edit::num(w[k + 1..], 1.0) as int, 1); nx = edit::num(w[..k], 0.0) as int; } } if nx == 0 { nx = edit::num(w, 0.0) as int; } if nx == 0 && w[..1] == "0" { return true; } if nx <= 0 || nx * nz > 7000 { return fail("rep takes 0 to 7000"); } let mark = NOTE.len; for z in nz { for x in nx { COUNT = (nx * nz) as real; IX = x as real; IZ = z as real; var t = fill(more); if !exec(t[..], cam, sel) { COUNT = 0.0; return false; } } } while NOTE.len > mark { NOTE.pop(); } COUNT = 0.0; return true; }
 	if v == "var" || v == "keep" || v == "state" || v == "bag" { let e, f = edit::token(l, d); let x = eval(l[e..f]); if w.len == 0 { return fail("var name value"); } if v == "bag" { store(BAG, w, x); return true; } put(w, x); return v == "state" || hold(if v == "var" { "vars" } else { "keep" }, w, x); }
+	if v=="meshnew" {
+		var r=poly::Recipe {}; if w.len==0 || w.len>55 || special(w) || contains(w,":") || !poly::preset(poly::suggest(trim(more)),r) { return fail(poly::GUIDE); }
+		let id=poly::create(w,r,float3 { 0.0,r.height as f32*0.0005,0.0 }); if id<0 { return fail("Invalid mesh"); } sel=id; ADDED+=1; return true;
+	}
+	if v=="facet" {
+		let i=named(w); var r=poly::Recipe {}; var op=poly::Op {}; if i<0 || !poly::read(edit::E[i],r) || !poly::parse(trim(more),op) { return fail(poly::GUIDE); }
+		let id=edit::E[i].id; r.ops.push(op); if !poly::save(id,r) { return fail("Check the face, dimensions and opposing wall"); } sel=id; CHANGED+=1; return true;
+	}
 	if v=="flow" {
 		let i=named(w); let args=split(trim(more),32); if i<0 || args.len<1 || !wires::trigger(args[0]) || args[0].len>64 { return fail(pins::GUIDE); }
 		let e=edit::E[i]; var g=pins::Graph {}; if pins::expanded(e,args[0]) { if !pins::read(e.id,args[0],g) { return fail("Invalid flow"); } } else { var f=wires::Flow {}; wires::read(e,args[0],f); if !pins::expand(f,e.id,g) { return fail("Cannot expand this event"); } }
@@ -291,7 +303,7 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if picks(v).len > 0 { return exec(str("= ", l)[..], cam, sel); }
 	fail(str("unknown command ", v, if edit::kind_of(v) >= 0 || kits::part(v).len > 0 { ", start with +" } else { "" })[..])
 }
-fn help(out byte[>..]&, topic const byte[:]) { if topic=="flow" { out.append(str(pins::GUIDE,"\nOutput 0 runs or returns a value. Branch output 1 is false. Input 0 runs. Inputs 1 and 2 accept data.\n")); for name,i in pins::LABEL { out.append(str(i," ",name,"\n")); } return; } if topic == "spline" { out.append(SPLINE); return; } if topic=="effects" || topic=="vfx" { out.append(plumes::GUIDE); out.push(10); } if topic=="foliage" { out.append(grove::HELP); return; } if topic=="terrain" { out.append(soil::HELP); out.append(grove::HELP); return; } if topic=="layout" { out.append(ARRANGE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
+fn help(out byte[>..]&, topic const byte[:]) { if topic=="mesh" { out.append(poly::GUIDE); return; } if topic=="flow" { out.append(str(pins::GUIDE,"\nOutput 0 runs or returns a value. Branch output 1 is false. Input 0 runs. Inputs 1 and 2 accept data.\n")); for name,i in pins::LABEL { out.append(str(i," ",name,"\n")); } return; } if topic == "spline" { out.append(SPLINE); return; } if topic=="effects" || topic=="vfx" { out.append(plumes::GUIDE); out.push(10); } if topic=="foliage" { out.append(grove::HELP); return; } if topic=="terrain" { out.append(soil::HELP); out.append(grove::HELP); return; } if topic=="layout" { out.append(ARRANGE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
 let ARRANGE="array Post 7 3,0,0 | array Post 9 ring 5 | align Post* x min|center|max|space | bundle Post*\nUse a name, prefix* or tag:name. Count includes the originals. A ring starts on the positive Z side.\n";
 fn replicate(ids const int[:],total int,step float3,radius f32,turn bool,cols int=1) int[>..] {
 	var made int[>..]=[]; if ids.len==0 || total<2 || total>99 || radius<0.0 || layout::copies(ids,total)>layout::MAX_NEW { return made; }
