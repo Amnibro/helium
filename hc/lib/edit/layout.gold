@@ -53,10 +53,10 @@ fn measure(id int) Bound {
 	for e,i in edit::E { if e.kind==edit::RULE || e.kind==edit::GROUP || !edit::under(e.id,id) { continue; } let lo,hi=edit::box(i); let b=Bound { lo,hi }; let m=edit::world(e.id); for k in 8 { include(out,linalg::point(m,corner(b,k))); } }
 	if out.lo.x>out.hi.x { let c=pos(id); return Bound { c,c }; } out
 }
-fn focus(cam edit::Cam&,ids const int[:]) {
-	if ids.len==0 { return; } var b=measure(ids[0]); for id in ids[1..] { let a=measure(id); include(b,a.lo); include(b,a.hi); }
-	fit(cam,b);
+fn bounds(ids const int[:]) Bound {
+	if ids.len==0 { return Bound { ZERO,ZERO }; } var b=measure(ids[0]); for id in ids[1..] { let a=measure(id); include(b,a.lo); include(b,a.hi); } b
 }
+fn focus(cam edit::Cam&,ids const int[:]) { if ids.len>0 { fit(cam,bounds(ids)); } }
 fn fit(cam edit::Cam&,b Bound) {
 	let d=linalg::unit3(cam.eye-cam.target); let h=tan(cam.fov_y as real*0.5); let a=min(1.0,(cam.w/cam.h) as real)*h;
 	cam.target=(b.lo+b.hi)*0.5; cam.eye=cam.target+d*max(1.5,linalg::length3(b.hi-b.lo) as real*0.55*sqrt(1.0+a*a)/a) as f32;

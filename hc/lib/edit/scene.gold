@@ -60,7 +60,7 @@ fn folder(p const byte[:]) byte[>..] { var out byte[>..] = []; let k = cut(p); o
 fn leaf(p const byte[:]) byte[>..] { var out byte[>..] = []; out.append(p[cut(p) + 1..]); out }
 struct Op { kind int, at int, before Ent, after Ent }
 struct R3 { x real, y real, z real }
-struct Cam { eye float3, target float3, up float3, fov_y f32, w f32, h f32 }
+struct Cam { eye float3, target float3, up float3, fov_y f32, w f32, h f32, ortho f32=0.0 }
 var E Ent[>..] = [];
 var NEXT = 1; var SLOT int[>..] = []; struct Box { asset byte[..240], lo float3, hi float3 } var BOXES Box[>..] = []; struct Fit { id int, tall f32 } var FITS Fit[>..] = [];
 var OPS Op[>..] = []; var SA int[>..] = []; var SB int[>..] = []; var CUR = 0; var TX = 0; var DRAG = false;
@@ -196,14 +196,14 @@ fn runit(a R3) R3 { rmul(a, 1.0 / sqrt(rdot(a, a))) }
 fn basis(c Cam) R3, R3, R3 { let f = runit(rsub(r3(c.target), r3(c.eye))); let s = runit(rcross(f, r3(c.up))); return f, s, rcross(s, f); }
 fn ray(c Cam, px real, py real) R3, R3 {
 	let f, s, u = basis(c);
-	let ty = tan((c.fov_y * 0.5) as real); let tx = ty * (c.w / c.h) as real;
+	let ty = if c.ortho>0.0 { c.ortho as real*0.5 } else { tan((c.fov_y * 0.5) as real) }; let tx = ty * (c.w / c.h) as real;
 	let x = (2.0 * px / c.w as real - 1.0) * tx; let y = (1.0 - 2.0 * py / c.h as real) * ty;
-	return r3(c.eye), runit(radd(f, radd(rmul(s, x), rmul(u, y))));
+	let offset=radd(rmul(s,x),rmul(u,y)); if c.ortho>0.0 { return radd(r3(c.eye),offset),f; } return r3(c.eye),runit(radd(f,offset));
 }
 fn project(c Cam, p R3) real, real {
 	let f, s, u = basis(c);
-	let v = rsub(p, r3(c.eye)); let z = rdot(v, f);
-	let ty = tan((c.fov_y * 0.5) as real); let tx = ty * (c.w / c.h) as real;
+	let v = rsub(p, r3(c.eye)); let z = if c.ortho>0.0 { 1.0 } else { rdot(v, f) };
+	let ty = if c.ortho>0.0 { c.ortho as real*0.5 } else { tan((c.fov_y * 0.5) as real) }; let tx = ty * (c.w / c.h) as real;
 	return (rdot(v, s) / z / tx + 1.0) * 0.5 * c.w as real, (1.0 - rdot(v, u) / z / ty) * 0.5 * c.h as real;
 }
 fn xform(m gfx::mat4, p R3, w real) R3 { R3 { m.c0.x as real * p.x + m.c1.x as real * p.y + m.c2.x as real * p.z + m.c3.x as real * w, m.c0.y as real * p.x + m.c1.y as real * p.y + m.c2.y as real * p.z + m.c3.y as real * w, m.c0.z as real * p.x + m.c1.z as real * p.y + m.c2.z as real * p.z + m.c3.z as real * w } }

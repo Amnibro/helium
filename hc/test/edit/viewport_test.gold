@@ -1,0 +1,50 @@
+use std
+into viewport_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import edit.scene;
+import edit.layout;
+import edit.view;
+import edit.viewport;
+let W=515; let H=355;
+var C=edit::Cam { eye:float3 { 7.0,5.0,9.0 },target:layout::ZERO,up:layout::UP,fov_y:0.9,w:W as f32,h:H as f32 };
+fn check(ok bool,t const byte[:]) { if !ok { print("FAIL ",t); exit(1); } print("PASS ",t); }
+fn close(a edit::R3,b edit::R3) bool { let p=edit::rsub(a,b); edit::rdot(p,p)<0.000001 }
+fn main() {
+	edit::reset(); ports::prepare(C); ports::toggle(0); let w,h=ports::dimensions(W*2,H*2,true); check(w==W && h==H && ports::SPLIT,"four viewports");
+	for i in 4 { let x=ports::px(i,W); let y=ports::py(i,H); check(ports::hit((x+7) as real,(y+7) as real,W,H)==i,"hit viewport"); }
+	check(ports::hit(-1.0,1.0,W,H)<0 && ports::hit(1030.0,1.0,W,H)<0,"outside panes");
+	ports::change(0,3); check(ports::pane()==3 && ports::LENSES[3]==0,"swap views"); ports::change(0,0);
+	let tiny,short=ports::dimensions(400,300,true); check(tiny==400 && short==300 && !ports::SPLIT,"narrow editor");
+	for k in 1..ports::BANK.len {
+		var c=ports::BANK[k]; let forward,right,up=edit::basis(c); let title=ports::TITLES[k];
+		let a,d=edit::ray(c,11.0,77.0); let b,d1=edit::ray(c,177.0,93.0); check(close(d,d1) && !close(a,b),str(title," parallel rays")[..]);
+		let p=edit::plane_point(a,d,edit::r3(c.target),forward); let x,y=edit::project(c,p); check(abs(x-11.0)<0.001 && abs(y-77.0)<0.001,str(title," project and unproject")[..]);
+		let delta=edit::drag_plane(c,p,d,11.0,77.0,177.0,93.0); check(close(delta,edit::rsub(b,a)),str(title," drag plane")[..]);
+		let axis=edit::drag_axis(c,p,right,11.0,77.0,177.0,93.0); check(abs(axis-edit::rdot(delta,right))<0.001,str(title," axis drag")[..]);
+		ports::zoom(c,x,y,0.5); check(close(edit::r3(ports::drop(c,x,y)),p),str(title," zoom holds cursor")[..]);
+		ports::slide(c,9.0,7.0); let xx,yy=edit::project(c,p); check(abs(xx-x-9.0)<0.001 && abs(yy-y-7.0)<0.001,str(title," pan by pixels")[..]);
+		let bound=layout::Bound { layout::ONE*(-3.0),float3 { 5.0,7.0,25.0 } }; ports::focus(c,bound);
+		for j in 8 { let sx,sy=edit::project(c,edit::r3(layout::corner(bound,j))); if sx<=0.0 || sy<=0.0 || sx>=W as real || sy>=H as real { exit(1); } }
+		check(abs(edit::rdot(up,forward))<0.001,str(title," fit bounds")[..]);
+	}
+	check(gfx::open_headless(W,H),"open GPU"); editview::sky(); editview::size(W,H); let t=gfx::render_target(W,H,gfx::RGBA8);
+	var box=edit::ent(edit::CUBE,"Box"); box.s=layout::ONE*1.5; box.color=float3 { 1.0,0.03,0.01 }; let id=edit::add(box);
+	var file byte[>..]=[]; let write=env("EDIT_PNG",file); let previous=s3d::debug_view;
+	for k in 1..ports::BANK.len {
+		var c=ports::BANK[k]; c.ortho=7.0; let _f,s,u=edit::basis(c); edit::E[0].t=ports::vec(edit::radd(s,u));
+		editview::camera(C); editview::sync(); ports::SHADES[k]=1; ports::render(t,c,k);
+		let raw=gfx::read_pixels(t); if write { let _img=gfx::save_png(t,str(file[..],k,".png")[..]); }
+		let x,y=edit::project(c,edit::r3(edit::E[0].t)); let i=(y as int*W+x as int)*4; let title=ports::TITLES[k];
+		check(edit::pick(c,x,y,true)==id && raw[i] as int>raw[i+1] as int+33,str(title," rendered pixel matches picking")[..]);
+		var count=0; for j in W*H { if raw[j*4] as int>raw[j*4+1] as int+33 { count+=1; } }
+		check(abs(sqrt(count as real)-1.5*H as real/7.0)<3.0,str(title," true projected area")[..]);
+	}
+	check(s3d::debug_view==previous && !s3d::capturing && edit::E.len==1,"restore perspective renderer"); gfx::release(t); editview::reset(); gfx::close();
+}
+```

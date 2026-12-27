@@ -1,0 +1,116 @@
+use std
+into viewport.amni
+```amni
+namespace ports;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import gfx.sdf_font;
+import edit.scene;
+import edit.layout;
+import edit.view;
+let TITLES=["Perspective","Top","Front","Right","Bottom","Back","Left"];
+let MODES=["Lit","Base color","Normals","Geometry","Ambient","Direct","Occlusion"];
+let DEBUG=[0,7,1,2,4,5,6];
+let DIRECTION=[float3 { 0.0,0.0,0.0 },float3 { 0.0,1.0,0.0 },float3 { 0.0,0.0,1.0 },float3 { 1.0,0.0,0.0 },float3 { 0.0,-1.0,0.0 },float3 { 0.0,0.0,-1.0 },float3 { -1.0,0.0,0.0 }];
+let RANGE=777.0 as f32;
+var BANK edit::Cam[7];
+var LENSES=[0,1,2,3]; var SHADES=[0,0,0,0,0,0,0]; var GRID=[false,true,true,true,true,true,true];
+var ACTIVE=0; var FOUR=false; var SPLIT=false; var GENERATION= -1;
+fn setup(k int,source edit::Cam) edit::Cam {
+	var c=source; if k==0 { return c; }
+	let d=DIRECTION[k]; c.eye=c.target+d*RANGE; c.up=if d.y==0.0 { layout::UP } else { float3 { 0.0,0.0,-d.y } };
+	c.ortho=clamp(linalg::length3(source.eye-source.target)*2.0*tan(source.fov_y as real*0.5) as f32,3.0,777.0); c
+}
+fn prepare(source edit::Cam) {
+	if GENERATION==edit::GENERATION { return; } GENERATION=edit::GENERATION;
+	for k in BANK.len { BANK[k]=setup(k,source); }
+}
+fn pane() int { LENSES[ACTIVE] }
+fn change(i int,k int) {
+	if i<0 || i>=4 || k<0 || k>=BANK.len { return; }
+	for v,j in LENSES { if v==k { LENSES[j]=LENSES[i]; break; } } LENSES[i]=k; ACTIVE=i;
+}
+fn toggle(i int) { ACTIVE=i; FOUR= !SPLIT; }
+fn dimensions(w int,h int,enabled bool) int,int {
+	SPLIT=enabled && FOUR && w>=515 && h>=331;
+	if SPLIT { return w/2,h/2; } return w,h;
+}
+fn px(i int,w int) int { if SPLIT { i%2*w } else { 0 } }
+fn py(i int,h int) int { if SPLIT { i/2*h } else { 0 } }
+fn hit(x real,y real,w int,h int) int {
+	let n=if SPLIT { 2 } else { 1 };
+	if w<=0 || h<=0 || x<0.0 || y<0.0 || x>=(w*n) as real || y>=(h*n) as real { return -1; }
+	if SPLIT { y as int/h*2+x as int/w } else { ACTIVE }
+}
+fn update_size(w int,h int) { for k in BANK.len { BANK[k].w=w as f32; BANK[k].h=h as f32; } }
+fn vec(p edit::R3) float3 { float3 { p.x as f32,p.y as f32,p.z as f32 } }
+fn slide(c edit::Cam&,dx real,dy real) {
+	let _forward,right,up=edit::basis(c); let offset=vec(edit::rmul(edit::radd(edit::rmul(right,-dx),edit::rmul(up,dy)),(c.ortho/c.h) as real)); c.target=c.target+offset; c.eye=c.eye+offset;
+}
+fn zoom(c edit::Cam&,x real,y real,factor real) {
+	let old=c.ortho; let span=clamp(old as real*factor,0.07,1777.0) as f32;
+	let scale=(span/old-1.0) as real; slide(c,(x-c.w as real*0.5)*scale,(y-c.h as real*0.5)*scale); c.ortho=span;
+}
+fn focus(c edit::Cam&,b layout::Bound) {
+	let f,right,up=edit::basis(c); c.target=(b.hi+b.lo)*0.5; c.eye=c.target-vec(f)*RANGE;
+	var size=0.25; for k in 8 { let p=edit::r3(layout::corner(b,k)-c.target); size=max(size,max(abs(edit::rdot(right,p))*(c.h/c.w) as real,abs(edit::rdot(up,p)))); }
+	c.ortho=min(1777.0,size*2.47) as f32;
+}
+fn elevation(c edit::Cam) bool { c.ortho>0.0 && c.eye.y<=c.target.y }
+fn drop(c edit::Cam,x real,y real) float3 {
+	let o,d=edit::ray(c,x,y); vec(edit::plane_point(o,d,edit::r3(c.target),d))
+}
+fn interval(c edit::Cam) real {
+	let spacing=c.ortho as real*27.0/c.h as real; var unit=0.001; while unit*10.0<spacing { unit*=10.0; }
+	if spacing<=unit { unit } else if spacing<=unit*2.0 { unit*2.0 } else if spacing<=unit*5.0 { unit*5.0 } else { unit*10.0 }
+}
+fn grid(target gfx::Texture,c edit::Cam,k int) {
+	if c.ortho<=0.0 || !GRID[k] { return; }
+	var vs TextVtx[>..]=[]; let px_=interval(c); let step=px_*(c.h/c.ortho) as real; let ox,oy=edit::project(c,edit::r3(layout::ZERO));
+	for vertical in [true,false] {
+		let origin=if vertical { ox } else { oy }; let edge=if vertical { c.w } else { c.h }; var j=ceil(-origin/step) as int;
+		while true {
+			let at=round(origin+j as real*step) as f32; if at>edge { break; }
+			let col=if j==0 { if vertical { [113 as byte,217,237,147] } else { [251 as byte,131,119,147] } } else if j%5==0 { [179 as byte,213,249,71] } else { [179 as byte,213,249,27] };
+			if vertical { sdf_rect(vs,at,0.0,1.0,c.h,col); } else { sdf_rect(vs,0.0,at,c.w,1.0,col); } j+=1;
+		}
+	}
+	let len=step as f32*2.0; let y=c.h-17.0; var label byte[>..]=[]; edit::short(label,px_*2.0); label.append(" m");
+	sdf_rect(vs,9.0,y-13.0,len+81.0,23.0,[12,21,33,211]); sdf_rect(vs,17.0,y,len,1.0,[215,237,255,255]);
+	for x in [17.0 as f32,17.0+len] { sdf_rect(vs,x,y-5.0,1.0,7.0,[215,237,255,255]); }
+	sdf_text(vs,len+27.0,y-9.0,11.0,label[..],[215,237,255,255],1,false); sdf_draw(target,c.w as int,c.h as int,vs);
+}
+fn border(target gfx::Texture,w int,h int,i int) {
+	if !SPLIT { return; }
+	var vs TextVtx[>..]=[]; let color=if i==ACTIVE { [59 as byte,171,250,255] } else { [13 as byte,20,31,255] };
+	for y in [0.0 as f32,(h-2) as f32] { sdf_rect(vs,0.0,y,w as f32,2.0,color); }
+	for x in [0.0 as f32,(w-2) as f32] { sdf_rect(vs,x,0.0,2.0,h as f32,color); } sdf_draw(target,w,h,vs);
+}
+fn projection(c edit::Cam) gfx::mat4 {
+	let y=c.ortho*0.5; let x=y*c.w/c.h; gfx::ortho(-x,x,-y,y,0.1,2100.0)
+}
+fn render(target gfx::Texture,c edit::Cam,k int) {
+	let debug_=s3d::debug_view; s3d::debug_view=DEBUG[SHADES[k]];
+	if c.ortho<=0.0 { s3d::render(target); s3d::debug_view=debug_; return; }
+	let sky=s3d::sky; let sun=s3d::sun; let view=s3d::view; let look=s3d::look; let on=s3d::capturing; let ao=s3d::ssgi_on; let gi=s3d::gi_on; let ssr=s3d::ssr_on;
+	let vm=s3d::view_mat; let pm=s3d::proj_mat; let vp=s3d::view_proj; let nj=s3d::view_proj_nj; let tmp=s3d::temporal; let used=s3d::temporal_used; let matte=s3d::matte_live; let plain=s3d::ml_plain;
+	s3d::view=s3d::Camera { eye:c.eye,target:c.target,up:c.up,fov_y:c.fov_y,near:0.1,far:2100.0 };
+	s3d::view_mat=gfx::look_at(c.eye,c.target,c.up); s3d::proj_mat=projection(c);
+	s3d::view_proj=gfx::mul(s3d::proj_mat,s3d::view_mat); s3d::view_proj_nj=s3d::view_proj;
+	s3d::capturing=true; s3d::temporal=0; s3d::temporal_used=false; s3d::matte_live=false; s3d::ml_plain=true; s3d::ssgi_on=false; s3d::ssr_on=false; s3d::gi_on=false;
+	s3d::sun.shadows=false; s3d::sun.virt=false; s3d::sky.draw=false; s3d::sky.backdrop_on=true; s3d::sky.backdrop=float3 { 0.011,0.017,0.029 };
+	s3d::look.bloom=0.0; s3d::look.auto_exposure=false; s3d::look.ssao=false;
+	var hidden int[>..]=[]; var fields int[>..]=[];
+	if elevation(c) {
+		for a,i in editview::LIVE { let j=edit::idx(a.id); if j<0 || !s3d::items[i].visible { continue; } let t=edit::E[j].kind; if t==edit::TERRAIN || t==edit::WATER { hidden.push(i); s3d::items[i].visible=false; } }
+		for a,i in s3d::instances { if a.visible { fields.push(i); s3d::instances[i].visible=false; } }
+	}
+	s3d::upload_geometry(); s3d::gather(); s3d::setup_cascades(); s3d::warm_textures(); s3d::fill_frame(); s3d::light_upload(); s3d::color_pass(); s3d::grade_pass(target);
+	for i in hidden { s3d::items[i].visible=true; } for i in fields { s3d::instances[i].visible=true; }
+	s3d::sky=sky; s3d::sun=sun; s3d::look=look; s3d::view=view; s3d::debug_view=debug_; s3d::capturing=on; s3d::ssgi_on=ao; s3d::gi_on=gi; s3d::ssr_on=ssr;
+	s3d::view_mat=vm; s3d::proj_mat=pm; s3d::view_proj=vp; s3d::view_proj_nj=nj; s3d::temporal=tmp; s3d::temporal_used=used; s3d::matte_live=matte; s3d::ml_plain=plain;
+}
+```

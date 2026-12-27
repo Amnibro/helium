@@ -46,6 +46,20 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Edit from four angles
+
+Press **Shift+Space** over the level to switch between a single viewport and four views. The blue edge marks the active view. Click in a view to work there or use its top-left menus to choose a camera and inspect the lighting. A small editor window shows one view until there is room to split again.
+
+- Press **Alt+1** for Perspective. **Alt+2** through **Alt+7** select Top, Front, Right, Bottom, Back and Left in order. Choosing a camera that is already visible swaps its position with the active camera.
+- In an orthographic view, right-drag or middle-drag to pan. Scroll to zoom around the pointer. Press **G** to hide the grid or show it with a distance scale. Select an actor and press **F** to frame it. In four views the cameras frame the same selection.
+- Use the handles to move, rotate and scale the same actors across views. The side and bottom cameras hide terrain, water and scatter to expose the silhouettes. They use a simpler lighting pass. The perspective camera stays independent for play.
+
+## Support the developer
+
+Choose **Support the Developer** in the status bar to see the local supporter leaderboard. **Support on Ko-fi** opens [Anthony’s Ko-fi page](https://ko-fi.com/amnibro) in the system browser. **Copy link** copies its address. Use **Close** or Escape to return to the editor.
+
+The editor embeds `leaderboard.txt` at build time. It lists approved display names ranked by contribution count. Tied counts share a rank. To refresh the list, copy the generated file from the Amni-Scient site’s `offline-app` directory and rebuild the editor.
+
 ## Browse project content
 
 Press **Ctrl+B** or choose **Content**. Select **Prefabs** and drag **Forest Camp** into the valley. The level takes over as you drag. Release to place the whole camp or press Escape to cancel. Ctrl+Z undoes the placement. **Add to level** places at the camera target. Textures and materials apply to the selection.

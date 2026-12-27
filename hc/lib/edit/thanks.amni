@@ -1,0 +1,44 @@
+import std;
+import gfx;
+import proc;
+import ui;
+import edit.studio;
+namespace thanks;
+let URL="https://ko-fi.com/amnibro";
+var OPEN=false; var PID=0; var MESSAGE byte[>..]=[];
+fn poll() {
+	if PID<=0 { return; } let status,done=proc::wait(PID,false); if !done { return; }
+	PID=0; if status!=0 { MESSAGE=str("Could not open a browser. Use Copy link."); }
+}
+fn heading(c ui::Context,wide bool,interactive bool) {
+	let state,r=ui::widget(c); if state==0 { return; }
+	if interactive && state==1 { studio::solid(c,r,5.0,studio::HOT); }
+	let x=r.x+13.0; let y=r.y+r.h*0.5;
+	for shift in [-3,3] { studio::disc(c,x+shift as f32,y-2.0,8.0,studio::TEAL); }
+	ui::fill_triangle(c,x-7.0,y-1.0,x+7.0,y-1.0,x,y+7.0,studio::rgb(studio::TEAL));
+	studio::text(c,r,27.0,if wide { "Support the Developer" } else { "Support" },studio::TEAL,if interactive { 14.0 } else { 19.0 });
+	if interactive && studio::pressed(c,state) { OPEN=true; MESSAGE.clear(); }
+}
+fn panel(c ui::Context,w int,h int,rows const byte[:]) {
+	let lines=split(rows,10); let width=min(539,w-25); let height=min(if lines.len>2 { 531 } else { 379 },h-25);
+	if ui::begin(c,"Support the Developer",ui::rect((w-width)/2,(h-height)/2,width,height),ui::WINDOW_BORDER as int) {
+		studio::layout(c,39.0,[0,81]); heading(c,true,false); if studio::tool(c,"","Close") { OPEN=false; }
+		ui::layout_row_dynamic(c,41.0,1); ui::label_wrap(c,"I'm Anthony. If one of my free apps helped you make something, your support helps me keep it running and build the next update.");
+		studio::layout(c,39.0,[0,117]); if studio::tool(c,"up","Support on Ko-fi",true) && PID<=0 {
+			PID=proc::spawn(["xdg-open",URL],""); MESSAGE=str(if PID>0 { "Opening Ko-fi in your browser" } else { "Could not open a browser. Use Copy link." });
+		}
+		if studio::tool(c,"","Copy link") { MESSAGE=str(if gfx::set_clipboard(URL) { "Ko-fi link copied" } else { URL }); }
+		ui::layout_row_dynamic(c,29.0,1); studio::label(c,"",if MESSAGE.len==0 { URL } else { MESSAGE[..] },studio::SOFT);
+		ui::layout_row_dynamic(c,37.0,1); studio::label(c,"person","Supporter leaderboard",studio::AMBER);
+		ui::layout_row_dynamic(c,31.0,1); studio::label(c,"","Thank you to everyone who helps keep these apps free.",studio::TEXT);
+		ui::layout_row_dynamic(c,53.0,1); ui::label_wrap(c,"We rank by number of contributions. Equal counts share a rank. To join, include 'Credit me as' and a display name in your Ko-fi message. Names appear after review.");
+		var n=0; for l,i in lines { if i==0 { continue; } let fields=split(l,9); if fields.len!=3 { continue; }
+			if n==0 { studio::layout(c,29.0,[57,0,125]); for name in ["Rank","Supporter","Contributions"] { studio::label(c,"",name,studio::SOFT); } }
+			studio::layout(c,31.0,[57,0,125]); for field,j in fields { studio::label(c,"",field,if j==1 { studio::TEXT } else { studio::TEAL }); } n+=1;
+		}
+		if n==0 {
+			ui::layout_row_dynamic(c,43.0,1); let state,r=ui::widget(c);
+			if state>0 { studio::solid(c,r,7.0,studio::FILL); studio::text(c,r,13.0,"Public names will appear here. Private support is welcome too.",studio::SOFT,14.0); }
+		}
+	} ui::end(c);
+}
