@@ -299,13 +299,18 @@ fn sky() { envmap::on = false; s3d::sun.to_sun = float3 { 0.4, 0.8, 0.45 }; s3d:
 fn shown(p const byte[:], name const byte[:]) bool { if name == "taa" { s3d::temporal > 0 } else { flag(p, name, (name == "gi" || name == "ssr" || name == "ssgi") && tier::on(name)) } }
 fn flag(p const byte[:], name const byte[:], def bool) bool { edit::of(p, name, 0, if edit::has(p, name) || def { 1.0 } else { 0.0 }) > 0.0 }
 fn open_land() bool { for i in edit::E.len { let k = edit::E[i].kind; if k == edit::TERRAIN || k == edit::WATER || k == edit::SCATTER || edit::has(edit::E[i].props[..], "lush") { return true; } } false }
-fn weather() {
+var PROBE_SIZE=0;
+fn weather(preview real= -1.0) {
 	var w = -1; for i in edit::E.len { if edit::E[i].kind == edit::WORLD { w = i; break; } }
 	let key = mark(if w < 0 { 1 as uint } else { mark(7, edit::E[w].props[..]) }, str(tier::level(), " ", QUALITY, " ", edit::E.len)[..]); let p = if w < 0 { "" } else { edit::E[w].props[..] }; let fine = QUALITY > 1; let top = QUALITY > 2;
-	let day = edit::of(p, "daylen", 0, 0.0); let hour = if HOUR >= 0.0 && day > 0.0 { HOUR } else { edit::of(p, "hour", 0, 15.0) };
-	if hour >= 0.0 { let _b = s3d::time_of_day(s3d::Day { hour: hour as f32, day: if day > 0.0 || hour > 4.5 && hour < 19.5 { 172 } else { 280 }, haze: edit::of(p, "haze", 0, 1.0) as f32, clouds: if edit::has(p, "clouds") { 0.0 } else { 0.2 }, moon: edit::of(p, "moon", 0, 0.12) as f32, step: if day > 0.0 { 1.5 } else { 0.5 }, size: if day > 0.0 || !fine { 128 } else { 512 }, neutral: (0.45 * clamp((7.0 - abs(hour - 12.0)) * 0.4, 0.0, 1.0)) as f32 }); }
-	let want = clamp(edit::of(p, "quality", 0, TOP as real) as int, 0, TOP); if want != QUALITY { QUALITY = want; size(W, H); weather(); return; } if key == SKY { return; } SKY = key; if hour < 0.0 { sky(); } else if abs(hour - 12.0) > 8.2 { let c = s3d::sun.rgb; let y = (c.x + c.y + c.z) * 0.33; s3d::sun.rgb = float3 { y * 0.66, y * 0.85, y * 1.25 }; }
-	s3d::sky.ambient = edit::of(p, "ambient", 0, 2.1) as f32; s3d::sky_fill = s3d::sky.ambient; s3d::sky_night = clamp((abs(hour - 12.0) - 7.6) * 1.4, 0.0, 1.0) as f32; s3d::sky_stars = edit::of(p, "stars", 0, 0.7) as f32; s3d::sky.draw = true; s3d::sun.shadows = true; s3d::shadow_lod_from = 1; s3d::sun.shadow_far = edit::of(p, "shadows", 0, if fine { 140.0 } else { 77.0 }) as f32; s3d::sun.angle = if fine { edit::of(p, "soft", 0, 0.015) as f32 } else { 0.0 }; s3d::sun.contact = if fine { 0.05 } else { 0.0 };
+	if gfx::DEV==0 { lens(p); SHAKE=edit::of(p,"shake",0,0.0); return; }
+	let day = edit::of(p, "daylen", 0, 0.0); let hour = if preview>=0.0 { preview } else if HOUR >= 0.0 && day > 0.0 { HOUR } else { edit::of(p, "hour", 0, 15.0) };
+	let resolution=if day>0.0 || preview>=0.0 || !fine { 128 } else { 512 };
+	if hour>=0.0 && (PROBE_SIZE!=resolution || !envmap::on) { PROBE_SIZE=resolution; s3d::day_bakes=0; }
+	if hour >= 0.0 { let _b = s3d::time_of_day(s3d::Day { hour: hour as f32, day: if day > 0.0 || hour > 4.5 && hour < 19.5 { 172 } else { 280 }, haze: edit::of(p, "haze", 0, 1.0) as f32, clouds: if edit::has(p, "clouds") { 0.0 } else { 0.2 }, moon: edit::of(p, "moon", 0, 0.12) as f32, step: if day > 0.0 || preview>=0.0 { 1.5 } else { 0.5 }, size: resolution, neutral: (0.45 * clamp((7.0 - abs(hour - 12.0)) * 0.4, 0.0, 1.0)) as f32 }); }
+	let want = clamp(edit::of(p, "quality", 0, TOP as real) as int, 0, TOP); if want != QUALITY { QUALITY = want; size(W, H); weather(preview); return; } if hour < 0.0 { if key!=SKY || envmap::on { sky(); } } else if abs(hour - 12.0) > 8.2 { let c = s3d::sun.rgb; let y = (c.x + c.y + c.z) * 0.33; s3d::sun.rgb = float3 { y * 0.66, y * 0.85, y * 1.25 }; }
+	s3d::sky_night = clamp((abs(hour - 12.0) - 7.6) * 1.4, 0.0, 1.0) as f32; if key==SKY { return; } SKY=key;
+	s3d::sky.ambient = edit::of(p, "ambient", 0, 2.1) as f32; s3d::sky_fill = s3d::sky.ambient; s3d::sky_stars = edit::of(p, "stars", 0, 0.7) as f32; s3d::sky.draw = true; s3d::sun.shadows = true; s3d::shadow_lod_from = 1; s3d::sun.shadow_far = edit::of(p, "shadows", 0, if fine { 140.0 } else { 77.0 }) as f32; s3d::sun.angle = if fine { edit::of(p, "soft", 0, 0.015) as f32 } else { 0.0 }; s3d::sun.contact = if fine { 0.05 } else { 0.0 };
 	s3d::clouds.on = edit::of(p, "clouds", 0, 0.0) > 0.0; s3d::clouds.cover = edit::of(p, "clouds", 0, 0.5) as f32; s3d::clouds.wind = float3 { 7.0, 0.0, 3.0 }; s3d::clouds.res = if top { 0.75 } else { 0.5 };
 	let mist = edit::of(p, "fog", 0, if fine && open_land() { 0.0007 } else { 0.0 }); s3d::fog_on = mist > 0.0; s3d::fog_density = mist as f32; s3d::fog_falloff = edit::of(p, "fog", 1, if edit::has(p, "fog") { 0.1 } else { 0.02 }) as f32; s3d::fog_far = edit::of(p, "fog", 2, 700.0) as f32; s3d::fog_noise = if fine { 0.35 } else { 0.0 }; s3d::fog_ambient = float3 { 0.45, 0.6, 0.85 };
 	s3d::look.curve = edit::of(p, "film", 0, 2.0) as int; let punch = if s3d::look.curve == 2 { 1.0 } else { 0.0 }; s3d::look.exposure = edit::of(p, "exposure", 0, 1.0) as f32; s3d::look.bloom = edit::of(p, "bloom", 0, 0.35) as f32; s3d::look.saturation = (edit::of(p, "sat", 0, 1.0) * (1.0 + 0.15 * punch)) as f32; s3d::look.contrast = edit::of(p, "contrast", 0, 1.0) as f32; s3d::look.warmth = edit::of(p, "warmth", 0, 0.0) as f32; s3d::look.vignette = edit::of(p, "vignette", 0, 0.15) as f32; s3d::look.grain = edit::of(p, "grain", 0, 0.0) as f32; s3d::look.sharpen = edit::of(p, "sharpen", 0, if fine { 0.3 } else { 0.0 }) as f32;
@@ -318,7 +323,7 @@ fn weather() {
 	if RAIN >= 0 && !rain { fx::remove(RAIN); RAIN = -1; } if SNOW >= 0 && !snow { fx::remove(SNOW); SNOW = -1; }
 	if rain && RAIN < 0 && fx::init(65536) { var e = fx::rain(); e.rate = 7000.0; RAIN = fx::add(e); } if snow && SNOW < 0 && fx::init(65536) { var e = fx::snow(); e.rate = 3000.0; SNOW = fx::add(e); }
 }
-fn puff(n const byte[:], at float3) int { plumes::pulse(n,at) }
+fn puff(n const byte[:], at float3) int { if gfx::DEV==0 { -1 } else { plumes::pulse(n,at) } }
 fn tuft(c float3, far bool) int {
 	let name = str("~tuft ", c.x, " ", c.y, " ", c.z, if far { " far" } else { "" }); for m in MESHES { if m.path[..] == name[..] { return m.asset; } }
 	let v0 = gltf::verts.len / gltf::VERTEX_FLOATS; let i0 = gltf::indices.len; let rows = if far { 2 } else { 4 }; grow::seed(77);
@@ -342,6 +347,7 @@ fn strew(i int) {
 }
 var SET_BASE= -1; var MAT_BASE=0; var TREE_BASE=0; var PROXY_BASE=0; var PLANTED uint=0;
 fn forest(one const edit::Ent&,ms const gfx::mat4[:],kin int,wood bool,detail f32) {
+	if gfx::DEV==0 { return; }
 	var w = stem(one); for v in kin { var part gfx::mat4[>..] = []; for q, j in ms { if j % kin == v { part.push(q); } } if part.len == 0 { continue; } let nm = str(w[..], if v > 0 { str(v) } else { str("") }); let mine = if kin > 1 { stock(nm[..]) } else { -1 }; let a = if mine >= 0 { mine } else { asset(one) }; if a<0 { continue; } let s = s3d::add_instances(a, part[..]); if one.kind == edit::PLANT && wood { crowns(a, part[..]); } s3d::instances[s].sway = if one.kind == edit::PLANT && w[..]!="rock" && w[..]!="boulder" { 0.25 } else { 0.0 }; if one.kind == edit::PLANT { let far = stock(str(nm[..], "_far")[..]); if far >= 0 { s3d::instances[s].lod_asset = far; s3d::instances[s].lod_distance = detail; } s3d::instances[s].shadow = w[..] != "grass" && w[..] != "flower"; } }
 }
 fn gardens() {
@@ -377,7 +383,7 @@ fn gardens() {
 fn scatter() {
 	var key uint = 5; var bed uint = 7; for i in edit::E.len { let k = edit::E[i].kind; if k == edit::SCATTER || k == edit::TERRAIN || k == edit::DEF || edit::has(edit::E[i].props[..], "lush") { let e = edit::E[i]; if edit::filtered(e.id) { key=mark(key,"hidden"); } key = mark(mark(key, str(e.t.x, " ", e.t.y, " ", e.t.z, " ", e.s.x, " ", e.s.y, " ", e.s.z)[..]), e.props[..]) ^ look_key(e); bed = mark(bed, str(key)[..]); } else if !STILL && calm(i) { let m = edit::world(edit::E[i].id); key = mark(key, str((m.c3.x * 2.0) as int, " ", (m.c3.y * 2.0) as int, " ", (m.c3.z * 2.0) as int, " ", (m.c0.x * 2.0) as int, " ", (m.c2.z * 2.0) as int)[..]); } }
 	if key == FIELD || STILL && FIELD != 0 && (BED == 0 || bed == BED) { BED = if STILL { bed } else { 0 }; return; } FIELD = key; BED = if STILL { bed } else { 0 }; SET_BASE= -1; s3d::clear_instances(); SPOTS.clear(); s3d::gi_blockers.clear(); s3d::gi_soon = true; var on = -1; for i in edit::E.len { if edit::E[i].kind == edit::TERRAIN { on = i; } }
-	for i in edit::E.len { if edit::filtered(edit::E[i].id) { continue; } if QUALITY > 0 && edit::has(edit::E[i].props[..], "lush") { strew(i); } if edit::E[i].kind != edit::SCATTER { continue; }
+	for i in edit::E.len { if edit::filtered(edit::E[i].id) { continue; } if gfx::DEV!=0 && QUALITY > 0 && edit::has(edit::E[i].props[..], "lush") { strew(i); } if edit::E[i].kind != edit::SCATTER { continue; }
 		let e = edit::E[i]; let p = e.props[..]; var u = edit::val(p, "use"); var src = edit::find_name(u[..]); var one = edit::shape(edit::PLANT, ""); if src >= 0 && !edit::note(edit::E[src].kind) { one = edit::E[src]; } else { let _p = edit::put(one, "plant", str("plant:", if u.len > 0 { u[..] } else { "tree" })[..]); }
 		grow::seed(edit::of(p, "seed", 0, 11.0) as int); let n = clamp(edit::of(p, "count", 0, 100.0) as int, 1, 100000); let steep = cos(edit::of(p, "slope", 0, 35.0) * 0.017453292519943295); let vary = edit::of(p, "vary", 0, 0.3); let keep = edit::of(p, "flat", 0, 0.0); var ms gfx::mat4[>..] = []; let m0 = edit::world(e.id);
 		var tries = 0; while ms.len < n && tries < n * 4 { tries += 1; let lx = grow::rnd() - 0.5; let lz = grow::rnd() - 0.5; let q = linalg::point(m0, float3 { lx as f32, 0.0, lz as f32 }); if keep > 0.0 && (q.x as real - m0.c3.x as real) * (q.x as real - m0.c3.x as real) + (q.z as real - m0.c3.z as real) * (q.z as real - m0.c3.z as real) < keep * keep { continue; } var y = q.y as real; if on >= 0 { y = ground(on, q.x as real, q.z as real); let dx = ground(on, q.x as real + 0.3, q.z as real) - y; let dz = ground(on, q.x as real, q.z as real + 0.3) - y; let rise = y - edit::world(edit::E[on].id).c3.y as real; if 0.3 / sqrt(dx * dx + 0.09 + dz * dz) < steep || rise < edit::of(p, "sand", 0, -1.0e9) || rise > edit::of(p, "snowline", 0, 1.0e9) { continue; } } let sz = (1.0 + (grow::rnd() * 2.0 - 1.0) * vary) as f32; ms.push(linalg::compose(float3 { q.x, y as f32, q.z }, linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, (grow::rnd() * 6.283) as f32), one.s * sz)); }
@@ -411,11 +417,16 @@ fn wheels() {
 		for j in 4 { let side = if j % 2 == 0 { -1.0 } else { 1.0 }; let s = RIGS[k].row + j; let q = linalg::qmul(linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, (if j < 2 { -RIGS[k].turn } else { 0.0 }) as f32), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, -RIGS[k].roll as f32)), linalg::qaxis(float3 { 0.0, 0.0, 1.0 }, (side * -1.5707963267948966) as f32)); var base = gfx::mat4_identity; base.c0 = float4 { x.x, x.y, x.z, 0.0 }; base.c1 = float4 { y.x, y.y, y.z, 0.0 }; base.c2 = float4 { z.x, z.y, z.z, 0.0 }; base.c3 = float4 { o.x, o.y, o.z, 1.0 }; s3d::place(s, gfx::mul(base, linalg::compose(float3 { (side * 0.84) as f32, lift, (if j < 2 { -1.24 } else { 1.24 }) as f32 }, q, float3 { 0.77, 0.27, 0.77 }))); s3d::items[s].visible = true; LIVE[s].seen = true; }
 	} for k in RIGS.len { if !RIGS[k].seen { RIGS[k].id = -1; for j in 4 { s3d::items[RIGS[k].row + j].visible = false; } } }
 }
-fn sync(isolated int= -1) { if takes::DISPLAY < 0.0 { sync_scene(isolated); return; } takes::pose(takes::DISPLAY); sync_scene(); takes::restore(); }
-fn sync_scene(isolated int= -1) {
+fn sync(isolated int= -1,preview real= -1.0) { if takes::DISPLAY < 0.0 { sync_scene(isolated,preview); return; } takes::pose(takes::DISPLAY); sync_scene(); takes::restore(); }
+fn sync_scene(isolated int= -1,preview real= -1.0) {
 	OUTFIT = 0; if stale() { reset(); }
 	if plumes::GEN!=edit::GENERATION { plumes::clear(); }
-	s3d::node_ov.clear(); weather(); s3d::world_time = TIME as f32; let elapsed=plumes::clock(DT); s3d::fx_dt = elapsed as f32; s3d::wind.time = TIME as f32;
+	s3d::node_ov.clear(); weather(preview);
+	if gfx::DEV==0 {
+		for e in edit::E { if e.kind==edit::MODEL { let _asset=model(e); } else if e.kind==edit::BUILD { sized(e); } }
+		scatter(); gardens(); FIELD=0; SET_BASE= -1; DT=0.0; return;
+	}
+	s3d::world_time = TIME as f32; let elapsed=plumes::clock(DT); s3d::fx_dt = elapsed as f32; s3d::wind.time = TIME as f32;
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }
 	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k, edit::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL { joints::draw(k,e.id,TIME); } }
 	for k in LIVE.len { if !LIVE[k].seen { LIVE[k].id = -1; s3d::items[k].visible = false; } }

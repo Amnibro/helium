@@ -1,0 +1,110 @@
+use std
+into lighting_test.amni
+```amni
+import std;
+import os;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import edit.scene;
+import edit.lighting;
+import edit.mixer;
+import edit.lang;
+import edit.view;
+import edit.agent;
+import edit.play;
+var CAM=edit::Cam { eye:float3 { 0.0,0.0,9.0 },target:float3 { 0.0,0.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.9,w:800.0,h:500.0 };
+var SEL= -1;
+fn check(ok bool,t const byte[:]) { if !ok { print("FAIL ",t," ",lang::ERR[..]," ",lighting::ERROR[..]); exit(1); } print("PASS ",t); }
+fn read(key const byte[:]) real { let w=lighting::world(); edit::of(w.props[..],key,0,-1.0) }
+fn power(name const byte[:]) real { let i=edit::find_name(name); if i<0 { return -1.0; } edit::of(edit::E[i].props[..],"power",0,4.0) }
+fn render(on bool) int { lighting::audition(on); editview::camera(CAM); editview::sync(); lighting::audition(false); s3d::lights.len }
+fn points(id int,q float3) bool {
+	let m=edit::world(id); let v=linalg::unit3(float3 { -m.c1.x,-m.c1.y,-m.c1.z }); let dir=linalg::unit3(q-float3 { m.c3.x,m.c3.y,m.c3.z });
+	linalg::dot3(v,dir)>0.9999
+}
+fn warm() {
+	for text,k in ["early sunrise","clear midday","misty harbor","warm sunset","violet twilight","moonlit harbor","detective noir"] { check(lighting::suggest(text)==k,text); }
+	for name,k in lighting::TITLES { check(lighting::suggest(name)==k,name); }
+	for text in ["","not daylight","dawn noir","river","no sunset"] { check(lighting::suggest(text)<0,"ambiguous or unsupported mood rejected"); }
+	var tool byte[>..]=[]; forge::tools(tool); print(tool.len," bytes for agent tools"); check(tool.len<770 && contains(tool[..],"lightidea"),"single compact tool");
+	var out byte[>..]=[]; lang::help(out,"light"); check(contains(out[..],"lightgain") && contains(out[..],"relight"),"optional help");
+	let start=time_ns(); var wins=0; for j in 10000 { if lighting::suggest("a moonlit harbor")==5 { wins+=1; } }
+	check(wins==10000,"10000 offline lighting prompts"); print((time_ns()-start)/10000," ns per warm lighting suggestion");
+}
+fn main() {
+	warm(); var tmp byte[>..]=[]; arg(1,tmp); var path byte[>..]=[]; arg(2,path);
+	check(tmp.len>1 && !file_exists(tmp[..]) && make_dir(tmp[..]),"fresh test folder");
+	let doc=str(tmp[..],"/bridge.forge"); let json=str(tmp[..],"/bridge.json");
+	check(lang::load_text("+ cube Sky"),"start without world");
+	check(lighting::apply(2) && edit::E.len==2 && edit::E[1].name[..]!="Sky" && read("hour")==15.0,"world added with a unique name");
+	check(edit::undo() && lighting::sky()<0 && edit::redo() && lighting::sky()>=0,"one step add and redo");
+	check(lang::load_text("+ world Dawn view:follow daylen:77 fog:.3,.53,900 wind:.13 rain"),"custom atmosphere");
+	for k in lighting::TITLES.len {
+		let before=edit::CUR; check(lighting::apply(k) && edit::CUR==before+1 && abs(read("hour")-lighting::LOOKS[k].hour)<0.001,lighting::TITLES[k]);
+		let w=lighting::world(); let p=w.props[..]; check(edit::has(p,"rain") && edit::of(p,"fog",1,0.0)==0.53 && edit::of(p,"fog",2,0.0)==900.0 && edit::of(p,"wind",0,0.0)==0.13 && edit::has(p,"view") && read("daylen")==77.0,"keep weather, camera, cycle and fog falloff");
+	}
+	var full=edit::ent(edit::WORLD,"Full"); var bytes=str("extra:"); for j in 471 { bytes.push(97); } full.props=bytes[..];
+	check(!lighting::look(full,5) && full.props[..]==bytes[..],"property limit prevents partial look");
+	edit::reset(); let at=float3 { 0.0,0.0,0.0 }; let a=lighting::fixture(0,at); let b=lighting::fixture(1,at); let d=lighting::fixture(2,at);
+	check(a>0 && b>a && d>b && edit::E[2].s.x>1.0 && edit::E[1].t.y==3.0,"point, spot and area created");
+	var blocked=edit::E[2]; blocked.props=bytes[..]; edit::set(blocked); let step=edit::CUR; let ids=[a,b,d];
+	check(lighting::gain(2.0,ids[..])<0 && edit::CUR==step && power("Point")==13.0 && power("Spot")==37.0,"atomic gain preflight");
+	check(edit::undo() && lighting::gain(-1.0,ids[..])<0 && edit::redo(),"bad gain preserves redo");
+	let target=float3 { 3.0,-1.0,5.0 }; let up=float3 { 0.0,7.0,0.0 };
+	check(!lighting::aim(a,target) && !lighting::aim(b,edit::E[1].t),"reject points and zero direction");
+	check(lighting::aim(b,up) && points(b,up) && edit::undo(),"spot aimed straight up");
+	check(lighting::aim(d,target) && points(d,target) && edit::undo() && !points(d,target) && edit::redo() && points(d,target),"area direction undo and redo");
+	var g=edit::ent(edit::GROUP,"Parent"); g.t=float3 { 5.0,1.0,-3.0 }; g.r=edit::euler(float3 { -17.0,45.0,15.0 }); g.s=float3 { 1.0,3.0,2.0 }; let parent=edit::add(g);
+	var child=edit::E[1]; child.parent=parent; edit::set(child);
+	check(lighting::aim(b,target) && points(b,target),"aim through rotated and scaled parent");
+	check(lang::load_text("+ world Sky view:follow hour:13\n+ scatter Forest *17,1,17 count:7 solid seed:7 use:tree"),"simulation without a device");
+	editview::sync(); check(editview::SPOTS.len==7 && editview::LIVE.len==0 && editview::puff("magic",at)<0,"device-free simulation keeps scatter collisions and skips particles");
+	check(lang::load_file(path[..]),"open Golden Crossing"); let world=lighting::world(); let count=edit::E.len;
+	editview::weather(); check(s3d::day_bakes==0 && editview::VIEW[..]=="follow","device-free simulation reads the camera without baking a sky");
+	forge::PAUSED=true; forge::DIRTY=false; let prev=edit::CUR;
+	forge::run("lightidea starry night\nrelight noon",-1,"",CAM,SEL);
+	check(!forge::DIRTY && edit::CUR==prev && forge::read_only("lightidea") && !forge::read_only("relight") && !forge::read_only("lightgain"),"paused suggestion only");
+	forge::PAUSED=false; forge::run("relight unknown\nlightgain bad *",-1,"",CAM,SEL);
+	check(!forge::DIRTY && edit::CUR==prev,"bad agent input leaves scene unchanged");
+	forge::run("relight a moonlit harbor\nlightgain 2 layer:Light_Rig",-1,"",CAM,SEL);
+	check(forge::DIRTY && edit::CUR==prev+2 && read("hour")==22.5 && power("Cool")==10.0 && power("Glow")==14.0,"local relight and layer gain");
+	check(edit::undo() && read("hour")==22.5 && power("Cool")==5.0 && power("Glow")==7.0,"one undo restores all powers");
+	check(edit::undo() && lighting::world().props[..]==world.props[..] && edit::redo() && edit::redo(),"undo and redo full lighting pass");
+	check(lang::save_file(doc[..]) && lang::save_file(json[..]),"write text and JSON");
+	for pass in 2 {
+		check(lang::load_file(if pass==0 { doc[..] } else { json[..] }) && edit::E.len==count && read("hour")==22.5 && power("Far")==14.0,"reopen lighting and power");
+		check(edit::val(lighting::world().props[..],"view")[..]=="follow" && edit::has(edit::E[edit::find_name("Warm")].props[..],"sets"),"preserve game settings and layer membership");
+	}
+	check(gfx::open_headless(71,71),"Vulkan device"); editview::sky(); editview::size(800,500); play::SHUT=true; mixer::enter(SEL); let cur=edit::CUR; let cool=edit::E[edit::find_name("Cool")].id;
+	check(render(true)==4 && abs(s3d::look.warmth as real+0.21)<0.001,"grade and fixtures reach renderer");
+	lighting::toggle(cool); check(render(true)==3 && edit::OMIT.len==0,"muted view clears its mask after sync");
+	lighting::SOLO=cool; check(render(true)==1 && s3d::lights[0].pos.x<0.0,"solo takes priority");
+	check(edit::CUR==cur && power("Cool")==10.0,"audition leaves data and history alone");
+	play::start(CAM,doc[..]); check(render(false)==4,"play sees full fixture rig");
+	forge::run("relight dawn\nlightgain 3 *",-1,"",CAM,SEL);
+	check(read("hour")==22.5 && power("Cool")==10.0,"commands cannot edit the live game");
+	play::press("F"); check(!play::WON,"gate still needs crystals"); play::stop();
+	check(render(true)==1 && edit::CUR==cur,"return to solo after play"); lighting::SOLO= -1;
+	check(render(true)==3,"mute restored after solo"); lighting::clear(); check(render(true)==4,"all lights on");
+	mixer::stamp(0); check(read("hour")==5.7 && edit::undo() && read("hour")==22.5,"shelf preset is undoable");
+	mixer::hour(25.1); check(read("hour")==24.0 && edit::undo(),"hour clamps to midnight");
+	mixer::COMPARE=true; mixer::WIPING=true; check(mixer::wipe(500.0,800,false) && mixer::CUT==0.625,"comparison divider follows the cursor");
+	lighting::toggle(cool); mixer::leave(); check(!mixer::COMPARE && !lighting::muted(cool) && edit::TX==0,"exit clears editor preview state");
+		check(lang::load_text("+ world Sky daylen:37 hour:12"),"cycle test level");
+	editview::HOUR=12.0; editview::weather(); check(s3d::sky_night==0.0,"cycle daytime");
+	editview::HOUR=23.0; editview::weather(); check(s3d::sky_night>0.9,"night stars update as the clock advances");
+	let light=s3d::sun.rgb; editview::weather(); check(abs((light.x-s3d::sun.rgb.x) as real)<0.0001,"moonlight remains stable on later frames");
+	editview::HOUR= -1.0; let count_before=edit::CUR; mixer::PREVIEW=23.0; mixer::cycle(37.0/12.0);
+	check(abs(mixer::PREVIEW-1.0)<0.001,"editor preview wraps using saved day length");
+	editview::sync(-1,mixer::PREVIEW); check(s3d::sky_night>0.9 && read("hour")==12.0 && edit::CUR==count_before,"preview sky keeps authored time and undo stack");
+	editview::sync(); check(s3d::sky_night==0.0,"exit preview restores noon");
+	mixer::hour(11.75); check(read("hour")==11.75 && mixer::PREVIEW<0.0 && edit::undo() && read("hour")==12.0,"commit preview and undo");
+	check(lang::load_text("+ spot Key @3,3,1\n+ cube Plate @0,0,0\n+ cube Hidden @0,0,3 hide"),"load viewport target");
+	let key=edit::E[0].id; mixer::AIM=key; let p=float3 { 0.0,0.0,0.5 };
+	check(mixer::target(CAM,400.0,250.0) && points(key,p) && mixer::AIM<0,"aim through hidden actor onto closest visible face");
+	check(edit::undo() && !points(key,p),"undo viewport aim");
+	mixer::AIM=key; check(!mixer::target(CAM,400.0,0.0) && mixer::AIM==key,"empty sky keeps target picker active");
+	editview::reset(); gfx::close();
+}
+```

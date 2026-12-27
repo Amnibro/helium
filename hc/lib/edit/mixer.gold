@@ -1,0 +1,202 @@
+use std
+into mixer.amni
+```amni
+namespace mixer;
+import std;
+import math;
+import gfx;
+import ui;
+import edit.scene;
+import edit.lang;
+import edit.view;
+import edit.lighting;
+import edit.desk;
+import edit.studio;
+var AIM= -1; var PREVIEW= -1.0;
+fn cycle(dt real) {
+	if PREVIEW<0.0 { return; }
+	let w=lighting::world(); let length=edit::of(w.props[..],"daylen",0,0.0);
+	PREVIEW+=24.0*dt/(if length>0.0 { max(1.0,length) } else { 37.0 }); PREVIEW-=24.0*floor(PREVIEW/24.0);
+}
+fn view_time(w const edit::Ent&) real { if PREVIEW>=0.0 { PREVIEW } else { edit::of(w.props[..],"hour",0,15.0) } }
+fn target(cam edit::Cam,mx real,my real) bool {
+	let o,d=edit::ray(cam,mx,my); let land,ground=editview::terrain_hit(cam,mx,my); var depth=if land>=0 && ground>0.0 { ground } else { 1.0e20 };
+	for e,i in edit::E {
+		if !editview::drawn(e.kind) || e.kind==edit::TERRAIN || e.kind==edit::WATER || edit::obscured(e) || edit::of(e.props[..],"alpha",0,1.0)<=0.0 { continue; }
+		let dist=edit::hit(i,o,d); if dist>0.0 { depth=min(depth,dist); }
+	}
+	if depth>=1.0e20 { depth=ground; }
+	if depth<=0.0 || depth>2100.0 { desk::tell("Click a mesh or the ground"); return false; }
+	let p=edit::radd(o,edit::rmul(d,depth));
+	if !lighting::aim(AIM,float3 { p.x as f32,p.y as f32,p.z as f32 }) { desk::tell("Select a new target away from the light"); return false; }
+	desk::DIRTY=true; AIM= -1; desk::tell("Light aimed   /   Ctrl + Z to undo"); true
+}
+let GOLD=0xffbf69; let CYAN=0x73e3ef;
+let PALETTE=[0xff8134,0xffbe73,0xffebb9,0xffffff,0x89dbff,0x63f7c7,0xa98cff,0xff78af];
+let CLOCK=[0x101b43,0x252854,0xc17685,0x5fb9ef,0x97ddff,0x5db3ed,0xff995d,0x473776,0x101b43];
+var GEN= -1; var SHOW=true; var WIPING=false; var COMPARE=false; var NEED=true; var CUT=0.5; var FRAME=gfx::Texture { 0 }; var SHOT edit::Cam;
+var WRITING=false; var ASK byte[>..]=[]; var DETAIL=[true;5]; var PRESET= -1; var STAMP= -1; var HOLD=false; var SLIDE=false;
+fn settle(stop bool=false) { if stop || !gfx::mouse_down(1) { if HOLD { edit::drag_end(); HOLD=false; } SLIDE=false; } }
+fn leave() { settle(true); AIM= -1; PREVIEW= -1.0; if FRAME.id>0 { gfx::release(FRAME); FRAME=gfx::Texture { 0 }; } lighting::clear(); COMPARE=false; NEED=true; WIPING=false; GEN= -1; PRESET= -1; WRITING=false; }
+fn enter(sel int&) { leave(); GEN=edit::GENERATION; SHOW=true; CUT=0.5; if !lighting::is_lamp(sel) { sel= -1; } }
+fn prepare(sel int&) {
+	if GEN!=edit::GENERATION { enter(sel); }
+	settle(); if STAMP!=edit::REVISION { PRESET= -1; }
+	if sel>=0 && !lighting::is_lamp(sel) { sel= -1; } if AIM>=0 && (AIM!=sel || edit::E[edit::idx(AIM)].kind==edit::LIGHT) { AIM= -1; }
+}
+fn changed(e edit::Ent&,drag bool=true) {
+	if drag && !HOLD && gfx::mouse_down(1) && edit::TX==0 { edit::drag_begin(); HOLD=true; }
+	if e.kind==edit::WORLD { PREVIEW= -1.0; } e.id=lighting::store(e); desk::DIRTY=true; PRESET= -1;
+}
+fn hour(t real) { var w=lighting::world(); if lighting::number(w,"hour",clamp(t,0.0,24.0)) { changed(w); } else { desk::tell(lighting::ERROR[..]); } }
+fn stamp(k int) {
+	if !lighting::apply(k) { desk::tell(lighting::ERROR[..]); return; }
+	PREVIEW= -1.0; desk::DIRTY=true; PRESET=k; STAMP=edit::REVISION; desk::tell(str(lighting::TITLES[k]," applied    /    Ctrl + Z to undo")[..]);
+}
+fn compare(cam edit::Cam&) {
+	COMPARE= !COMPARE; WIPING=false; AIM= -1;
+	if COMPARE && FRAME.id>0 { let w=cam.w; let h=cam.h; cam=SHOT; cam.w=w; cam.h=h; }
+}
+fn wipe(mx real,w int,over bool) bool {
+	if !COMPARE { return false; }
+	if gfx::key_pressed("Escape") { COMPARE=false; WIPING=false; return true; }
+	if !over && gfx::mouse_pressed(1) { WIPING=true; }
+	if WIPING { CUT=clamp(mx/max(1,w) as real,0.07,0.93); if !gfx::mouse_down(1) { WIPING=false; } }
+	true
+}
+fn bar(c ui::Context,w int,cam edit::Cam&,wide bool&) {
+	let full=w>=417; let mid=w>=295;
+	studio::layout(c,31.0,[if full { 117 } else { 35 },0,if full { 101 } else { 35 },35]);
+	if studio::tool(c,"frame",if full { "Capture A" } else { "" },false,"Replace the reference with the current view") { NEED=true; COMPARE=false; desk::tell("Reference captured"); }
+	if studio::tool(c,"layers",if mid { "Compare" } else { "A/B" },COMPARE,"Compare the captured frame with live lighting") { compare(cam); }
+	if studio::tool(c,"eye",if full { "Guides" } else { "" },SHOW && !COMPARE,"Show light positions and handles") { SHOW= !SHOW; COMPARE=false; }
+	if studio::tool(c,"wide","",wide) { wide= !wide; }
+}
+fn tint(e const edit::Ent&) int { (lang::screen(e.color.x)<<16)|(lang::screen(e.color.y)<<8)|lang::screen(e.color.z) }
+fn amount(v real) byte[>..] { var s byte[>..]=[]; edit::short(s,v); s }
+fn timecode(t real) byte[>..] { let n=round(clamp(t,0.0,24.0)*60.0) as int; str(if n<600 { "0" } else { "" },n/60,":",if n%60<10 { "0" } else { "" },n%60) }
+fn side(c ui::Context,sel int&,cam edit::Cam,w int) {
+	let sky=lighting::world(); let hour_=view_time(sky); var ids int[>..]=[]; for e in edit::E { if edit::lamp(e.kind) { ids.push(e.id); } }
+	studio::layout(c,31.0,[0,51]); studio::label(c,"sun","Light mixer",GOLD); studio::label(c,"",str(ids.len," total")[..],studio::SOFT);
+	desk::row(c,37.0,1); if studio::tool(c,"land",str("Sky   /   ",timecode(hour_)[..])[..],sel<0,"Environment and color grading") { sel= -1; }
+	desk::row(c,25.0,1); studio::label(c,"","Add at camera target",studio::SOFT);
+	desk::row(c,29.0,3); for name,k in lighting::TYPES { if studio::tool(c,if w>273 { "plus" } else { "" },name) { sel=lighting::fixture(k,cam.target); desk::DIRTY=true; COMPARE=false; SHOW=true; } }
+	studio::layout(c,31.0,[0,if w>207 { 99 } else { 41 }]); studio::label(c,"","Fixtures",GOLD);
+	if studio::tool(c,"eye",if w>207 { "Reset" } else { "" },false,"Clear mixer mute and solo") { lighting::clear(); }
+	for id in ids {
+		let e=edit::E[edit::idx(id)]; let solo=lighting::SOLO==id; let muted=lighting::muted(id); let hidden=edit::has(e.props[..],"hide");
+		let dark=hidden || (if lighting::SOLO>=0 { !solo } else { muted });
+		studio::layout(c,49.0,[0,29,29]); let s,r=ui::widget(c);
+		if s>0 {
+			studio::solid(c,r,5.0,if sel==id { 0x203a4d } else if s==1 { studio::HOT } else { studio::FILL });
+			let tone=tint(e); let x=r.x+13.0; let y=r.y+15.0;
+			if e.kind==edit::AREA { studio::solid(c,studio::box(x-7.0,y-5.0,14.0,10.0),1.0,tone); }
+			else if e.kind==edit::SPOT { ui::fill_triangle(c,x,y-7.0,x+7.0,y+5.0,x-7.0,y+5.0,studio::rgb(tone)); }
+			else { studio::disc(c,x,y,13.0,tone); }
+			studio::text(c,studio::box(r.x,r.y+3.0,r.w,21.0),25.0,e.name[..],if dark { studio::SOFT } else { studio::TEXT },14.0);
+			let power=edit::of(e.props[..],"power",0,4.0); let v=amount(power); let bar=max(5.0 as f32,r.w-57.0);
+			studio::solid(c,studio::box(r.x+9.0,r.y+33.0,bar,4.0),2.0,0x101722); studio::solid(c,studio::box(r.x+9.0,r.y+33.0,bar*clamp(sqrt(max(0.0,power)/37.0),0.0,1.0) as f32,4.0),2.0,if dark { studio::SOFT } else { tone });
+			studio::text(c,studio::box(r.x,r.y+24.0,r.w,21.0),r.w-41.0,if hidden { "Off" } else { v[..] },studio::SOFT,13.0);
+			if studio::pressed(c,s) { sel=id; }
+		}
+		if studio::tool(c,"","S",solo,"Solo this light in the editor") { lighting::SOLO=if solo { -1 } else { id }; }
+		if studio::tool(c,"","M",muted,"Mute this light in the editor") { lighting::toggle(id); }
+	}
+	if ids.len==0 { desk::row(c,51.0,1); ui::label_wrap(c,"Add a light above or change the sky below."); return; }
+	desk::row(c,31.0,1); studio::label(c,"","All fixture power",studio::SOFT);
+	desk::row(c,31.0,3); for t,k in ["Half","1.25x","2x"] { if studio::tool(c,"",t) { let n=lighting::gain(if k==0 { 0.5 } else if k==1 { 1.25 } else { 2.0 },ids[..]); if n<0 { desk::tell(lighting::ERROR[..]); } else { desk::DIRTY=true; desk::tell(str(n," lights adjusted")[..]); } } }
+	if lighting::SOLO>=0 || lighting::MUTE.len>0 { desk::row(c,43.0,1); ui::label_wrap(c,"Solo and mute affect this preview only."); }
+}
+fn dial(c ui::Context,label const byte[:],v real,lo real,hi real,step real) real {
+	studio::layout(c,27.0,[85,0,85]); studio::label(c,"",label,studio::SOFT);
+	var y=v as f32; let base=round(v*100.0)/100.0; var x=if base!=floor(base) { base+(if base<0.0 { -1.0e-9 } else { 1.0e-9 }) } else { base }; let mouse=ui::slider_float(c,lo as f32,y,hi as f32,step as f32); let typed=ui::property_double(c,str("##",label)[..],lo,x,hi,step,(step*0.5) as f32);
+	if typed && abs(x-base)>0.00001 { round(x*1000.0)/1000.0 } else if mouse { y as real } else { v }
+}
+fn knob(c ui::Context,e edit::Ent&,label const byte[:],key const byte[:],def real,lo real,hi real,step real=0.01) {
+	let scale=if key=="fog" { 100.0 } else { 1.0 }; let v=edit::of(e.props[..],key,0,def)*scale; let y=dial(c,label,v,min(lo,v),max(hi,v),step);
+	if abs(y-v)>0.00001 { if lighting::number(e,key,y/scale) { changed(e); } else { desk::tell(lighting::ERROR[..]); } }
+}
+fn flag(c ui::Context,e edit::Ent&,label const byte[:],key const byte[:],flip bool=false) {
+	let on=edit::has(e.props[..],key);
+	if studio::tool(c,if on!=flip { "check" } else { "" },label,on!=flip) { if edit::put(e,key,if on { "" } else { key }) { changed(e,false); } else { desk::tell("No room in actor properties"); } }
+}
+fn lamp(c ui::Context,e edit::Ent&) {
+	desk::heading(c,e.name[..],tint(e)); desk::row(c,31.0,3);
+	for name,k in lighting::TYPES { if studio::tool(c,"",name,e.kind==lighting::KINDS[k]) && e.kind!=lighting::KINDS[k] { e.kind=lighting::KINDS[k]; changed(e,false); } }
+	desk::row(c,27.0,2); flag(c,e,"Enabled","hide",true); if e.kind==edit::SPOT { studio::label(c,"","Shadows on",studio::SOFT); } else { flag(c,e,"Shadows","shadow"); }
+	if e.kind!=edit::LIGHT { desk::row(c,31.0,1); if studio::tool(c,"frame",if AIM==e.id { "Cancel aiming" } else { "Aim at surface" },AIM==e.id) { AIM=if AIM==e.id { -1 } else { e.id }; COMPARE=false; SHOW=true; } }
+	if studio::section(c,"Light source",DETAIL[0]) {
+		knob(c,e,"Power","power",4.0,0.0,77.0,0.1); knob(c,e,"Range","range",12.0,0.1,51.0,0.1);
+		if e.kind==edit::SPOT { knob(c,e,"Cone","angle",40.0,1.0,173.0,1.0); }
+		if e.kind==edit::AREA { let a=dial(c,"Width",e.s.x as real,0.01,17.0,0.01); let b=dial(c,"Depth",e.s.z as real,0.01,17.0,0.01); if a as f32!=e.s.x || b as f32!=e.s.z { e.s.x=a as f32; e.s.z=b as f32; changed(e); } }
+	}
+	if studio::section(c,"Light color",DETAIL[1]) {
+		desk::row(c,31.0,PALETTE.len);
+		for col in PALETTE { let s,r=ui::widget(c); if s>0 { studio::solid(c,r,5.0,col); if s==1 || tint(e)==col { ui::stroke_rect(c,r,5.0,2.0,studio::rgb(studio::BLUE)); } if studio::pressed(c,s) { e.color=lighting::rgb(col); changed(e,false); } } }
+		let red=lang::screen(e.color.x); let green=lang::screen(e.color.y); let blue=lang::screen(e.color.z);
+		let a=dial(c,"Red",red as real,0.0,255.0,1.0) as int; let b=dial(c,"Green",green as real,0.0,255.0,1.0) as int; let d=dial(c,"Blue",blue as real,0.0,255.0,1.0) as int;
+		if a!=red || b!=green || d!=blue { e.color=lighting::rgb((a<<16)|(b<<8)|d); changed(e); }
+	}
+	if studio::section(c,"Local transform",DETAIL[2]) {
+		let xyz=edit::degrees(e.r); var hit=false; var turn=false; var pos=[e.t.x,e.t.y,e.t.z]; var rot=[xyz.x,xyz.y,xyz.z];
+		for t,j in ["X","Y","Z"] { let v=pos[j] as real; let a=dial(c,t,v,min(-27.0,v),max(27.0,v),0.01); if a!=v { pos[j]=a as f32; hit=true; } }
+		if e.kind!=edit::LIGHT { for t,j in ["Rotate X","Rotate Y","Rotate Z"] { let v=rot[j] as real; let a=dial(c,t,v,-180.0,180.0,1.0); if a!=v { rot[j]=a as f32; turn=true; } } }
+		if hit || turn { e.t=float3 { pos[0],pos[1],pos[2] }; if turn { e.r=edit::euler(float3 { rot[0],rot[1],rot[2] }); } changed(e); }
+	}
+}
+fn details(c ui::Context,sel int) {
+	if lighting::is_lamp(sel) { var e=edit::E[edit::idx(sel)]; lamp(c,e); return; }
+	var w=lighting::world();
+	if studio::section(c,"Sun and sky",DETAIL[3]) {
+		knob(c,w,"Hour","hour",15.0,0.0,24.0,0.01); knob(c,w,"Sky fill","ambient",2.1,0.0,7.0); knob(c,w,"Clouds","clouds",0.0,0.0,1.0); knob(c,w,"Haze","haze",1.0,0.0,5.0); knob(c,w,"Fog (%)","fog",0.0,0.0,7.0,0.1);
+		knob(c,w,"Moon","moon",0.12,0.0,2.0); knob(c,w,"Stars","stars",0.7,0.0,1.0);
+	}
+	if studio::section(c,"Color grading",DETAIL[4]) {
+		knob(c,w,"Exposure","exposure",1.0,0.05,4.0); knob(c,w,"Contrast","contrast",1.0,0.1,2.0); knob(c,w,"Warmth","warmth",0.0,-1.0,1.0); knob(c,w,"Saturation","sat",1.0,0.0,2.0); knob(c,w,"Bloom","bloom",0.35,0.0,2.0); knob(c,w,"Vignette","vignette",0.15,0.0,1.0); knob(c,w,"Grain","grain",0.0,0.0,1.0);
+	}
+	desk::heading(c,"Day cycle in Play",GOLD); knob(c,w,"Seconds","daylen",0.0,0.0,300.0,1.0);
+	desk::row(c,25.0,1); studio::label(c,"",if edit::of(w.props[..],"daylen",0,0.0)>0.0 { "One day per cycle" } else { "Fixed time of day" },studio::SOFT);
+}
+fn blend(a int,b int,f f32) int {
+	var v=0; for j in 3 { let shift=j*8; let p=(a>>shift)&255; let q=(b>>shift)&255; v=v|((p+((q-p) as f32*f) as int)<<shift); } v
+}
+fn strip(c ui::Context,r ui::Rect) {
+	let w=lighting::world(); let t=clamp(view_time(w),0.0,24.0);
+	let x=r.x+7.0; let y=r.y+3.0; let width=r.w-14.0; let step=width/137.0;
+	for i in 137 { let j=min(i/17,7); let color=blend(CLOCK[j],CLOCK[j+1],(i-j*17) as f32/17.0); studio::solid(c,studio::box(x+step*i as f32,y,step+1.0,11.0),0.0,color); }
+	for k in 25 {
+		let px=x+width*k as f32/24.0; let major=k%3==0;
+		ui::stroke_line(c,px,y+11.0,px,y+(if major { 17.0 as f32 } else { 14.0 as f32 }),1.0,studio::rgb(studio::SOFT));
+		if major { let h=str(if k<10 { "0" } else { "" },k); studio::text(c,studio::box(px-7.0,y+17.0,23.0,15.0),0.0,h[..],studio::SOFT,11.0); }
+	}
+	let px=x+width*(t/24.0) as f32; studio::disc(c,px,y+5.0,19.0,0x121b2b); studio::disc(c,px,y+5.0,13.0,GOLD);
+	if SLIDE { hour(((gfx::mouse_pos().x-x)/width) as real*24.0); }
+}
+fn swatch(c ui::Context,r ui::Rect,k int,hot bool) {
+	let look=lighting::LOOKS[k]; let active=PRESET==k;
+	studio::solid(c,r,5.0,if active { 0x403629 } else if hot { studio::HOT } else { studio::FILL });
+	let x=r.x+3.0; let y=r.y+3.0; let w=r.w-7.0; let h=r.h-29.0;
+	for j in 23 { let f=j as f32/23.0; studio::solid(c,studio::box(x,y+h*f,w,h/23.0+1.0),0.0,blend(look.high,look.low,f)); }
+	let moon=k==5; let px=x+w*0.69; let py=y+h*(if k==1 || moon { 0.33 as f32 } else { 0.57 as f32 });
+	if k!=2 { studio::disc(c,px,py,min(h*0.41,w*0.23),if moon || k==4 || k==lighting::LOOKS.len-1 { 0xe7f4ff } else { 0xffebbc }); }
+	if moon || k==4 { for j in 17 { studio::disc(c,x+w*((j*31+5)%97) as f32/97.0,y+h*((j*17+3)%37) as f32/77.0,1.7,0xf7feff); } }
+	for j in 2 {
+		let col=studio::rgb(blend(look.high,0x0c1524,if j==0 { 0.31 } else { 0.75 }));
+		for i in 5 { let a=x+i as f32*w*0.2; let b=y+h*(0.35+((i*11+k*7+j*3)%17) as f32*0.021+j as f32*0.23); ui::fill_triangle(c,max(x,a-w*0.25),y+h+1.0,a+w*0.1,b,min(x+w,a+w*0.45),y+h+1.0,col); }
+	}
+	let title=if w<77.0 { ["Dawn","Day","Cloud","Gold","Dusk","Moon","Noir"][k] } else { lighting::TITLES[k] };
+	studio::text(c,studio::box(x,y+h+1.0,w,23.0),max(0.0 as f32,(w-ui::text_width(ui::font(c),title))*0.5),title,if active { GOLD } else { studio::TEXT },13.0);
+	if hot || active { ui::stroke_rect(c,r,5.0,2.0,studio::rgb(if active { GOLD } else { CYAN })); }
+}
+fn shelf(c ui::Context,w int,h int) {
+	let wide=w>=710; let sky=lighting::world(); let t=view_time(sky); let preview=PREVIEW>=0.0;
+	studio::layout(c,29.0,[if wide { 171 } else { 81 },if w>=815 { 121 } else { 35 },if preview { if wide { 93 } else { 35 } } else { -1 },0,if wide { 135 } else { 85 }]); studio::label(c,"sun",str(if wide { "Time of day    " } else { "" },timecode(t)[..])[..],GOLD);
+	if studio::tool(c,if preview { "stop" } else { "film" },if w<815 { "" } else if preview { "Stop cycle" } else { "Preview day" },preview,"Preview the sun cycle without editing the scene") { PREVIEW=if preview { -1.0 } else { t }; }
+	if preview && studio::tool(c,"check",if wide { "Set time" } else { "" },true,"Keep this hour and stop preview") { hour(t); }
+	let field=ui::widget_bounds(c); let f=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,ASK,ui::FILTER_DEFAULT as int); WRITING=f&1>0;
+	if ASK.len==0 && !WRITING { studio::text(c,field,9.0,if w>937 { "Describe the light    /    Try a moonlit harbor" } else { "Try a golden sunset" },studio::SOFT,14.0); }
+	if studio::tool(c,"spark",if wide { "Relight locally" } else { "Relight" },ASK.len>0,"Apply the closest look on this computer") || f&16>0 { stamp(lighting::suggest(ASK[..])); }
+	desk::row(c,39.0,1); let state,r=ui::widget(c); if state>0 { if studio::pressed(c,state) { SLIDE=true; } strip(c,r); if state==1 { studio::TIP.append("Drag the sun to set the time of day"); } }
+	desk::row(c,clamp(h-87,73,177) as f32,lighting::LOOKS.len); for k in lighting::LOOKS.len { let s,b=ui::widget(c); if s==0 { continue; } swatch(c,b,k,s==1); if studio::pressed(c,s) { stamp(k); } if s==1 { studio::TIP.append(str(lighting::TITLES[k],"    /    ",timecode(lighting::LOOKS[k].hour)[..],"    /    Apply environment and grade")); } }
+}
+```

@@ -220,6 +220,28 @@ brush Highlands sand 2 .9 .75 0,0 9,3
 
 The first number is radius in scene meters. The second is the height change for Raise or Lower and the strength from 0 to 1 for other brushes. The third is falloff from 0 to 1. Flatten also takes an `@height`. Each `x,z` is a point relative to the center along the terrain axes. Heights are offsets from the terrain origin. The terrain grid sets the smallest detail the mesh can represent. The editor limits the radius to at least one grid cell.
 
+## Light a level
+
+Open `Span.forge` and choose **Lighting** or press **Shift+8**. Press **C** to compare the view you opened with the live scene. Choose **Moonlight** in the shelf and drag across the viewport to move the divider. Press **Esc** to resume editing.
+
+- **Capture A** replaces the reference with a still image of the current view. **Compare** returns to that camera. The right side stays live. Resizing the viewport refreshes the reference. The reference lasts for this editing session in Lighting.
+- Click a fixture in the mixer or a colored marker in the scene. **W**, **E** and **R** switch between move, rotate and scale. **F** frames the selected light. **Guides** hides the handles and range outlines for a clean view.
+- **Point**, **Spot** and **Area** create lights above the camera target. The fixture inspector changes the type, output, range, color, transform and beam or panel size. **Aim at surface** turns a spot or area light toward the next mesh or terrain pick. A miss can fall back to the ground plane. **Esc** cancels. Picking uses the editor's selection geometry.
+- **S** solos one fixture. **M** mutes it. **Reset** clears both. These controls leave sunlight, emissive materials, saved visibility and Play alone. **Enabled** changes saved visibility. **All fixture power** adjusts every light together, including hidden ones. Each adjustment takes one undo.
+- Select **Sky** for atmosphere, color grading and the length of a day in Play. Zero keeps the hour fixed. Drag the time strip to change the saved hour. **Preview day** advances the sun without editing the world. It uses the configured day length with a one-second minimum or a 37-second cycle when the hour is fixed. **Set time** keeps the displayed hour. **Stop cycle** restores the authored sky.
+- Click a look to apply it in one undo. **Relight locally** uses the offline signed 8-bit classifier to choose from Dawn, Daylight, Overcast, Golden, Twilight, Moonlight and Noir. Try `a moonlit harbor`. The looks set sky, atmosphere and grading parameters. They preserve weather effects, camera settings, the day length, custom fog falloff and individual fixtures.
+
+The Output Log accepts the same requests and can scale lights by name or scene layer. `lightidea` returns a short suggestion without applying it. Use `help light` for the command list.
+
+```text
+lightidea warm evening
+relight warm evening
+lightgain 1.25 layer:Light_Rig
+undo
+```
+
+Build with `hc build hc/test/edit/lighting_test.amni -o lighting-test` and run `./lighting-test fresh-output hc/apps/editor/Span.forge` with an unused output folder and a graphics device.
+
 ## Scene layers
 
 Open `Span.forge` in Level. Choose **Layers** beside Outliner or press **Ctrl+L**. Click **S** beside Gatehouse and choose **Frame**. **Show all** or **Ctrl+H** restores the Level view.

@@ -1,0 +1,92 @@
+use std
+into lighting.amni
+```amni
+namespace lighting;
+import std;
+import math;
+import gfx.linalg;
+import edit.scene;
+import edit.idea;
+let GUIDE="lightidea moonlit harbor suggests a look locally. relight moonlit harbor applies it to the sky and grade in one undo. Looks: Dawn, Daylight, Overcast, Golden, Twilight, Moonlight, Noir. lightgain 1.5 Lamp* scales matching fixture power. Use * for all or layer:@Lights.";
+let TITLES=["Dawn","Daylight","Overcast","Golden","Twilight","Moonlight","Noir"];
+let INTENTS=[
+	idea::Style { "dawn","dawn sunrise morning pink pastel first rose daybreak early peach" },
+	idea::Style { "daylight","daylight sunny summer noon midday clear blue day sunshine bright afternoon" },
+	idea::Style { "overcast","overcast fog mist cloudy foggy storm stormy misty gray grey muted moody rain clouds" },
+	idea::Style { "golden","golden amber sunset warm orange evening honey autumn sunlit gold" },
+	idea::Style { "twilight","twilight dusk violet purple indigo afterglow sundown bluehour" },
+	idea::Style { "moonlight","moonlight moonlit midnight moon night dark nocturnal starlight stars starry cool lunar" },
+	idea::Style { "noir","noir monochrome monochromatic grayscale greyscale black white desaturated detective" }
+];
+struct Look { hour real, sky const byte[:], high int, low int }
+let LOOKS=[
+	Look { 5.7,"clouds:.37 haze:1.27 ambient:2.17 warmth:.19 exposure:1.13 bloom:.27 sat:1.07 contrast:.95 fog:.007 stars:.47 moon:.19 vignette:.13",0x50619c,0xffb395 },
+	Look { 12.3,"clouds:.21 haze:.87 ambient:1.97 warmth:.01 exposure:1 bloom:.15 sat:1.03 contrast:1 fog:0 stars:.7 moon:.17 vignette:.09",0x2672bc,0x9fddff },
+	Look { 15.0,"clouds:.93 haze:3.7 ambient:1.71 warmth:-.13 exposure:.91 bloom:.11 sat:.71 contrast:.93 fog:.027 stars:.17 moon:.1 vignette:.25",0x394e65,0xb2c7ce },
+	Look { 18.3,"clouds:.29 haze:1.37 ambient:1.87 warmth:.27 exposure:1.17 bloom:.31 sat:1.15 contrast:1.05 fog:.003 stars:.5 moon:.15 vignette:.17",0x865064,0xffae4b },
+	Look { 19.3,"clouds:.31 haze:1.3 ambient:2.31 warmth:-.07 exposure:1.31 bloom:.37 sat:1.19 contrast:1.01 fog:.005 stars:.89 moon:.43 vignette:.21",0x2b2573,0xe67eac },
+	Look { 22.5,"clouds:.09 haze:.7 ambient:1.17 warmth:-.21 exposure:.83 bloom:.39 sat:1.11 contrast:1.13 fog:0 stars:1 moon:.13 vignette:.23",0x0b1231,0x366fa8 },
+	Look { 17.7,"clouds:.47 haze:1.43 ambient:1.31 warmth:0 exposure:1.07 bloom:.23 sat:0 contrast:1.27 fog:.009 stars:.3 moon:.17 vignette:.35",0x222633,0xbabfc8 }
+];
+var RANK=idea::Rank {};
+var ERROR byte[>..]=[];
+fn fail(t const byte[:]) bool { ERROR=str(t); false }
+fn suggest(text const byte[:]) int {
+	if text.len==0 || text.len>700 { return -1; }
+	let words=idea::words(text); for w in words { if w[..]=="not" || w[..]=="no" || w[..]=="without" || w[..]=="except" || w[..]=="avoid" { return -1; } }
+	let scores=idea::scores(RANK,false,words[..],INTENTS[..]); idea::winner(scores[..])
+}
+fn sky() int { for e,i in edit::E { if e.kind==edit::WORLD { return i; } } -1 }
+fn world() edit::Ent { let i=sky(); if i>=0 { return edit::E[i]; } let name=edit::unique("Sky"); edit::ent(edit::WORLD,name[..]) }
+fn number(e edit::Ent&,key const byte[:],v real) bool {
+	var tok=str(key,":"); edit::short(tok,v);
+	if key=="fog" { let raw=edit::val(e.props[..],key); let j=find(raw[..],","); if j>=0 { tok.append(raw[j..]); } }
+	edit::put(e,key,tok[..]) || fail("Property limit reached. Free space in Advanced.")
+}
+fn look(e edit::Ent&,k int) bool {
+	if k<0 || k>=LOOKS.len || e.kind!=edit::WORLD { return fail("Choose one look such as twilight or moonlight."); }
+	var w=e; if !number(w,"hour",LOOKS[k].hour) { return false; }
+	for t in split(LOOKS[k].sky,32) { let n=find(t,":"); if n<=0 || !number(w,t[..n],edit::num(t[n+1..],0.0)) { return false; } }
+	e=w; true
+}
+fn store(e edit::Ent) int { if e.id<=0 { return edit::add(e); } edit::set(e); e.id }
+fn apply(k int) bool { ERROR.clear(); var w=world(); if !look(w,k) { return false; } let _id=store(w); true }
+fn gain(amount real,ids const int[:]) int {
+	ERROR.clear(); if !(amount>=0.0 && amount<=100.0) { let _a=fail("Use a gain from 0 to 100."); return -1; }
+	var pending edit::Ent[>..]=[];
+	for id in ids { let i=edit::idx(id); if i<0 || !edit::lamp(edit::E[i].kind) { continue; } var e=edit::E[i]; let v=edit::of(e.props[..],"power",0,4.0)*amount;
+		if !(v>=0.0 && v<=100000.0) { let _a=fail("Power out of range. No changes made."); return -1; }
+		if !number(e,"power",v) { return -1; } pending.push(e);
+	}
+	if pending.len==0 { let _a=fail("No lights match."); return -1; }
+	edit::begin(); for e in pending { edit::set(e); } edit::commit(); pending.len
+}
+fn rgb(hex int) float3 { float3 { edit::linear((hex>>16&255) as real/255.0),edit::linear((hex>>8&255) as real/255.0),edit::linear((hex&255) as real/255.0) } }
+let TYPES=["Point","Spot","Area"];
+let KINDS=[edit::LIGHT,edit::SPOT,edit::AREA];
+fn fixture(k int,at float3) int {
+	if k<0 || k>=TYPES.len { return -1; }
+	let name=edit::unique(TYPES[k]); var e=edit::shape(KINDS[k],name[..]); e.t=at+float3 { 0.0,3.0,0.0 }; e.color=rgb(0xffdaa7); e.props=if k==1 { "power:37 range:15 angle:57" } else { "power:13 range:11" }; if k==2 { e.s=float3 { 3.0,1.0,2.0 }; } edit::add(e)
+}
+fn is_lamp(id int) bool { let i=edit::idx(id); i>=0 && edit::lamp(edit::E[i].kind) }
+var SOLO= -1; var MUTE bool[>..]=[];
+fn clear() { SOLO= -1; MUTE.clear(); }
+fn muted(id int) bool { id>=0 && id<MUTE.len && MUTE[id] }
+fn toggle(id int) { if !is_lamp(id) { return; } if MUTE.len<=id { MUTE.resize(id+1,false); } SOLO= -1; MUTE[id]= !MUTE[id]; }
+fn audition(on bool) {
+	edit::OMIT.clear(); if !on { return; }
+	if SOLO>=0 && !is_lamp(SOLO) { SOLO= -1; }
+	if SOLO<0 && MUTE.len==0 { return; }
+	edit::OMIT.resize(edit::NEXT+1,false); for e in edit::E { if edit::lamp(e.kind) { edit::OMIT[e.id]=if SOLO>=0 { e.id!=SOLO } else { muted(e.id) }; } }
+}
+fn aim(id int,target float3) bool {
+	let i=edit::idx(id); if i<0 { return false; } var e=edit::E[i];
+	if e.kind!=edit::SPOT && e.kind!=edit::AREA || abs(e.s.y)<0.00001 { return false; }
+	let local=if e.parent<0 { target } else { linalg::point(linalg::inverse(edit::world(e.parent)),target) };
+	let delta=local-e.t; if !(linalg::length3(delta)>0.0001) { return false; }
+	let start=linalg::qrotate(e.r,float3 { 0.0,if e.s.y<0.0 { 1.0 } else { -1.0 },0.0 });
+	let d=linalg::unit3(delta); let cross=linalg::cross3(start,d); let dot=linalg::dot3(start,d);
+	let q=if dot< -0.999999 { linalg::qaxis(linalg::qrotate(e.r,float3 { 1.0,0.0,0.0 }),3.141592653589793) } else { linalg::qnorm(linalg::Quat { cross.x,cross.y,cross.z,1.0+dot }) };
+	e.r=linalg::qnorm(linalg::qmul(q,e.r)); edit::set(e); true
+}
+```
