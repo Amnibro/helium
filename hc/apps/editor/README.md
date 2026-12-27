@@ -220,6 +220,34 @@ brush Highlands sand 2 .9 .75 0,0 9,3
 
 The first number is radius in scene meters. The second is the height change for Raise or Lower and the strength from 0 to 1 for other brushes. The third is falloff from 0 to 1. Flatten also takes an `@height`. Each `x,z` is a point relative to the center along the terrain axes. Heights are offsets from the terrain origin. The terrain grid sets the smallest detail the mesh can represent. The editor limits the radius to at least one grid cell.
 
+## Scene layers
+
+Open `Span.forge` in Level. Choose **Layers** beside Outliner or press **Ctrl+L**. Click **S** beside Gatehouse and choose **Frame**. **Show all** or **Ctrl+H** restores the Level view.
+
+- The eye beside a layer hides its members in Level. **S** isolates one layer. Click **S** again to restore the previous visibility settings. Solo takes priority over hidden layers, including overlapping members. These choices stay in the current editor session. Play and other workspaces use the full scene. The Outliner eye still changes saved gameplay visibility.
+- **Select** picks movable members for multi-editing. Shift adds them to the current selection. **Ctrl+A** selects the active layer while this panel is open. **Frame** fits the layer without changing the selection. **List** filters the Outliner to all members so you can inspect individual terrain, water, scatter and camera actors. Use **Clear** to leave the filter.
+- Select actors in the viewport or Outliner and choose **New layer**. A selected group adds its current actor descendants. Names accept up to 31 letters, digits, dashes and underscores. Spaces become underscores. Choose **Add** or **Remove** to update a layer. One actor can belong to several layers. **Edit** lets you rename, merge into an existing layer or delete just the layer. Ctrl+Z and Ctrl+Y undo and redo each batch.
+- **Smart layers** update from actor properties. Filter by title or describe the actors with `glowing objects`, `moving actors` or `collectibles`. The local CPU classifier suggests a category. Use the row controls to act on it. A pickup is an actor with a touch event that awards score or gold and removes the actor. Only populated layers appear.
+- Custom memberships use `sets:Bridge,Accents` in the scene. Terrain textures keep their separate `layers:` field. If any change exceeds an actor's property capacity, the batch stops before writing. Use this editor and player together when loading scenes with the new field.
+
+### Working from the Output Log
+
+`layers` lists counts. `layers glowing objects` returns a short list of names and a selector. Automatic names start with `@`. These queries run locally and work while agent edits are paused.
+
+```text
+layers
+layers collectibles
+ls layer:@Lights
+layer add Beacons Cool Warm
+layer add Beacons Trim*
+layer remove Beacons Warm
+layer rename Beacons Signals
+ls layer:Signals
+layer delete Signals
+```
+
+A selector works anywhere an actor pattern is accepted. For example, `= layer:@Lights power:7` edits the brightness of all matching lights. Save the scene to keep named layers.
+
 ## Build a layout
 
 Open [Prism](Prism.forge) with `hc hc/apps/editor/editor.amni hc/apps/editor/Prism.forge`. Press F5 and steer the explorer through all seven gold shards. Escape returns to the level. The towers, markers, sockets and shards use the same array command available in the Output Log.
@@ -514,6 +542,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Run `hc hc/test/edit/layers_test.amni new-output hc/apps/editor/Span.forge` using a fresh output directory name. The checks cover membership, filtering, group transforms, history, templates, offline suggestions, GPU visibility and Play. The timing includes a warm CPU query and a separate measurement of bounding 1,750 actors.
 
 Build `hc build hc/test/edit/projects_test.amni -o projects-test` and run `./projects-test unused-directory`. Use a fresh writable destination for each run. The checks create independent sample and template projects, exercise recovery and validate play previews on a headless GPU.
 

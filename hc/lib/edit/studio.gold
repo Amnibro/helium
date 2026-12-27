@@ -58,16 +58,16 @@ fn kind(e const edit::Ent&) const byte[:], int {
 	let k = e.kind;
 	if k == edit::WORLD || edit::lamp(k) { return "sun", AMBER; } if k == edit::TERRAIN { return "land", TEAL; } if k == edit::WATER { return "water", BLUE; } if k == edit::PLANT || k == edit::SCATTER { return "tree", 0x89d897; }
 	if k == edit::GROUP { if edit::has(e.props[..],"curve") || edit::has(e.props[..],"knot") { return "graph", TEAL; } return "folder", AMBER; }
-	if k == edit::MODEL { return "person", 0xff97bb; } if edit::note(k) || k == edit::RULE || k == edit::TEXT { return "terminal", SOFT; } if k == edit::BUILD { return "cube", AMBER; } return "cube", VIOLET;
+	if k==edit::MODEL { if edit::has(e.props[..],"poly") { return "mesh",TEAL; } return "person",0xff97bb; } if edit::note(k) || k == edit::RULE || k == edit::TEXT { return "terminal", SOFT; } if k == edit::BUILD { return "cube", AMBER; } return "cube", VIOLET;
 }
 fn layout(c ui::Context, h f32, widths const int[:]) { ui::layout_row_template_begin(c,h); for w in widths { if w > 0 { ui::layout_row_template_push_static(c,w as f32); } else if w == 0 { ui::layout_row_template_push_dynamic(c); } } ui::layout_row_template_end(c); }
 fn pressed(c ui::Context, state int) bool { state == 1 && !LOCK && ui::window_has_focus(c) && gfx::mouse_pressed(1) }
 fn hint(key const byte[:]) const byte[:] {
 	if key == "undo" { "Undo   /   Ctrl + Z" } else if key == "redo" { "Redo   /   Ctrl + Y" } else if key == "move" { "Move   /   W" } else if key == "turn" { "Rotate   /   E" } else if key == "scale" { "Scale   /   R" } else if key == "wide" { "Toggle expanded viewport   /   F11" } else if key == "frame" { "Frame selection   /   F" } else if key == "grid" { "Snap transforms to fixed increments" } else if key == "eye" { "Toggle game HUD and editor labels" } else if key == "plus" { "New game or open saved scene" } else if key == "play" { "Play   /   F5" } else if key == "save" { "Save   /   Ctrl + S" } else if key == "graph" { "Story graph" } else if key == "check" { "Run a play test" } else if key == "person" { "Shape character" } else if key == "down" || key == "up" { "Toggle content shelf   /   Ctrl + Space" } else { "" }
 }
-fn tool(c ui::Context, key const byte[:], label const byte[:], on bool=false) bool {
+fn tool(c ui::Context, key const byte[:], label const byte[:], on bool=false,tip const byte[:]="") bool {
 	let state, r = ui::widget(c); if state == 0 { return false; } let hot = state == 1 && !LOCK; let main = key == "play"; let color = if main { 0x092b24 } else if on { 0xdbf2ff } else if hot { TEXT } else { 0xc4d0dd };
-	if hot && !gfx::mouse_down(1) { TIP.append(hint(key)); } if main || on || hot { solid(c,r,5.0,if main { if hot { 0x81f7c3 } else { 0x59e5ac } } else if on { ACTIVE } else { HOT }); }
+	if hot && !gfx::mouse_down(1) { TIP.append(if tip.len>0 { tip } else { hint(key) }); } if main || on || hot { solid(c,r,5.0,if main { if hot { 0x81f7c3 } else { 0x59e5ac } } else if on { ACTIVE } else { HOT }); }
 	let w = if key.len == 0 { 0.0 as f32 } else if label.len == 0 { 17.0 as f32 } else { 23.0 as f32 }; let x = max(0.0 as f32,(r.w-w-ui::text_width(ui::font(c),label))*0.5);
 	if key.len > 0 { icon(c,r.x+x+8.0,r.y+r.h*0.5,key,if on { BLUE } else { color }); } text(c,r,x+w,label,color,14.0); pressed(c,state)
 }

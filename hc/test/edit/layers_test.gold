@@ -1,0 +1,99 @@
+use std
+into layers_test.amni
+```amni
+import std;
+import os;
+import gfx;
+import gfx.scene3d;
+import edit.scene;
+import edit.layout;
+import edit.layers;
+import edit.lang;
+import edit.view;
+import edit.agent;
+import edit.play;
+import edit.plumes;
+var CAM=edit::Cam { eye:float3 { 0.0,0.0,9.0 },target:float3 { 0.0,0.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.9,w:800.0,h:500.0 };
+var SEL= -1;
+fn check(ok bool,t const byte[:]) { if !ok { print("FAIL ",t," ",lang::ERR[..]," ",layers::ERROR[..]); exit(1); } print("PASS ",t); }
+fn id(n const byte[:]) int { let i=edit::find_name(n); if i<0 { exit(1); } edit::E[i].id }
+fn member(name const byte[:],key const byte[:]) bool { layers::member(edit::E[edit::find_name(name)],key) }
+fn total(name const byte[:]) int { let k=layers::index(name); if k<0 { 0 } else { layers::LIST[k].ids.len } }
+fn refresh() { layers::prepare(true,"Lab"); }
+fn visible(name const byte[:]) bool { let actor=id(name); let k=editview::ROW[actor]; k>=0 && k<s3d::items.len && s3d::items[k].visible }
+fn sync() { refresh(); editview::camera(CAM); editview::sync(); }
+fn stress() {
+	edit::reset(); var selected int[>..]=[];
+	for i in 1750 { var e=edit::shape(edit::CUBE,"Block"); e.t.x=i as f32; let id_=edit::add(e); selected.push(id_); }
+	check(layers::batch(selected[..],"","City")==selected.len,"large assignment commits once");
+	refresh(); let k=layers::index("City"); check(k>=0 && total("City")==1750,"large layer indexed");
+	var out byte[>..]=[]; layers::describe(out,"city"); check(out.len<391 && contains(out[..],"+1733"),"long focus replies are bounded");
+	var box=layout::bounds(selected[..]); check(box.lo.x== -0.5 && box.hi.x==1749.5,"large frame includes both extremes");
+	let t=time_ns(); var result=0; for j in 11 { box=layout::bounds(selected[..]); result+=box.hi.x as int; } let elapsed=time_ns()-t;
+	check(result==1749*11,"frame remains stable"); print("Frame 1750 actors   ",elapsed/11," ns per pass");
+	let count=edit::CUR; check(edit::undo() && !member("Block","City") && edit::redo() && edit::CUR==count && member("Block","City"),"large layer undo and redo");
+}
+fn main() {
+	var tmp byte[>..]=[]; arg(1,tmp); var span byte[>..]=[]; arg(2,span);
+	for text,k in ["primitives","imported meshes","show lamps","particles","mountains and water","trees","players and enemies","triggers","moving actors","glowing objects","camera shots","collectibles"] { check(layers::suggest(text)==k,text); }
+	check(layers::suggest("a mysterious request")<0 && layers::suggest("not lamps")<0 && layers::suggest("lights motion")<0,"reject unknown, negative and tied prompts");
+	let start_time=time_ns(); var wins=0; for j in 10000 { if layers::suggest("glowing objects")==9 { wins+=1; } }
+	check(wins==10000,"warm layer intent is stable"); print("10000 local layer suggestions   ",(time_ns()-start_time)/10000," ns per warm query");
+	check(tmp.len>1 && !file_exists(tmp[..]) && make_dir(tmp[..]),"fresh output directory");
+	check(layers::valid("East_1-Deck") && layers::names("One,Two") && !layers::valid("@Lights") && !layers::valid("") && !layers::valid("a b") && !layers::names("A,,B") && !layers::names("x,x") && !layers::names("Bad,") && !layers::valid("12345678901234567890123456789012"),"layer names and reserved keys");
+	check(!lang::load_text("+ cube Bad sets:A,A"),"reject repeated membership");
+	check(lang::load_text("+ terrain Snow layers:cliff,snow,snow,snow,snow sets:Winter") && member("Snow","Winter") && !member("Snow","snow") && edit::val(edit::E[0].props[..],"layers")[..]=="cliff,snow,snow,snow,snow","terrain textures coexist with scene membership");
+	check(lang::load_text("+ group Root @4,0,0\n+ group Branch >Root\n+ cube Wall >Branch\n+ cube Wall2 >Root\n+ cube Free @3,1,0 sets:Stone\n+ light Lamp >Root\n+ world Sky"),"nested scene");
+	refresh(); check(layers::TOTAL==4 && total("@Geometry")==3 && total("@Lights")==1 && total("Stone")==1,"live counts exclude metadata and groups");
+	let wall=id("Wall"); let root=id("Root"); let pos=layout::pos(wall); let start=edit::CUR;
+	check(layers::batch([root,wall,wall],"","Town")==3 && edit::CUR==start+1,"one history step for overlapping subtrees");
+	check(member("Wall","Town") && member("Lamp","Town") && !member("Free","Town") && layout::pos(wall).x==pos.x && edit::E[edit::idx(wall)].parent==id("Branch"),"no reparent or transform drift");
+	let b=layout::bounds([root,wall,id("Free")]); let g=layout::measure(root); check(b.hi.x>=g.hi.x && b.lo.x<=g.lo.x && b.lo.x<=2.5,"frame includes nested members once");
+	check(layers::batch([wall],"","Town")==0 && edit::CUR==start+1,"no duplicate membership");
+	refresh(); check(total("Town")==3 && edit::undo(),"undo assignment");
+	refresh(); check(!layers::present("Town") && edit::redo(),"redo assignment");
+	refresh(); check(total("Town")==3 && lang::assign_layer("add Stone Wall*")==2 && member("Wall","Stone") && member("Wall","Town"),"overlapping named sets");
+	check(lang::assign_layer("add Test Wall Missing")<0 && !member("Wall","Test"),"missing pattern cancels the entire batch");
+	check(lang::assign_layer("remove Town Lamp")==1 && !member("Lamp","Town") && member("Lamp","@Lights"),"remove from custom layer retains automatic membership");
+	check(lang::assign_layer("rename Town City")==2 && lang::picks("layer:City").len==2 && lang::picks("layer:@Geometry").len==3,"rename and query");
+	check(lang::assign_layer("rename City Stone")==2 && edit::val(edit::E[edit::idx(wall)].props[..],"sets")[..]=="Stone","merge removes duplicates");
+	check(lang::assign_layer("delete Stone")==3 && edit::E.len==7 && edit::undo() && member("Wall","Stone"),"delete layer keeps actors and can be undone");
+	forge::DIRTY=false; forge::PAUSED=true; let before=edit::CUR; forge::run("layers\nlayer add Wrong Wall",-1,"",CAM,SEL);
+	check(!forge::DIRTY && before==edit::CUR && !member("Wall","Wrong") && forge::read_only("layers") && !forge::read_only("layer"),"paused agents list layers without editing");
+	forge::PAUSED=false; forge::run("layer add Beacons layer:@Lights",-1,"",CAM,SEL);
+	check(forge::DIRTY && member("Lamp","Beacons"),"agent creates layer from smart query");
+	var full=edit::shape(edit::CUBE,"Full"); var words=str("tag:"); for j in 475 { words.push(65); } full.props=words[..]; let cap=edit::add(full); let held=edit::CUR;
+	check(layers::batch([wall,cap],"","Batch")<0 && !member("Wall","Batch") && edit::CUR==held,"capacity failure is atomic");
+	check(edit::undo() && lang::assign_layer("add Bad* Wall")<0 && edit::redo(),"invalid request preserves redo");
+	let _undo=edit::undo(); let path=str(tmp[..],"/room.forge"); let json=str(tmp[..],"/room.json");
+	check(lang::save_file(path[..]) && lang::save_file(json[..]),"save text and JSON");
+	check(lang::load_file(path[..]) && member("Free","Stone") && member("Lamp","Beacons"),"text reload");
+	check(lang::load_file(json[..]) && member("Free","Stone") && member("Lamp","Beacons"),"JSON reload");
+	check(lang::load_file(span[..]),"open Golden Crossing");
+	refresh(); check(total("Gatehouse")==10 && total("Bridge")==8 && total("Quest")==5 && total("@Lights")==4 && total("@Characters")==1 && total("@Cameras")==2,"authored layers and smart groups");
+	check(layers::find_layer("light rig")==layers::index("Light_Rig") && total("@Pickups")==3 && layers::find_layer("all crystals")==layers::index("@Pickups"),"named and inferred lookups");
+	var reply byte[>..]=[]; layers::describe(reply,"collectibles"); check(contains(reply[..],"layer:@Pickups 3 Ember Flame Fire"),"concise actor reply");
+	var brief byte[>..]=[]; var long byte[>..]=[]; layers::summary(brief); lang::listing(long,"");
+	check(brief.len*7<long.len && contains(brief[..],"Gatehouse=10"),"compact agent summary"); print(brief.len," bytes for layer counts vs ",long.len," bytes for scene list");
+	var set int[>..]=[]; layers::members(layers::index("Gatehouse"),set); layers::members(layers::index("Quest"),set,true);
+	check(set.len==14 && layout::in_set(set[..],id("Watchtower")) && layout::in_set(set[..],id("Pilot")),"selection union uses unique ids");
+	layers::eye(layers::index("Gatehouse")); refresh(); check(edit::filtered(id("Watchtower")) && !edit::filtered(id("Pilot")),"mute only affects members");
+	layers::isolate(layers::index("Quest")); refresh(); check(!edit::filtered(id("Watchtower")) && edit::filtered(id("Road")),"solo overrides overlapping mute");
+	layers::isolate(layers::index("Quest")); refresh(); check(edit::filtered(id("Watchtower")) && !edit::filtered(id("Road")),"leave solo restores previous mutes");
+	layers::prepare(false,"Lab"); check(edit::OMIT.len==0,"other workspaces unfiltered"); refresh(); check(edit::filtered(id("Watchtower")),"level restores visibility choices");
+	layers::prepare(true,"New"); check(edit::OMIT.len==0 && layers::HIDDEN==0,"document switch resets view");
+	check(lang::load_text("+ cube Back @0,0,0 sets:Back\n+ cube Front @0,0,3 sets:Front\n+ cube Secret @3,0,0 hide\n+ light Lamp @3,3,3 sets:Front\n+ scatter Trees *21,1,21 use:fir count:5 seed:7 sets:Front\n+ fx Sparks @3,3,1 fx:magic sets:Front"),"render fixture");
+	check(gfx::open_headless(71,71),"Vulkan device"); editview::sky(); editview::size(800,500); play::SHUT=true; sync();
+	let first=id("Front"); let back=id("Back"); let cur=edit::CUR; let n=s3d::lights.len; let fx=plumes::LIVE.len;
+	check(visible("Front") && !visible("Secret") && n>0 && fx>0 && s3d::inst_m.len==5 && edit::pick(CAM,400.0,250.0,true)==first,"scene draws actor, emitter, light and scatter");
+	layers::eye(layers::index("Front")); sync();
+	check(!visible("Front") && visible("Back") && !visible("Secret") && s3d::lights.len<n && plumes::LIVE.len==0 && s3d::inst_m.len==0,"masked scene removes draw calls, lights, emitters and instances");
+	check(edit::pick(CAM,400.0,250.0,true)==back && edit::pick(CAM,400.0,250.0)==first && !layout::pickable(edit::E[edit::idx(first)]),"ray and marquee ignore masked actor");
+	check(edit::CUR==cur && !edit::has(edit::E[edit::idx(first)].props[..],"hide"),"mask is outside saved state and history");
+	play::start(CAM,path[..]); editview::camera(CAM); editview::sync(); check(edit::OMIT.len==0 && visible("Front") && !visible("Secret") && s3d::inst_m.len==5 && s3d::lights.len==n,"play restores complete runtime scene");
+	play::stop(); sync(); check(!visible("Front") && visible("Back") && edit::CUR==cur,"return restores layer state");
+	layers::show(); sync(); check(visible("Front") && !visible("Secret") && plumes::LIVE.len==fx && s3d::inst_m.len==5 && edit::CUR==cur,"show all respects gameplay hide");
+	layers::isolate(layers::index("Back")); refresh(); check(lang::assign_layer("delete Back")==1,"remove solo layer"); refresh(); check(layers::SOLO.len==0 && edit::OMIT.len==0,"last member removed exits solo");
+	editview::reset(); gfx::close(); stress();
+}
+```

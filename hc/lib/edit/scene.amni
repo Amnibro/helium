@@ -77,8 +77,10 @@ var E Ent[>..] = [];
 var NEXT = 1; var SLOT int[>..] = []; struct Box { asset byte[..240], lo float3, hi float3 } var BOXES Box[>..] = []; struct Fit { id int, tall f32 } var FITS Fit[>..] = [];
 var OPS Op[>..] = []; var SA int[>..] = []; var SB int[>..] = []; var CUR = 0; var TX = 0; var DRAG = false;
 struct Shelf { e Ent[>..] = [], ops Op[>..] = [], a int[>..] = [], b int[>..] = [], cur int = 0, next int = 1 }
-var GENERATION=0; var SURFACES=0;
-fn reset() { POLYS.clear(); GENERATION+=1; SURFACES+=1; E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
+var GENERATION=0; var SURFACES=0; var REVISION=0; var OMIT bool[>..]=[];
+fn filtered(id int) bool { id>=0 && id<OMIT.len && OMIT[id] }
+fn obscured(e const Ent&) bool { filtered(e.id) || has(e.props[..],"hide") }
+fn reset() { OMIT.clear(); REVISION+=1; POLYS.clear(); GENERATION+=1; SURFACES+=1; E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
 fn shelve(s Shelf&) { s.e.clear(); s.e.append(E[..]); s.ops.clear(); s.ops.append(OPS[..]); s.a.clear(); s.a.append(SA[..]); s.b.clear(); s.b.append(SB[..]); s.cur = CUR; s.next = NEXT; }
 fn unshelve(s const Shelf&) { reset(); E.append(s.e[..]); OPS.append(s.ops[..]); SA.append(s.a[..]); SB.append(s.b[..]); CUR = s.cur; NEXT = s.next; }
 fn idx(id int) int { if id < 0 { return -1; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { return SLOT[id]; } for i in E.len { while SLOT.len <= E[i].id { SLOT.push(0); } SLOT[E[i].id] = i; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { SLOT[id] } else { -1 } }
@@ -92,7 +94,7 @@ fn ent(kind int, name const byte[:]) Ent { var e = Ent { id: 0, parent: -1, kind
 fn del(i int) { var k = i; while k + 1 < E.len { E[k] = E[k + 1]; k += 1; } E.pop(); }
 fn ins(i int, e Ent) { E.push(e); var k = E.len - 1; while k > i { E[k] = E[k - 1]; k -= 1; } E[i] = e; }
 fn begin() { if TX == 0 { while SA.len > CUR { SA.pop(); SB.pop(); } let keep = if CUR > 0 { SB[CUR - 1] } else { 0 }; while OPS.len > keep { OPS.pop(); } SA.push(OPS.len); SB.push(OPS.len); } TX += 1; }
-fn commit() { TX -= 1; if TX == 0 { SB[SB.len - 1] = OPS.len; if SB[SB.len - 1] == SA[SA.len - 1] { SA.pop(); SB.pop(); } CUR = SA.len; } }
+fn commit() { TX -= 1; if TX == 0 { REVISION+=1; SB[SB.len - 1] = OPS.len; if SB[SB.len - 1] == SA[SA.len - 1] { SA.pop(); SB.pop(); } CUR = SA.len; } }
 fn rec(kind int, at int, b Ent, a Ent) { if a.kind==RULE || b.kind==RULE { SURFACES+=1; } OPS.push(Op { kind: kind, at: at, before: b, after: a }); }
 fn add(e0 Ent) int { var e = e0; if e.id <= 0 { e.id = NEXT; } NEXT = max(NEXT, e.id + 1); begin(); E.push(e); rec(1, E.len - 1, e, e); commit(); e.id }
 fn set(e Ent) {
@@ -119,12 +121,12 @@ fn undo() bool {
 	if TX > 0 || CUR == 0 { return false; }
 	let s = CUR - 1; var k = SB[s] - 1;
 	while k >= SA[s] { let o = OPS[k]; if o.kind == 0 { E[o.at] = o.before; } else if o.kind == 1 { del(o.at); } else { ins(o.at, o.before); } k -= 1; }
-	CUR -= 1; SURFACES+=1; true
+	CUR -= 1; REVISION+=1; SURFACES+=1; true
 }
 fn redo() bool {
 	if TX > 0 || CUR >= SA.len { return false; }
 	for k in SA[CUR]..SB[CUR] { let o = OPS[k]; if o.kind == 0 { E[o.at] = o.after; } else if o.kind == 1 { ins(o.at, o.after); } else { del(o.at); } }
-	CUR += 1; SURFACES+=1; true
+	CUR += 1; REVISION+=1; SURFACES+=1; true
 }
 fn steps() int { CUR }
 fn local(i int) gfx::mat4 { linalg::compose(E[i].t, E[i].r, E[i].s) }
@@ -253,7 +255,7 @@ fn hit(i int, o R3, d R3) real {
 fn pick(c Cam, px real, py real, visible bool = false) int {
 	let o, d = ray(c, px, py);
 	var best = -1; var bt = 1.0e30;
-	for i in E.len { if visible && has(E[i].props[..], "hide") { continue; } let t = hit(i, o, d); if t >= 0.0 && t < bt { bt = t; best = E[i].id; } }
+	for i in E.len { if visible && obscured(E[i]) { continue; } let t = hit(i, o, d); if t >= 0.0 && t < bt { bt = t; best = E[i].id; } }
 	best
 }
 fn line_param(o R3, d R3, p R3, a R3) real {

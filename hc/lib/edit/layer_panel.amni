@@ -1,0 +1,112 @@
+import std;
+import gfx;
+import ui;
+import edit.scene;
+import edit.layers;
+import edit.studio;
+import edit.catalog;
+import edit.browser;
+namespace organize;
+var LAST byte[>..]=[]; var STAMP= -1; var GUESS= -1;
+var OPEN=false; var FORM=0; var NAME byte[>..]=[]; var FILTER byte[>..]=[]; var TARGET byte[..31]=""; var FOCUS=false; var TYPING=false; var MESSAGE byte[>..]=[]; var DIRTY=false; var ACTION=0; var TOP=false;
+let PICK=1; let FRAME=2; let LIST=3;
+fn title(key const byte[:]) byte[>..] {
+	var out byte[>..]=[]; for c in key { if c!=64 { out.push(if c==95 { 32 as byte } else { c }); } } out
+}
+fn color(key const byte[:]) int { let k=layers::index(key); if k<0 { return studio::SOFT; } let g=layers::LIST[k]; if g.kind>=0 { layers::TINT[g.kind] } else { [0x51d7c5,0x80bfff,0xffb377,0xd099ff,0x94d875,0xf783ad,0x79d3ff][(k-layers::AUTO.len)%7] } }
+fn switch(on bool) { OPEN=on; FORM=0; TOP=true; TYPING=false; FILTER.clear(); MESSAGE.clear(); }
+fn begin(mode int) {
+	FORM=mode; TARGET=layers::ACTIVE; NAME.clear(); if mode==2 { NAME.append(TARGET[..]); }
+	if mode==1 { for i in edit::E.len+2 { let key=str("Layer_",i+1); if layers::index(key[..])<0 { NAME=copy(key); break; } } }
+	FOCUS=true;
+}
+fn done(n int) {
+	if n<0 { MESSAGE=copy(layers::ERROR); return; }
+	if n>0 { DIRTY=true; MESSAGE=str("Updated ",n," actors   /   Ctrl + Z to undo"); } else { MESSAGE=str("Membership unchanged"); }
+	FORM=0;
+}
+fn entry(c ui::Context,ids const int[:],w int) {
+	let wide=w>=245;
+	if FORM==3 {
+		ui::layout_row_dynamic(c,37.0,1); ui::label_wrap(c,str("Remove ",title(TARGET[..])[..],"? Its actors stay in the scene.")[..]);
+		ui::layout_row_dynamic(c,31.0,2); if studio::tool(c,"minus","Remove",true) { done(layers::batch([],TARGET[..],"",true)); }
+		if studio::tool(c,"","Cancel") { FORM=0; } return;
+	}
+	ui::layout_row_dynamic(c,23.0,1); studio::label(c,"",if FORM==1 { "New layer from selection" } else { "Rename layer" },studio::TEAL);
+	ui::layout_row_dynamic(c,33.0,1); if FOCUS { ui::edit_focus(c,ui::EDIT_FIELD as int); FOCUS=false; }
+	let flags=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,NAME,ui::FILTER_DEFAULT as int); TYPING=flags&1>0;
+	let raw=trim(NAME[..]); var key byte[>..]=[]; for b in raw { key.push(if b==32 { 95 as byte } else { b }); }
+	let exists=layers::index(key[..])>=0; let create=FORM==1;
+	studio::layout(c,31.0,[0,if wide { 71 } else { 59 }]);
+	if studio::tool(c,"",if create { if exists { "Add" } else { "Create" } } else if exists && TARGET[..]!=key[..] { "Merge" } else { "Rename" },true) || flags&ui::EDIT_COMMITTED as int!=0 {
+		if !layers::valid(key[..]) { MESSAGE=str("Use 1 to 31 letters, digits, spaces, dashes or underscores."); }
+		else {
+			let changed=if create { layers::batch(ids,"",key[..]) } else { layers::batch([],TARGET[..],key[..],true) }; done(changed);
+			if changed>=0 { layers::ACTIVE=key[..]; FILTER.clear(); TOP=true; }
+		}
+	}
+	if studio::tool(c,"","Cancel") { FORM=0; }
+	if FORM==2 { ui::layout_row_dynamic(c,31.0,1); if studio::tool(c,"minus","Delete layer") { begin(3); } }
+}
+fn commands(c ui::Context,k int,ids const int[:],w int) {
+	let wide=w>249; let key=layers::LIST[k].key;
+	ui::layout_row_dynamic(c,29.0,3);
+	if studio::tool(c,if wide { "check" } else { "" },"Select",true,"Select movable members   /   Shift adds to selection") { ACTION=PICK; }
+	if studio::tool(c,if wide { "frame" } else { "" },"Frame",false,"Fit the layer in all active viewports") { ACTION=FRAME; }
+	if studio::tool(c,if wide { "find" } else { "" },"List",false,"Filter the Outliner to these actors") { ACTION=LIST; }
+	if layers::LIST[k].kind<0 {
+		studio::layout(c,29.0,[0,0,if wide { 73 } else { 49 }]);
+		if studio::tool(c,"plus","Add",false,"Add selection to this layer") { done(layers::batch(ids,"",key[..])); }
+		if studio::tool(c,if wide { "minus" } else { "" },"Remove",false,"Remove selected actors from this layer") { done(layers::batch(ids,key[..],"")); }
+		if studio::tool(c,if wide { "sliders" } else { "" },"Edit",false,"Rename, merge or delete this layer") { begin(2); }
+	}
+}
+fn item(c ui::Context,k int,w int,ids const int[:]) {
+	let layer=layers::LIST[k]; let active=layers::ACTIVE==layer.key; let solo=layers::SOLO==layer.key; let col=color(layer.key[..]); let mute=layer.muted && layers::SOLO.len==0;
+	ui::layout_row_dynamic(c,33.0,1); let s,r=ui::widget(c);
+	if s>0 {
+		let y=r.y+r.h*0.5; let end=r.x+r.w; let mouse=gfx::mouse_pos().x; let eye=mouse>end-31.0; let isolate= !eye && mouse>end-59.0;
+		let ink=if mute { studio::SOFT } else { col };
+		studio::solid(c,r,4.0,if active { 0x20394b } else if s==1 { studio::HOT } else { studio::FILL });
+		if active { studio::solid(c,studio::box(r.x,r.y+3.0,3.0,27.0),1.0,col); }
+		studio::icon(c,r.x+17.0,y,if layer.kind<0 { "layers" } else { layers::ICON[layer.kind] },ink);
+		let label=title(layer.key[..]); var main=r; main.w-=89.0; studio::text(c,main,33.0,label[..],if mute { studio::SOFT } else { studio::TEXT },14.0);
+		let n=str(layer.ids.len); studio::text(c,r,r.w-65.0-ui::text_width(ui::font(c),n[..]),n[..],ink,14.0);
+		let chip=studio::box(end-57.0,y-11.0,23.0,23.0); studio::solid(c,chip,4.0,if solo { studio::AMBER } else if s==1 && isolate { studio::HOT } else { 0x151c25 });
+		studio::text(c,chip,7.0,"S",if solo { 0x12181f } else { studio::SOFT },13.0);
+		studio::icon(c,end-15.0,y,if mute { "hidden" } else { "eye" },if s==1 && eye { studio::TEXT } else if mute { studio::AMBER } else { 0xa3b3c7 });
+		if s==1 { let tip=str(label[..],"   /   ",layer.ids.len," actors"); studio::TIP.append(if eye { "Toggle visibility in Level only" } else if isolate { "Solo this layer in Level" } else { tip[..] }); }
+		if studio::pressed(c,s) {
+			if eye { layers::eye(k); } else if isolate { layers::isolate(k); } else { layers::ACTIVE=layer.key; }
+		}
+	}
+	if active { commands(c,k,ids,w); }
+}
+fn panel(c ui::Context,ids const int[:],w int) {
+	TYPING=false; ACTION=0; if TOP { ui::window_set_scroll(c,0,0); TOP=false; }
+	if FORM>0 { entry(c,ids,w); return; }
+	let narrow=w<237;
+	ui::layout_row_dynamic(c,31.0,2);
+	if studio::tool(c,"plus",if narrow { "New" } else { "New layer" },true,"Make a layer from the current selection") { if ids.len==0 { MESSAGE=str("Select actors first in the viewport or Outliner."); } else { begin(1); } }
+	if studio::tool(c,if narrow { "" } else { "eye" },"Show all",layers::HIDDEN>0,"Clear editor visibility filters   /   Ctrl + H") { layers::show(); }
+	let have=FILTER.len>0; studio::layout(c,29.0,[0,if have { 51 } else { -1 }]); vault::TYPING=false;
+	if vault::search(c,FILTER,if narrow { "Find layers" } else { "Find layers or describe actors" }) { TOP=true; } TYPING=vault::TYPING;
+	if have && studio::tool(c,"","Clear") { FILTER.clear(); }
+	let query=catalog::fold(trim(FILTER[..])); var seen=0; if LAST[..]!=FILTER[..] || STAMP!=layers::STAMP {
+		LAST=copy(FILTER); STAMP=layers::STAMP; GUESS=layers::find_layer(FILTER[..]);
+		if GUESS>=0 && GUESS<layers::LIST.len && layers::LIST[GUESS].ids.len>0 { layers::ACTIVE=layers::LIST[GUESS].key; }
+	}
+	for section in 2 {
+		var first=true;
+		for j in if section==0 { layers::LIST.len-layers::AUTO.len } else { layers::AUTO.len } {
+			let k=if section==0 { j+layers::AUTO.len } else { j }; let group=layers::LIST[k];
+			if group.ids.len==0 || query.len>0 && !contains(catalog::fold(title(group.key[..])[..])[..],query[..]) { continue; }
+			if first {
+				ui::layout_row_dynamic(c,25.0,1); studio::label(c,"",if section==0 { "Scene layers" } else { "Smart layers" },if section==0 { studio::TEAL } else { studio::BLUE }); first=false;
+			}
+			item(c,k,w,ids); seen+=1;
+		}
+	}
+	if seen==0 && GUESS>=0 && GUESS<layers::LIST.len && layers::LIST[GUESS].ids.len>0 { ui::layout_row_dynamic(c,31.0,1); studio::label(c,"spark","Local match",studio::TEAL); item(c,GUESS,w,ids); seen=1; }
+	if seen==0 { ui::layout_row_dynamic(c,43.0,1); ui::label_wrap(c,if query.len>0 { "No matches. Try lights or moving actors." } else { "Add an actor to start building layers." }); }
+}

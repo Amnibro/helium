@@ -168,7 +168,7 @@ fn describe(out byte[>..]&,node const Node&) {
 fn instantiate(plan const Node[:],at float3) int {
 	if plan.len==0 || plan.len>7 { return -1; }
 	var batch edit::Ent[>..]=[]; var count=0;
-	for e in edit::E { if active(e) && !edit::has(e.props[..],"vmute") && !edit::has(e.props[..],"hide") { count+=if edit::val(e.props[..],"fx")[..]=="boom" { 2 } else { 1 }; } }
+	for e in edit::E { if active(e) && !edit::has(e.props[..],"vmute") && !edit::obscured(e) { count+=if edit::val(e.props[..],"fx")[..]=="boom" { 2 } else { 1 }; } }
 	for p,i in plan {
 		if p.source>=i || p.source< -1 { return -1; } count+=if p.t.k==11 && p.source<0 { 2 } else { 1 }; if count>fx::MAXE { return -1; }
 		var a=edit::ent(edit::FX,str(NAMES[p.t.k],"_",i+1)[..]); if !store(a,p.t) || !wire(a,p.sig) { return -1; } batch.push(a);
@@ -210,7 +210,7 @@ fn pulse(name const byte[:],at float3) int {
 	index
 }
 fn visible(e const edit::Ent&) bool {
-	if !active(e) || edit::has(e.props[..],"hide") || edit::has(e.props[..],"vmute") { return false; }
+	if !active(e) || edit::obscured(e) || edit::has(e.props[..],"vmute") { return false; }
 	if !PAGE || SOLO<0 || SOLO==e.id { return true; }
 	let i=edit::idx(SOLO); if i<0 { return false; }
 	e.parent==SOLO && signal(e).mode>0 || edit::E[i].parent==e.id && signal(edit::E[i]).mode>0

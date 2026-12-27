@@ -1,0 +1,165 @@
+use std
+into layers.amni
+```amni
+namespace layers;
+import std;
+import edit.scene;
+import edit.layout;
+import edit.idea;
+let AUTO=["@Geometry","@Models","@Lights","@Effects","@Landscape","@Foliage","@Characters","@Gameplay","@Motion","@Emissive","@Cameras","@Pickups"];
+let ICON=["cube","mesh","sun","spark","land","pine","person","graph","film","spark","frame","spark"];
+let TINT=[0x82afff,0xb5a1ff,0xffc370,0xf393d5,0x85d5ab,0x9bdb79,0x77d6ff,0xff997a,0x84c1fa,0x59eddf,0xe39efa,0xffdb7b];
+let INTENTS=[
+	idea::Style { "geometry","primitives walls shapes cubes cube boxes solids planes sphere spheres cylinders cones architecture" },
+	idea::Style { "models","model mesh meshes glb imported imports polygon polygons custom modeled poly" },
+	idea::Style { "lights","lighting illuminate illumination lamps lamp point spots spotlights sunlight shadows light" },
+	idea::Style { "effects","emitters emitter particles particle fireworks smoke fire fx vfx decals sparks audio sound" },
+	idea::Style { "landscape","terrain mountains ground hills rock rocks land floor water ocean lake sea islands" },
+	idea::Style { "foliage","scatter grass garden plants trees woods forest flowers bushes leaves vegetation" },
+	idea::Style { "characters","players player people enemies enemy avatars npc npcs pilot person companions" },
+	idea::Style { "gameplay","triggers trigger interactive logic events input interactions hit touch health controls" },
+	idea::Style { "motion","moving physics dynamic bodies body rigid spinning spin bobbing animated animations vehicles cars" },
+	idea::Style { "emissive","glow glowing shiny neon luminous emission lit glowing" },
+	idea::Style { "cameras","camera shots shot bookmarks lenses lens views cinematic viewpoints bookmark" },
+	idea::Style { "pickups","coins crystals collectible collectibles gems rewards loot pickups treasures treasure shards" }
+];
+var RANK=idea::Rank {};
+fn suggest(text const byte[:]) int {
+	if text.len<1 || text.len>377 || INTENTS.len!=AUTO.len { return -1; }
+	let words=idea::words(text); for w in words { if w[..]=="not" || w[..]=="no" || w[..]=="without" || w[..]=="except" || w[..]=="exclude" { return -1; } }
+	let scores=idea::scores(RANK,false,words[..],INTENTS[..]); idea::winner(scores[..])
+}
+fn find_layer(text const byte[:]) int {
+	if text.len==0 { return -1; }
+	let exact=index(text); if exact>=0 { return exact; }
+	var normalized byte[>..]=[]; for c in text { normalized.push(if c==32 { 95 as byte } else { lower(c) }); }
+	for g,i in LIST { let label=g.key[..]; let offset=if g.kind>=0 { 1 } else { 0 }; if normalized.len!=label.len-offset { continue; } var ok=true;
+		for c,j in normalized { if c!=lower(label[j+offset]) { ok=false; break; } } if ok { return i; }
+	}
+	suggest(text)
+}
+fn describe(out byte[>..]&,text const byte[:]) {
+	refresh(); let k=find_layer(trim(text)); if k<0 { out.append("No clear layer match. Use layers for counts.\n"); return; }
+	let group=LIST[k]; let initial=out.len; out.append(str("layer:",group.key[..]," ",group.ids.len)); var count=0;
+	for id in group.ids { let i=edit::idx(id); if i<0 { continue; } let name=edit::E[i].name; if count>=17 || out.len-initial+name.len>375 { out.append(str(" +",group.ids.len-count)); break; } out.push(32); out.append(name[..]); count+=1; }
+	out.push(10);
+}
+struct Layer { key byte[..31]="", kind int= -1, ids int[>..]=[], muted bool=false }
+var LIST Layer[>..]=[]; var STAMP= -1; var TOTAL=0; var SOLO byte[..31]=""; var ONLY byte[..31]=""; var ACTIVE byte[..31]=""; var ON=false; var CHANGED=false; var HIDDEN=0;
+var ERROR byte[>..]=[]; var SESSION byte[>..]=[];
+fn valid(t const byte[:]) bool {
+	if t.len==0 || t.len>31 { return false; }
+	for c in t { if !(c>=65 && c<=90 || c>=97 && c<=122 || c>=48 && c<=57 || c==45 || c==95) { return false; } } true
+}
+fn names(t const byte[:]) bool {
+	if t.len==0 || t[0]==44 || t[t.len-1]==44 || contains(t,",,") { return false; }
+	let list=split(t,44); for w,i in list { if !valid(w) { return false; } for j in i { if list[j]==w { return false; } } } true
+}
+fn eligible(e const edit::Ent&) bool { !edit::note(e.kind) && e.kind!=edit::WORLD && e.kind!=edit::GROUP && e.kind!=edit::TEXT && e.kind!=edit::RULE }
+fn flags(e const edit::Ent&) int {
+	if !eligible(e) { return 0; }
+	let k=e.kind; let p=e.props[..];
+	var bits=if edit::solid(k) || k==edit::BUILD { 1 } else if k==edit::MODEL { 2 } else if edit::lamp(k) { 4 } else if k==edit::FX || k==edit::DECAL || k==edit::SOUND { 8 } else if k==edit::TERRAIN || k==edit::WATER { 1<<4 } else if k==edit::PLANT || k==edit::SCATTER { 1<<5 } else if k==edit::CAMERA { 1<<10 } else { 0 };
+	if p.len==0 { return bits; }
+	var at=0; while at<p.len {
+		let a,b=edit::token(p,at); if b<=a { break; } at=b; var end=a; while end<b && p[end]!=58 { end+=1; } let w=p[a..end];
+		if w=="cast" || w=="player" || w=="chase" || w=="talk" || w=="flee" { bits|=1<<6; }
+		if w=="touch" || w=="leave" || w=="hit" || w=="player" || w=="hp" || w=="click" || starts_with(w,"key.") || w=="every" || w=="when" { bits|=1<<7; }
+		if w=="spin" || w=="bob" || w=="car" || w=="path" || w=="body" || w=="wander" || w=="anim" { bits|=1<<8; }
+		if w=="touch" && end<b && (contains(p[end+1..b],"score+") || contains(p[end+1..b],"gold+")) && contains(p[end+1..b],"kill") { bits|=1<<11; }
+		if w=="glow" && end<b && edit::num(p[end+1..b],0.0)>0.0 { bits|=1<<9; }
+	}
+	bits
+}
+fn member(e const edit::Ent&,key const byte[:]) bool {
+	if key.len==0 || !eligible(e) { return false; }
+	if key[0]==64 { for label,k in AUTO { if label==key { return (flags(e)&(1<<k))!=0; } } return false; }
+	let list=edit::val(e.props[..],"sets"); for label in split(list[..],44) { if key==label { return true; } } false
+}
+fn index(key const byte[:]) int { for item,k in LIST { if item.key[..]==key { return k; } } -1 }
+fn add(key const byte[:],kind int) int {
+	var row=Layer {}; row.key=key; row.kind=kind; LIST.push(copy(row)); LIST.len-1
+}
+fn reset() { LIST.clear(); STAMP= -1; SOLO=""; ONLY=""; ACTIVE=""; HIDDEN=0; edit::OMIT.clear(); CHANGED=true; }
+fn refresh() {
+	if STAMP==edit::REVISION && edit::TX==0 { return; }
+	var muted byte[..31][>..]=[]; for row in LIST { if row.muted { muted.push(row.key); } }
+	LIST.clear(); TOTAL=0; STAMP=if edit::TX==0 { edit::REVISION } else { -1 }; CHANGED=true;
+	for name,k in AUTO { let _i=add(name,k); }
+	for e in edit::E {
+		if !eligible(e) { continue; } TOTAL+=1;
+		let bits=flags(e); for k in AUTO.len { if (bits&(1<<k))!=0 { LIST[k].ids.push(e.id); } }
+		if !contains(e.props[..],"sets:") { continue; }
+		let value=edit::val(e.props[..],"sets");
+		for label in split(value[..],44) {
+			if !valid(label) { continue; } var j=index(label); if j<0 { j=add(label,-1); }
+			if LIST[j].ids.len==0 || LIST[j].ids[LIST[j].ids.len-1]!=e.id { LIST[j].ids.push(e.id); }
+		}
+	}
+	for label in muted { let j=index(label[..]); if j>=0 { LIST[j].muted=true; } }
+	if !present(SOLO[..]) { SOLO=""; } if !present(ONLY[..]) { ONLY=""; }
+	if !present(ACTIVE[..]) { ACTIVE=""; for g in LIST { if g.ids.len>0 && (ACTIVE.len==0 || g.kind<0) { ACTIVE=g.key; if g.kind<0 { break; } } } }
+}
+fn present(key const byte[:]) bool { let k=index(key); k>=0 && LIST[k].ids.len>0 }
+fn mask(on bool) {
+	if !on { if ON { edit::OMIT.clear(); ON=false; CHANGED=true; HIDDEN=0; } return; }
+	if !CHANGED && ON { return; }
+	ON=true; CHANGED=false; HIDDEN=0; edit::OMIT.clear(); let solo=index(SOLO[..]); var any=solo>=0;
+	for group in LIST { if group.muted { any=true; break; } } if !any { return; }
+	edit::OMIT.resize(edit::NEXT+1,false);
+	if solo>=0 {
+		for e in edit::E { if eligible(e) { edit::OMIT[e.id]=true; } }
+		for id in LIST[solo].ids { edit::OMIT[id]=false; }
+	} else { for group in LIST { if group.muted { for id in group.ids { edit::OMIT[id]=true; } } } }
+	for b in edit::OMIT { if b { HIDDEN+=1; } }
+}
+fn prepare(on bool,path const byte[:]) {
+	if SESSION[..]!=path { reset(); SESSION=str(path); }
+	if on && edit::TX==0 { refresh(); } mask(on);
+}
+fn show() { SOLO=""; CHANGED=true; for k in LIST.len { LIST[k].muted=false; } }
+fn eye(k int) { if k<0 || k>=LIST.len { return; } SOLO=""; LIST[k].muted= !LIST[k].muted; CHANGED=true; }
+fn isolate(k int) { if k<0 || k>=LIST.len || LIST[k].ids.len==0 { return; } if SOLO==LIST[k].key { SOLO=""; } else { SOLO=LIST[k].key; ACTIVE=LIST[k].key; } CHANGED=true; }
+fn members(k int,ids int[>..]&,extend bool=false) {
+	if k<0 || k>=LIST.len { return; } if !extend { ids.clear(); }
+	var used bool[>..]=[]; used.resize(edit::NEXT+1,false);
+	for id in ids { if id>=0 && id<used.len { used[id]=true; } }
+	for id in LIST[k].ids { let i=edit::idx(id); if i>=0 && !used[id] && layout::usable(edit::E[i]) { used[id]=true; ids.push(id); } }
+	if ids.len==0 && LIST[k].ids.len==1 { ids.push(LIST[k].ids[0]); }
+}
+fn fail(t const byte[:]) int { ERROR=str(t); -1 }
+fn batch(ids const int[:],before const byte[:],after const byte[:],all bool=false) int {
+	ERROR.clear(); if edit::TX>0 { return fail("Finish the current edit first."); }
+	if before.len==0 && after.len==0 || before.len>0 && !valid(before) || after.len>0 && !valid(after) { return fail("Use 1 to 31 letters, digits, dashes or underscores."); }
+	if before==after { return 0; }
+	var selected bool[>..]=[]; selected.resize(edit::NEXT+1,false);
+	for id in ids { if id>0 && id<selected.len { selected[id]=true; } }
+	var changed edit::Ent[>..]=[]; var found=false;
+	for actor in edit::E {
+		if !eligible(actor) { continue; }
+		if !all && !selected[actor.id] {
+			var j=edit::idx(actor.parent); var keep=false;
+			while j>=0 { let parent=edit::E[j]; if parent.kind==edit::GROUP && selected[parent.id] { keep=true; break; } j=edit::idx(parent.parent); }
+			if !keep { continue; }
+		}
+		found=true; var e=actor; let old=edit::val(e.props[..],"sets"); var t byte[>..]=[]; var remove=false; var exists=false;
+		for name in split(old[..],44) { if name.len==0 { continue; } if name==before { remove=true; continue; } if name==after { exists=true; } if t.len>0 { t.push(44); } t.append(name); }
+		if before.len>0 && !remove || before.len==0 && exists { continue; }
+		if after.len>0 && !exists { if t.len>0 { t.push(44); } t.append(after); }
+		let token=if t.len>0 { str("sets:",t[..]) } else { str("") };
+		if !edit::put(e,"sets",token[..]) { return fail(str("No property space on ",actor.name[..],". Nothing changed.")[..]); }
+		changed.push(e);
+	}
+	if !found || before.len>0 && all && changed.len==0 { return fail(if all { "Unknown layer." } else { "Select scene actors or a group first." }); }
+	if changed.len==0 { return 0; }
+	edit::begin(); for e in changed { edit::set(e); } edit::commit();
+	if all && before.len>0 && after.len>0 {
+		let k=index(before); if k>=0 && index(after)<0 { LIST[k].key=after; }
+		if SOLO[..]==before { SOLO=after; } if ONLY[..]==before { ONLY=after; } if ACTIVE[..]==before { ACTIVE=after; }
+	}
+	changed.len
+}
+fn summary(out byte[>..]&) {
+	refresh(); out.append(str(TOTAL," actors")); for g in LIST { if g.ids.len>0 { out.append(str(" ",g.key[..],"=",g.ids.len)); } } out.push(10);
+}
+```

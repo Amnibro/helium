@@ -21,7 +21,7 @@ fn usable(e const edit::Ent&) bool {
 	let k=e.kind; if edit::note(k) || k==edit::WORLD || k==edit::RULE || k==edit::TERRAIN || k==edit::WATER || k==edit::SCATTER || k==edit::TEXT && edit::has(e.props[..],"at") || k==edit::CAMERA && edit::has(e.props[..],"bookmark") { return false; }
 	let path=spline::root(e.id); path<0 || path==e.id
 }
-fn pickable(e const edit::Ent&) bool { usable(e) && !edit::has(e.props[..],"hide") && e.kind!=edit::GROUP }
+fn pickable(e const edit::Ent&) bool { usable(e) && !edit::obscured(e) && e.kind!=edit::GROUP }
 fn roots(ids const int[:]) int[>..] {
 	var out int[>..]=[]; if ids.len==0 { return out; }
 	var selected bool[>..]=[]; selected.resize(edit::NEXT,false);
@@ -48,13 +48,21 @@ fn axis(k int) float3 { if k==0 { float3 { 1.0,0.0,0.0 } } else if k==1 { UP } e
 fn part(p float3,k int) f32 { if k==0 { p.x } else if k==1 { p.y } else { p.z } }
 fn corner(b Bound,k int) float3 { float3 { if k&1==0 { b.lo.x } else { b.hi.x },if k&2==0 { b.lo.y } else { b.hi.y },if k&4==0 { b.lo.z } else { b.hi.z } } }
 fn include(b Bound&,p float3) { b.lo=float3 { min(p.x,b.lo.x),min(p.y,b.lo.y),min(p.z,b.lo.z) }; b.hi=float3 { max(p.x,b.hi.x),max(p.y,b.hi.y),max(p.z,b.hi.z) }; }
-fn measure(id int) Bound {
-	var out=Bound { ONE*1.0e20,ONE*(-1.0e20) };
-	for e,i in edit::E { if e.kind==edit::RULE || e.kind==edit::GROUP || !edit::under(e.id,id) { continue; } let lo,hi=edit::box(i); let b=Bound { lo,hi }; let m=edit::world(e.id); for k in 8 { include(out,linalg::point(m,corner(b,k))); } }
-	if out.lo.x>out.hi.x { let c=pos(id); return Bound { c,c }; } out
-}
+fn measure(id int) Bound { bounds([id]) }
 fn bounds(ids const int[:]) Bound {
-	if ids.len==0 { return Bound { ZERO,ZERO }; } var b=measure(ids[0]); for id in ids[1..] { let a=measure(id); include(b,a.lo); include(b,a.hi); } b
+	if ids.len==0 { return Bound { ZERO,ZERO }; }
+	var state byte[>..]=[]; state.resize(edit::NEXT+1,0); for id in ids { if id>=0 && id<state.len { state[id]=1; } }
+	var out=Bound { ONE*1.0e20,ONE*(-1.0e20) };
+	for e,i in edit::E {
+		if e.kind==edit::RULE || e.kind==edit::GROUP { continue; }
+		var p=e.id; var hit=false; var hops=0;
+		while p>=0 && p<state.len && hops<=edit::E.len {
+			if state[p]!=0 { state[p]=2; hit=true; } let j=edit::idx(p); if j<0 { break; } p=edit::E[j].parent; hops+=1;
+		}
+		if !hit { continue; } let lo,hi=edit::box(i); let b=Bound { lo,hi }; let m=edit::world(e.id); for k in 8 { include(out,linalg::point(m,corner(b,k))); }
+	}
+	for id in ids { if id>=0 && id<state.len && state[id]==1 { include(out,pos(id)); } }
+	if out.lo.x>out.hi.x { Bound { ZERO,ZERO } } else { out }
 }
 fn focus(cam edit::Cam&,ids const int[:]) { if ids.len>0 { fit(cam,bounds(ids)); } }
 fn fit(cam edit::Cam&,b Bound) {
