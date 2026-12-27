@@ -12,6 +12,10 @@ hc hc/apps/editor/editor.amni
 
 Pick a starter game, press **F5** to play and **Escape** to stop. Your scene goes back to how it was when play ends.
 
+In **New**, type `Race cars in the snow for 5 laps` and press **Suggest**. Check the proposed game, theme and settings before pressing **Create**. The same request in the command field starts with `idea` and prints `new racer theme=snow laps=5` for review.
+
+Suggestions run on your CPU. Forge builds a small word classifier from the game titles and [English examples](../../lib/edit/kits/ideas.txt). It uses Helium's signed 8-bit linear layer to rank games and themes separately. A second pass reads supported counts such as laps, gems and houses. Unknown words are ignored. A tie or a weak match asks for a clearer goal. It can select built-in games and settings. It cannot invent a new mechanic. There is no network request or API fee for this step. A separate agent can still bill for its own model use.
+
 Forge listens for agents on `http://127.0.0.1:41770/mcp`, on this computer only. To connect Claude Code:
 
 ```bash
@@ -43,6 +47,7 @@ auto 60x3
 | `puzzle` | push crates onto plates to open the way |
 | `maze` | find the key and the way out |
 | `island` | explore and collect every gem |
+| `boardwalk` | follow the planks across the water and collect the gems in Harbor Lights |
 
 The reply lists the knobs each game has, such as `steps=5 foes=1 lives=3`. Eight themes change the surfaces, plants, sky and light together: meadow, dusk, autumn, snow, desert, night, volcanic and neon.
 
@@ -53,6 +58,23 @@ The reply lists the knobs each game has, such as `steps=5 foes=1 lives=3`. Eight
 `gen maze 9x9`, `gen dungeon 7`, `gen town 7`, `gen house`, `gen car` and `gen blaster` add a finished place or thing to any scene.
 
 `+ build Home build:house` adds one real-size building or prop. The choices are house, hall, tent, fire, well, stall, cart, bench, lantern, fence and track. On a cube, words such as `build:wall`, `build:pillar`, `build:door`, `build:table` and `build:shelf` model the shape to fit the box.
+
+## Shape a path
+
+Try `new boardwalk` and `sel WalkP2`. Pick a numbered blue point and drag a move arrow. The planks follow the bend. Undo restores the whole drag. **Add point** extends the path. **Close loop** connects the ends. **Reflow** redistributes the pieces. The gems have their own path named `Gems`.
+
+The **Add → Splines** menu has a coin trail, a boardwalk and a stone ring. Agents can make their own with one command per path.
+
+```text
+spline Trail 17 -7,1,1 -3,1,-2 2,1,2 7,1,-1 + coin
+= TrailP2 @-3,2,-4
+spline Walk 35 span -7,.1,1 -3,.1,-2 2,.1,2 7,.1,-1 + cube *2,.2,1 tex:planks
+spline Ring 27 loop -5,0,0 0,0,-5 5,0,0 0,0,5 + plant plant:rock
+```
+
+Supply a name, piece count, optional `span` and `loop`, then local x,y,z points in meters. After `+` give a prop, part or definition and its properties. Use 2–500 pieces and 2–50 points. Loops need at least three of each. Leave out the repeated endpoint. The curve samples by distance. A span rotates and scales each piece along its local Z axis to join consecutive samples. Rectangular pieces can leave small wedges at tight corners.
+
+The group moves as a unit. `TrailP1` is its first handle and `Trail_*` selects its pieces. Each piece keeps its own material and game actions. Moving a point recalculates positions, plus rotation and depth for spans. Save and reopen a scene to keep editing the path.
 
 ## Tell a story that branches
 
@@ -124,9 +146,28 @@ In the window select a person and press **Shape**. The Look, Face and Body tabs 
 
 Eight dressed adults in the `kit` folder play the cast. Holo and Dex wear Waystone climbing outfits with a harness and gloves you can switch off. Abe is a blacksmith, Ben is a space pilot and Cal is a sea captain. Their clothes are cut from flat pattern pieces, then sewn and draped on each body with Figura. Ada, Bea and Cleo are villagers. Each has their own face, clothes, skin and hair, and `kits/cast.txt` says who plays whom.
 
+## Ask for changes
+
+The agent gets one short tool description. Use `help all` for the longer guide or ask for one topic such as `help spline`. Batch lines in one `do` request.
+
+Use `delta` to mark the current scene. If it replies `delta 1`, ask for `delta 1` after an edit. The reply contains the next mark and only the changed local rows. A plus means added, a tilde means edited and a minus means removed. A rename removes the old name and adds the new one. If nothing changed, the mark stays the same.
+
+Marks compare the text of individual objects at Forge's save precision. They exclude the camera, selection and event log. Large changes return a count. Use `delta 1 full` to fetch every row or `ls Name*` for a subset. The last seven marks share a session across agents. Get a new mark when the editor restarts, the file changes or a mark expires.
+
 ## Fewer tokens for agents
 
-A finished game costs an agent one line and a short reply. This table counts that line, a robot playtest request and the reply against the same finished game written out in Forge's own text:
+Local measurements against commit `05321954` with the same tokenizers on both versions.
+
+| Text measured | Qwen 3.5 | Granite 4.2 |
+| --- | ---: | ---: |
+| Original MCP tool definition | 769 | 788 |
+| Compact MCP tool definition | 190 | 187 |
+| Village listing after one color edit | 1,848 | 1,720 |
+| Changes since the mark | 45 | 45 |
+
+For the tool definition, serialize the first tool in the `tools/list` result as compact JSON in wire order. For the replies, start a fresh editor, send `new village` and `delta`, change `= Hero #47a` and compare the text of `ls` and `delta 1`. Count each string with llama-tokenize using `--no-bos --ids`, without a trailing newline. These counts exclude prompts, transport, the initial mark, any extra help requests and provider caching. They measure payload size. The agent's model and pricing determine its bill.
+
+A finished game costs an agent one line and a short reply. This earlier benchmark covers the original twelve games. It counts that line, a robot playtest request and the reply against the same finished game written out in Forge's own text.
 
 | Game | Things | Template | Written out | Difference |
 | --- | --- | --- | --- | --- |
@@ -153,7 +194,7 @@ The camp above and its sunset change, written for Forge and as a Blender Python 
 | Qwen | 241 | 2,148 | 8.9 times fewer |
 | Granite | 211 | 2,467 | 11.7 times fewer |
 
-The `forge` tool description adds about 750 tokens once per session. A normal reply such as `+9 ~1` is about 5.
+A normal reply such as `+9 ~1` is about five tokens.
 
 ## Frame times
 
@@ -177,5 +218,7 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+`hc/test/edit/idea_test` checks the starter and theme combinations, example phrases, ties and unsupported requests. It also times 10,000 warm suggestions. `hc/test/edit/spline_test` checks path spacing and editing, save and reload, agent pause, scene changes and a winning playthrough of Harbor Lights.
 
 The tests are in `hc/test/edit`: `edit_test` covers the scene core, `play_test` the language, play mode and events, `story_test` branching, quests and saves, `kit_test` the games, themes, parts and levels, and `people_test` the cast, sliders and dots. `hc/test/gfx/gi_rings_check` covers outdoor bounced light. Each exits with 0 when everything passes. Asset sources are in `kit/CREDITS.txt`.

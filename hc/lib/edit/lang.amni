@@ -4,6 +4,7 @@ import math;
 import gfx;
 import gfx.linalg;
 import edit.scene;
+import edit.spline;
 import edit.view;
 import edit.kits;
 import edit.people;
@@ -14,6 +15,7 @@ struct Knob { k byte[..24], v byte[..120] }
 struct Var { name byte[..32], v real }
 struct Word { key const byte[:], use const byte[:], about const byte[:] }
 let WORDS = [
+	Word { "curve", "spline", "curve:dots|loop|span|spanloop" }, Word { "knot", "spline", "knot control point" }, Word { "along", "spline", "along follows the curve" },
 	Word { "metal", "look", "metal:0-1" }, Word { "rough", "look", "rough:0-1" }, Word { "glow", "look", "glow:strength" }, Word { "glass", "look", "glass:0-1" }, Word { "alpha", "look", "alpha:0-1 see through" }, Word { "coat", "look", "coat:0-1 clear lacquer" }, Word { "sheen", "look", "sheen:0-1 fabric" }, Word { "pearl", "look", "pearl:0-1 color shift" }, Word { "brushed", "look", "brushed:0-1 anisotropy" }, Word { "tex", "look", "tex:brick|rooftile|concrete|plaster|marble|asphalt|tiles|paving|steel|rust|plate|panel|carpet|parquet|thatch|hex|hedge|cracked|wallpaper|planks|wood|bark|rock|cliff|lichen|stone|cobble|mossy|pebbles|soil|dirt|sand|grass|meadow|forest|snow|ice|leather|denim|fabric|grid or an image file; #rgb recolors it" }, Word { "top", "look", "top:snow|mossy|sand a layer on upward faces" }, Word { "cover", "look", "cover:0-1 how much of it" }, Word { "wet", "look", "wet:0-1 damp and shiny" }, Word { "depth", "look", "depth:0-4 surface relief" }, Word { "tile", "look", "tile:repeats per meter" }, Word { "bump", "look", "bump:normal strength" }, Word { "unlit", "look", "unlit" }, Word { "hide", "look", "hide until shown" }, Word { "noshadow", "look", "noshadow" }, Word { "sway", "look", "sway:amount in wind" },
 	Word { "power", "light", "power:brightness" }, Word { "range", "light", "range:meters" }, Word { "angle", "light", "angle:spot degrees" }, Word { "shadow", "light", "shadow" },
 	Word { "body", "physics", "body:kilograms, falls and collides" }, Word { "solid", "physics", "solid even with an event" }, Word { "ghost", "physics", "ghost, no collision" }, Word { "bounce", "physics", "bounce:0-1" }, Word { "slip", "physics", "slip:friction" }, Word { "push", "physics", "push:x,y,z start velocity" }, Word { "float", "physics", "float:gravity scale" }, Word { "hinge", "physics", "hinge:Other|world,x|y|z,motor speed" }, Word { "rope", "physics", "rope:Other|world,length" }, Word { "ball", "physics", "ball:Other|world" }, Word { "pin", "physics", "pin:x,y,z joint point on this thing" }, Word { "weld", "physics", "weld:Other|world" }, Word { "slide", "physics", "slide:Other|world,x|y|z,low,high" }, Word { "car", "physics", "car:horsepower, drives with WASD" },
@@ -182,12 +184,32 @@ fn add(rest0 const byte[:]) int {
 fn world_id() int { for e in edit::E { if e.kind == edit::WORLD { return e.id; } } edit::add(edit::shape(edit::WORLD, "World")) }
 fn frame_on(cam edit::Cam&, id int) { let i = edit::idx(id); let m = edit::world(id); let lo, hi = edit::box(i); let e = edit::E[i]; let r = max(1.0, sqrt(((hi.x - lo.x) * e.s.x * (hi.x - lo.x) * e.s.x + (hi.y - lo.y) * e.s.y * (hi.y - lo.y) * e.s.y + (hi.z - lo.z) * e.s.z * (hi.z - lo.z) * e.s.z) as real)) as f32; let p = float3 { m.c3.x, m.c3.y, m.c3.z }; let d = linalg::unit3(cam.eye - cam.target); cam.target = p; cam.eye = p + d * (r * 1.7); }
 fn point(t const byte[:], def float3) float3 { let i = edit::find_name(t); if i >= 0 { let m = edit::world(edit::E[i].id); return float3 { m.c3.x, m.c3.y, m.c3.z }; } float3 { edit::list(t, 0, def.x as real) as f32, edit::list(t, 1, def.y as real) as f32, edit::list(t, 2, def.z as real) as f32 } }
+let SPLINE = "spline Trail 17 [loop] 0,1,0 5,2,4 9,1,0 + coin\nspline Road 31 span -9,0,0 0,1,3 9,0,0 + cube *3,.2,1 tex:cobble\n2-500 items, 2-50 points (loop needs 3). Move TrailP2 with = TrailP2 @3,1,7 or edit Trail_* together. span fits local Z between samples.\n";
+fn curve(name const byte[:], args const byte[:], sel int&) bool {
+	let a, b = edit::token(args, 0); let count, ok = parse_int(args[a..b]); if !ok || count < 2 || count > 500 || name.len == 0 || name.len > 47 || special(name) || find(name, ":") >= 0 { return fail(SPLINE); }
+	var pts float3[>..] = []; var closed = false; var stretch = false; var at = b; var start = -1;
+	while at < args.len {
+		let l, r = edit::token(args, at); at = r; let w = args[l..r]; if w == "+" { start = r; break; }
+		if w == "span" { stretch = true; continue; } if w == "loop" { closed = true; continue; }
+		let xyz = split(w, 44); if xyz.len != 3 || pts.len == 50 { return fail(SPLINE); } var q = [0.0, 0.0, 0.0];
+		for s, k in xyz { let x, valid = parse_flt(s); if !valid || !(abs(x) <= 100000.0) { return fail("expected x,y,z"); } q[k] = x; }
+		let p = float3 { q[0] as f32, q[1] as f32, q[2] as f32 }; if pts.len > 0 && linalg::length3(p - pts[pts.len - 1]) < 0.001 { return fail("repeated point"); } pts.push(p);
+	}
+	if start < 0 || pts.len < 2 || closed && (pts.len < 3 || count < 3 || linalg::length3(pts[0] - pts[pts.len - 1]) < 0.001) { return fail(SPLINE); }
+	var spec = grown(args[start..]); let c, d = edit::token(spec[..], 0); let kind = edit::kind_of(spec[c..d]);
+	if !(edit::solid(kind) || edit::lamp(kind) || kind == edit::BUILD || kind == edit::PLANT || kind == edit::FX || kind == edit::MODEL || kind == edit::SOUND || kind == edit::DECAL) || kind < 0 { return fail("expected a prop after +"); }
+	var e = edit::shape(kind, ""); if !tokens(e, spec[d..], true) { return false; }
+	if e.parent >= 0 || e.name.len > 0 || edit::has(e.props[..], "knot") || edit::has(e.props[..], "curve") || !edit::put(e, "along", "along") { return fail("spline supplies names and parents"); }
+	let u = edit::unique(name); var g = edit::ent(edit::GROUP, u[..]); g.parent = if STAMP { BASE } else { -1 }; g.props = if stretch { if closed { "curve:spanloop" } else { "curve:span" } } else { if closed { "curve:loop" } else { "curve:dots" } };
+	sel = spline::create(g, pts[..], count, e); ADDED += 1 + count + pts.len; if name != u[..] { NOTE.append(u[..]); NOTE.push(32); } true
+}
 fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	let l = trim(raw); if l.len == 0 || starts_with(l, "# ") || l == "#" { return true; }
 	let a, b = edit::token(l, 0); let v = l[a..b]; let rest = l[b..]; let c, d = edit::token(l, b); let w = l[c..d]; let more = l[d..];
 	if v == "+" { let id = add(rest); if id < 0 { return false; } sel = id; return ERR.len == 0; }
 	if v == "rep" { var nx = 0; var nz = 1; for k in w.len { if w[k] == 120 { nz = max(edit::num(w[k + 1..], 1.0) as int, 1); nx = edit::num(w[..k], 0.0) as int; } } if nx == 0 { nx = edit::num(w, 0.0) as int; } if nx == 0 && w[..1] == "0" { return true; } if nx <= 0 || nx * nz > 7000 { return fail("rep takes 0 to 7000"); } let mark = NOTE.len; for z in nz { for x in nx { COUNT = (nx * nz) as real; IX = x as real; IZ = z as real; var t = fill(more); if !exec(t[..], cam, sel) { COUNT = 0.0; return false; } } } while NOTE.len > mark { NOTE.pop(); } COUNT = 0.0; return true; }
 	if v == "var" || v == "keep" || v == "state" || v == "bag" { let e, f = edit::token(l, d); let x = eval(l[e..f]); if w.len == 0 { return fail("var name value"); } if v == "bag" { store(BAG, w, x); return true; } put(w, x); return v == "state" || hold(if v == "var" { "vars" } else { "keep" }, w, x); }
+	if v == "spline" { return curve(w, more, sel); }
 	if v == "gen" { return stamp(w, trim(more), cam, sel); }
 	if v == "def" || v == "beat" || v == "quest" { let kind = edit::kind_of(v); var old = if edit::tale(kind) { edit::find_note(w) } else { edit::find_name(w) }; if old >= 0 && edit::tale(edit::E[old].kind) != edit::tale(kind) { old = -1; } if old >= 0 && edit::E[old].kind != kind { return fail(str(w, " is already a thing")[..]); } if old >= 0 && trim(more) == "-" { edit::remove(edit::E[old].id); GONE += 1; return true; } var e = if old >= 0 { edit::E[old] } else { edit::ent(kind, w) }; let u = trim(more); var t = if kind == edit::DEF { grown(u) } else { copied(u) }; let g, h = edit::token(t[..], 0); if kind == edit::DEF && edit::kind_of(t[g..h]) < 0 && !special(t[g..h]) { return fail(str("def Name kind words, no kind ", t[g..h], hint(t[g..h], 1)[..])[..]); } if u.len == 0 { return fail(str(v, " needs words")[..]); } if t.len > 480 { return fail(str(w, " is ", t.len - 480, " letters too long, split it")[..]); } e.props = t[..]; if old >= 0 { edit::set(e); } else { let _i = edit::add(e); } CHANGED += 1; return true; }
 	if v == "sky" { let id = world_id(); var e = edit::E[edit::idx(id)]; let ok = tokens(e, rest, true); edit::set(e); CHANGED += 1; return ok; }
@@ -197,10 +219,10 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 		var ids = picks(w); if ids.len == 0 { return fail(str("no ", w, hint(w, 2)[..])[..]); }
 		if v == "sel" { sel = ids[0]; return true; }
 		if v == "copy" { let e, f = edit::token(l, d); let named = e < f && !special(l[e..f]); var nm byte[>..] = []; if named { nm.append(l[e..f]); } else { nm.append(edit::E[edit::idx(ids[0])].name[..]); } let made = copy_tree(ids[0], edit::E[edit::idx(ids[0])].parent, nm[..]); var x = edit::E[edit::idx(made)]; let ok = tokens(x, l[if named { f } else { d }..], false); edit::set(x); if !named { NOTE.append(x.name[..]); NOTE.push(32); } sel = made; return ok; }
-		for id, k in ids { let i = edit::idx(id); if i < 0 { continue; } if v == "-" { edit::remove(id); GONE += 1; } else { let was = ME; ME = id; let keep = COUNT; if keep == 0.0 { COUNT = ids.len as real; IX = k as real; } var words = each(more); COUNT = keep; ME = was; var e = edit::E[i]; if !tokens(e, words[..], false) { return false; } edit::set(e); CHANGED += 1; } }
+		for id, k in ids { let i = edit::idx(id); if i < 0 { continue; } if v == "-" { spline::cut(id); GONE += 1; } else { let was = ME; ME = id; let keep = COUNT; if keep == 0.0 { COUNT = ids.len as real; IX = k as real; } var words = each(more); COUNT = keep; ME = was; var e = edit::E[i]; if !tokens(e, words[..], false) { return false; } spline::change(e); CHANGED += 1; } }
 		if v == "=" { sel = ids[0]; } else if edit::idx(sel) < 0 { sel = -1; } return true;
 	}
 	if picks(v).len > 0 { return exec(str("= ", l)[..], cam, sel); }
 	fail(str("unknown command ", v, if edit::kind_of(v) >= 0 || kits::part(v).len > 0 { ", start with +" } else { "" })[..])
 }
-fn help(out byte[>..]&, topic const byte[:]) { var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
+fn help(out byte[>..]&, topic const byte[:]) { if topic == "spline" { out.append(SPLINE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }

@@ -1,0 +1,57 @@
+use std
+into idea.amni
+```amni
+namespace idea;
+import std;
+import math;
+import edit.kits;
+import infer.linear;
+struct Guess { game int = -1, theme int = -1, options byte[>..] = [] }
+var VOCAB byte[..32][>..] = []; var W i8[>..] = []; var SCALE f32[>..] = []; var BIAS f32[>..] = [];
+fn words(text const byte[:]) byte[..32][>..] {
+	var out byte[..32][>..] = []; var token byte[>..] = [];
+	for k in text.len + 1 { let c = if k < text.len { text[k] } else { 32 as byte };
+		if isalpha(c) || c >= 48 && c <= 57 { if token.len < 32 { token.push(lower(c)); } }
+		else if token.len > 0 { var s byte[..32]; s = token[..]; out.push(s); token.clear(); }
+	} out
+}
+fn column(w const byte[:]) int { for v, i in VOCAB { if w == v[..] { return i; } } -1 }
+fn fit() bool {
+	if W.len > 0 { return true; } let data = embed_file("kits/ideas.txt"); let games = kits::GAMES.len; let rows = games + kits::THEMES.len;
+	var corpus byte[>..] = []; corpus.append(data); for g in kits::GAMES { corpus.push(32); corpus.append(g.title); }
+	for w in words(corpus[..]) { if column(w[..]) < 0 { VOCAB.push(w); } }
+	let n = VOCAB.len; var wt f32[>..] = []; wt.resize(n * rows, 0.0); var df int[>..] = []; df.resize(n, 0);
+	for k in rows {
+		let label = if k < games { kits::GAMES[k].name } else { kits::THEMES[k - games] }; let j = column(label); if j < 0 { return false; }
+		let example = str(kits::row(data, label, 32), " ", if k < games { kits::GAMES[k].title } else { "" });
+		for w in words(example[..]) { let i = column(w[..]); if i < 0 { return false; } if wt[k * n + i] == 0.0 { df[i] += 1; } wt[k * n + i] += 1.0; }
+		wt[k * n + j] = 2.0;
+	}
+	for k in rows { for i in n { wt[k * n + i] *= (1.0 / max(1, df[i]) as real) as f32; } }
+	W.resize(wt.len, 0 as i8); SCALE.resize(rows, 0.0); BIAS.resize(rows, 0.0); linear::quantize(wt[..], W[..], SCALE[..])
+}
+fn winner(y const f32[:]) int {
+	var best = -1; var high f32 = 0.0; var next f32 = 0.0;
+	for score, k in y { if score > high { best = k; next = high; high = score; } else { next = max(next, score); } }
+	if high >= 0.7 && high - next > 0.17 { best } else { -1 }
+}
+fn infer(text const byte[:]) Guess {
+	var g = Guess {}; if text.len == 0 || text.len > 700 || !fit() { return g; }
+	let ts = words(text); var x f32[>..] = []; x.resize(VOCAB.len, 0.0); var y f32[>..] = []; y.resize(SCALE.len, 0.0);
+	for t in ts { let j = column(t[..]); if j >= 0 { x[j] = 1.0; } }
+	if !linear::affine_i8(x[..], W[..], SCALE[..], BIAS[..], y[..]) { return g; }
+	let cut = kits::GAMES.len; g.game = winner(y[..cut]); g.theme = winner(y[cut..]); if g.game < 0 { return g; }
+	if g.theme >= 0 { g.options.append(str(" theme=", kits::THEMES[g.theme])); }
+	let game = kits::GAMES[g.game].name;
+	for pair in split(kits::knobs(game), 32) {
+		let p = find(pair, "="); if p < 1 { continue; } let key = pair[..p];
+		let limit = if key == "laps" || key == "lives" || key == "steps" || key == "houses" { 12 } else if key == "gems" { 21 } else if key == "crates" { 4 } else if key == "guards" { 5 } else if key == "trees" || key == "secs" { 300 } else { 0 };
+		if limit == 0 { continue; }
+		for i in 1..ts.len { let w = ts[i][..]; if w != key && !(key == "secs" && w == "seconds") && !(key == "laps" && w == "lap") { continue; }
+			let s = ts[i - 1][..]; let v, ok = parse_int(s); if ok && s.len <= 3 && v >= (if key == "houses" || key == "steps" { 4 } else { 1 }) && v <= limit { g.options.append(str(" ", key, "=", v)); break; }
+		}
+	}
+	g
+}
+fn suggest(text const byte[:]) byte[>..] { var g = infer(text); if g.game < 0 { str("Name one game type or goal.") } else { str("new ", kits::GAMES[g.game].name, g.options[..]) } }
+```

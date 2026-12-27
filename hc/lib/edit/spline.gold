@@ -1,0 +1,68 @@
+use std
+into spline.amni
+```amni
+namespace spline;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+struct Path { p float3[>..] = [], dist real[>..] = [], length real = 0.0, knots int[>..] = [], items int[>..] = [], closed bool = false, stretch bool = false }
+fn root(id int) int {
+	let i = edit::idx(id); if i < 0 { return -1; } let e = edit::E[i]; let j = if e.kind == edit::GROUP && edit::has(e.props[..], "curve") { i } else { edit::idx(e.parent) };
+	if j >= 0 && edit::E[j].kind == edit::GROUP && edit::has(edit::E[j].props[..], "curve") { edit::E[j].id } else { -1 }
+}
+fn collect(id int, path Path&) {
+	let i = edit::idx(id); if i < 0 { return; } let mode = edit::val(edit::E[i].props[..], "curve"); path.closed = ends_with(mode[..], "loop"); path.stretch = starts_with(mode[..], "span");
+	for e, k in edit::E { if e.parent != id { continue; } if e.kind == edit::GROUP && edit::has(e.props[..], "knot") { path.knots.push(k); } else if edit::has(e.props[..], "along") { path.items.push(k); } }
+}
+fn trace(path Path&) {
+	let n = path.knots.len; if n < 2 { return; }
+	var pt float3[>..] = []; for k in path.knots { pt.push(edit::E[k].t); }
+	path.p.push(pt[0]); path.dist.push(0.0); let steps = 32;
+	for k in if path.closed { n } else { n - 1 } {
+		let a = pt[k]; let b = pt[(k + 1) % n]; let size = linalg::length3(b - a); if size < 0.00001 { continue; }
+		let prev = pt[if k == 0 && !path.closed { 0 } else { (k + n - 1) % n }]; let next = pt[if !path.closed { min(n - 1, k + 2) } else { (k + 2) % n }];
+		let u = linalg::unit3(b - prev) * size; let v = linalg::unit3(next - a) * size;
+		for j in steps {
+			let t = (j + 1) as f32 / steps as f32; let s = 1.0 as f32 - t;
+			let q = linalg::mix3(a, b, t * t * (3.0 - 2.0 * t)) + (u * s - v * t) * (t * s);
+			let d = linalg::length3(q - path.p[path.p.len - 1]) as real; if d > 0.0 { path.length += d; path.p.push(q); path.dist.push(path.length); }
+		}
+	}
+}
+fn sample(path const Path&, at int&, d real) float3 {
+	while at + 1 < path.p.len && path.dist[at] < d { at += 1; }
+	if d >= path.length { return path.p[path.p.len - 1]; }
+	linalg::mix3(path.p[at - 1], path.p[at], ((d - path.dist[at - 1]) / (path.dist[at] - path.dist[at - 1])) as f32)
+}
+fn layout(id int) {
+	var path = Path {}; collect(id, path); let n = path.items.len; if n == 0 || path.knots.len < 2 { return; }
+	trace(path); let div = if path.closed || path.stretch { n } else { max(1, n - 1) }; var at = 1; var a = path.p[0];
+	for i, k in path.items {
+		var e = edit::E[i]; let b = sample(path, at, path.length * (k + 1) as real / div as real);
+		if path.stretch {
+			let delta = b - a; let size = linalg::length3(delta); let dir = linalg::unit3(delta); let yaw = atan2(dir.x as real, dir.z as real); let pitch = -asin(clamp(dir.y as real, -1.0, 1.0));
+			e.r = linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, yaw as f32), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, pitch as f32)); e.s.z = max(size, 0.001); e.t = linalg::mix3(a, b, 0.5);
+		} else { e.t = a; }
+		edit::set(e); a = b;
+	}
+}
+fn change(e edit::Ent) {
+	let i = edit::idx(e.id); if i < 0 { return; } let old = edit::E[i]; let was = root(e.id);
+	edit::begin(); edit::set(e); let now = root(e.id);
+	if was >= 0 && was != now { layout(was); }
+	if now >= 0 && (now != was || now == e.id && old.props[..] != e.props[..] || edit::has(old.props[..], "knot") || edit::has(e.props[..], "knot") || edit::has(old.props[..], "along") != edit::has(e.props[..], "along")) { layout(now); }
+	edit::commit();
+}
+fn cut(id int) { let was = root(id); edit::begin(); edit::remove(id); if was >= 0 && was != id { layout(was); } edit::commit(); }
+fn child(e0 edit::Ent, parent int, prefix const byte[:], k int) {
+	var e = e0; let name = edit::unique(str(prefix, k + 1)[..]); e.name = name[..]; e.parent = parent; let _id = edit::add(e);
+}
+fn create(group edit::Ent, pts const float3[:], count int, item edit::Ent) int {
+	edit::begin(); let id = edit::add(group); var knot = edit::ent(edit::GROUP, ""); knot.props = "knot"; let kp = str(group.name[..], "P"); let ip = str(group.name[..], "_");
+	for p, k in pts { knot.t = p; child(knot, id, kp[..], k); }
+	for k in count { child(item, id, ip[..], k); }
+	layout(id); edit::commit(); id
+}
+```

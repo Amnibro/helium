@@ -1,0 +1,33 @@
+import std;
+import os;
+import edit.idea;
+import edit.kits;
+var FAILS = 0;
+fn expect(text const byte[:], answer const byte[:]) {
+	let got = idea::suggest(text); let ok = got[..] == answer; if !ok { FAILS += 1; } print(if ok { "PASS " } else { "FAIL " }, text, " -> ", got[..]);
+}
+fn main() {
+	expect("Jump across icy cliffs in winter", "new platformer theme=snow");
+	expect("A town of 9 houses with branching conversations at sunset", "new village theme=dusk houses=9");
+	expect("Find the culprit using evidence in a green garden", "new mystery theme=meadow");
+	expect("Sneak past 4 guards at midnight", "new heist theme=night guards=4");
+	expect("Shoot down the drones in a cyberpunk arena", "new shooter theme=neon");
+	expect("Survive by feeding a campfire until dawn", "new survival");
+	expect("Protect the castle against waves in the fall", "new defense theme=autumn");
+	expect("Race cars for 5 laps through sand dunes", "new racer theme=desert laps=5");
+	expect("Endless running through a lava world", "new runner theme=volcanic");
+	expect("Push 3 crates onto pressure plates", "new puzzle crates=3");
+	expect("Navigate a winding labyrinth", "new maze");
+	expect("Explore the coast and collect 11 gems", "new island gems=11");
+	expect("Wind through a harbor and collect 13 gems", "new boardwalk gems=13");
+	expect("Collect gems", "new island");
+	expect("Collect 13 gems on a winding bridge", "new boardwalk gems=13");
+	expect("start from scratch", "new blank");
+	expect("frozen", "Name one game type or goal.");
+	expect("shooter maze", "Name one game type or goal.");
+	expect("I want a toaster", "Name one game type or goal.");
+	expect("RACE 999 laps, quit, save", "new racer");
+	for g in kits::GAMES { for t in kits::THEMES { expect(str(g.name, " ", t)[..], str("new ", g.name, " theme=", t)[..]); } }
+	let n = 10000; let now = time_ns(); var good = 0; for _k in n { var x = idea::infer("Race cars in the snow for 5 laps"); if x.game >= 0 && x.theme >= 0 { good += 1; } }
+	print(good, " matches, ", (time_ns() - now) / n, " ns per warm request, ", idea::W.len, " packed weights"); exit(if FAILS == 0 && good == n { 0 } else { 1 });
+}
