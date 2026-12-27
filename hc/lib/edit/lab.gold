@@ -1,0 +1,211 @@
+use std
+into lab.amni
+```amni
+namespace lab;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import ui;
+import edit.scene;
+import edit.takes;
+import edit.play;
+import edit.kinetics;
+import edit.studio;
+import edit.desk;
+import edit.mixer;
+var DOC= -1; var LAST= -1; var HOLD=false; var WRITING=false; var ALL=false; var EVENTS=false; var JOINT=false; var TRACE=true; var BOXES=false; var CONTACTS=true;
+var SCRUB=false; var ASK byte[>..]=[]; var PICK= -1; var BAKE_END= -1.0;
+let GOLD=0xffbf70; let MINT=0x55dfbf; let PINK=0xff887f;
+fn settle(force bool=false) { if force || !gfx::mouse_down(1) { if HOLD { edit::drag_end(); HOLD=false; } SCRUB=false; } }
+fn leave() { settle(true); DOC= -1; WRITING=false; EVENTS=false; kinetics::clear(); }
+fn prepare(sel int&) {
+	settle(); kinetics::check(); WRITING=false;
+	if DOC!=edit::GENERATION {
+		leave(); DOC=edit::GENERATION; LAST= -1; ASK.clear(); PICK= -1; JOINT=false; ALL=false;
+		let i=edit::idx(sel); if i<0 || !kinetics::editable(edit::E[i]) { sel= -1; for e in edit::E { if kinetics::editable(e) && kinetics::mode(e)==1 { sel=e.id; break; } } }
+	}
+	if LAST!=sel { LAST=sel; PICK= -1; let i=edit::idx(sel); if i>=0 && kinetics::mode(edit::E[i])!=1 { ALL=true; } }
+}
+fn changed(e edit::Ent,drag bool=false) {
+	kinetics::clear(); EVENTS=false; if drag && !HOLD && gfx::mouse_down(1) { edit::drag_begin(); HOLD=true; } edit::set(e); desk::DIRTY=true;
+}
+fn issue() { desk::tell(if kinetics::MESSAGE.len==0 { "Check body settings or free property space" } else { kinetics::MESSAGE[..] }); }
+fn reset() { kinetics::clear(); EVENTS=false; desk::tell("Restored authored transforms"); }
+fn toggle() { settle(true); if !kinetics::toggle() { issue(); } }
+fn step() { settle(true); if !kinetics::active() && !kinetics::begin() { issue(); return; } kinetics::RUN=false; kinetics::step(); }
+fn number(v real) byte[>..] { var s byte[>..]=[]; let q=round(v*100.0)/100.0; if abs(q)>0.0 && abs(q)<1.0 { s.append(if q<0.0 { "-0" } else { "0" }); edit::short(s,abs(q)); } else { edit::short(s,q); } s }
+fn seconds(t int) byte[>..] { desk::timecode(t as real*play::STEP) }
+fn name(id int) const byte[:] { let i=edit::idx(id); if i>=0 { edit::E[i].name[..] } else { "World" } }
+fn shape(e const edit::Ent&) const byte[:] {
+	if e.kind==edit::SPHERE { "Sphere" } else if e.kind==edit::CAPSULE || e.kind==edit::PLANT { "Capsule" } else if e.kind==edit::CUBE || e.kind==edit::PLANE { "Box" } else if e.kind==edit::WEDGE || e.kind==edit::CONE || e.kind==edit::CYLINDER || e.kind==edit::TORUS && kinetics::mode(e)==1 { "Convex" } else if kinetics::mode(e)==1 { "Bounds" } else { "Mesh" }
+}
+fn add(cam edit::Cam,k int,sel int&) {
+	let n=edit::unique(if k==0 { "Ball" } else if k==1 { "Block" } else { "Domino" }); var e=edit::ent(if k==0 { edit::SPHERE } else { edit::CUBE },n[..]);
+	e.t=cam.target+float3 { 0.0,3.0,0.0 }; e.s=if k==2 { float3 { 0.31,2.1,1.35 } } else { float3 { 1.0,1.0,1.0 } };
+	let _color=edit::color(if k==0 { "ff8933" } else if k==1 { "5ec4ff" } else { "31dabe" },e.color); let _mat=kinetics::material(e,if k==0 { 0 } else { 2 });
+	kinetics::clear(); sel=edit::add(e); ALL=false; EVENTS=false; desk::DIRTY=true; desk::tell("Added a dynamic body above the camera target");
+}
+fn side(c ui::Context,sel int&,cam edit::Cam,w int) {
+	let wide=w>225; desk::row(c,31.0,2);
+	if studio::tool(c,if wide { "physics" } else { "" },"Bodies",!EVENTS) { EVENTS=false; }
+	if studio::tool(c,if wide { "spark" } else { "" },"Impacts",EVENTS) { EVENTS=true; }
+	if EVENTS {
+		desk::heading(c,str(kinetics::TOTAL," impacts")[..],PINK);
+		if kinetics::HITS.len==0 { desk::row(c,71.0,1); ui::label_wrap(c,"Run the simulation to record collision points and approach speeds."); }
+		for j in kinetics::HITS.len {
+			let h=kinetics::HITS[kinetics::HITS.len-j-1]; desk::row(c,49.0,1); let s,r=ui::widget(c); if s==0 { continue; }
+			let on=h.tick==kinetics::NOW; studio::solid(c,r,5.0,if on { 0x563538 } else if s==1 { studio::HOT } else { studio::FILL });
+			studio::text(c,studio::box(r.x,r.y,r.w,25.0),9.0,str(name(h.a),"  /  ",name(h.b))[..],studio::TEXT,14.0);
+			studio::text(c,studio::box(r.x,r.y+23.0,r.w,23.0),9.0,str(seconds(h.tick)[..],"    ",number(h.speed)[..]," m/s")[..],PINK,13.0);
+			if studio::pressed(c,s) { kinetics::seek(h.tick); sel=if kinetics::index(h.a)>=0 { h.a } else { h.b }; }
+		}
+		return;
+	}
+	desk::row(c,29.0,3); for tag,k in ["Ball","Block","Domino"] { if studio::tool(c,if wide { "plus" } else { "" },tag,false,"Spawn above the camera target") { add(cam,k,sel); } }
+	desk::row(c,27.0,2); if studio::tool(c,"","Dynamic",!ALL) { ALL=false; } if studio::tool(c,"","All",ALL) { ALL=true; }
+	var count=0; for e in edit::E {
+		if !kinetics::editable(e) { continue; } let kind=kinetics::mode(e); if kind!=1 && !ALL { continue; } count+=1;
+		desk::row(c,45.0,1); let s,r=ui::widget(c); if s==0 { continue; } let on=e.id==sel;
+		let ink=if kind==1 { if on { GOLD } else { MINT } } else { studio::SOFT }; let icon=if e.kind==edit::SPHERE { "physics" } else if e.kind==edit::CUBE { "cube" } else { "mesh" };
+		studio::solid(c,r,5.0,if on { 0x453629 } else if s==1 { studio::HOT } else { studio::FILL }); studio::icon(c,r.x+19.0,r.y+21.0,icon,ink);
+		let k=kinetics::index(e.id); let live=kinetics::active() && k>=0; let speed=if live { kinetics::frame(k,kinetics::NOW).speed } else { 0.0 };
+		let info=str(shape(e),"    ",if kind==1 { str(number(edit::of(e.props[..],"body",0,10.0))[..]," kg") } else if kind==2 { str("Ghost") } else { str("Static") });
+		studio::text(c,studio::box(r.x,r.y+3.0,r.w,19.0),39.0,e.name[..],if on { ink } else { studio::TEXT },14.0);
+		studio::text(c,studio::box(r.x,r.y+21.0,r.w,19.0),39.0,info[..],studio::SOFT,13.0);
+		if live && wide { let x=r.x+r.w-53.0; studio::solid(c,studio::box(x,r.y+21.0,43.0,4.0),2.0,studio::EDGE); studio::solid(c,studio::box(x,r.y+21.0,43.0*min(1.0,speed/11.0) as f32,4.0),2.0,ink); }
+		if studio::pressed(c,s) { sel=e.id; }
+	}
+	if count==0 { desk::row(c,79.0,1); ui::label_wrap(c,"Add a body or choose All to turn a scene object into a dynamic body."); }
+}
+fn scalar(c ui::Context,e edit::Ent&,label const byte[:],key const byte[:],base real,lo real,hi real,step_ real) {
+	let v=edit::of(e.props[..],key,0,base); let x=mixer::dial(c,label,v,min(v,lo),max(v,hi),step_);
+	if abs(x-v)>0.0001 { if edit::putn(e,key,x,if key=="body" { -1.0 } else { base }) { changed(e,true); } else { issue(); } }
+}
+fn triple(c ui::Context,e edit::Ent&,key const byte[:],label const byte[:],limit real) {
+	let v=if key=="position" { e.t } else { edit::vec(e.props[..],key,play::z3()) }; var a=[v.x as real,v.y as real,v.z as real]; var dirty=false;
+	for axis,k in ["X","Y","Z"] { let p=a[k]; a[k]=mixer::dial(c,str(label," ",axis)[..],p,min(-limit,p),max(limit,p),0.05); if abs(a[k]-p)>0.0001 { dirty=true; } }
+	if dirty { let p=float3 { a[0] as f32,a[1] as f32,a[2] as f32 }; if key=="position" { e.t=p; changed(e,true); } else if kinetics::vector(e,key,p) { changed(e,true); } else { issue(); } }
+}
+fn constraint(c ui::Context,e edit::Ent&) {
+	let k=kinetics::joint(e); let v=edit::val(e.props[..],kinetics::JOINTS[k]); var anchor=play::part(v[..],0); if anchor.len==0 { anchor=str("world"); }
+	let dir=play::part(v[..],1); var axis=if dir[..]=="x" { 0 } else if dir[..]=="y" { 1 } else { 2 };
+	let from=edit::list(v[..],if k==2 { 1 } else { 2 },if k==2 { 3.0 } else if k==5 { -1.0 } else { 0.0 }); let to=edit::list(v[..],3,1.0);
+	desk::heading(c,"Joint type",studio::VIOLET);
+	for j in 2 { desk::row(c,31.0,3); for n in 3 {
+		let t=j*3+n; if studio::tool(c,"",kinetics::JOINTS[t],k==t,"Replace the current constraint") && t!=k {
+			if kinetics::attach(e,t,anchor[..],axis,if t==2 { 3.0 } else if t==5 { -1.0 } else { 0.0 },1.0) { changed(e); } else { issue(); } return;
+		}
+	} }
+	if k==0 { desk::row(c,55.0,1); ui::label_wrap(c,"This body moves freely. Add a joint to limit motion around a pivot or along an axis."); return; }
+	var dirty=false; studio::layout(c,31.0,[85,0]); studio::label(c,"","Anchor",studio::SOFT);
+	if ui::combo_begin_label(c,anchor[..],float2 { 217.0,257.0 }) {
+		desk::row(c,27.0,1); if ui::combo_item_label(c,"world",ui::TEXT_LEFT as int) { anchor=str("world"); dirty=true; }
+		for other in edit::E { if other.id!=e.id && kinetics::editable(other) && ui::combo_item_label(c,other.name[..],ui::TEXT_LEFT as int) { anchor=str(other.name[..]); dirty=true; } } ui::combo_end(c);
+	}
+	if k==1 || k==5 { studio::layout(c,29.0,[85,0,0,0]); studio::label(c,"","Axis",studio::SOFT); for tag,j in ["X","Y","Z"] { if studio::tool(c,"",tag,j==axis) { axis=j; dirty=true; } } }
+	var a=from; var b=to;
+	if k==1 { a=mixer::dial(c,"Deg / sec",a,-720.0,720.0,1.0); }
+	if k==2 { a=mixer::dial(c,"Length",a,0.01,37.0,0.01); }
+	if k==5 { a=mixer::dial(c,"Lower",a,-37.0,37.0,0.05); b=mixer::dial(c,"Upper",b,-37.0,37.0,0.05); }
+	if dirty || abs(a-from)>0.0001 || abs(b-to)>0.0001 { if kinetics::attach(e,k,anchor[..],axis,a,b) { changed(e,!dirty); } else { desk::tell("Check the anchor and joint limits"); } }
+	desk::heading(c,"Local pivot",GOLD); triple(c,e,"pin","Pin",3.0);
+}
+fn surfaces(c ui::Context,e edit::Ent&) {
+	desk::heading(c,"Physics presets    /    Local",MINT);
+	studio::layout(c,33.0,[0,105]); let r=ui::widget_bounds(c); let f=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,ASK,ui::FILTER_DEFAULT as int); WRITING=f&1>0;
+	if ASK.len==0 && !WRITING { studio::text(c,r,9.0,"Try a bouncy ball",studio::SOFT,14.0); }
+	if studio::tool(c,"spark","Suggest",ASK.len>0,"Match a material on this computer") || f&16>0 { PICK=kinetics::suggest(ASK[..]); if PICK<0 { desk::tell("Try heavy steel or slippery ice"); } }
+	for j in 2 { desk::row(c,35.0,3); for p in 3 {
+		let k=j*3+p; let m=kinetics::MATERIALS[k]; let s,b=ui::widget(c); if s==0 { continue; }
+		studio::solid(c,b,5.0,if PICK==k { studio::ACTIVE } else if s==1 { studio::HOT } else { studio::FILL });
+		studio::disc(c,b.x+13.0,b.y+b.h*0.5,11.0,m.color); studio::text(c,b,25.0,m.name,studio::TEXT,14.0);
+		if s==1 { studio::TIP.append(str(number(m.mass)[..]," kg     Friction ",number(m.grip)[..],"     Bounce ",number(m.bounce)[..])); }
+		if studio::pressed(c,s) { PICK=k; }
+	} }
+	if PICK>=0 { let m=kinetics::MATERIALS[PICK]; desk::row(c,27.0,1); studio::label(c,"",str(number(m.mass)[..]," kg    Grip ",number(m.grip)[..],"    Bounce ",number(m.bounce)[..])[..],m.color);
+		desk::row(c,33.0,1); if studio::tool(c,"physics",str("Apply ",m.name)[..],true,"Set mass, friction, gravity and bounce") { if kinetics::material(e,PICK) { changed(e); PICK= -1; } else { issue(); } }
+	}
+}
+fn details(c ui::Context,sel int) {
+	let i=edit::idx(sel); if i<0 || !kinetics::editable(edit::E[i]) { desk::row(c,71.0,1); ui::label_wrap(c,"Pick a body or add one from the left panel."); return; }
+	var e=edit::E[i]; let m=kinetics::mode(e); desk::row(c,31.0,3);
+	for label,k in ["Static","Dynamic","Ghost"] { if studio::tool(c,"",label,m==k,if k==1 { "Enable rigid body motion" } else { "Remove launch and joint settings" }) && m!=k { if kinetics::change(e,k) { changed(e); ALL=k!=1; JOINT=false; } else { issue(); } return; } }
+	if m==1 {
+		desk::row(c,31.0,2); if studio::tool(c,"physics","Body",!JOINT) { JOINT=false; } if studio::tool(c,"graph","Joint",JOINT) { JOINT=true; }
+		if JOINT { constraint(c,e); }
+		else {
+			desk::heading(c,str("Dynamics    /    ",shape(e))[..],MINT);
+			scalar(c,e,"Mass (kg)","body",10.0,0.01,77.0,0.05); scalar(c,e,"Friction","slip",0.6,0.0,2.0,0.01); scalar(c,e,"Bounce","bounce",0.0,0.0,1.0,0.01); scalar(c,e,"Gravity","float",1.0,-2.0,3.0,0.01);
+			desk::heading(c,"Launch velocity    /    Local m/s",GOLD); triple(c,e,"push","Axis",27.0);
+			surfaces(c,e);
+		}
+	} else if m==0 { desk::heading(c,"Surface",studio::BLUE); scalar(c,e,"Friction","slip",0.6,0.0,2.0,0.01); scalar(c,e,"Bounce","bounce",0.0,0.0,1.0,0.01); }
+	desk::heading(c,"Start position",studio::BLUE); triple(c,e,"position","Local",25.0);
+}
+fn bar(c ui::Context,w int,focus bool&) {
+	let wide=w>=327; studio::layout(c,31.0,[0,0,0,35]);
+	if studio::tool(c,"graph",if wide { "Trail" } else { "" },TRACE,"Trajectory of the selected body") { TRACE= !TRACE; }
+	if studio::tool(c,"cube",if wide { "Bounds" } else { "" },BOXES,"Show physics bounds") { BOXES= !BOXES; }
+	if studio::tool(c,"spark",if wide { "Hits" } else { "" },CONTACTS,"Show collision locations") { CONTACTS= !CONTACTS; }
+	if studio::tool(c,"wide","",focus) { focus= !focus; }
+}
+fn chart(c ui::Context,r ui::Rect,sel int,hover bool) {
+	let k=kinetics::index(sel); let live=kinetics::active() && k>=0; let n=kinetics::END; let span=max(120,(n+59)/60*60);
+	let x=r.x+129.0; let w=r.w-151.0; let h=(r.h-33.0)*0.5; let y=r.y+29.0; let bottom=y+2.0*h;
+	studio::solid(c,r,5.0,0x10151e); let p=gfx::mouse_pos();
+	if hover && gfx::mouse_pressed(1) && p.x>=x-5.0 { SCRUB=true; }
+	if SCRUB && n>0 { let near=round((p.x-x) as real/w as real*span as real) as int; var t=near;
+		for hit in kinetics::HITS { if kinetics::related(hit,sel) && abs(hit.tick-near)*w as int<5*span { t=hit.tick; break; } } kinetics::seek(t);
+	}
+	let now=kinetics::NOW; let step_=w/span as f32; let pos=x+step_*now as f32; let end=x+step_*n as f32;
+	studio::text(c,studio::box(r.x,r.y,125.0,25.0),11.0,"RECORDED",studio::SOFT,13.0);
+	if n>0 { studio::solid(c,studio::box(x,y,end-x,h*2.0),0.0,0x14232e); studio::solid(c,studio::box(x,y-3.0,end-x,2.0),1.0,MINT); }
+	let grid=if w<517.0 && span>420 { 120 } else { 60 };
+	for i in span/grid+1 {
+		let u=x+(i*grid) as f32*step_; studio::text(c,studio::box(u-9.0,r.y,43.0,23.0),1.0,str(i*grid/60,"s")[..],studio::SOFT,13.0);
+		for j in 5 { let q=u+j as f32*step_*grid as f32/5.0; if q>x+w+0.1 { break; } ui::stroke_line(c,q,y-3.0,q,bottom,1.0,studio::rgb(if j==0 { 0x324451 } else { 0x1b2b37 })); }
+	}
+	var ceiling=1.0; var base=0.0; var top=1.0;
+	if live { for j in n+1 { let f=kinetics::frame(k,j); ceiling=max(ceiling,f.speed); base=min(base,f.p.y as real); top=max(top,f.p.y as real); } }
+	for row in 2 {
+		let speed=row==0; let color=if speed { MINT } else { studio::BLUE }; let y0=y+row as f32*h;
+		studio::solid(c,studio::box(r.x+1.0,y0,123.0,h-3.0),3.0,studio::FILL);
+		studio::text(c,studio::box(r.x,y0+3.0,125.0,h*0.45),11.0,if speed { "Speed" } else { "Height" },color,14.0);
+		let value=if live { let f=kinetics::frame(k,now); if speed { f.speed } else { f.p.y as real } } else { 0.0 };
+		let label=str(number(value)[..],if speed { " m/s" } else { " m" }); studio::text(c,studio::box(r.x,y0+h*0.45,125.0,h*0.49),11.0,if live { label[..] } else { "Idle" },studio::TEXT,15.0);
+		ui::stroke_line(c,x,y0+h-1.0,x+w,y0+h-1.0,1.0,studio::rgb(studio::EDGE)); if !live { continue; }
+		var prev=0.0 as f32;
+		for t in n+1 { let f=kinetics::frame(k,t); let u=x+t as f32*step_; let v=y0+h-9.0-(h-19.0)*(if speed { f.speed/ceiling } else { (f.p.y as real-base)/(top-base) }) as f32;
+			if t>0 { ui::stroke_line(c,u-step_,prev,u,v,2.0,studio::rgb(color)); } if t==now { studio::disc(c,u,v,9.0,color); } prev=v;
+		}
+	}
+	if live { var prev= -17; for hit in kinetics::HITS { if !kinetics::related(hit,sel) || hit.tick==prev { continue; } prev=hit.tick; let u=x+hit.tick as f32*step_;
+		ui::stroke_line(c,u,y,u,bottom,1.0,studio::rgb(0x8c554d)); ui::fill_triangle(c,u-5.0,y,u+5.0,y,u,y+9.0,studio::rgb(PINK));
+	} }
+	if n>0 { ui::stroke_line(c,pos,y-7.0,pos,bottom,2.0,studio::rgb(GOLD)); studio::disc(c,pos,y-3.0,9.0,GOLD); }
+	else { studio::text(c,studio::box(x+13.0,y,w-17.0,h),3.0,"Simulate to record motion and impacts",studio::SOFT,14.0); }
+}
+fn shelf(c ui::Context,w int,h int,sel int&,cam edit::Cam) {
+	kinetics::check(); let wide=w>=805; let on=kinetics::RUN; let live=kinetics::active();
+	studio::layout(c,33.0,[if wide { 111 } else { 45 },35,35,if wide { 85 } else { 57 },0,if wide { 113 } else { 55 },if wide { 135 } else { 57 },if wide { 101 } else { 71 }]);
+	if studio::tool(c,if on { "stop" } else { "play" },if !wide { "" } else if on { "Pause" } else if live { "Resume" } else { "Simulate" },false,"Space    /    Run or pause physics") { toggle(); }
+	if studio::tool(c,"right","",false,"F10    /    Step one frame") { step(); }
+	if studio::tool(c,"turn","",false,"Escape    /    Discard recording") { reset(); }
+	if studio::tool(c,"",if kinetics::RATE==1.0 { "1x" } else if kinetics::RATE==0.5 { "0.5x" } else { "0.25x" },kinetics::RATE!=1.0,"Change playback speed") { kinetics::RATE=if kinetics::RATE==1.0 { 0.5 } else if kinetics::RATE==0.5 { 0.25 } else { 1.0 }; }
+	let tag=str(seconds(kinetics::NOW)[..],"    /    ",kinetics::NOW,"    of    ",kinetics::END); let short=seconds(kinetics::NOW); studio::label(c,"",if wide { tag[..] } else { short[..] },GOLD);
+	if studio::tool(c,if wide { "cube" } else { "" },if wide { "Keep poses" } else { "Keep" },false,"Keep all displayed poses and retain dynamics") { if kinetics::keep() { desk::DIRTY=true; EVENTS=false; desk::tell("Updated all starting poses"); } else { issue(); } }
+	for both in [false,true] {
+		if studio::tool(c,if wide { "film" } else { "" },if both { "Bake all" } else if wide { "Bake selected" } else { "Bake" },live && kinetics::NOW>0,if both { "Replace all simulated dynamics with Sequence keys through this frame" } else { "Replace selected dynamics with Sequence keys through this frame" }) {
+			let end=kinetics::NOW as real*play::STEP; let first=if live && kinetics::index(sel)<0 { kinetics::BODIES[0].id } else { sel };
+			if kinetics::bake(sel,cam,both) { sel=first; desk::DIRTY=true; BAKE_END=end; desk::tell("Motion converted to object keys"); } else { issue(); }
+		}
+	}
+	desk::row(c,(h-79) as f32,1); let s,r=ui::widget(c); if s>0 { chart(c,r,sel,s==1 && !studio::LOCK); }
+	studio::layout(c,25.0,[if wide { 173 } else { 113 },0,if wide { 143 } else { 99 }]); studio::label(c,"physics",name(sel),GOLD);
+	let k=kinetics::index(sel); if k>=0 && kinetics::active() { let f=kinetics::frame(k,kinetics::NOW); let energy=0.5*kinetics::BODIES[k].mass*f.speed*f.speed;
+		let stats=str(number(f.speed*3.280839895)[..]," ft/s    /    ",number(f.speed)[..]," m/s       Linear energy    ",number(energy)[..]," J"); studio::label(c,"",stats[..],MINT);
+	} else { studio::label(c,"",if wide { "Space    Run     /     F10    Step     /     Escape    Reset" } else { "Space    Run" },studio::SOFT); }
+	if studio::tool(c,"spark",str(kinetics::TOTAL," hits")[..],EVENTS,"Review recorded impacts") { EVENTS= !EVENTS; }
+}
+```

@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains eleven playable scenes. Choose Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains twelve playable scenes. Choose Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -41,6 +41,16 @@ claude mcp add --transport http forge http://127.0.0.1:41770/mcp
 ```
 
 The agent gets one tool named `forge`. **Pause agents** in Output Log stops it at any time.
+
+## Physics workspace
+
+Open [Cascade](Cascade.forge) and choose **Physics** or press **Shift+9**. Press **Space** to launch the striker. Pause after the dominoes fall. Select **Impacts** and click a collision to inspect that instant. Drag across the graph to scrub. **F10** advances one frame. **Escape** discards the recording.
+
+- **Bodies** lists dynamic actors. Choose **All** to include eligible static and ghost objects. Add a ball, block or domino above the camera target. Select an actor to set its mass, friction, bounce, gravity and local launch velocity. **Suggest** matches phrases such as `bouncy ball`, `slippery ice` or `low gravity` on this computer. Review the proposed settings and click **Apply** to change the actor.
+- **Joint** connects a body to the world or another actor. Choose a hinge, rope, ball, weld or slide. Set the pivot and applicable axis, length, limits or motor speed. Choose **free** to remove the joint.
+- **Keep poses** makes the displayed transforms the starting poses for the whole scene. Launch velocities and dynamics remain in the scene. **Bake selected** or **Bake all** replaces dynamics through the current frame with editable linear keys and opens **Sequence**. Choose **Play at game start** and **Hold end** there to play the take once in the game. **Ctrl+Z** undoes the whole operation. A bake stops before making changes if a body has a conflicting track, scripted motion, a moving parent or an external joint that depends on it. A single bake can create up to 2,077 keys.
+
+The preview uses the gameplay solver at 60 Hz with four substeps. It runs without scripts or a player. Recording lasts up to 12 seconds and supports up to 257 dynamic bodies. The impact list keeps the first 8,192 qualifying contacts. Editing the scene, entering Play or leaving Physics clears the recording. Save after keeping poses or baking keys to preserve the result.
 
 ## Editor workspace
 

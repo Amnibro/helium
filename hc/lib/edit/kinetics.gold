@@ -1,0 +1,161 @@
+use std
+into kinetics.amni
+```amni
+namespace kinetics;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import physics;
+import edit.scene;
+import edit.takes;
+import edit.play;
+import edit.idea;
+let LIMIT=720; let MAX_BODIES=257; let MAX_HITS=8192;
+struct Body { id int, a int, scale float3, mass real }
+struct Frame { p float3, q linalg::Quat, v float3, lo float3, hi float3, speed real }
+struct Hit { a int, b int, tick int, p float3, normal float3, speed real }
+var BODIES Body[>..]=[]; var SAMPLES Frame[>..]=[]; var HITS Hit[>..]=[]; var BACK edit::Ent[>..]=[];
+var REV= -1; var DOC= -1; var END=0; var NOW=0; var RUN=false; var ACC=0.0; var RATE=1.0; var TOTAL=0; var MESSAGE byte[>..]=[];
+fn fail(msg const byte[:]) bool { MESSAGE=str(msg); false }
+fn index(id int) int { for b,k in BODIES { if b.id==id { return k; } } -1 }
+fn frame(k int,t int) Frame { SAMPLES[clamp(t,0,END)*BODIES.len+k] }
+fn active() bool { play::STUDY && !play::ON && REV==edit::REVISION && DOC==edit::GENERATION && BODIES.len>0 }
+fn restore() { for e in BACK { let i=edit::idx(e.id); if i>=0 { edit::E[i]=e; } } BACK.clear(); }
+fn clear() {
+	restore(); play::close_study(); BODIES.clear(); SAMPLES.clear(); HITS.clear(); END=0; NOW=0; TOTAL=0; REV= -1; DOC= -1; RUN=false; ACC=0.0; MESSAGE.clear();
+}
+fn check() { if REV>=0 && !active() { clear(); } }
+fn capture() {
+	for b in BODIES {
+		let body=play::ACTS[b.a].body; let t=physics::transform(body); let v=physics::linear_velocity(body); let box=physics::aabb(body);
+		SAMPLES.push(Frame { t.p,linalg::Quat { t.q.x,t.q.y,t.q.z,t.q.w },v,box.lower,box.upper,play::mag(v) });
+	}
+}
+fn begin() bool {
+	if play::ON || edit::TX>0 { return fail("Finish editing before simulating"); } clear();
+	var n=0; for e,i in edit::E {
+		if !edit::has(e.props[..],"body") && !edit::has(e.props[..],"car") || edit::note(e.kind) || !play::blocks(i) { continue; } n+=1;
+		if edit::of(e.props[..],"body",0,1.0)<=0.0 { return fail("Dynamic mass must be positive"); }
+		for kind in ["hinge","rope","ball","weld","slide"] { if !edit::has(e.props[..],kind) { continue; } let ref=play::part(edit::val(e.props[..],kind)[..],0); let j=edit::find_name(ref[..]); if j==i || j>=0 && edit::note(edit::E[j].kind) { return fail("Choose a different joint anchor"); } }
+	}
+	if n==0 { return fail("Add a dynamic body first"); } if n>MAX_BODIES { return fail("Preview supports up to 257 dynamic bodies"); }
+	if !play::open_study() { return false; } REV=edit::REVISION; DOC=edit::GENERATION;
+	for a,k in play::ACTS {
+		if !a.live || !a.dyn { continue; } let e=edit::E[edit::idx(a.id)]; let scale=edit::placed(e,-1,edit::world(a.id)).s;
+		var j=BODIES.len; BODIES.push(Body { a.id,k,scale,physics::mass(a.body) as real });
+		while j>0 { var child= -1; for b,i in BODIES { if i>=j { break; } if edit::under(b.id,a.id) { child=i; break; } } if child<0 { break; } let v=BODIES[j]; for t in child..j { let u=j+child-t; BODIES[u]=BODIES[u-1]; } BODIES[child]=v; j=child; }
+	}
+	if BODIES.len==0 { clear(); return fail("No simulated bodies"); } capture(); true
+}
+fn seek(t int) { NOW=clamp(t,0,END); ACC=0.0; RUN=false; }
+fn step() {
+	if !active() { return; } if NOW<END { NOW+=1; return; } if END>=LIMIT { RUN=false; return; }
+	play::solve(); END+=1; NOW=END; capture();
+	for h in physics::contact_hit_events(play::W) {
+		let a=physics::user_data(physics::body(h.shape_a)) as int; let b=physics::user_data(physics::body(h.shape_b)) as int; TOTAL+=1;
+		if HITS.len<MAX_HITS { HITS.push(Hit { a,b,NOW,h.point,h.normal,h.approach_speed as real }); }
+	}
+	if END>=LIMIT { RUN=false; }
+}
+fn toggle() bool { check(); if !active() && !begin() { return false; } if NOW>=LIMIT { seek(0); } RUN= !RUN; true }
+fn advance(dt real) { check(); if !RUN { return; } ACC+=min(dt,0.1)*RATE; while RUN && ACC>=play::STEP { ACC-=play::STEP; step(); } }
+fn bind() {
+	if !active() || NOW==0 || BACK.len>0 { return; }
+	for b,k in BODIES { let i=edit::idx(b.id); let f=frame(k,NOW); BACK.push(edit::E[i]); play::settle(i,linalg::compose(f.p,f.q,b.scale)); }
+}
+fn keep() bool {
+	if !active() || NOW==0 || edit::TX>0 { return fail("Choose a simulated frame first"); }
+	bind(); var poses edit::Ent[>..]=[]; for b in BODIES { poses.push(edit::E[edit::idx(b.id)]); } restore();
+	clear(); edit::begin(); for e in poses { edit::set(e); } edit::commit(); true
+}
+fn related(h const Hit&,id int) bool { h.a==id || h.b==id }
+fn detach(e edit::Ent&) {
+	for key in ["body","push","float","hinge","ball","weld","slide","pin","rope"] { let _ok=edit::put(e,key,""); }
+}
+fn simplify(k int,a int,b int,ticks int[>..]&) {
+	let left=frame(k,a); let right=frame(k,b); var worst=1.0; var mid= -1;
+	for t in (a+1)..b {
+		let u=(t-a) as f32/(b-a) as f32; let f=frame(k,t); let q=linalg::qslerp(left.q,right.q,u);
+		let delta=f.p-linalg::mix3(left.p,right.p,u); let align=abs((f.q.x*q.x+f.q.y*q.y+f.q.z*q.z+f.q.w*q.w) as real);
+		let score=max((delta.x*delta.x+delta.y*delta.y+delta.z*delta.z) as real/0.0001,(1.0-align)/0.00003);
+		if score>worst { worst=score; mid=t; }
+	}
+	if mid<0 { ticks.push(b); } else { simplify(k,a,mid,ticks); simplify(k,mid,b,ticks); }
+}
+fn bake(id int,cam edit::Cam,all bool=false) bool {
+	if !active() || !all && index(id)<0 || NOW<1 || edit::TX>0 { return fail("Select a moving body and a recorded end frame"); }
+	restore(); var ticks int[>..]=[]; var ends int[>..]=[]; var tracks int[>..]=[];
+	for body,k in BODIES {
+		if !all && body.id!=id { continue; } let i=edit::idx(body.id); let e=edit::E[i];
+		if e.parent>=0 && play::carrier(i)>=0 || edit::has(e.props[..],"car") { return fail("Choose an independent rigid body"); }
+		for key in ["spin","bob","path","follow","face"] { if edit::has(e.props[..],key) { return fail("Remove scripted movement first"); } }
+		for other in edit::E {
+			let track=takes::target(other); if track==body.id || track>=0 && e.parent>=0 && edit::under(body.id,track) { return fail("Body or parent already has animation keys"); }
+			if other.id==body.id || all && index(other.id)>=0 { continue; }
+			for key in ["hinge","ball","weld","slide","rope"] { if edit::has(other.props[..],key) && play::part(edit::val(other.props[..],key)[..],0)[..]==e.name[..] { return fail("Bake connected bodies together or detach joints"); } }
+		}
+		ticks.push(0); var a=0;
+		for h in HITS { if h.tick>=NOW { break; } if h.tick>a && related(h,body.id) { simplify(k,a,h.tick,ticks); a=h.tick; } }
+		simplify(k,a,NOW,ticks); tracks.push(k); ends.push(ticks.len);
+		if ticks.len>2077 { return fail("Over 2077 keys. Choose an earlier end frame or a single body"); }
+	}
+	edit::begin(); var start=0;
+	for k,j in tracks {
+		let body=BODIES[k]; let i=edit::idx(body.id); var e=edit::E[i]; detach(e); edit::set(e);
+		for z in start..ends[j] {
+			let t=ticks[z]; let f=frame(k,t); play::settle(i,linalg::compose(f.p,f.q,body.scale)); let _key=takes::stamp(body.id,t as real*play::STEP,1,cam);
+		}
+		edit::E[i]=e; start=ends[j];
+	}
+	edit::commit(); clear(); true
+}
+struct Material { name const byte[:], mass real, grip real, bounce real, gravity real, color int }
+let MATERIALS=[
+	Material { "Rubber",1.7,0.83,0.87,1.0,0xff9953 },
+	Material { "Steel",37.0,0.41,0.23,1.0,0x92b7d7 },
+	Material { "Wood",5.0,0.55,0.31,1.0,0xe7b271 },
+	Material { "Ice",3.0,0.03,0.09,1.0,0x77e7fc },
+	Material { "Foam",0.37,0.85,0.07,1.0,0xb5eb93 },
+	Material { "Moon",3.0,0.37,0.31,0.17,0xb9a1ff }
+];
+let STYLES=[
+	idea::Style { "rubber","rubber elastic ball springy trampoline bouncy bounce" },
+	idea::Style { "steel","steel metal dense iron heavy cannonball" },
+	idea::Style { "wood","wood timber crate oak wooden box plank" },
+	idea::Style { "ice","ice slippery slick slide gliding smooth frictionless" },
+	idea::Style { "foam","foam soft sponge cushion feather light plush" },
+	idea::Style { "moon","moon lunar astronaut space reduced gravity low" }
+];
+var MODEL=idea::Rank {};
+fn suggest(t const byte[:]) int { idea::choose(MODEL,t,STYLES[..]) }
+let JOINTS=["free","hinge","rope","ball","weld","slide"];
+fn joint(e const edit::Ent&) int { for key,k in JOINTS { if k>0 && edit::has(e.props[..],key) { return k; } } 0 }
+fn mode(e const edit::Ent&) int { if edit::has(e.props[..],"ghost") { 2 } else if edit::has(e.props[..],"body") || edit::has(e.props[..],"car") { 1 } else { 0 } }
+fn editable(e const edit::Ent&) bool {
+	let p=e.props[..]; if !(edit::solid(e.kind) || e.kind==edit::MODEL || e.kind==edit::BUILD || e.kind==edit::PLANT) || play::walks(p) { return false; }
+	for key in ["player","car","path","bob","spin","follow","face","hide"] { if edit::has(p,key) { return false; } } true
+}
+fn change(e edit::Ent&,m int) bool {
+	if !editable(e) || m<0 || m>2 { return false; }
+	if m!=1 { detach(e); }
+	if !edit::put(e,"ghost",if m==2 { "ghost" } else { "" }) || !edit::put(e,"solid",if m==0 { "solid" } else { "" }) { return false; }
+	if m==1 && !edit::has(e.props[..],"body") { return edit::put(e,"body","body:5"); } true
+}
+fn material(e edit::Ent&,k int) bool {
+	if k<0 || k>=MATERIALS.len || !change(e,1) { return false; } let m=MATERIALS[k];
+	edit::putn(e,"body",m.mass,-1.0) && edit::putn(e,"slip",m.grip,0.6) && edit::putn(e,"bounce",m.bounce,0.0) && edit::putn(e,"float",m.gravity,1.0)
+}
+fn vector(e edit::Ent&,key const byte[:],v float3) bool {
+	var word byte[>..]=[]; if play::mag(v)>0.0001 { word.append(key); word.push(58); edit::trio(word,v); } edit::put(e,key,word[..])
+}
+fn attach(e edit::Ent&,k int,anchor const byte[:],axis int,a real,b real) bool {
+	if k<0 || k>=JOINTS.len || axis<0 || axis>2 || mode(e)!=1 || k==2 && a<=0.0 || k==5 && a>=b { return false; }
+	let i=edit::find_name(anchor); if k>0 && anchor!="world" && (i<0 || edit::E[i].id==e.id || edit::note(edit::E[i].kind)) { return false; }
+	for key,j in JOINTS { if j>0 { let _ok=edit::put(e,key,""); } }
+	if k==0 { return edit::put(e,"pin",""); }
+	var word=str(JOINTS[k],":",anchor); if k==1 || k==5 { word.push(44); word.push((120+axis) as byte); }
+	if k==1 || k==2 || k==5 { word.push(44); edit::short(word,a); } if k==5 { word.push(44); edit::short(word,b); }
+	edit::put(e,JOINTS[k],word[..])
+}
+```

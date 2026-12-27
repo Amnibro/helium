@@ -1,0 +1,106 @@
+use std
+into kinetics_test.amni
+```amni
+import std;
+import os;
+import proc;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.lang;
+import edit.view;
+import edit.takes;
+import edit.play;
+import edit.kinetics;
+var CAM=edit::Cam { eye:float3 { 3.0,4.0,9.0 },target:float3 { 0.0,1.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.9,w:800.0,h:571.0 };
+fn check(ok bool,s const byte[:]) { if !ok { print("FAIL ",s); exit(1); } print("PASS ",s); }
+fn id(n const byte[:]) int { edit::E[edit::find_name(n)].id }
+fn snap() byte[>..] { var b byte[>..]=[]; edit::save(b); b }
+fn verify(ids int[>..]&,samples kinetics::Frame[>..]&,contacts kinetics::Hit[>..]&) {
+	var e=edit::E[0];
+	var error=0.0; var rotation=1.0; var covered=true;
+	for who,j in ids {
+		if edit::has(edit::E[edit::idx(who)].props[..],"body") || takes::key(who,0.0)<0 || takes::key(who,187.0*play::STEP)<0 { covered=false; }
+		for h in contacts { if kinetics::related(h,who) && takes::key(who,h.tick as real*play::STEP)<0 { covered=false; } }
+		for tick in 188 {
+			let f=samples[tick*ids.len+j]; if !takes::tween(who,tick as real*play::STEP,e) { covered=false; break; }
+			error=max(error,play::mag(e.t-f.p)); rotation=min(rotation,abs((e.r.x*f.q.x+e.r.y*f.q.y+e.r.z*f.q.z+e.r.w*f.q.w) as real));
+		}
+	}
+	check(covered,"all endpoints and contact keys preserved"); print("maximum positional error ",error," minimum orientation alignment ",rotation);
+	check(error<0.017 && rotation>0.9999,"all interpolated transforms follow recorded motion");
+}
+fn main() {
+	var path byte[>..]=[]; arg(1,path); var sample byte[>..]=[]; arg(2,sample);
+	check(path.len>0 && !file_exists(path[..]) && sample.len>0,"fresh output and sample");
+	check(gfx::open_headless(64,64),"graphics device"); editview::sky(); editview::size(800,571); play::SHUT=true;
+	let words=["bouncy ball","heavy metal","wooden crate","slippery ice","soft foam","low gravity"]; var prop=edit::ent(edit::CUBE,"Demo");
+	for w,k in words { check(kinetics::suggest(w)==k && kinetics::material(prop,k) && kinetics::mode(prop)==1 && abs(edit::of(prop.props[..],"bounce",0,0.0)-kinetics::MATERIALS[k].bounce)<0.001,w); }
+	check(kinetics::suggest("no rubber")== -1 && kinetics::suggest("wood steel")== -1 && kinetics::suggest("sunset")== -1,"ambiguous presets rejected");
+	let stamp=time_ns(); var hits=0; for j in 10000 { let k=j%words.len; if kinetics::suggest(words[k])==k { hits+=1; } }
+	let elapsed=time_ns()-stamp; check(hits==10000,"10000 local material requests"); print(elapsed/10000," ns per warm suggestion");
+	check(kinetics::attach(prop,1,"world",1,90.0,0.0) && edit::val(prop.props[..],"hinge")[..]=="world,y,90","motor axis and speed");
+	check(!kinetics::attach(prop,5,"world",0,3.0,2.0) && !kinetics::attach(prop,2,"world",0,0.0,0.0) && kinetics::joint(prop)==1,"invalid limits and rope length refused");
+	check(kinetics::attach(prop,5,"world",0,-2.0,3.0) && edit::val(prop.props[..],"slide")[..]=="world,x,-2,3" && !edit::has(prop.props[..],"hinge"),"replace constraint");
+	check(kinetics::vector(prop,"push",float3 { 1.0,3.0,5.0 }) && kinetics::change(prop,2) && kinetics::joint(prop)==0 && !edit::has(prop.props[..],"push") && !edit::has(prop.props[..],"body"),"ghost removes dynamic controls");
+	check(kinetics::change(prop,0) && edit::has(prop.props[..],"solid") && !edit::has(prop.props[..],"ghost"),"static collider");
+	check(lang::load_text("+ world Sky\n+ plane Floor *50") && !kinetics::begin(),"empty simulation rejected");
+	check(lang::load_text("+ world Sky\n+ plane Floor *50\n+ sphere Ball @0,4,0 body:3 bounce:.71 push:3,0,0 start:kill\n+ cube Block @9,1,3 *2"),"sphere fixture");
+	let before=snap(); let cursor=edit::CUR; let ball=id("Ball"); check(kinetics::begin() && kinetics::BODIES.len==1 && !play::ON && edit::idx(ball)>=0,"no scripts or play state during preview");
+	check(abs(kinetics::BODIES[0].mass-3.0)<0.001 && kinetics::frame(0,0).speed==3.0,"solver mass and local launch velocity");
+	for i in 157 { kinetics::step(); } let t=kinetics::frame(0,30);
+	check(t.p.x>1.4 && t.p.x<1.55 && t.p.y<2.9 && t.p.y>2.7 && t.v.y< -4.7,"fixed-step projectile");
+	check(t.lo.x<t.p.x && t.hi.y>t.p.y && t.hi.z>=0.49,"live collision bounds");
+	check(kinetics::HITS.len>0 && kinetics::related(kinetics::HITS[0],ball) && kinetics::HITS[0].speed>7.0 && kinetics::HITS[0].tick>40,"measured floor impact");
+	check(snap()[..]==before[..] && edit::CUR==cursor,"recording leaves authored data intact");
+	kinetics::seek(30); kinetics::bind(); check(abs(edit::E[edit::idx(ball)].t.y-t.p.y)<0.001,"display exact recorded pose"); kinetics::restore();
+	check(snap()[..]==before[..] && kinetics::END==157 && kinetics::NOW==30,"scrub without losing future samples");
+	check(kinetics::toggle(),"start replay"); kinetics::advance(play::STEP); check(kinetics::NOW==31 && kinetics::END==157,"cached replay");
+	kinetics::seek(30); check(kinetics::keep() && edit::CUR==cursor+1 && !play::STUDY && edit::E[edit::idx(ball)].t.x==t.p.x,"commit displayed poses in one operation");
+	check(edit::undo() && snap()[..]==before[..] && edit::redo() && edit::undo(),"pose history round trip");
+	check(kinetics::begin(),"preview after undo"); for i in 71 { kinetics::step(); } let end=kinetics::frame(0,71);
+	check(kinetics::bake(ball,CAM) && !edit::has(edit::E[edit::idx(ball)].props[..],"body") && edit::has(edit::E[edit::idx(ball)].props[..],"start"),"convert dynamics to pose keys preserving behavior");
+	var e=edit::E[edit::idx(ball)]; check(takes::tween(ball,takes::length(),e) && play::mag(e.t-end.p)<0.001 && takes::key(ball,0.0)>0,"baked endpoints match");
+	check(lang::save_file(path[..]) && edit::undo() && snap()[..]==before[..],"bake is undoable");
+	check(lang::load_file(path[..]) && takes::tween(id("Ball"),takes::length(),e) && play::mag(e.t-end.p)<0.002,"baked track survives save and reload");
+	check(lang::load_text("+ world Sky\n+ cube Parent @2,1,0 ^0,45,0 *2\n+ sphere Child @0,4,0 body:2 >Parent\n+ rule Existing @1,3,0 >Child pose:1"),"parented body");
+	check(kinetics::begin(),"begin child preview"); kinetics::step(); let prior=snap(); check(!kinetics::bake(id("Child"),CAM) && snap()[..]==prior[..],"existing track protected");
+	kinetics::bind(); let m=edit::world(id("Child")); kinetics::restore(); check(abs(m.c3.y-kinetics::frame(0,1).p.y)<0.001,"parent-relative playback");
+	let _new=edit::add(edit::ent(edit::CUBE,"Extra")); kinetics::check(); check(!play::STUDY && kinetics::SAMPLES.len==0,"scene edits invalidate preview");
+	check(lang::load_text("+ world Sky\n+ cube Rig @0,5,0 body:3 float:0 push:1,0,0\n+ sphere Ball @0,3,0 >Rig body:2 float:0 push:-1,0,0"),"parent and child move separately");
+	check(kinetics::begin(),"nested bodies"); for t0 in 30 { kinetics::step(); }
+	kinetics::bind(); let rp=edit::world(id("Rig")); let cp=edit::world(id("Ball")); kinetics::restore();
+	check(abs(rp.c3.x-0.5)<0.01 && abs(cp.c3.x+0.5)<0.01,"hierarchy does not double motion");
+	check(!kinetics::bake(id("Ball"),CAM),"moving parent blocks partial bake");
+	let nested=snap(); check(!kinetics::bake(id("Rig"),CAM,true) && kinetics::active() && snap()[..]==nested[..],"batch conflict leaves every track intact"); kinetics::clear();
+	check(lang::load_text("+ world Sky\n+ cube Beam @0,4,0 *3,.3,.3 body:2 hinge:world,y,90"),"hinge scene");
+	check(kinetics::begin(),"hinge preview"); for j in 31 { kinetics::step(); }
+	let spin=kinetics::frame(0,31); check(abs(spin.q.y)>0.1 && abs(spin.p.y-4.0)<0.1,"motor drives pinned body");
+	kinetics::clear(); check(lang::load_text("+ world Sky\n+ sphere Ball @1,3,0 body:1 float:0 push:1,0,0 ^0,90,0"),"rotated launcher");
+	check(kinetics::toggle(),"preview launch"); for j in 137 { kinetics::advance(0.1); }
+	check(kinetics::END==kinetics::LIMIT && !kinetics::RUN && abs(kinetics::frame(0,kinetics::END).p.z)>11.9,"bounded capture and rotated local launch");
+	check(kinetics::toggle() && kinetics::NOW==0 && kinetics::RUN,"replay recording from end");
+	kinetics::clear(); check(lang::load_file(sample[..]),"load Cascade"); editview::sync(); let initial=snap();
+	check(kinetics::begin() && kinetics::BODIES.len==7,"launch all seven bodies"); let k=kinetics::index(id("Striker"));
+	for j in 187 { kinetics::step(); }
+	let a=kinetics::frame(k,30); let b=kinetics::frame(k,90); let c=kinetics::frame(k,187); print("striker ",a.p.x,", ",a.p.y,"    ",b.p.x,", ",b.p.y,"    ",c.p.x,", ",c.p.y,"  hits ",kinetics::TOTAL);
+	check(kinetics::HITS.len>0 && snap()[..]==initial[..],"sample impacts without scene changes");
+	var samples kinetics::Frame[>..]=[]; var ids int[>..]=[]; var contacts kinetics::Hit[>..]=[];
+	for v in kinetics::SAMPLES { samples.push(v); } for body in kinetics::BODIES { ids.push(body.id); } for h in kinetics::HITS { contacts.push(h); }
+	let count=edit::E.len; let cur=edit::CUR;
+	check(kinetics::bake(id("Striker"),CAM,true) && edit::CUR==cur+1 && !kinetics::active(),"bake all in one operation");
+	let added=edit::E.len-count; print(added," keys for ",samples.len," recorded transforms");
+	check(added<samples.len/3 && added>=ids.len*2,"reduce straight segments");
+	verify(ids,samples,contacts); check(lang::save_file(path[..]),"save baked Cascade");
+	check(edit::undo() && snap()[..]==initial[..] && edit::redo() && edit::E.len==count+added && edit::undo() && snap()[..]==initial[..],"all tracks undo and redo together");
+	check(kinetics::begin(),"preview restored after batch undo");
+	play::start(CAM,""); check(play::ON && !play::STUDY && !kinetics::active(),"play takes ownership of physics");
+	for j in 187 { play::step(play::STEP,true); if j==29 || j==89 || j==186 { let p=edit::E[edit::idx(id("Striker"))].t; let want=if j==29 { a.p } else if j==89 { b.p } else { c.p }; check(play::mag(p-want)<0.003,"gameplay follows preview"); } }
+	play::stop(); kinetics::clear(); check(snap()[..]==initial[..],"play restores scene"); check(lang::load_file(path[..]) && edit::E.len==count+added,"reopen all Cascade tracks");
+	let names=["Striker","KeyA","KeyB","KeyC","KeyD","KeyE","Pendulum"];
+	var loaded int[>..]=[]; for label in names { loaded.push(id(label)); }
+	for l in contacts.len { for old,j in ids { if contacts[l].a==old { contacts[l].a=loaded[j]; break; } } for old,j in ids { if contacts[l].b==old { contacts[l].b=loaded[j]; break; } } }
+	verify(loaded,samples,contacts); editview::reset(); gfx::close();
+}
+```
