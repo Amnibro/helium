@@ -1,0 +1,218 @@
+import std;
+import math;
+import ui;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.takes;
+import edit.idea;
+import edit.studio;
+import edit.desk;
+import edit.reel;
+namespace director;
+let NAMES=["Push in","Pull back","Sweep left","Sweep right","Crane up","Low angle","Overhead","Close-up","Wide lens"];
+let MODES=["Smooth","Linear","Cut","Curve"];
+let INTENTS=[
+	idea::Style { "push","push dolly approach advance forward closer towards" },
+	idea::Style { "pull","pull back out retreat away reveal establishing reverse" },
+	idea::Style { "left","left port counterclockwise" },
+	idea::Style { "right","right clockwise starboard" },
+	idea::Style { "crane","crane up rise rising lift ascend higher climb" },
+	idea::Style { "low","low ground below hero worm dramatic" },
+	idea::Style { "overhead","overhead above aerial bird birds top drone high" },
+	idea::Style { "close","close tight detail portrait closeup telephoto zoom intimate" },
+	idea::Style { "wide","wide landscape panorama panoramic expansive ultrawide" }
+];
+var MODEL=idea::Rank {}; var ASK byte[>..]=[]; var WRITING=false;
+var PILOT=false; var START= -1.0; var REV= -1; var PLAN= -1; var DRAFT edit::Cam; var SOURCE edit::Cam; var LENGTH=2.0;
+var REHEARSE=false; var WATCH=false; var PHASE=1.0; var START_TIME= -1.0;
+var SHOT= -1; var NEXT= -1.0; var DURATION=0.0; var ERROR byte[>..]=[];
+fn suggest(text const byte[:]) int { idea::choose(MODEL,text,INTENTS[..]) }
+fn stop() { REHEARSE=false; WATCH=false; PHASE=1.0; }
+fn advance(dt real) {
+	if !WATCH { return; } if !ready() { stop(); return; }
+	PHASE=min(1.0,PHASE+dt/max(0.01,LENGTH)); if PHASE>=1.0 { WATCH=false; }
+}
+fn cancel() { stop(); PILOT=false; PLAN= -1; ERROR.clear(); }
+fn fail(msg const byte[:]) bool { ERROR=str(msg); desk::tell(msg); false }
+fn ready() bool { PILOT && REV==edit::REVISION && START==desk::NOW && !desk::RUN && !desk::SCRUB && desk::DRAG<0 }
+fn current(cam edit::Cam) edit::Cam { var out=cam; out.ortho=0.0; let _ok=takes::lens(out,desk::NOW); out }
+fn valid(cam edit::Cam) bool { let d=cam.eye-cam.target; abs(d.x)+abs(d.z)>0.003 && cam.fov_y>=0.17 && cam.fov_y<=2.5 }
+fn pose(cam edit::Cam,k int) edit::Cam {
+	var out=cam; let d=cam.eye-cam.target; let v=edit::r3(d); let r=sqrt(edit::rdot(v,v)); if r<0.003 { return out; }
+	if k==0 || k==1 { out.eye=cam.target+d*(if k==0 { 0.55 as f32 } else { 1.7 as f32 }); }
+	else if k==7 || k==8 { out.fov_y=clamp(cam.fov_y*(if k==7 { 0.55 as f32 } else { 1.5 as f32 }),0.3,2.1); }
+	else if k>=2 && k<7 {
+		let a=atan2(v.z,v.x)+(if k==2 { -0.77 } else if k==3 { 0.77 } else { 0.0 });
+		let p=if k==4 { min(1.45,asin(clamp(v.y/r,-1.0,1.0))+0.47) } else if k==5 { -0.21 } else if k==NAMES.len-3 { 1.37 } else { asin(clamp(v.y/r,-1.0,1.0)) };
+		out.eye=cam.target+float3 { (r*cos(p)*cos(a)) as f32,(r*sin(p)) as f32,(r*cos(p)*sin(a)) as f32 };
+	}
+	out
+}
+fn prepare(cam edit::Cam,k int= -1) {
+	cancel(); desk::RUN=false; SOURCE=current(cam); DRAFT=pose(SOURCE,k); PILOT=true; PLAN=k; START=desk::NOW; REV=edit::REVISION;
+}
+fn framing(cam edit::Cam) edit::Cam { if !ready() { return current(cam); } var shot=DRAFT;
+	if PHASE<1.0 {
+		let u=(PHASE*PHASE*(3.0-2.0*PHASE)) as f32; shot.eye=linalg::mix3(SOURCE.eye,DRAFT.eye,u); shot.target=linalg::mix3(SOURCE.target,DRAFT.target,u);
+		shot.fov_y=SOURCE.fov_y+(DRAFT.fov_y-SOURCE.fov_y)*u; if !valid(shot) { shot=DRAFT; }
+	}
+	shot.w=cam.w; shot.h=cam.h; shot }
+fn saved(id int) bool {
+	if id<0 { return fail("Camera key unavailable"); } cancel(); desk::cue(id); desk::DIRTY=true; desk::SPAN=max(desk::SPAN,ceil(takes::length())); true
+}
+fn apply() bool {
+	if !ready() || !valid(DRAFT) { return fail("Choose a valid camera angle"); }
+	let i=edit::idx(takes::key(takes::LENS,START)); let mode=if i<0 { 0 } else { takes::ease(edit::E[i]) };
+	saved(takes::stamp(takes::LENS,START,mode,DRAFT))
+}
+fn shift(at real,delta real,add bool) bool {
+	let dt=round(delta*1000.0)/1000.0; let end=round((at+dt)*1000.0)/1000.0;
+	if at<0.0 || at>takes::LIMIT || abs(dt)<0.001 || add && (!ready() || START!=at || dt<0.01 || end>takes::LIMIT || !valid(SOURCE) || !valid(DRAFT)) { return fail("Check the duration and framing"); }
+	let keys=takes::order(); var pending edit::Ent[>..]=[]; var prev=if add { end } else { at }; var source= -1; var style=0;
+	for i in keys {
+		var e=edit::E[i]; let t=takes::time(e); if abs(t-at)<0.0007 { if source>=0 { return fail("Resolve duplicate camera keys"); } source=e.id; style=takes::ease(e); continue; } if t<at { continue; }
+		let stamp=round((t+dt)*1000.0)/1000.0;
+		if stamp>takes::LIMIT || stamp<prev+0.0007 { return fail("Keep camera keys in order within 300 seconds"); }
+		let value=edit::val(e.props[..],"shot"); var word=str("shot:"); edit::short(word,stamp);
+		for ch,j in value { if ch==44 { word.append(value[j..]); break; } }
+		if !edit::put(e,"shot",word[..]) { return fail("Camera properties are full"); }
+		pending.push(e); prev=stamp;
+	}
+	if !add && (source<0 || pending.len==0) { return fail("Select a camera interval"); }
+	edit::begin(); for e in pending { edit::set(e); }
+	var id=source;
+	if add {
+		if source<0 { id=takes::stamp(takes::LENS,at,0,SOURCE); }
+		id=takes::stamp(takes::LENS,end,style,DRAFT,-1,source);
+		if source>=0 && style!=0 { var e=edit::E[edit::idx(source)]; for key in ["linear","cut","ease"] { let _ok=edit::put(e,key,""); } edit::set(e); }
+	}
+	edit::commit(); reel::FIRST=0.0; reel::LAST= -1.0; saved(id)
+}
+fn transition(i int,mode int) bool {
+	if i<0 || i>=edit::E.len || takes::target(edit::E[i])!=takes::LENS || mode<0 || mode>=MODES.len { return false; }
+	let e=edit::E[i]; if takes::ease(e)==mode { return false; } saved(takes::stamp(takes::LENS,takes::time(e),mode,DRAFT,e.id))
+}
+struct Card { id int= -1, t real=0.0, pic gfx::Texture=gfx::Texture { 0 }, done bool=false }
+var CARDS Card[7]; var PAGE=0; var ACTIVE= -1; var COUNT=0; var PENDING= -1; var GATE= -1; var VERSION= -1; var W=0; var H=0;
+fn clear() {
+	for k in CARDS.len { if CARDS[k].pic.id>0 { gfx::release(CARDS[k].pic); } CARDS[k]=Card {}; }
+	PENDING= -1; GATE= -1; VERSION= -1;
+}
+fn leave() { if GATE>=0 { clear(); } cancel(); SHOT= -1; ACTIVE= -1; WRITING=false; PAGE=0; }
+fn position(keys const int[:]) int {
+	var j=0; for i,k in keys { if takes::time(edit::E[i])>desk::NOW { break; } j=k; } j
+}
+fn select(id int) { cancel(); desk::cue(id); }
+fn side(c ui::Context,h int) {
+	if GATE!=reel::GATE { clear(); GATE=reel::GATE; let w,b=reel::fit(345,245); W=w; H=b; }
+	let keys=takes::order(); let n=keys.len; let pos=position(keys[..]); PENDING= -1;
+	let slots=clamp((h-43)/125,1,7); let pages=max(1,(n+slots-1)/slots);
+	if n>0 && (ACTIVE!=keys[pos] || COUNT!=slots) { PAGE=pos/slots; ACTIVE=keys[pos]; } COUNT=slots; PAGE=min(PAGE,pages-1);
+	let count=if pages==1 { str("Shots    ",n) } else { str("Page ",PAGE+1,"/",pages) }; studio::layout(c,29.0,[0,25,25,25]); studio::label(c,"film",count[..],studio::AMBER);
+	if studio::tool(c,"left","",false,"Previous shots") { PAGE=max(0,PAGE-1); }
+	if studio::tool(c,"right","",false,"Next shots") { PAGE=min(pages-1,PAGE+1); }
+	if studio::tool(c,"turn","",false,"Refresh thumbnails") { VERSION= -1; }
+	if n==0 { desk::row(c,71.0,1); ui::label_wrap(c,"Pilot the camera or preview a move to create your first shot."); return; }
+	let height=min(197,(h-47)/slots-3) as f32; let first=PAGE*slots;
+	for k in min(slots,n-first) {
+		let j=first+k; let i=keys[j]; let e=edit::E[i]; let t=takes::time(e); let on=pos==j; let last=j+1==n;
+		if VERSION!=edit::REVISION || CARDS[k].id!=e.id || CARDS[k].t!=t { CARDS[k].id=e.id; CARDS[k].t=t; CARDS[k].done=false; }
+		desk::row(c,height,1); let s,r=ui::widget(c); if s==0 { continue; }
+		if !CARDS[k].done && !WATCH && PENDING<0 && !desk::RUN && !desk::SCRUB && desk::DRAG<0 { PENDING=k; }
+		let hot=s==1 && !studio::LOCK; if hot { studio::TIP.append("Cue camera key"); } if studio::pressed(c,s) { select(e.id); }
+		let accent=if on { studio::AMBER } else if hot { studio::BLUE } else { studio::EDGE };
+		studio::solid(c,r,5.0,if on { 0x493827 } else if hot { studio::HOT } else { studio::FILL });
+		let area=studio::box(r.x+3.0,r.y+3.0,r.w-3.0*2.0,r.h-31.0); studio::solid(c,area,3.0,0x0a1017);
+		let w=min(area.w,area.h*W as f32/H as f32); let b=w*H as f32/W as f32;
+		if CARDS[k].done && CARDS[k].pic.id>0 { ui::draw_image(c,studio::box(area.x+(area.w-w)*0.5,area.y+(area.h-b)*0.5,w,b),ui::image_id(CARDS[k].pic.id),studio::rgb(0xffffff)); }
+		else { studio::icon(c,r.x+r.w*0.5,area.y+area.h*0.5,"film",studio::SOFT); }
+		let tag=studio::box(area.x+5.0,area.y+5.0,29.0,21.0); studio::solid(c,tag,3.0,if on { studio::AMBER } else { 0x131b25 }); studio::text(c,tag,5.0,reel::digits_of(j+1,2)[..],if on { 0x211b13 } else { studio::TEXT },13.0);
+		let by=r.y+r.h-27.0; let title=studio::box(r.x+3.0,by,r.w-77.0,25.0);
+		studio::text(c,title,5.0,e.name[..],if on { studio::AMBER } else { studio::TEXT },14.0);
+		studio::text(c,studio::box(r.x+r.w-71.0,by,71.0,25.0),3.0,desk::timecode(t)[..],if on { studio::AMBER } else { studio::SOFT },13.0);
+		let mode=takes::ease(e); let mark=studio::box(r.x+r.w-75.0,area.y+5.0,67.0,21.0); studio::solid(c,mark,3.0,0x131b25);
+		studio::text(c,mark,7.0,if last { "End" } else { MODES[mode] },if mode==2 && !last { studio::AMBER } else { studio::TEAL },13.0);
+		ui::stroke_rect(c,r,5.0,if on { 2.0 as f32 } else { 1.0 as f32 },studio::rgb(accent));
+	}
+	VERSION=edit::REVISION;
+}
+fn request() int {
+	let k=PENDING; PENDING= -1; if k<0 || VERSION!=edit::REVISION || GATE!=reel::GATE || desk::RUN { return -1; }
+	if CARDS[k].pic.id==0 { CARDS[k].pic=gfx::render_target(W,H,gfx::RGBA8); }
+	if CARDS[k].pic.id>0 { k } else { -1 }
+}
+fn propose(cam edit::Cam,k int) {
+	if k>=0 { prepare(cam,k); } else { let _warn=fail("Try one move like push in or crane up"); }
+}
+fn interval(c ui::Context) {
+	let keys=takes::order(); let j=position(keys[..]); let n=keys.len;
+	if n==0 { desk::heading(c,"First camera",studio::AMBER); return; }
+	let i=keys[j]; let e=edit::E[i]; let t=takes::time(e); let last=j+1>=n; let end=if last { takes::length() } else { takes::time(edit::E[keys[j+1]]) };
+	if SHOT!=e.id || NEXT!=end || START_TIME!=t { SHOT=e.id; NEXT=end; START_TIME=t; DURATION=end-t; ERROR.clear(); }
+	studio::layout(c,31.0,[31,0,31]);
+	if studio::tool(c,"left","",false,"Previous camera") { select(edit::E[keys[max(0,j-1)]].id); }
+	if studio::tool(c,"film",str(e.name[..],"    /    ",desk::timecode(t)[..])[..],true,"Jump to shot start") { select(e.id); }
+	if studio::tool(c,"right","",false,"Next camera") { select(edit::E[keys[min(n-1,j+1)]].id); }
+	if !last {
+		desk::heading(c,"Transition to next camera",studio::AMBER); desk::row(c,29.0,4);
+		for name,k in MODES { if studio::tool(c,"",name,takes::ease(e)==k,if k==2 { "Hold until the next camera key" } else if k==3 { "Edit handles in Keys" } else { "Blend toward the next key" }) { let _set=transition(i,k); } }
+		studio::layout(c,29.0,[73,0,73]); studio::label(c,"","Seconds",studio::SOFT); let _time=ui::property_double(c,"##span",0.01,DURATION,takes::LIMIT,0.25,0.01);
+		if studio::tool(c,"","Ripple",abs(DURATION-(end-t))>0.0007,"Shift all later camera keys by the duration change") { let _done=shift(t,DURATION-(end-t),false); }
+	}
+	if end>t { desk::row(c,29.0,1); if studio::tool(c,"frame","Render this interval",false,"Set In and Out and open Render") { cancel(); reel::select_range(i,end); reel::DIRECT=false; ui::window_set_scroll(c,0,0); } }
+}
+fn controls(c ui::Context,cam edit::Cam) {
+	if PILOT && !ready() { cancel(); }
+	let original=if PILOT { DRAFT } else { current(cam) };
+	let title=str("Preview    /    ",NAMES[max(0,PLAN)]); desk::heading(c,if PILOT { if PLAN>=0 { title[..] } else { "Pilot camera    /    Preview" } } else { "Framing" },if PILOT { studio::TEAL } else { studio::BLUE });
+	let view=original; var angle=view.fov_y*57.2957795;
+	studio::layout(c,31.0,[51,0,73]); studio::label(c,"","FOV",studio::SOFT);
+	if ui::property_float(c,"##angle",10.0,angle,141.0,1.0,0.3) { if !PILOT { prepare(cam); } stop(); DRAFT.fov_y=angle/57.2957795; }
+	if studio::tool(c,"eye",if PILOT { "Reset" } else { "Pilot" },PILOT,"Orbit, pan and zoom in the viewport") { prepare(cam); }
+	if PILOT {
+		studio::layout(c,31.0,[97,0]); if studio::tool(c,if WATCH { "stop" } else { "play" },if WATCH { "Pause" } else { "Watch" },false,"Rehearse the move before adding keys") { if PHASE>=1.0 { PHASE=0.0; } REHEARSE=true; WATCH= !WATCH; }
+		var phase=PHASE as f32; if ui::slider_float(c,0.0,phase,1.0,0.01) { PHASE=phase as real; REHEARSE=true; WATCH=false; }
+		desk::row(c,37.0,1); ui::label_wrap(c,"Right drag to orbit, middle drag to pan. Scroll to dolly.");
+		desk::row(c,31.0,2);
+		if studio::tool(c,"film",if takes::key(takes::LENS,START)<0 { "New key" } else { "Replace key" },true,"Save this framing at the playhead") { let _ok=apply(); }
+		if studio::tool(c,"","Cancel",false,"Discard this preview") { cancel(); }
+		studio::layout(c,31.0,[73,0,115]); studio::label(c,"","Seconds",studio::SOFT); let _len=ui::property_double(c,"##move",0.01,LENGTH,takes::LIMIT,0.25,0.01);
+		if studio::tool(c,"plus","Insert move",true,"Insert the preview after the playhead") { let _add=shift(START,LENGTH,true); }
+		desk::row(c,37.0,1); ui::label_wrap(c,"Insert shifts later camera keys. Object tracks keep their timing.");
+	}
+	if !PILOT { interval(c); }
+	desk::heading(c,"Shot assistant    /    Local",studio::TEAL); studio::layout(c,33.0,[0,97]);
+	let field=ui::widget_bounds(c); let flag=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,ASK,ui::FILTER_DEFAULT as int); WRITING=flag&1>0;
+	if ASK.len==0 && !WRITING { studio::text(c,field,9.0,"Try a low angle",studio::SOFT,14.0); }
+	if studio::tool(c,"spark","Preview",ASK.len>0,"Suggest framing on this computer") || flag&16>0 { propose(cam,suggest(ASK[..])); }
+	for j in 3 { desk::row(c,39.0,3); for b in 3 { let k=j*3+b; if choice(c,k) { propose(cam,k); } } }
+	if ERROR.len>0 { desk::row(c,41.0,1); ui::label_wrap(c,ERROR[..]); }
+	reel::gate(c);
+	if !PILOT {
+		desk::heading(c,"Saved views",studio::BLUE);
+		desk::row(c,29.0,1); if studio::tool(c,"plus","Save current view") { if takes::remember(view)>=0 { desk::DIRTY=true; desk::tell("View saved"); } }
+		for e in edit::E { if !takes::bookmark(e) { continue; } desk::row(c,29.0,1); if studio::tool(c,"eye",e.name[..],false,"Preview this saved camera") { prepare(cam); if !takes::recall(DRAFT,e.id) { cancel(); desk::tell("Invalid camera angle"); } } }
+	}
+}
+fn choice(c ui::Context,k int) bool {
+	let s,r=ui::widget(c); if s==0 { return false; } let hot=s==1 && !studio::LOCK; let on=PILOT && PLAN==k;
+	let ink=if on { studio::TEXT } else if hot { studio::TEAL } else { studio::BLUE };
+	studio::solid(c,r,5.0,if on { studio::ACTIVE } else if hot { studio::HOT } else { studio::FILL });
+	if hot { studio::TIP.append(str("Preview    /    ",NAMES[k])); }
+	let x=r.x+15.0; let y=r.y+r.h*0.5; let wide=r.w>=101.0;
+	if wide {
+		if k==0 || k==1 {
+			let a=if k==0 { 1 } else { -1 }; studio::line(c,x,y,[-9,-5,-9,5,-5,9,5,9,9,5,9,-5],ink);
+			studio::line(c,x,y,[0,5*a,0,-9*a,-5,-4*a,0,-9*a,5,-4*a],ink);
+		} else if k==2 || k==3 {
+			let a=if k==2 { 1 } else { -1 }; studio::line(c,x,y,[9*a,3,7*a,5,2*a,7,-3*a,7,-9*a,3,-4*a,-1,-9*a,3,-5*a,9],ink); studio::disc(c,x,y-4.0,5.0,ink);
+		} else if k==4 { studio::line(c,x,y,[-9,7,9,7,0,7,0,-9,-5,-4,0,-9,5,-4],ink); }
+		else if k==5 { studio::line(c,x,y,[-9,7,9,7,-3,7,9,-8,9,2],ink); studio::disc(c,x-7.0,y+3.0,5.0,ink); }
+		else if k<7 { studio::icon(c,x,y,"frame",ink); }
+		else if k==7 { studio::line(c,x,y,[-9,-9,-3,-3,-3,-9,-3,-3,-9,-3, -3,-3],ink); studio::line(c,x,y,[9,9,3,3,3,9,3,3,9,3],ink); }
+		else { studio::line(c,x,y,[-3,-3,-9,-9,-9,-3,-9,-9,-3,-9],ink); studio::line(c,x,y,[3,3,9,9,9,3,9,9,3,9],ink); }
+	}
+	studio::text(c,r,if wide { 31.0 as f32 } else { max(1.0 as f32,(r.w-ui::text_width(ui::font(c),NAMES[k]))*0.5) },NAMES[k],studio::TEXT,14.0);
+	studio::pressed(c,s)
+}

@@ -1,0 +1,53 @@
+import std;
+import os;
+import math;
+import edit.scene;
+import edit.lang;
+import edit.takes;
+import edit.director;
+import edit.desk;
+import proc;
+var CAM=edit::Cam { eye:float3 { 0.0,1.0,10.0 },target:float3 { 0.0,1.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.9,w:1280.0,h:720.0 };
+fn check(ok bool,label const byte[:]) { if !ok { print("FAIL ",label); exit(1); } print("PASS ",label); }
+fn snap() byte[>..] { var b byte[>..]=[]; edit::save(b); b }
+fn key(name const byte[:]) real { takes::time(edit::E[edit::find_name(name)]) }
+fn main() {
+	var arg1 byte[>..]=[]; arg(1,arg1); check(arg1.len>0 && !file_exists(arg1[..]),"unused output path");
+	let requests=["push in","pull back","swing left","orbit right","crane up","low angle","aerial","close up","wide"];
+	for text,k in requests {
+		check(director::suggest(text)==k,text); let out=director::pose(CAM,k);
+		check(director::valid(out) && (out.eye.x!=CAM.eye.x || out.eye.y!=CAM.eye.y || out.eye.z!=CAM.eye.z || out.fov_y!=CAM.fov_y) && out.target.z==0.0 && out.target.y==1.0,"frame changes and retains aim");
+	}
+	let start=time_ns(); var hits=0; for j in 10000 { let k=j%requests.len; if director::suggest(requests[k])==k { hits+=1; } }
+	let elapsed=time_ns()-start; check(hits==10000,"10000 mixed warm shot suggestions"); print(elapsed/10000," ns per warm suggestion, ",director::MODEL.w.len," packed weights");
+	for text in ["", "no push", "avoid wide", "left right", "walk through clouds"] { check(director::suggest(text)<0,"ambiguous or unsupported request"); }
+	check(lang::load_text("+ world Sun\n+ cube Box @0,1,0\n+ rule End @5,1,7 shot:5,0,1,0,.7\n+ rule Start @0,1,10 shot:0,0,1,0,.9 cut\n+ rule Pose @1,1,2 >Box pose:3\n+ rule Middle @3,1,7 shot:3,0,1,0,.8 ease:.2,.1,.7,.9"),"unsorted keys, custom curve and object track");
+	let keys=takes::order(); check(keys.len==3 && keys[0]==edit::find_name("Start") && keys[2]==edit::find_name("End"),"ordered storyboard");
+	let before=snap(); desk::NOW=0.0; director::prepare(CAM,0);
+	check(director::ready() && snap()[..]==before[..] && director::framing(CAM).eye.z==5.5,"draft leaves scene intact");
+	director::WATCH=true; director::PHASE=0.0; director::advance(0.5); check(abs(director::framing(CAM).eye.z-9.296875)<0.001 && desk::NOW==0.0 && snap()[..]==before[..],"rehearsal previews easing without advancing saved sequence");
+	director::advance(3.0); check(!director::WATCH && director::PHASE==1.0 && director::framing(CAM).eye.z==5.5,"rehearsal stops on endpoint");
+	desk::NOW=1.0; check(!director::ready() && !director::apply() && snap()[..]==before[..],"scrub invalidates draft");
+	desk::NOW=0.0; director::prepare(CAM,0); let cursor=edit::CUR;
+	check(!director::shift(0.0,299.0,true) && edit::CUR==cursor && snap()[..]==before[..],"out of range move leaves no partial edit");
+	check(director::shift(0.0,1.25,true) && desk::NOW==1.25 && edit::CUR==cursor+1,"insert camera move in one operation");
+	check(key("Middle")==4.25 && key("End")==6.25 && key("Pose")==3.0,"camera ripple leaves object tracks in place");
+	check(takes::ease(edit::E[edit::find_name("Start")])==0 && takes::ease(edit::E[edit::idx(desk::MARK)])==2,"transfer outgoing cut to new endpoint");
+	check(takes::lens(CAM,0.625) && abs(CAM.eye.z-7.75)<0.001 && takes::lens(CAM,4.24) && abs(CAM.eye.z-5.5)<0.001 && takes::lens(CAM,4.25) && CAM.eye.z==7.0,"smooth move holds then cuts");
+	check(takes::handles(edit::E[edit::find_name("Middle")]).x==0.2 as f32,"later curve preserved");
+	let moved=snap(); check(edit::undo() && snap()[..]==before[..] && edit::redo() && snap()[..]==moved[..],"undo and redo complete move");
+	check(!director::shift(0.0,-1.25,false) && snap()[..]==moved[..],"reject interval collapse");
+	check(director::shift(1.25,-0.75,false) && key("Middle")==3.5 && key("End")==5.5 && key("Pose")==3.0,"shorten interval");
+	check(director::transition(edit::find_name("Start"),1) && takes::lens(CAM,0.25) && abs(CAM.eye.z-9.1)<0.001,"change transition");
+	desk::NOW=3.5; director::prepare(CAM,7); check(director::apply() && takes::order().len==4 && takes::lens(CAM,3.5) && abs(CAM.fov_y-0.44)<0.001,"replace lens without duplicate");
+	check(takes::handles(edit::E[edit::find_name("Middle")]).w==0.9 as f32,"preserve custom handles on lens edit");
+	check(lang::save_file(arg1[..]) && lang::load_file(arg1[..]) && key("Middle")==3.5 && key("Pose")==3.0 && takes::lens(CAM,3.5) && abs(CAM.fov_y-0.44)<0.001,"saved scene reopens with lens and timing");
+	desk::NOW=3.5; director::prepare(CAM,2); check(director::shift(3.5,0.75,true) && takes::ease(edit::E[edit::find_name("Middle")])==0 && takes::handles(edit::E[edit::idx(desk::MARK)]).x==0.2 as f32,"insert transfers custom curve to endpoint");
+	check(edit::undo(),"undo insertion on custom curve");
+	var tagged=edit::E[edit::find_name("Middle")]; check(edit::put(tagged,"tag","tag:Hero"),"tag camera key"); edit::set(tagged); desk::NOW=key("Middle"); director::prepare(CAM,1);
+	check(director::apply() && takes::order().len==4 && edit::val(edit::E[edit::find_name("Middle")].props[..],"tag")[..]=="Hero","lens edit retains custom properties");
+	desk::NOW=2.0; director::prepare(CAM,1); check(director::apply() && takes::order().len==5,"add a key between shots");
+	check(lang::load_text("+ world Sky"),"blank scene"); desk::NOW=0.0; director::prepare(CAM,3); check(director::shift(0.0,2.0,true) && takes::order().len==2 && takes::length()==2.0,"generate both keys for a first move");
+	check(edit::undo() && takes::order().len==0,"undo both keys"); director::prepare(CAM); director::DRAFT.eye=director::DRAFT.target;
+	check(!director::apply() && !director::shift(0.0,1.0,true) && takes::order().len==0,"reject degenerate view");
+}

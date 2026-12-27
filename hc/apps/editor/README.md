@@ -354,6 +354,18 @@ Open [Crucible](Crucible.forge) and choose **Material**. The three spheres use C
 
 Graphs support up to 17 scalar nodes within each mesh's 480-byte property budget. Long scripts and other gameplay properties can leave less room. The editor and player bake 256-pixel maps on the CPU, share identical results and reuse texture storage. Changing card positions leaves the texture cache intact. The graph supports the listed operations and five output sockets. It does not compile custom shaders.
 
+### Direct camera moves
+
+Open [Sunspire](Sunspire.forge) and choose **Sequence → Director**. Click a storyboard thumbnail to cue a camera key. The amber border follows playback. Each card shows the shot name, start time and transition toward the next key. The last key holds its framing. Page arrows show more shots. The refresh button rebuilds the visible thumbnails.
+
+Choose **Pilot** to frame a shot. Right drag to orbit, middle drag to pan and scroll to move closer or farther. **FOV** changes the vertical field of view in degrees. You can also select a saved view or ask the local shot assistant to preview one change such as “sweep left” or “crane up.” The assistant scores nine framing options on this computer. It sends no prompts to a server and makes no paid calls.
+
+**Watch** plays the proposed move while the source key remains selected. Drag the slider to inspect a frame. Adjust the duration with **Seconds**. The preview uses a smooth transition from the current framing to the proposed endpoint.
+
+**Replace key** updates the current key. **New key** records the preview at an empty time. **Insert move** starts at the current camera pose and adds the preview as a new endpoint after the chosen duration. Later camera keys shift forward. **Cancel**, Escape or moving the playhead discards an unrecorded preview. Save the scene to keep recorded changes.
+
+Choose **Cut** to hold the shot until the next camera. **Smooth** and **Linear** blend between keys. Choose **Curve** and open **Keys** to adjust the easing handles. Edit **Seconds** and click **Ripple** to change the interval and move later camera keys together. Ripple and Insert move reset the render range and leave object timing unchanged. Each operation has one undo step. Choose **Render this interval** to set In and Out and open Render.
+
 ### Render stills and sequences
 
 Open [Sunspire](Sunspire.forge), choose **Sequence** and click **Render** above Playback. Drag the ruler to preview the camera. Choose landscape, scope, square or portrait and check the edges with **Rule of thirds** and **Safe areas**. Guides, the game HUD and editor controls stay out of exported images. The displayed pixel dimensions include the chosen crop.

@@ -313,7 +313,21 @@ fn sequence_controls(c ui::Context,sel int,cam edit::Cam&) {
 	row(c,39.0,1); ui::label_wrap(c,if PREVIEW { "Preview is on. Use a pose to start editing it." } else if PATHS { "Drag a path point in the viewport to move a key." } else { "Position the camera or object, then record a key." });
 }
 fn diamond(c ui::Context,x f32,y f32,d f32,col int) { let ink=studio::rgb(col); ui::fill_triangle(c,x-d,y,x,y-d,x+d,y,ink); ui::fill_triangle(c,x-d,y,x,y+d,x+d,y,ink); }
-fn timeline(c ui::Context,sel int&,cam edit::Cam,w int,h int,mark_in real= -1.0,mark_out real= -1.0) {
+fn segments(c ui::Context,x f32,y f32,width f32) {
+	let keys=takes::order();
+	for i,j in keys {
+		let e=edit::E[i]; let a=takes::time(e); let b=if j+1==keys.len { takes::length() } else { takes::time(edit::E[keys[j+1]]) };
+		let u=x+width*(a/SPAN) as f32; let w=width*((b-a)/SPAN) as f32; if w<9.0 { continue; }
+		let on=NOW>=a && NOW<b; let cut=takes::ease(e)==2; let col=if on { studio::AMBER } else if cut { studio::VIOLET } else { 0xdeb384 };
+		let r=studio::box(u+3.0,y-14.0,w-7.0,28.0); studio::solid(c,r,3.0,if on { 0x72491f } else if cut { 0x403151 } else { 0x493829 });
+		studio::solid(c,studio::box(r.x,r.y,r.w,2.0),1.0,col);
+		if w<55.0 { continue; }
+		let len=ui::text_width(ui::font(c),e.name[..]); if w>len+31.0 { studio::text(c,r,11.0,e.name[..],if on { studio::TEXT } else { col },14.0); }
+		if w<len+89.0 { continue; } let sx=u+w-53.0; let h=takes::handles(e); let mode=takes::ease(e); var v=y+7.0; let ink=studio::rgb(col);
+		for k in 15 { let q=if k==14 { y-7.0 } else { y+7.0-14.0*takes::fraction((k+1) as real,0.0,15.0,mode,h) }; let p=sx+(k*2) as f32; ui::stroke_line(c,p,v,p+2.0,q,1.5,ink); v=q; }
+	}
+}
+fn timeline(c ui::Context,sel int&,cam edit::Cam,w int,h int,mark_in real= -1.0,mark_out real= -1.0,direct bool=false) {
 	let wide=w>=807; let length=takes::length(); SPAN=max(SPAN,ceil(length)); let mid=edit::idx(MARK);
 	if mid<0 || takes::target(edit::E[mid])==takes::NONE { MARK= -1; }
 	studio::layout(c,29.0,[if wide { 121 } else { -1 },35,if wide { 85 } else { 37 },if wide { 35 } else { -1 },95,0,if wide { 137 } else { 107 },if wide { 131 } else { 103 },35,35]);
@@ -346,7 +360,7 @@ fn timeline(c ui::Context,sel int&,cam edit::Cam,w int,h int,mark_in real= -1.0,
 		studio::solid(c,name,3.0,if TRACK==id { 0x2a384d } else { studio::FILL }); studio::icon(c,name.x+15.0,center,if id<0 { "film" } else { "cube" },col); studio::text(c,name,33.0,if id<0 { "Camera" } else { edit::E[edit::idx(id)].name[..] },studio::TEXT,14.0);
 		if press && inside(name,mp) { activate(id); sel=id; }
 		var lo=SPAN; var hi=0.0; var any=false; for e in edit::E { if takes::target(e)==id { let tt=takes::time(e); lo=min(lo,tt); hi=max(hi,tt); any=true; } }
-		if any { studio::solid(c,studio::box(x+width*(lo/SPAN) as f32,center-9.0,max(1.0 as f32,width*((hi-lo)/SPAN) as f32),18.0),3.0,if id<0 { 0x513c29 } else { 0x1a3b59 }); }
+		if any && direct && id==takes::LENS { segments(c,x,center,width); } else if any { studio::solid(c,studio::box(x+width*(lo/SPAN) as f32,center-9.0,max(1.0 as f32,width*((hi-lo)/SPAN) as f32),18.0),3.0,if id<0 { 0x513c29 } else { 0x1a3b59 }); }
 		for e in edit::E { if takes::target(e)!=id { continue; } let pos=if e.id==DRAG { t } else { takes::time(e) }; let xx=x+width*(pos/SPAN) as f32;
 			let hot=hover && abs(mp.x-xx)<9.0 && abs(mp.y-center)<13.0; if hot { hit=e.id; }
 			let event=edit::has(e.props[..],"cue"); if event { studio::solid(c,studio::box(xx-2.0,center-14.0,4.0,27.0),1.0,studio::TEAL); }

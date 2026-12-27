@@ -14,7 +14,7 @@ import edit.takes;
 import edit.studio;
 import edit.desk;
 let WIDTHS=[1280,1920,3840]; let HEIGHTS=[720,1080,2160]; let RATES=[24,25,30,60];
-var OPEN=false; var SIZE=1; var GATE=0; var SPEED=0; var GRID=true; var SAFE=false; var FIRST=0.0; var LAST= -1.0;
+var OPEN=false; var DIRECT=false; var SIZE=1; var GATE=0; var SPEED=0; var GRID=true; var SAFE=false; var FIRST=0.0; var LAST= -1.0;
 let PREP=7;
 var BUSY=false; var SINGLE=true; var INTERRUPT=false; var START=0.0; var TOTAL=0; var SAVED=0; var WARM=0; var BEFORE=0.0;
 var DIR byte[>..]=[]; var LABEL byte[>..]=[]; var NOTE byte[>..]=[]; var FAULT=false;
@@ -67,16 +67,20 @@ fn crossed(a real,b real) bool {
 	} false
 }
 fn tabs(c ui::Context) bool {
-	desk::row(c,31.0,2);
-	if studio::tool(c,"film","Keyframes",!OPEN) && OPEN { OPEN=false; desk::PREVIEW=false; desk::RUN=false; }
-	if studio::tool(c,"frame","Render",OPEN,"Frame a still or export a PNG sequence") { if !OPEN { desk::RUN=false; } OPEN=true; }
+	desk::row(c,31.0,3);
+	if studio::tool(c,"film","Keys",!OPEN,"Edit camera and object keyframes") && OPEN { OPEN=false; DIRECT=false; desk::PREVIEW=false; desk::RUN=false; }
+	if studio::tool(c,"eye","Director",DIRECT,"Edit shots and camera moves") { if !DIRECT { desk::RUN=false; } OPEN=true; DIRECT=true; }
+	if studio::tool(c,"frame","Render",OPEN && !DIRECT,"Frame a still or export a PNG sequence") { if !OPEN || DIRECT { desk::RUN=false; } OPEN=true; DIRECT=false; }
 	if OPEN { desk::PREVIEW=true; } OPEN
 }
 fn limit() real { let span=takes::length(); if LAST>=0.0 { LAST } else { min(takes::LIMIT,if span>0.0 { span } else { desk::SPAN }) } }
-fn controls(c ui::Context,root const byte[:]) {
+fn gate(c ui::Context) {
 	desk::heading(c,"Camera gate",studio::AMBER); desk::row(c,29.0,4);
 	for name,i in ["16:9","2.39:1","1:1","9:16"] { if studio::tool(c,"",name,GATE==i) { GATE=i; } }
 	desk::row(c,27.0,2); let _g=ui::checkbox_label(c,"Rule of thirds",GRID); let _s=ui::checkbox_label(c,"Safe areas",SAFE);
+}
+fn controls(c ui::Context,root const byte[:]) {
+	gate(c);
 	studio::layout(c,29.0,[87,0]); studio::label(c,"","Playhead",studio::SOFT); var t=desk::NOW;
 	if ui::property_double(c,"##scrub",0.0,t,desk::SPAN,1.0/RATES[SPEED] as real,0.01) { desk::NOW=t; desk::RUN=false; desk::MARK= -1; }
 	desk::heading(c,"PNG output",studio::TEAL); desk::row(c,29.0,3);
@@ -98,7 +102,7 @@ fn controls(c ui::Context,root const byte[:]) {
 	if DIR.len>0 { desk::row(c,27.0,1); if studio::tool(c,"","Copy output path") { if gfx::set_clipboard(DIR[..]) { desk::tell("Output path copied"); } } }
 	shots(c);
 }
-fn guides(target gfx::Texture,w int,h int,x f32,y f32,a f32,b f32) {
+fn guides(target gfx::Texture,w int,h int,x f32,y f32,a f32,b f32,preview bool=false) {
 	var vs TextVtx[>..]=[];
 	if GRID { for i in 2 { let k=(i+1) as f32/3.0; sdf_rect(vs,x+a*k,y,1.0,b,[240,249,255,111]); sdf_rect(vs,x,y+b*k,a,1.0,[240,249,255,111]); } }
 	if SAFE { for i in 2 {
@@ -106,9 +110,9 @@ fn guides(target gfx::Texture,w int,h int,x f32,y f32,a f32,b f32) {
 		for j in 2 { sdf_rect(vs,u,v+j as f32*q,p,1.0,[255,212,137,159]); sdf_rect(vs,u+j as f32*p,v,1.0,q,[255,212,137,159]); }
 	} }
 	if y>=127.0 && a>=377.0 {
-		let l,_r,_u=takes::bounds(takes::LENS,desk::NOW); let hz=RATES[SPEED]; let frame=round(desk::NOW*hz as real) as int;
+		let l,_r,_u=takes::bounds(takes::LENS,desk::NOW); let hz=RATES[SPEED]; let frame=round((if preview { takes::DISPLAY } else { desk::NOW })*hz as real) as int;
 		let code=str(digits_of(frame/hz/60,2)[..],":",digits_of(frame/hz%60,2)[..],":",digits_of(frame%hz,2)[..],"    /    ",hz," FPS");
-		let shot=str("CAM    /    ",if l<0 { "Editor view" } else { edit::E[l].name[..] });
+		let shot=str(if preview { "PREVIEW    /    " } else { "CAM    /    " },if l<0 { "Editor view" } else { edit::E[l].name[..] });
 		let sw=sdf_text_w(shot[..],11.0); let cw=sdf_text_w(code[..],11.0);
 		if sw+cw+47.0<a { sdf_text(vs,x+13.0,y-27.0,11.0,shot[..],[247,197,131,255],1,false); }
 		sdf_text(vs,x+a-cw-13.0,y-27.0,11.0,code[..],[185,215,235,255],1,false);
@@ -128,12 +132,7 @@ fn select_range(k int,next real) {
 	FIRST=desk::NOW; LAST=next;
 }
 fn shots(c ui::Context) {
-	var keys int[>..]=[];
-	for e,i in edit::E {
-		if takes::target(e)!=takes::LENS { continue; } let t=takes::time(e); var pos=keys.len; keys.push(i);
-		while pos>0 && takes::time(edit::E[keys[pos-1]])>t { keys[pos]=keys[pos-1]; pos-=1; } keys[pos]=i;
-	}
-	if keys.len==0 { return; }
+	let keys=takes::order(); if keys.len==0 { return; }
 	desk::heading(c,"Camera keys",studio::AMBER);
 	for k,j in keys {
 		let e=edit::E[k]; let t=takes::time(e); let last=j+1==keys.len; let end=if last { max(t,takes::length()) } else { takes::time(edit::E[keys[j+1]]) };

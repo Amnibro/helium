@@ -59,14 +59,21 @@ fn pose(at real) {
 }
 fn restore() { for e in BACK { let i = edit::idx(e.id); if i >= 0 { edit::E[i] = e; } } BACK.clear(); }
 fn key(track int, at real) int { for e in edit::E { if target(e) == track && abs(time(e)-at) < 0.0007 { return e.id; } } -1 }
-fn stamp(track int, at real, mode int, cam edit::Cam, replace int = -1) int {
+fn stamp(track int, at real, mode int, cam edit::Cam, replace int = -1, curve_from int= -1) int {
 	if at < 0.0 || at > LIMIT { return -1; } let found = key(track,at); if replace >= 0 && found >= 0 && found != replace { return -1; }
 	let i = edit::idx(if replace >= 0 { replace } else { found }); if i >= 0 && target(edit::E[i]) != track { return -1; }
 	let name = edit::unique(if track == LENS { "LensKey" } else { "PoseKey" }); var frame = if i >= 0 { edit::E[i] } else { edit::ent(edit::RULE,name[..]) }; var p byte[>..] = [];
 	if track == LENS { p.append("shot:"); edit::short(p,at); p.push(44); if replace >= 0 && i >= 0 { edit::trio(p,aim(frame)); p.push(44); edit::short(p,edit::of(frame.props[..],"shot",4,0.9)); } else { frame.t = cam.eye; edit::trio(p,cam.target); p.push(44); edit::short(p,cam.fov_y as real); } }
 	else { let j = edit::idx(track); if j < 0 || edit::E[j].kind == edit::RULE { return -1; } frame.parent = track; if replace < 0 { frame.t = edit::E[j].t; frame.s = edit::E[j].s; frame.r = edit::E[j].r; } p.append("pose:"); edit::short(p,at); }
 	if i>=0 && track>=0 && edit::has(frame.props[..],"cue") { let a,b=edit::span(frame.props[..],"cue"); p.push(32); p.append(frame.props[a..b]); }
-	if mode == 1 { p.append(" linear"); } else if mode == 2 { p.append(" cut"); } else if mode==3 { p.push(32); p.append(curve_word(handles(frame))); }
+	if mode == 1 { p.append(" linear"); } else if mode == 2 { p.append(" cut"); } else if mode==3 { p.push(32); let j=edit::idx(curve_from); p.append(curve_word(if j>=0 { handles(edit::E[j]) } else { handles(frame) })); }
+	if track==LENS && i>=0 {
+		var j=0; while j<frame.props.len { let a,b=edit::token(frame.props[..],j); if a==b { break; } j=b;
+			let tok=frame.props[a..b]; if edit::has(tok,"shot") || edit::has(tok,"cut") || edit::has(tok,"linear") || edit::has(tok,"ease") { continue; }
+			p.push(32); p.append(tok);
+		}
+	}
+	if p.len>480 { return -1; }
 	frame.props = p[..]; if i >= 0 { edit::set(frame); return frame.id; } edit::add(frame)
 }
 struct Sample { t real, style int, h float4, e edit::Ent }
@@ -147,5 +154,13 @@ fn remember(cam edit::Cam,id int= -1) int {
 	let name=edit::unique("View"); var e=if i<0 { edit::ent(edit::CAMERA,name[..]) } else { edit::E[i] };
 	e.t=cam.eye; var text byte[>..]=[]; text.append("bookmark:"); edit::trio(text,cam.target); text.push(44); edit::short(text,cam.fov_y as real);
 	if !edit::put(e,"bookmark",text[..]) { return -1; } if i>=0 { edit::set(e); return id; } edit::add(e)
+}
+fn order() int[>..] {
+	var keys int[>..]=[];
+	for e,i in edit::E {
+		if target(e)!=LENS { continue; } let t=time(e); var pos=keys.len; keys.push(i);
+		while pos>0 && time(edit::E[keys[pos-1]])>t { keys[pos]=keys[pos-1]; pos-=1; } keys[pos]=i;
+	}
+	keys
 }
 ```
