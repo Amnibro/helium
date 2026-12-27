@@ -1,0 +1,109 @@
+use std
+into effects_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.fx;
+import gfx.linalg;
+import gfx.scene3d;
+import edit.scene;
+import edit.view;
+import edit.lang;
+import edit.play;
+import edit.plumes;
+import edit.effects;
+import edit.agent;
+var CAM=edit::Cam { eye:float3 { 1.0,2.0,7.0 },target:float3 { 0.0,1.5,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.91,w:775.0,h:475.0 };
+fn check(ok bool,text const byte[:]) { if !ok { print("FAIL ",text); exit(1); } print("PASS ",text); }
+fn idea() {
+	for key,k in plumes::KEYS { check(plumes::suggest(key)==k,key); }
+	for item,k in ["blue comet trails","bonfire","welding shower","purple mana","green fireflies","pink fireworks","water spray","chimney smoke","ashes","sand","pickup","explosion"] { check(plumes::suggest(item)==k,item); }
+	for bad in ["no smoke","without sparks","unknown","fire;erase","fire smoke"] { check(plumes::suggest(bad)<0,bad); }
+	var plan plumes::Node[>..]=[];
+	check(plumes::design("cyan comet rate 47 with pink pop on death and magic",plan) && plan.len==3 && plan[0].t.v[0]==47.0 && plan[1].source==0 && plan[1].sig.mode==1 && plan[1].hue==8 && plan[2].source<0,"local multi-emitter suggestion");
+	check(plumes::design("orange sparks with gold pop on hit and smoke",plan) && plan.len==3 && plan[0].t.v[43]>=0.0 && plan[1].sig.mode==2,"local hit rule");
+	check(plumes::design("green fireflies and blue magic rate 31",plan) && plan.len==2 && plan[1].t.v[0]==31.0,"mixed glow layers");
+	check(plumes::design("nova delay 3 every 7 burst 177 life 2",plan) && plan.len==1 && plan[0].t.v[42]==7.0 && plan[0].t.v[1]==177.0 && plan[0].t.v[3]==2.0,"numbered timing");
+	for bad in ["spark on hit","no smoke","comet and","comet and pop on hit and sparks on hit","delete magic","fire rate 7777","fire rate -1","embers life 0","comet and smoke;save","magic delay 1.2","blue red sparks","smoke rate 1 rate 2","magic 99"] { check(!plumes::design(bad,plan) && plan.len==0,bad); }
+	let start=time_ns(); var n=0; for _k in 10000 { if plumes::suggest("blue comet trails")==0 { n+=1; } }
+	check(n==10000,"warm local VFX suggestions"); print(n," local effect drafts, ",(time_ns()-start)/10000," ns per warm request");
+}
+fn settings() {
+	for k in plumes::KEYS.len {
+		let t=plumes::defaults(k); let idx=plumes::cached(k); check(idx>=0 && fx::fx_n[idx]>=1,plumes::NAMES[k]);
+		var e=edit::ent(edit::FX,"Layer"); check(plumes::store(e,t) && plumes::read(e).k==k && e.props[..]==str("fx:",plumes::KEYS[k])[..],str("minimal preset ",k)[..]);
+	}
+	let n=fx::fx_emits.len; var t=plumes::defaults(0); var obj=edit::ent(edit::CUBE,"Thruster"); obj.props="tag:thruster";
+	for j in 44 { t.v[j]=plumes::HI[j]; } t.v[2]=1.77; t.v[29]=3.174; t.v[32]=0.017;
+	check(plumes::store(obj,t) && edit::has(obj.props[..],"tag"),"write all parameters without losing actor settings");
+	let u=plumes::read(obj); for j in 44 { check(abs(u.v[j]-t.v[j])<0.0001,str("round trip parameter ",j)[..]); }
+	check(n==fx::fx_emits.len,"reuse cached GPU recipes");
+	obj.props="vemit:-1,77000,0,-1 vpush:3,1,77,750 vclock:0,0,.001,2"; let bad=plumes::read(obj);
+	check(bad.v[0]==0.0 && bad.v[1]==5000.0 && bad.v[2]==0.05 && bad.v[3]==0.05 && bad.v[9]==3.0 && bad.v[10]==3.2 && bad.v[11]==180.0 && bad.v[42]==0.1 && bad.v[43]==1.0,"clamp unsafe parameter ranges");
+	var chars byte[>..]=[]; chars.resize(477,97); obj.props=chars[..]; let old=obj; check(!plumes::store(obj,t) && obj.props[..]==old.props[..],"no partial write at property capacity");
+	t=plumes::defaults(5); t.v[40]=0.5; t.v[41]=0.25; t.v[42]=1.0;
+	check(plumes::triggers(t,0.0,0.5)==0 && plumes::triggers(t,0.5,0.51)==1 && plumes::triggers(t,0.51,4.75)==4,"delayed burst and multiple loops");
+	check(plumes::elapsed(t,1.25)==0.25 && plumes::elapsed(t,2.75)==0.75,"duration is integrated over partial frames");
+	t.v[42]=0.0; check(plumes::elapsed(t,7.0)==0.25 && plumes::triggers(t,0.7,7.0)==0,"one shot does not repeat");
+	t.v[11]=90.0; let a=plumes::emitter(t,gfx::mat4_identity); check(abs(a.dir.x-1.0)<0.001 && abs(a.dir.y)<0.001,"tilt changes launch direction");
+}
+fn frame(target gfx::Texture,dt real) {
+	editview::tick(dt); editview::camera(CAM); editview::sync(); s3d::render(target); gfx::finish();
+}
+fn main() {
+	idea(); var path byte[>..]=[]; if arg_count()>1 { arg(1,path); } if path[..]=="offline" { return; }
+	settings(); var chosen= -1; edit::reset(); forge::PAUSED=true; forge::run("vfxidea cyan comet with pink pop on death",-1,"",CAM,chosen); check(edit::E.len==0 && chosen<0 && forge::read_only("vfxidea") && !forge::read_only("vfxadd"),"read-only effect preview");
+	forge::run("vfxadd cyan comet with pink pop on death",-1,"",CAM,chosen); check(edit::E.len==0,"paused agents cannot insert effects"); forge::PAUSED=false;
+	check(lang::exec("vfxadd blue comet with pink pop on death and smoke",CAM,chosen) && edit::E.len==4 && plumes::receiver(chosen,1)>0 && edit::world(chosen).c3.y==CAM.target.y,"materialize complete system at target");
+	check(edit::undo() && edit::E.len==0 && edit::redo() && edit::E.len==4,"multi-layer authoring is a single edit");
+	check(!lang::exec("vfxadd pop on hit",CAM,chosen) && edit::E.len==4,"bad composition leaves no orphan actors"); lang::ERR.clear();
+	check(path.len>0 && gfx::open_headless(77,77),"open GPU"); editview::sky(); editview::size(775,475); play::SHUT=true;
+	let screen=gfx::render_target(775,475,gfx::RGBA8);
+	check(lang::load_text("+ world World\n+ group Rig @1,0,0\n+ fx Jet @0,1,0 >Rig fx:comet vemit:0,77,1,1 vclock:.1,0,.5,-1\n+ cube Torch @-1,0,0 fx:fire vmute"),"load delayed and muted layers");
+	plumes::enter(true); frame(screen,0.05); check(fx::alive_count()==0 && plumes::LIVE.len==1,"no particles before delay");
+	frame(screen,0.077); let n=fx::alive_count(); print("GPU burst ",n); check(n==77 && fx::trail_full,"GPU emits exact burst and allocates trails");
+	check(fx::emitters[plumes::LIVE[0].slot].pos.x==1.0,"follow parent transform");
+	plumes::HALT=true; let time=plumes::TIME; frame(screen,0.09); check(plumes::TIME==time && fx::alive_count()==77,"pause freezes GPU state");
+	plumes::seek(0.03); frame(screen,0.07); check(plumes::TIME==0.03 && fx::alive_count()==0,"backward scrub clears future particles");
+	plumes::seek(0.17); for _k in 3 { frame(screen,0.01); } check(abs(plumes::TIME-0.17)<0.0001 && fx::alive_count()==77,"seek resimulates through a burst");
+	var sel=edit::E[edit::find_name("Jet")].id; let original=sel; let torch=edit::E[edit::find_name("Torch")].id;
+	plumes::HALT=false; effects::mute(torch); frame(screen,0.03); check(plumes::LIVE.len==2 && fx::alive_count()>0,"unmute renderer on attached actor");
+	effects::SOLO=true; effects::choose(sel,sel); frame(screen,0.03); check(plumes::LIVE.len==1 && plumes::LIVE[0].id==original,"solo isolates selected layer");
+	effects::SOLO=false; effects::choose(sel,sel); effects::add(0,sel,CAM,true); let dup=sel; check(dup!=original && edit::E[edit::idx(dup)].parent==edit::E[edit::idx(original)].parent,"duplicate under same transform");
+	check(edit::undo() && edit::idx(dup)<0 && edit::redo() && edit::idx(dup)>=0,"undo redo duplicate");
+	let ix=edit::idx(dup); var q=plumes::read(edit::E[ix]); let prior=edit::steps(); edit::drag_begin(); for k in 11 { q.v[21]=0.1+k as real*0.01; effects::apply(ix,q); } edit::drag_end();
+	check(edit::steps()==prior+1 && edit::undo() && plumes::read(edit::E[ix]).v[21]<0.1 && edit::redo(),"gesture is one undo step");
+	effects::remove(torch); check(edit::idx(torch)>=0 && !plumes::active(edit::E[edit::idx(torch)]),"remove attached emitter preserves host actor");
+	effects::remove(original); check(edit::idx(original)<0 && edit::undo(),"remove emitter and undo");
+	let name=edit::E[edit::idx(dup)].name; check(lang::save_file(path[..]) && lang::load_file(path[..]),"save and reopen effects");
+	check(abs(plumes::read(edit::E[edit::find_name(name[..])]).v[21]-0.2)<0.0001,"radius curve restored");
+	frame(screen,0.03); let amount=fx::emitters.len; for k in 37 { var ch=q; ch.v[12]=k as real*0.01; effects::apply(edit::find_name(name[..]),ch); plumes::sync(0.0); }
+	check(fx::emitters.len==amount && fx::play_first.len==0,"live edits reuse GPU slots");
+	for k in 47 { let slot=plumes::pulse("pop",float3 { 0.0,0.0,0.0 }); if slot<0 { print("FAIL pulse slot ",k); exit(1); } plumes::sync(1.0); plumes::sync(0.0); }
+	check(plumes::SHOTS.len==0 && fx::emitters.len<=amount+1,"gameplay bursts release their slots");
+	check(lang::load_text("+ world World\n+ fx Rocket @1,1,0 fx:pop vemit:0,7,.1,.1 vpush:0,0,0,0 vforce:0,0,0,0"),"load source for GPU events");
+	let rocket=edit::E[edit::find_name("Rocket")].id; sel=rocket; effects::event(sel,1,10); let death=sel;
+	check(death!=rocket && plumes::receiver(rocket,1)==death && edit::E[edit::idx(death)].parent==rocket,"link death receiver");
+	frame(screen,0.051); check(fx::alive_count()==7 && plumes::LIVE.len==2,"receiver does not emit independently");
+	frame(screen,0.057); frame(screen,0.017); let spawned=fx::alive_count(); print("GPU child burst ",spawned); check(spawned==21,"three secondary particles per expired parent");
+	check(lang::save_file(path[..]) && lang::load_file(path[..]),"persist event graph");
+	let src=edit::E[edit::find_name("Rocket")].id; let child=plumes::receiver(src,1); check(child>=0 && plumes::signal(edit::E[edit::idx(child)]).count==3,"event parent resolves after reopen");
+	sel=src; effects::event(sel,1,0); check(sel==child && edit::E.len==3,"select existing event without duplication");
+	sel=src; effects::event(sel,2,2); let impact=sel; frame(screen,0.033); check(plumes::receiver(src,2)==impact && fx::emitters[plumes::LIVE[0].slot].on_hit>=0 && fx::emitters[plumes::LIVE[0].slot].collide,"impact emitter enables depth collisions");
+	check(edit::undo() && edit::idx(impact)<0 && plumes::read(edit::E[edit::idx(src)]).v[43]<0.0,"undo impact handler restores collision setting");
+	effects::remove(src); check(edit::idx(child)>=0 && edit::E[edit::idx(child)].parent<0 && plumes::signal(edit::E[edit::idx(child)]).mode==0 && edit::world(child).c3.x==1.0,"detach dependents in world space on source removal");
+	check(edit::undo() && plumes::receiver(src,1)==child,"undo restores event wiring");
+	plumes::enter(true); plumes::RATE=0.25; check(abs(plumes::clock(0.1)-0.025)<0.0001,"quarter speed"); plumes::TIME=7.0; plumes::LOOP=true; let _loop=plumes::clock(0.1); check(plumes::TIME==0.0 && plumes::FRESH,"loop resets particle clock"); plumes::LOOP=false; plumes::RATE=1.0;
+	if arg_count()>2 {
+		var scene byte[>..]=[]; arg(2,scene); check(lang::load_file(scene[..]),"open Aurora"); frame(screen,0.07);
+		let count=edit::E.len; check(plumes::LIVE.len==5 && fx::alive_count()>0,"five active layers"); plumes::SOLO=edit::E[edit::find_name("Jet")].id; plumes::HALT=true;
+		play::start(CAM,scene[..]); check(!plumes::PAGE && plumes::SOLO<0 && !plumes::HALT,"preview controls do not affect play");
+		play::press("F"); check(!play::WON,"relay locked before all keys");
+		var report byte[>..]=[]; play::sim(report,"1 >KeyA,1 >KeyB,1.5 >KeyC"); play::press("F"); print(report[..]); check(play::WON && lang::get("score")==3.0,"collect three keys and power the relay"); play::stop(); frame(screen,0.07);
+		check(edit::E.len==count && edit::find_name("KeyA")>=0 && plumes::LIVE.len==5,"restore the level after play");
+	}
+	gfx::release(screen); editview::reset(); gfx::close();
+}
+```

@@ -46,6 +46,29 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Build a particle effect
+
+Open `Aurora.forge` and click **VFX** or press **Shift+4**. **F5** plays the level. Walk across the bridge to collect three keys and press **F** to activate the relay.
+
+- In **Stack**, choose **Pulse** and click **Solo**. The burst triggers **Glitter** when its particles expire. The eye mutes a layer in the saved game. Solo affects the preview. **W** toggles the move handles. **F** frames the emitter.
+- Choose a library preset and click **Add** to layer it at the selected emitter. With no emitters, Add places the first at the camera target. **Replace** changes a preset in place. **Ctrl+D** duplicates an emitter. **Delete** removes its effect and detaches dependent event layers. Undo restores the edit.
+- **Spawn** controls rate, burst size, lifetime and the point, sphere or box used to spawn particles. **Motion** controls launch speed, spread, tilt, gravity, drag, turbulence and collision with visible surfaces. **Draw** controls alpha or additive blending, stretch, ribbon trails and depth fading.
+- In **Lifetime**, drag the cyan radius or violet opacity points. Click a stop on the gradient to change its color. The four samples interpolate linearly across a particle's life. RGB values above one produce bright highlights.
+- In **Time**, specify a start delay, active duration and repeat period in seconds. Zero duration keeps the rate active. Zero repeat triggers a burst once. Click **Timeline** and drag the ruler to seek. Seeking backward resets the simulation and advances it again. The plus and minus buttons adjust the preview span. Space pauses or resumes. Use the step button to advance one frame.
+- For a second effect at each particle's death or impact, choose the source emitter and a library preset. Open **Time** and choose **On death** or **On hit**. Each source supports one child per event. On hit enables depth collision. The child controls particle count per event and inherited velocity. Event children cannot trigger another generation.
+
+### Compose locally
+
+Select **Local** and try `cyan comet rate 47 with pink pop on death and magic`. **Suggest** previews the stack. **Add at target** places it as a group with one undo step. Try the same request in Output Log or the local agent tool.
+
+```text
+vfxidea orange sparks with gold pop on hit and smoke
+vfxadd orange sparks with gold pop on hit and smoke
+help effects
+```
+
+The local signed 8-bit classifier selects from twelve presets. Join up to seven layers with `and` or `with`. Options include colors, `rate`, `burst`, `life`, `delay` and `every` with whole numbers. End a child layer with `on hit` or `on death`. The preview makes no scene edits. The GPU pool holds 65,536 particles across 32 emitter slots shared with weather and gameplay events. The Blast preset uses two slots. Depth collisions depend on what the camera can see.
+
 ## Paint a landscape
 
 Open `Autumn.forge` and press **Shift+3** or click **Foliage**. Choose a landscape on the left. Use the map to pan, **F** to fit and **Top** for an overhead view. Press **F5** to play Ember Vale and collect the three orange gems.
@@ -420,6 +443,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Build `hc/test/edit/effects_test.amni` and run the executable with a fresh scratch file path and `hc/apps/editor/Aurora.forge`. The test writes the scratch file. It checks effect settings, scene persistence, GPU spawn counts, child events, playback, history and the relay objective. Pass `offline` instead of the two paths to run the local suggestion checks alone.
 
 Run `hc hc/test/edit/grove_test.amni scratch.forge hc/apps/editor/Autumn.forge` with a fresh scratch path to check painting, promotion, GPU batches, surface updates, saving and the Ember Vale win. Use `offline` in place of the paths for the local foliage classifier.
 

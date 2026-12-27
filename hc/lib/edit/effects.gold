@@ -1,0 +1,297 @@
+use std
+into effects.amni
+```amni
+namespace effects;
+import std;
+import math;
+import gfx;
+import gfx.fx;
+import ui;
+import edit.scene;
+import edit.desk;
+import edit.studio;
+import edit.plumes;
+let PINK=0xe396ff; let AQUA=0x55e2ed; let PALETTE=[0xff7843,0xffcb57,0xeafa79,0x4dff9f,0x40e2ff,0x487aff,0x994dff,0xff58ae,0xffeeee];
+var LOCAL=false; var PLAN plumes::Node[>..]=[]; var PRIOR byte[>..]=[]; var IDS int[>..]=[]; var ASK byte[>..]=[]; var PICK=0; var TAB=0; var STOP=1; var DRAG= -1; var OWNER= -1; var PLOT=0; var ZOOM=0.0; var SCROLL=0; var SOLO=false; var MOVE=false; var SEEK=false; var WRITING=false; var START edit::Ent;
+fn choose(id int,sel int&) { sel=id; plumes::SOLO=if SOLO { sel } else { -1 }; if SOLO { plumes::refresh(); } }
+fn settle(cancel bool=false) {
+	if DRAG>=0 && (cancel || !gfx::mouse_down(1)) { if cancel && edit::idx(OWNER)>=0 { edit::set(START); } edit::drag_end(); if plumes::HALT || DRAG==7 { plumes::refresh(); } DRAG= -1; OWNER= -1; }
+	if cancel || !gfx::mouse_down(1) { SEEK=false; }
+}
+fn prepare(sel int&) {
+	IDS.clear(); var found=false;
+	for e in edit::E { if !plumes::active(e) { continue; } IDS.push(e.id); if e.id==sel { found=true; } }
+	if !found { choose(if IDS.len>0 { IDS[0] } else { -1 },sel); }
+	if plumes::SOLO!=sel && SOLO { plumes::SOLO=sel; plumes::restart(); }
+	WRITING=false;
+}
+fn focus(cam edit::Cam&,id int) {
+	if edit::idx(id)<0 { return; } let m=edit::world(id); cam.target=float3 { m.c3.x,m.c3.y+0.91,m.c3.z }; cam.eye=cam.target+float3 { 2.7,1.27,5.7 }; cam.up=float3 { 0.0,1.0,0.0 }; cam.ortho=0.0;
+}
+fn apply(i int,t plumes::Config,drag int=0) {
+	if i<0 || i>=edit::E.len { return; } var e=edit::E[i];
+	if !plumes::store(e,t) { desk::tell("No room for the edit. Move this effect to a separate FX actor."); return; }
+	if e.props[..]==edit::E[i].props[..] { return; }
+	commit(i,e,drag);
+}
+fn commit(i int,e edit::Ent,drag int) {
+	if DRAG<0 && gfx::mouse_down(1) { edit::drag_begin(); DRAG=drag; OWNER=e.id; START=edit::E[i]; }
+	edit::set(e); desk::DIRTY=true; if DRAG<0 && (plumes::HALT || drag==7) { plumes::refresh(); }
+}
+fn add(k int,sel int&,cam edit::Cam,copy bool) {
+	let i=edit::idx(sel); var e=edit::ent(edit::FX,edit::unique(plumes::NAMES[k])[..]); e.t=cam.target;
+	if i>=0 {
+		let a=edit::E[i]; let m=edit::world(a.id); e.t=float3 { m.c3.x,m.c3.y,m.c3.z };
+		if a.kind==edit::FX { e.parent=a.parent; e.t=a.t; e.r=a.r; } else { e.parent=a.id; e.t=float3 { 0.0,0.0,0.0 }; }
+	}
+	let t=if copy && i>=0 { plumes::read(edit::E[i]) } else { plumes::defaults(k) };
+	if !plumes::store(e,t) { return; } let id=edit::add(e); choose(id,sel); desk::DIRTY=true; plumes::restart(); plumes::HALT=false; prepare(sel);
+}
+fn event(sel int&,mode int,k int) {
+	let i=edit::idx(sel); if i<0 { return; } var parent=edit::E[i];
+	if plumes::signal(parent).mode!=0 { desk::tell("Choose a source emitter first."); return; }
+	let prior=plumes::receiver(sel,mode); if prior>=0 { choose(prior,sel); TAB=3; return; }
+	var e=edit::ent(edit::FX,edit::unique(str(parent.name[..min(parent.name.len,45)],if mode==1 { "_Death" } else { "_Hit" })[..])[..]); e.parent=sel;
+	if !plumes::store(e,plumes::defaults(k)) || !plumes::wire(e,plumes::Signal { mode,3,0.17 }) { return; }
+	var source=plumes::read(parent); let collide=mode==2 && source.v[43]<0.0;
+	if collide { source.v[43]=0.41; if !plumes::store(parent,source) { desk::tell("No room for collision settings."); return; } }
+	edit::begin(); if collide { edit::set(parent); } let id=edit::add(e); edit::commit();
+	choose(id,sel); TAB=3; desk::DIRTY=true; plumes::refresh(); prepare(sel);
+}
+fn detach(i int) {
+	let prev=edit::E[i]; var e=edit::placed(prev,-1,edit::world(prev.id)); let _ok=edit::put(e,"vchild",""); edit::set(e);
+}
+fn remove(id int) {
+	let i=edit::idx(id); if i<0 || !plumes::active(edit::E[i]) { return; }
+	edit::begin(); var e=edit::E[i]; var linked=false; for j in edit::E.len { if edit::E[j].parent!=id { continue; } if plumes::signal(edit::E[j]).mode>0 { detach(j); } else { linked=true; } }
+	if e.kind==edit::FX && !linked { edit::remove(id); }
+	else {
+		for g in plumes::GROUPS { let _drop=edit::put(e,g,""); }
+		let _sig=edit::put(e,"vchild",""); let _fx=edit::put(e,"fx",""); let _mute=edit::put(e,"vmute",""); if e.kind==edit::FX { e.kind=edit::GROUP; } edit::set(e);
+	}
+	edit::commit(); desk::DIRTY=true; plumes::refresh();
+}
+fn mute(id int) {
+	let i=edit::idx(id); if i<0 { return; } var e=edit::E[i]; let key="vmute";
+	if edit::put(e,key,if edit::has(e.props[..],key) { "" } else { key }) { edit::set(e); desk::DIRTY=true; plumes::refresh(); }
+}
+fn frame(c ui::Context,w int,cam edit::Cam&,sel int,wide bool&) {
+	let large=w>479; let mid=w>335;
+	studio::layout(c,31.0,[if large { 99 } else { 71 },35,35,if mid { 71 } else { -1 },if w>237 { 0 } else { -1 },if large { 87 } else { -1 },if large { 71 } else { -1 },35]);
+	if studio::tool(c,if large { if plumes::HALT { "play" } else { "stop" } } else { "" },if plumes::HALT { "Resume" } else { "Pause" },false) { plumes::HALT= !plumes::HALT; plumes::SEEK= -1.0; }
+	if studio::tool(c,"turn","",false) { plumes::restart(); plumes::HALT=false; }
+	if studio::tool(c,"step","",false) { plumes::seek(plumes::TIME+1.0/30.0); }
+	if mid && studio::tool(c,"","Loop",plumes::LOOP) { plumes::LOOP= !plumes::LOOP; }
+	if w>237 && studio::tool(c,"",if plumes::RATE==1.0 { "1x" } else if plumes::RATE==0.5 { "0.5x" } else { "0.25x" },false) { plumes::RATE=if plumes::RATE>0.25 { plumes::RATE*0.5 } else { 1.0 }; }
+	if large && studio::tool(c,"move","Move",MOVE) { MOVE= !MOVE; }
+	if large && studio::tool(c,"frame","Fit",false) { focus(cam,sel); }
+	if studio::tool(c,"wide","",wide) { wide= !wide; }
+}
+fn suggest() {
+	LOCAL=true; PRIOR.clear(); PRIOR.append(ASK[..]);
+	if !plumes::design(ASK[..],PLAN) { desk::tell("Try blue comet with pink sparks on death."); return; }
+	PICK=PLAN[0].t.k; desk::tell(str(PLAN.len," layers ready   /   Review before placing")[..]);
+}
+fn builder(c ui::Context,sel int&,cam edit::Cam&) {
+	desk::heading(c,"Local VFX suggestion",AQUA);
+	desk::row(c,43.0,1); ui::label_wrap(c,"Describe an effect or start from a recipe. Runs on your CPU.");
+	desk::row(c,29.0,1); WRITING=ui::edit_string(c,ui::EDIT_FIELD as int,ASK,ui::FILTER_DEFAULT as int)&1>0;
+	desk::row(c,29.0,1); if studio::tool(c,"spark","Suggest",true) || WRITING && gfx::key_pressed("Return") { suggest(); }
+	for label,n in ["Meteor shower","Forge sparks","Forest lights"] {
+		desk::row(c,27.0,1); if studio::tool(c,"",label) {
+			ASK.clear(); ASK.append(["cyan comet rate 47 with pink pop on death and magic","orange sparks with gold pop on hit and smoke","green fireflies and blue magic rate 31"][n]); suggest();
+		}
+	}
+	if ASK[..]!=PRIOR[..] { PLAN.clear(); }
+	if PLAN.len==0 { desk::row(c,73.0,1); ui::label_wrap(c,"Join layers with and. Use rate, burst, life, delay or every with whole numbers."); return; }
+	desk::heading(c,"Preview",PINK);
+	for p in PLAN { var summary byte[>..]=[]; plumes::describe(summary,p);
+		let color=if p.hue>=0 { plumes::COLORS[p.hue] } else { plumes::TINT[p.t.k] };
+		desk::row(c,31.0,1); let s,r=ui::widget(c); if s>0 {
+			studio::solid(c,r,3.0,desk::CARD); let x=if p.source>=0 { 27.0 as f32 } else { 11.0 as f32 };
+			studio::disc(c,r.x+x,r.y+15.0,9.0,color); studio::text(c,r,x+11.0,summary[..],studio::TEXT,13.0);
+		}
+	}
+	desk::row(c,33.0,1); if studio::tool(c,"plus","Add at target",true) {
+		let root=plumes::instantiate(PLAN[..],cam.target); if root<0 { desk::tell("GPU emitter limit reached"); return; }
+		choose(root,sel); desk::DIRTY=true; plumes::HALT=false; LOCAL=false; prepare(sel); desk::tell("Effect added   /   Ctrl + Z to undo");
+	}
+}
+fn stack(c ui::Context,sel int&,cam edit::Cam&,w int) {
+	studio::layout(c,29.0,[0,if w>215 { 79 } else { 59 },45]);
+	if studio::tool(c,if w>215 { "layers" } else { "" },"Stack",!LOCAL) { LOCAL=false; }
+	if studio::tool(c,if w>215 { "spark" } else { "" },"Local",LOCAL) { LOCAL=true; }
+	if studio::tool(c,"","Solo",SOLO) && sel>=0 { SOLO= !SOLO; choose(sel,sel); plumes::refresh(); }
+	if LOCAL { builder(c,sel,cam); return; }
+	let mp=gfx::mouse_pos(); for id in IDS {
+		let i=edit::idx(id); if i<0 { continue; } let e=edit::E[i]; let t=plumes::read(e); let on=id==sel; let sig=plumes::signal(e); let muted=edit::has(e.props[..],"vmute"); let col=if plumes::visible(e) { plumes::TINT[t.k] } else { studio::SOFT };
+		desk::row(c,37.0,1); let s,r=ui::widget(c); if s==0 { continue; }
+		studio::solid(c,r,4.0,if on { 0x2d354c } else if s==1 { studio::FILL } else { desk::CARD });
+		studio::solid(c,studio::box(r.x,r.y+5.0,3.0,r.h-10.0),1.0,col);
+		studio::text(c,studio::box(r.x,r.y,r.w-33.0,19.0),11.0,e.name[..],if on { studio::TEXT } else { 0xbed0e8 },14.0);
+		studio::text(c,studio::box(r.x,r.y+17.0,r.w-29.0,17.0),11.0,str(plumes::NAMES[t.k],"   /   ",if muted { str("Off") } else if sig.mode>0 { str(if sig.mode==1 { "Death" } else { "Hit" }," x",sig.count) } else if t.v[0]>0.0 { str(t.v[0] as int," /s") } else { str(t.v[1] as int," burst") })[..],col,12.0);
+		studio::icon(c,r.x+r.w-17.0,r.y+18.0,if muted { "hidden" } else { "eye" },if muted { studio::SOFT } else { studio::TEXT });
+		if studio::pressed(c,s) { if mp.x>=r.x+r.w-33.0 { mute(id); } else { choose(id,sel); } }
+	}
+	if sel>=0 {
+		desk::row(c,27.0,2); if studio::tool(c,"frame","Fit") { focus(cam,sel); }
+		if studio::tool(c,"","Duplicate") { add(PICK,sel,cam,true); }
+	}
+	desk::row(c,31.0,2); if studio::tool(c,"plus","Add",true) { add(PICK,sel,cam,false); }
+	if studio::tool(c,"","Replace") && sel>=0 { apply(edit::idx(sel),plumes::defaults(PICK)); plumes::restart(); plumes::HALT=false; }
+	for j in plumes::KEYS.len/2 {
+		desk::row(c,25.0,2); for b in 2 { let k=j*2+b; let state,r=ui::widget(c); if state==0 { continue; }
+			studio::solid(c,r,4.0,if PICK==k { 0x364369 } else if state==1 { studio::FILL } else { desk::CARD });
+			studio::disc(c,r.x+11.0,r.y+12.0,if PICK==k { 11.0 } else { 7.0 },plumes::TINT[k]);
+			studio::text(c,r,21.0,plumes::NAMES[k],if PICK==k { studio::TEXT } else { 0xbacade },if w>201 { 14.0 } else { 12.0 }); if studio::pressed(c,state) { PICK=k; }
+		}
+	}
+	desk::row(c,27.0,1); if studio::tool(c,"spark","Build from text") { LOCAL=true; ui::window_set_scroll(c,0,0); }
+}
+fn knob(c ui::Context,t plumes::Config&,i int,name const byte[:],step real,top real) bool {
+	studio::layout(c,27.0,[0,103]); studio::label(c,"",name,studio::SOFT);
+	let lo=if i==43 { 0.0 } else { plumes::LO[i] }; let hi=plumes::HI[i]; let scale=if i>=20 && i<=23 { 1000.0 } else { 1.0 }; var v=round(t.v[i]*1000.0)*scale/1000.0; if v!=floor(v) && v<hi*scale && v>lo { v+=if v<0.0 { -1.0e-9 } else { 1.0e-9 }; } var x=t.v[i] as f32; let key=str("##",name);
+	let typed=ui::property_double(c,key[..],lo*scale,v,hi*scale,step*scale,(step*scale*0.5) as f32);
+	desk::row(c,15.0,1); let mouse=ui::slider_float(c,lo as f32,x,max(top,t.v[i]) as f32,step as f32);
+	if typed || mouse { t.v[i]=if typed { v/scale } else { x as real }; return true; } false
+}
+fn links(c ui::Context,sel int&,e edit::Ent,s plumes::Signal) {
+	desk::heading(c,"Particle events",PINK); let parent=edit::idx(e.parent);
+	if s.mode==0 {
+		desk::row(c,29.0,1); studio::label(c,"spark",str("New layer   /   ",plumes::NAMES[PICK])[..],plumes::TINT[PICK]);
+		desk::row(c,29.0,2); for label,k in ["On death","On hit"] {
+			let on=plumes::receiver(e.id,k+1)>=0;
+			if studio::tool(c,if on { "right" } else { "plus" },label,on) { event(sel,k+1,PICK); return; }
+		}
+		desk::row(c,47.0,1); ui::label_wrap(c,"Hit events use visible depth. Adding a hit layer enables collision on this emitter.");
+	} else {
+		desk::row(c,29.0,1);
+		if parent>=0 && studio::tool(c,"layers",str(if s.mode==1 { "On death" } else { "On hit" },"   /   ",edit::E[parent].name[..])[..],true) { choose(e.parent,sel); return; }
+		var sig=s; var inherit=s.inherit as f32; var count=s.count as real;
+		studio::layout(c,29.0,[0,111]); studio::label(c,"","Particles per event",studio::SOFT); let typed=ui::property_double(c,"##count",1.0,count,32.0,1.0,0.5);
+		studio::layout(c,29.0,[127,0]); studio::label(c,"","Inherit velocity",studio::SOFT); let hit=ui::slider_float(c,0.0,inherit,1.0,0.01);
+		if hit || typed { sig.count=round(count) as int; sig.inherit=inherit as real; var copy=e; if plumes::wire(copy,sig) { commit(edit::idx(e.id),copy,7); } }
+		desk::row(c,29.0,1); if studio::tool(c,"","Detach from event") { detach(edit::idx(e.id)); desk::DIRTY=true; plumes::refresh(); }
+	}
+}
+fn details(c ui::Context,sel int&) {
+	let i=edit::idx(sel); if i<0 { desk::heading(c,"Choose an emitter",PINK); desk::row(c,55.0,1); ui::label_wrap(c,"Pick a preset in the library and click Add to place it at the camera target."); return; }
+	let e=edit::E[i]; var t=plumes::read(e); let sig=plumes::signal(e); let col=plumes::TINT[t.k]; var hit=false;
+	studio::layout(c,31.0,[0,57,29]); studio::label(c,"spark",e.name[..],col);
+	if studio::tool(c,"","Reset") { apply(i,plumes::defaults(t.k)); plumes::restart(); return; }
+	if studio::tool(c,"minus","") { remove(sel); return; }
+	desk::row(c,29.0,4); for tag,k in ["Spawn","Motion","Draw","Time"] { if studio::tool(c,"",tag,TAB==k) { TAB=k; } }
+	if TAB==0 {
+		desk::heading(c,"Emission",col); if sig.mode==0 { hit=knob(c,t,0,"Rate per second",1.0,1000.0) || hit; hit=knob(c,t,1,"Burst count",1.0,500.0) || hit; } else { desk::row(c,27.0,1); if studio::tool(c,"graph","Edit event",true) { TAB=3; } }
+		hit=knob(c,t,2,"Min life (s)",0.01,7.0) || hit; hit=knob(c,t,3,"Max life (s)",0.01,7.0) || hit;
+		desk::heading(c,"Spawn volume",col); desk::row(c,27.0,3);
+		for tag,n in ["Point","Sphere","Box"] { if studio::tool(c,"",tag,n==t.v[4] as int) { t.v[4]=n as real; if n>0 && t.v[5]+t.v[6]+t.v[7]==0.0 { for k in 5..8 { t.v[k]=0.5; } } hit=true; } }
+		if t.v[4]==1.0 { hit=knob(c,t,5,"Sphere radius",0.01,7.0) || hit; } else if t.v[4]>0.0 { for label,n in ["Half width","Half height","Half depth"] { hit=knob(c,t,5+n,label,0.01,7.0) || hit; } }
+	} else if TAB==1 {
+		desk::heading(c,"Launch",col); hit=knob(c,t,8,"Min speed",0.01,17.0) || hit; hit=knob(c,t,9,"Max speed",0.01,17.0) || hit; hit=knob(c,t,10,"Spread (rad)",0.01,3.2) || hit; hit=knob(c,t,11,"Tilt (deg)",1.0,180.0) || hit;
+		desk::heading(c,"Forces",col); for label,n in ["Gravity","Drag","Turbulence","Frequency"] { hit=knob(c,t,12+n,label,0.01,if n==0 { 3.0 } else { 7.0 }) || hit; }
+		var bounce=t.v[43]>=0.0; desk::row(c,27.0,1); if ui::checkbox_label(c,"Depth collision",bounce) { t.v[43]=if bounce { 0.47 } else { -1.0 }; hit=true; }
+		if bounce { hit=knob(c,t,43,"Bounce",0.01,1.0) || hit; }
+	} else if TAB==2 {
+		desk::heading(c,"Blending",col); desk::row(c,27.0,2); for label,n in ["Additive","Alpha"] { if studio::tool(c,"",label,t.v[16] as int==n) { t.v[16]=n as real; hit=true; } }
+		for label,n in ["Stretch","Ribbon trail","Soft depth"] { hit=knob(c,t,17+n,label,0.01,plumes::HI[17+n]) || hit; }
+	} else {
+		if sig.mode==0 { desk::heading(c,"Emitter timing",col); for label,n in ["Delay (s)","Active for (s)","Repeat every (s)"] { hit=knob(c,t,40+n,label,0.05,plumes::SPAN) || hit; }
+		desk::row(c,43.0,1); ui::label_wrap(c,"Zero duration emits continuously. Zero repeat fires a burst once.");
+		desk::row(c,27.0,1); if studio::tool(c,"film","Show timeline",PLOT==1) { PLOT=1; } }
+		links(c,sel,e,sig);
+	}
+	desk::heading(c,["Birth color","Early color","Late color","End color"][STOP],PINK);
+	desk::row(c,27.0,4); for k in 4 { if studio::tool(c,"",["Birth","1 / 3","2 / 3","End"][k],k==STOP) { STOP=k; } }
+	let b=24+STOP*4; desk::row(c,25.0,PALETTE.len);
+	for v in PALETTE { let s,r=ui::widget(c); if s>0 { studio::solid(c,r,4.0,v); } if studio::pressed(c,s) { let peak=max(1.0,max(t.v[b],max(t.v[b+1],t.v[b+2]))); for q in 3 { t.v[b+q]=peak*((v>>(8*(2-q)))&255) as real/255.0; } hit=true; } }
+	for label,n in ["Red","Green","Blue","Opacity","Radius (mm)"] { hit=knob(c,t,if n==4 { 20+STOP } else { b+n },label,if n==4 { 0.001 } else { 0.01 },if n<3 { 4.0 } else { 1.0 }) || hit; }
+	if hit { apply(i,t,if TAB==3 || TAB==0 && t.v[0]==0.0 { 7 } else { 0 }); }
+}
+fn tint(t const plumes::Config&,x real) int {
+	let index=min(2,(x*3.0) as int); let b=24+index*4; let f=x*3.0-index as real;
+	var rgb=0; var peak=1.0; var a=[0.0,0.0,0.0];
+	for k in 3 { a[k]=t.v[b+k]*(1.0-f)+t.v[b+4+k]*f; peak=max(peak,a[k]); }
+	for k in 3 { rgb=rgb*256+round(a[k]/peak*255.0) as int; } rgb
+}
+fn edges(c ui::Context,x f32,y f32,w f32,h f32,n int) {
+	for k in 5 { let yy=y+h*k as f32/4.0; ui::stroke_line(c,x,yy,x+w,yy,1.0,studio::rgb(0x273443)); }
+	for k in n+1 { let xx=x+w*k as f32/n as f32; ui::stroke_line(c,xx,y,xx,y+h,1.0,studio::rgb(0x314155)); }
+}
+fn curves(c ui::Context,i int,r ui::Rect,press bool) {
+	var t=plumes::read(edit::E[i]); let mp=gfx::mouse_pos(); let x=r.x+119.0; let y=r.y+17.0; let w=r.w-147.0; let h=r.h-73.0;
+	let top=if DRAG>0 { ZOOM } else { max(0.05,max(max(t.v[20],t.v[21]),max(t.v[22],t.v[23]))*1.27) };
+	edges(c,x,y,w,h,9);
+	for q in 2 {
+		let pos=r.y+3.0+q as f32*27.0; let color=if q==0 { AQUA } else { PINK };
+		studio::disc(c,r.x+13.0,pos+14.0,7.0,color);
+		studio::text(c,studio::box(r.x,pos,111.0,27.0),25.0,if q==0 { "Radius" } else { "Opacity" },color,14.0);
+	}
+	if h>83.0 { var a byte[>..]=[]; a.append(str(round(t.v[20+STOP]*1000.0) as int," mm")); studio::text(c,studio::box(r.x,r.y+55.0,111.0,25.0),13.0,a[..],studio::TEXT,13.0); }
+	let strip=y+h+11.0;
+	studio::text(c,studio::box(r.x,strip-5.0,109.0,27.0),11.0,"Color",studio::SOFT,14.0);
+	let n=max(7,(w/3.0) as int);
+	for j in n { studio::solid(c,studio::box(x+j as f32*w/n as f32,strip,w/n as f32+1.0,15.0),0.0,tint(t,j as real/n as real)); }
+	let near=clamp(round(((mp.x-x)/w) as real*3.0) as int,0,3);
+	if press && mp.x>=x-11.0 && mp.y>=strip-5.0 { STOP=near; TAB=2; }
+	var distance=15.0; var point= -1;
+	for k in 4 {
+		let xx=x+w*k as f32/3.0; let a=if k==STOP { studio::TEXT } else { 0x7183a0 };
+		studio::disc(c,xx,strip+7.5,if k==STOP { 18.0 } else { 13.0 },a); studio::disc(c,xx,strip+7.5,10.0,0x17202b);
+		studio::text(c,studio::box(xx-17.0,strip+19.0,51.0,20.0),0.0,["Birth","33%","67%","End"][k],a,12.0);
+	}
+	for q in 2 {
+		let color=if q==0 { AQUA } else { PINK }; var last=0.0 as f32;
+		for k in 4 {
+			let ix=if q==0 { 20+k } else { 27+k*4 }; let xx=x+w*k as f32/3.0; let yy=y+h-h*(t.v[ix]/(if q==0 { top } else { 1.0 })) as f32;
+			if k>0 { ui::stroke_line(c,xx-w/3.0,last,xx,yy,2.0,studio::rgb(color)); } last=yy;
+			let d=abs(xx-mp.x)+abs(yy-mp.y); if d<distance { distance=d; point=ix; }
+			studio::disc(c,xx,yy,if k==STOP { 15.0 } else { 11.0 },0x0c1219); studio::disc(c,xx,yy,if k==STOP { 11.0 } else { 7.0 },color);
+		}
+	}
+	if press && point>=0 && DRAG<0 { STOP=near; OWNER=edit::E[i].id; START=edit::E[i]; edit::drag_begin(); DRAG=point; ZOOM=top; }
+	if DRAG>=20 && DRAG<=39 && OWNER==edit::E[i].id && gfx::mouse_down(1) { t.v[DRAG]=clamp(((y+h-mp.y)/h) as real,0.0,1.0)*(if DRAG<24 { ZOOM } else { 1.0 }); apply(i,t); }
+}
+fn timeline(c ui::Context,r ui::Rect,state int,sel int&) {
+	let mp=gfx::mouse_pos(); let x=r.x+121.0; let y=r.y+27.0; let w=r.w-149.0; let h=r.h-33.0; let dy=29.0 as f32; let n=max(1,(h/dy) as int);
+	let press=studio::pressed(c,state);
+	if state==1 { SCROLL-=gfx::mouse_wheel() as int; } SCROLL=clamp(SCROLL,0,max(0,IDS.len-n));
+	edges(c,x,r.y,w,r.h,7); for k in 8 {
+		let tx=x+w*k as f32/7.0; var t byte[>..]=[]; edit::short(t,plumes::SPAN*k as real/7.0); t.append("s");
+		studio::text(c,studio::box(tx-7.0,r.y,35.0,23.0),0.0,t[..],studio::SOFT,12.0);
+	}
+	for row in min(n,IDS.len-SCROLL) {
+		let j=edit::idx(IDS[SCROLL+row]); if j<0 { continue; } let e=edit::E[j]; let t=plumes::read(e); let yy=y+dy*row as f32;
+		let color=if plumes::visible(e) { plumes::TINT[t.k] } else { 0x596175 };
+		studio::solid(c,studio::box(r.x,yy,r.w,dy-3.0),3.0,if sel==e.id { 0x293b51 } else { 0x1b2330 });
+		studio::text(c,studio::box(r.x,yy,117.0,dy-3.0),9.0,e.name[..],color,13.0);
+		let sig=plumes::signal(e); let parent=edit::idx(e.parent);
+		if sig.mode>0 { studio::text(c,studio::box(x,yy,w,dy-3.0),9.0,str(if sig.mode==1 { "Death" } else { "Hit" },"   /   ",if parent>=0 { edit::E[parent].name[..] } else { "Missing source" },"   x",sig.count)[..],color,13.0); }
+		var a=if sig.mode>0 { plumes::SPAN } else { t.v[40] }; let size=if t.v[41]>0.0 { t.v[41] } else { plumes::SPAN };
+		while a<plumes::SPAN {
+			let at=x+w*(a/plumes::SPAN) as f32; let len=w*(min(plumes::SPAN-a,size)/plumes::SPAN) as f32;
+			if t.v[0]>0.0 { studio::solid(c,studio::box(at,yy+9.0,max(1.0 as f32,len),7.0),3.0,color); }
+			if t.v[1]>0.0 { studio::disc(c,at,yy+13.0,15.0,0x0a111c); studio::disc(c,at,yy+13.0,11.0,color); }
+			if t.v[42]<=0.0 { break; } a+=t.v[42];
+		}
+		if press && mp.y>=yy && mp.y<yy+dy { choose(e.id,sel); TAB=3; }
+	}
+	if press && mp.x>=x && mp.y<y { SEEK=true; } else if press && mp.x>=x { plumes::seek(clamp(((mp.x-x)/w) as real,0.0,1.0)*plumes::SPAN); }
+	if SEEK { plumes::seek(clamp(((mp.x-x)/w) as real,0.0,1.0)*plumes::SPAN); }
+	let at=x+w*clamp((plumes::TIME/plumes::SPAN) as f32,0.0 as f32,1.0 as f32);
+	studio::solid(c,studio::box(at-1.0,r.y,2.0,r.h),0.0,studio::AMBER);
+}
+fn shelf(c ui::Context,w int,h int,sel int&) {
+	let wide=w>775; let line=PLOT==1; studio::layout(c,29.0,[if wide { 145 } else { -1 },87,91,0,if line { 31 } else { -1 },if line { 31 } else { -1 },if wide { 143 } else { -1 },93]);
+	if wide { studio::label(c,"spark","Particle editor",PINK); }
+	for label,k in ["Lifetime","Timeline"] { if studio::tool(c,"",label,PLOT==k) { PLOT=k; } }
+	studio::label(c,"",if plumes::FULL { "GPU emitter limit" } else if plumes::CONFLICT { "Check event source" } else if PLOT==1 { if w>735 { "Click to seek" } else { "Seek" } } else if w>597 { "Drag a point or select a color stop" } else { "Drag a point" },if plumes::FULL || plumes::CONFLICT { studio::RED } else { studio::SOFT });
+	if line { if studio::tool(c,"minus","") { plumes::SPAN=max(3.5,plumes::SPAN*0.5); } if studio::tool(c,"plus","") { plumes::SPAN=min(112.0,plumes::SPAN*2.0); } }
+	if wide { studio::label(c,"",str(plumes::LIVE.len," GPU emitters")[..],studio::TEAL); }
+	studio::label(c,"",desk::timecode(plumes::TIME)[..],studio::AMBER);
+	desk::row(c,max(91,h-47) as f32,1); let s,r=ui::widget(c); if s==0 { return; } studio::solid(c,r,5.0,desk::GRAPH);
+	let i=edit::idx(sel);
+	if i<0 { studio::text(c,r,23.0,"Add an emitter to start editing.",studio::SOFT,15.0); return; }
+	if PLOT==0 { curves(c,i,r,studio::pressed(c,s)); } else { timeline(c,r,s,sel); }
+}
+```

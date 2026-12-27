@@ -9,6 +9,7 @@ import gfx;
 import gfx.linalg;
 import gfx.sdf_font;
 import gfx.fx;
+import edit.plumes;
 import physics;
 import physics.mover;
 import nav.mesh;
@@ -156,14 +157,14 @@ fn start(cam edit::Cam, doc const byte[:]) {
 	if ON { return; } NOW.clear(); KEEP.clear(); lang::BAG.clear(); lang::VARS.clear(); DOC.clear(); DOC.append(doc); edit::shelve(KEPT); CAM = cam; ON = true; begin();
 }
 fn begin() {
-	takes::start();
+	plumes::enter(false); plumes::clear(); takes::start();
 	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
 	var d = physics::WorldDef {}; d.gravity = float3 { 0.0, gravity() as f32, 0.0 }; d.hit_event_threshold = 1.5; W = physics::create_world(d); editview::STILL = false; editview::sync(); editview::STILL = true;
 	for m in editview::SPOTS { var b = physics::BodyDef {}; b.position = float3 { m.c3.x, m.c3.y, m.c3.z }; let s = mag(float3 { m.c1.x, m.c1.y, m.c1.z }) as f32; let _s = physics::create_capsule_shape(physics::create_body(W, b), physics::ShapeDef {}, physics::Capsule { center1: float3 { 0.0, 0.2, 0.0 }, center2: float3 { 0.0, s * 3.0, 0.0 }, radius: s * 0.17 }); }
 	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && !takes::bookmark(e) && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0); takes::advance(CAM,T); pulses();
 }
 fn wipe() { takes::release(CAM); takes::finish(); for h in HUMS { audio::stop(h.v); } HUMS.clear(); physics::destroy(W); ACTS.clear(); }
-fn stop() { if !ON { return; } wipe(); ON = false; editview::STILL = false; HELD = false; if LOUD { audio::stop_all(); } edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
+fn stop() { if !ON { return; } wipe(); plumes::clear(); ON = false; editview::STILL = false; HELD = false; if LOUD { audio::stop_all(); } edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
 fn kept(all const lang::Var[:], name const byte[:]) bool { for v in all { if v.name[..] == name { return true; } } false }
 fn passing(n const byte[:]) bool { n == "time" || n == "win" || n == "lose" || n == "speed" }
 fn again(file const byte[:]) {
