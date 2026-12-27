@@ -1,0 +1,224 @@
+use std
+into surface.amni
+```amni
+namespace surf;
+import std;
+import math;
+import os;
+import noise.noise;
+import texgen.texgen;
+import gfx.codec_png;
+import edit.scene;
+import edit.idea;
+let LABEL=["Noise","Cells","Cracks","Brick","Checker","Bands","Rings","Weave","Value","Invert","Threshold","Contrast","Blend","Add","Multiply","Difference","Warp","Min","Max"];
+let INPUTS=[0,0,0,0,0,0,0,0,0,1,1,1,2,2,2,2,2,2,2];
+let SOCKET=["Base color","Height","Roughness","Metallic","Emission"];
+let TITLES=["Caldera","Turquoise","Porcelain","Oxidized","Carbon","Timber","Prism","Obsidian","Gilded","Glacier","Sandstone","Circuit"];
+let STYLES=[
+	idea::Style { "lava","volcanic molten ember caldera magma fire glowing cracks volcano basalt" },
+	idea::Style { "turquoise","malachite jade teal green mineral emerald stone agate verdigris veins" },
+	idea::Style { "porcelain","white marble ceramic glazed ivory quartz polished bathroom veins china" },
+	idea::Style { "copper","verdigris rust rusty oxidized patina corroded bronze weathered metal" },
+	idea::Style { "carbon","fiber weave fabric woven black cloth composite textile twill" },
+	idea::Style { "wood","wooden cedar oak walnut pine planks timber tree grain floor bark" },
+	idea::Style { "prism","iridescent purple violet neon rainbow stripes gradient holographic oil" },
+	idea::Style { "obsidian","black dark stone rocky cliff rock asteroid charcoal granite" },
+	idea::Style { "gold","golden gilded gold leaf brass ornamental antique treasure kintsugi" },
+	idea::Style { "ice","frozen frost blue glacier cracks frosted crystal snow winter arctic" },
+	idea::Style { "sand","sandstone desert dunes sandstone beach rock sediment windswept" },
+	idea::Style { "circuit","grid circuit board cyan circuitry tech panel sci fi city cyberpunk" }];
+var MODEL=idea::Rank {};
+let LIMIT=17;
+struct Op { mode int, a int, b int, p int, q int, x int, y int }
+struct Graph { count int, nodes Op[18], links int[5], colors int[3], rough int, metal int, depth int, glow int, scale int }
+struct Maps { base byte[>..]=[], normal byte[>..]=[], orm byte[>..]=[], light byte[>..]=[], fields f32[>..]=[] }
+fn suggest(t const byte[:]) int {
+	if t.len==0 || t.len>375 || contains(t,";") { return -1; }
+	let words=idea::words(t); for w in words { if w[..]=="no" || w[..]=="without" || w[..]=="not" { return -1; } }
+	let y=idea::scores(MODEL,false,words[..],STYLES[..]); idea::winner(y[..])
+}
+fn order(g const Graph&,out int[>..]&) bool {
+	out.clear(); if g.count<0 || g.count>LIMIT { return false; }
+	for id in g.links { if id<0 || id>g.count { return false; } }
+	for i in 1..g.count+1 {
+		let n=g.nodes[i];
+		if n.mode<0 || n.mode>=LABEL.len || n.a<0 || n.a>g.count || n.b<0 || n.b>g.count || n.p<0 || n.p>100 || n.q<0 || n.q>100 || abs(n.x)>4095 || abs(n.y)>4095 { return false; }
+		if INPUTS[n.mode]<2 && n.b!=0 || INPUTS[n.mode]<1 && n.a!=0 { return false; }
+	}
+	var done=[false;18]; done[0]=true;
+	while out.len<g.count {
+		let start=out.len; for i in 1..g.count+1 { let node=g.nodes[i]; if !done[i] && done[node.a] && done[node.b] { done[i]=true; out.push(i); } }
+		if start==out.len { return false; }
+	}
+	true
+}
+fn valid(g const Graph&) bool {
+	for v in g.colors { if v<0 || v>0xffffff { return false; } }
+	for v in [g.rough,g.metal,g.depth,g.glow,g.scale] { if v<0 || v>100 { return false; } }
+	var ids int[>..]=[]; g.scale>0 && order(g,ids)
+}
+fn append(g Graph&,mode int,p int,q int,x int,y int,a int=0,b int=0) int {
+	if g.count>=LIMIT || mode<0 || mode>=LABEL.len { return 0; }
+	let next=g.count+1; g.nodes[next]=Op { mode,a,b,p,q,x,y }; g.count=next;
+	if !valid(g) { g.count-=1; return 0; } next
+}
+fn connect(g Graph&,src int,dest int,port int) bool {
+	if src<0 || src>g.count || dest<0 || dest>g.count || port<0 { return false; }
+	if dest==0 { if port>=g.links.len { return false; } g.links[port]=src; return true; }
+	if port>=INPUTS[g.nodes[dest].mode] { return false; } let old=g.nodes[dest];
+	if port==0 { g.nodes[dest].a=src; } else { g.nodes[dest].b=src; }
+	if !valid(g) { g.nodes[dest]=old; return false; } true
+}
+fn reindex(i int,cut int) int { if i==cut { 0 } else if i>cut { i-1 } else { i } }
+fn remove(g Graph&,cut int) bool {
+	if cut<1 || cut>g.count { return false; }
+	for j in cut..g.count { g.nodes[j]=g.nodes[j+1]; }
+	g.count-=1;
+	for i in 1..g.count+1 { g.nodes[i].a=reindex(g.nodes[i].a,cut); g.nodes[i].b=reindex(g.nodes[i].b,cut); }
+	for i in g.links.len { g.links[i]=reindex(g.links[i],cut); } true
+}
+fn encode(g const Graph&,layout bool=true) byte[>..] {
+	var s=str("1/",g.colors[0],",",g.colors[1],",",g.colors[2],"/",g.rough,",",g.metal,",",g.depth,",",g.glow,",",g.scale);
+	for id in g.links { s.append(str(",",id)[..]); }
+	for i in 1..g.count+1 { let n=g.nodes[i]; s.append(str("/",n.mode,",",n.a,",",n.b,",",n.p,",",n.q)[..]); if layout { s.append(str(",",n.x,",",n.y)[..]); } }
+	s
+}
+fn cache_key(g const Graph&) byte[>..] { var copy_=g; copy_.glow=0; copy_.scale=1; return encode(copy_,false) }
+fn numbers(t const byte[:],a int[>..]&,count int) bool {
+	a.clear(); for part in split(t,44) { if part.len==0 || part.len>8 { return false; } let v,ok=parse_int(part); if !ok { return false; } a.push(v); }
+	a.len==count
+}
+fn decode(t const byte[:],out Graph&) bool {
+	if t.len<21 || t.len>472 { return false; }
+	let parts=split(t,47); if parts.len<3 || parts.len>LIMIT+3 || parts[0]!="1" { return false; }
+	var a int[>..]=[]; var g=default<Graph>();
+	if !numbers(parts[1],a,3) { return false; } g.colors=[a[0],a[1],a[2]];
+	if !numbers(parts[2],a,10) { return false; }
+	g.rough=a[0]; g.metal=a[1]; g.depth=a[2]; g.glow=a[3]; g.scale=a[4]; for j in 5 { g.links[j]=a[j+5]; }
+	for j in 3..parts.len { if !numbers(parts[j],a,7) { return false; } g.count+=1; g.nodes[g.count]=Op { a[0],a[1],a[2],a[3],a[4],a[5],a[6] }; }
+	if !valid(g) { return false; } out=g; true
+}
+fn apply(e edit::Ent&,g const Graph&) bool {
+	if !(edit::solid(e.kind) || e.kind==edit::MODEL) || !valid(g) { return false; }
+	let v=encode(g); edit::put(e,"surface",str("surface:",v[..])[..])
+}
+fn preset(which int) Graph {
+	let k=clamp(which,0,TITLES.len-1);
+	var g=default<Graph>(); g.scale=10; g.rough=71; g.depth=31;
+	let colors=[[0x120d19,0x472837,0xff8129],[0x032432,0x06a6a9,0xd6ffe4],[0x394053,0xc6cdd9,0xfff9eb],[0x053832,0x51af91,0xe49054],[0x090e19,0x293747,0x8590a0],[0x240e0a,0x8f4525,0xffc17a],[0x24144e,0x9948ff,0x4effdd],[0x080912,0x303342,0x747789],[0x19151e,0x5c452b,0xffda73],[0x02275c,0x45a5e1,0xc8fbff],[0x602714,0xce8144,0xffde92],[0x081121,0x0d4265,0x28f9e8]];
+	g.colors=colors[k];
+	let kind=[2,5,5,0,7,5,5,1,2,2,5,3]; let freq=[7,5,3,4,13,15,4,9,5,5,7,5];
+	let param=[17,71,75,71,33,17,27,11,9,13,21,7];
+	let amp=[11,41,57,23,9,17,31,33,17,41,13,7];
+	let cutoff=[57,51,31,53,45,53,51,51,75,51,47,47];
+	let soft=[11,49,17,13,31,45,47,47,7,17,37,11];
+	let gain=[77,73,79,73,83,77,73,79,83,79,73,85];
+	let _a=append(g,kind[k],freq[k],param[k],21,13);
+	let _b=append(g,0,if k==3 { 13 } else { 5 },if k==5 { 47 } else { 59 },21,151);
+	let _c=append(g,if k==3 || k==4 || k==7 || k==11 { 12 } else { 16 },amp[k],27,247,13,1,2);
+	let _d=append(g,10,cutoff[k],soft[k],475,13,3);
+	let _e=append(g,12,gain[k],0,475,151,2,4);
+	g.links=[5,3,2,0,0];
+	if k==0 || k==8 || k==9 || k==11 { g.links[1]=5; }
+	if k==0 || k==9 { g.links[4]=4; g.glow=if k==0 { 51 } else { 11 }; }
+	if k==3 || k==8 { g.links[3]=4; g.metal=97; }
+	if k==4 || k==6 { g.metal=77; g.rough=43; g.depth=11; }
+	if k==1 || k==2 || k==5 || k==10 { g.depth=9; g.rough=if k==2 { 23 } else { 57 }; }
+	if k==11 { let _f=append(g,9,0,0,247,151,1); g.links[4]=6; g.glow=51; g.metal=57; }
+	g
+}
+fn ease(t real) real { t*t*(3.0-2.0*t) }
+fn noise_map(values f32[>..]&,at int,n int,f int,detail int) {
+	var cells f32[>..]=[]; var weight=1.0; var sum=0.0;
+	for pass in 5 {
+		let w=f<<pass; if pass>0 && (w>n || weight<0.01) { break; }
+		cells.clear(); cells.resize(w*w,0.0);
+		for j in w*w { cells[j]=((noise::hash3(177,j,w,77)&65535) as f32)/65535.0; }
+		for y in n {
+			let v=y as real*w as real/n as real; let row=v as int; let a=row*w; let b=(row+1)%w*w; let fy=ease(v-row as real) as f32;
+			for x in n {
+				let u=x as real*w as real/n as real; let i=u as int; let j=(i+1)%w; let fx=ease(u-i as real) as f32;
+				let p=cells[a+i]+fx*(cells[a+j]-cells[a+i]); let q=cells[b+i]+fx*(cells[b+j]-cells[b+i]);
+				values[at+y*n+x]+=(p+fy*(q-p))*weight as f32;
+			}
+		}
+		sum+=weight; weight*=detail as real*0.009;
+	}
+	let k=1.0 as f32/sum as f32; for i in n*n { values[at+i]*=k; }
+}
+fn cracks(u real,v real,f int,width real) real {
+	let x=u*f as real; let y=v*f as real; var a=7.0; var b=7.0;
+	for j in -1..2 { for i in -1..2 {
+		let ix=x as int+i; let iy=y as int+j; let h=noise::hash3(7,(ix+f)%f,(iy+f)%f,0);
+		let dx=x-ix as real-0.17-(h&65535) as real*0.00001; let dy=y-iy as real-0.17-((h>>16)&65535) as real*0.00001;
+		let r=dx*dx+dy*dy; if r<a { b=a; a=r; } else { b=min(b,r); }
+	} }
+	max(0.0,1.0-(sqrt(b)-sqrt(a))/max(0.01,width))
+}
+fn pattern(k int,u real,v real,f int,t real) real {
+	let x=u*f as real; let y=v*f as real; let tau=6.283185307179586;
+	if k==1 { return texgen::cell_dist(11,f as real,u,v); }
+	if k==2 { return cracks(u,v,f,t); }
+	if k==3 { return texgen::brick(f as real,(f*2) as real,t*0.47,0.05,u,v); }
+	let odd=((x*2.0) as int+(y*2.0) as int)%2==1;
+	if k==4 { return if odd { 1.0 } else { t }; }
+	if k==5 { return 0.5+0.5*sin(tau*(x+v*round(t*f as real))); }
+	if k==6 { let a=u-0.5; let b=v-0.5; return 0.5+0.5*cos(tau*(sqrt(a*a+b*b)*f as real+t)); }
+	let q=if odd { y } else { x }; let s=abs(sin(tau*q)); (0.85+0.15*sin(tau*q*11.0))*s*(if odd { 1.0 } else { 1.0-t })
+}
+fn fields(g const Graph&,n int,values f32[>..]&) bool {
+	var ids int[>..]=[]; if !order(g,ids) || n<1 || n>2048 { return false; }
+	let area=n*n; values.clear(); values.resize((g.count+1)*area,0.0);
+	for i in ids {
+		let node=g.nodes[i]; let at=i*area; let k=node.mode; let a=node.a*area; let b=node.b*area; let f=max(1,node.p);
+		let p=node.p as real/100.0; let t=node.q as real/100.0;
+		if k==0 { noise_map(values,at,n,f,node.q); continue; }
+		if k<8 { for y in n { for x in n { values[at+y*n+x]=pattern(k,x as real/n as real,y as real/n as real,f,t) as f32; } } continue; }
+		if k==16 {
+			for j in area {
+				let x=j%n; let y=j/n; let dx=values[b+j]-0.5; let dy=values[b+(j+area/3+n/3)%area]-0.5;
+				let sx=n as real+x as real+p*n as real*dx as real; let sy=n as real+y as real+p*n as real*dy as real;
+				let x0=sx as int%n; let x1=(x0+1)%n; let y0=sy as int%n*n; let y1=(y0+n)%area;
+				let fx=(sx-floor(sx)) as f32; let fy=(sy-floor(sy)) as f32;
+				let l=values[a+y0+x0]*(1.0-fx)+values[a+y0+x1]*fx;
+				let h=values[a+y1+x0]*(1.0-fx)+values[a+y1+x1]*fx;
+				values[at+j]=l+(h-l)*fy;
+			}
+			continue;
+		}
+		for j in area {
+			let l=values[a+j] as real; let h=values[b+j] as real;
+			let v=match k { 8=>p,9=>1.0-l,10=>ease(clamp((l-p)/max(0.001,t*2.0)+0.5,0.0,1.0)),11=>(l-0.5)*(p*5.0)+t,12=>l+(h-l)*p,13=>l+h*p,14=>l*h,15=>abs(l-h),17=>min(l,h),_=>max(l,h) };
+			values[at+j]=clamp(v,0.0,1.0) as f32;
+		}
+	}
+	true
+}
+fn chan(v real) byte { clamp(round(v*255.0) as int,0,255) as byte }
+fn ramp(g const Graph&,v real,part int) byte {
+	let stop=if v<0.5 { 0 } else { 1 }; let bit=8*(2-part); let a=(g.colors[stop]>>bit)&255; let b=(g.colors[stop+1]>>bit)&255;
+	round(a as real+(b-a) as real*(2.0*v-stop as real)) as byte
+}
+fn bake(g const Graph&,n int,m Maps&) bool {
+	if !valid(g) || !fields(g,n,m.fields) { return false; }
+	let size=n*n; let al=g.links[0]*size; let height=g.links[1]*size; let rough=g.links[2]*size; let metal=g.links[3]*size; let emit=g.links[4]*size;
+	m.base.resize(size*4,255); m.orm.resize(size*4,255); m.light.resize(size*4,255);
+	texgen::normal_map(m.fields[height..height+size],n,n,g.depth as real*n as real*0.00077,m.normal);
+	for i in size {
+		let value=if al==0 { 0.5 } else { m.fields[al+i] as real }; let j=i*4;
+		for part in 3 { let c=ramp(g,value,part); m.base[j+part]=c; m.light[j+part]=round(c as real*m.fields[emit+i] as real) as byte; }
+		m.orm[j]=chan(if height==0 { 1.0 } else { 0.79+0.21*m.fields[height+i] as real });
+		m.orm[j+1]=chan(g.rough as real*0.01*(if rough==0 { 1.0 } else { 0.37+0.63*m.fields[rough+i] as real }));
+		m.orm[j+2]=chan(g.metal as real*0.01*(if metal==0 { 1.0 } else { m.fields[metal+i] as real }));
+	}
+	true
+}
+fn export_maps(g const Graph&,stem const byte[:],n int) bool {
+	if stem.len==0 { return false; }
+	let suffix=["_BaseColor.png","_Normal.png","_ORM.png","_Emissive.png"];
+	for tail in suffix { if file_mtime(str(stem,tail)[..])>=0 { return false; } }
+	var m=Maps {}; if !bake(g,n,m) { return false; }
+	for tail,i in suffix { var raw byte[>..]=[]; codec_png::encode(n,n,4,if i==0 { m.base[..] } else if i==1 { m.normal[..] } else if i==2 { m.orm[..] } else { m.light[..] },raw); if !write_file_atomic(str(stem,tail)[..],raw[..]) { return false; } }
+	true
+}
+```

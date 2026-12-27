@@ -233,6 +233,20 @@ Choose an event on the right. Pick an action to append it or select a card to in
 
 Select **Meridian** and choose **Material**. Pick the base or layer input and a texture thumbnail. Drag a number horizontally to change it. Drag its output pin to a surface socket to swap inputs of the same type. Right click to clear an input. Copy a surface, select another mesh and paste to transfer its appearance. This graph edits Forge's built-in material channels.
 
+### Procedural materials
+
+Open [Crucible](Crucible.forge) and choose **Material**. The three spheres use Caldera, Turquoise and Gilded. Press **F5** to play. Walk along the bridge to collect the three shards and press **F** to ignite the forge.
+
+1. Pick a mesh in the viewport or choose **Meshes**. **Solo** isolates the mesh and focuses the camera. Toggle it again to restore your view. Click a preset to apply it. **Restore original channels** removes the graph and reveals the mesh's earlier textures. Dropping a new base texture from Level replaces the graph. Both changes support undo.
+2. Choose **Local** and type `rusty copper`. **Suggest** uses a CPU classifier to select one of twelve editable recipes. Review the swatch and click **Apply**. The command equivalents are `matidea rusty copper`, `matset Crucible rusty copper` and `matset Crucible off`. A paused agent can still preview recipes.
+3. Select a node. **Add node** opens the list of patterns, adjustments and combinations. New filters use the selected node as their first input. Drag from an output dot to an input. Right-click an input to disconnect it. The **Node** inspector also lets you route a value directly to one or more outputs. Forge rejects cycles.
+4. Drag a card to move it. Use **Ctrl+D** to duplicate a node or **Delete** to remove one. Pan with the middle mouse button and zoom with the wheel. **Fit** frames the graph. **Arrange** sorts nodes into columns by dependency. **Ctrl+Z** undoes an edit. Node positions travel with the mesh.
+5. Under **Surface**, select a color stop and pick a swatch or adjust its RGB channels. Base color samples the ramp. Height drives normal and occlusion. Roughness and metallic use the connected values as masks. Emission multiplies the base color by its mask and uses the emission slider for intensity. Tiling uses tenths.
+6. Open **Project** in the viewport toolbar. Name the graph using letters, digits, underscores or hyphens and choose **Save as new**. This writes `Content/Materials/<name>.hmat` and preserves existing files. Choose a saved swatch to apply an independent copy to a mesh. The level embeds the graph, so the player needs no external recipe file.
+7. Under **Maps**, choose 256, 512 or 1024 pixels and **Export PNG maps**. The four files appear in the project folder with a shared prefix. The packed map stores occlusion in red, roughness in green and metallic in blue. The emissive map contains the masked color before the intensity multiplier.
+
+Graphs support up to 17 scalar nodes within each mesh's 480-byte property budget. Long scripts and other gameplay properties can leave less room. The editor and player bake 256-pixel maps on the CPU, share identical results and reuse texture storage. Changing card positions leaves the texture cache intact. The graph supports the listed operations and five output sockets. It does not compile custom shaders.
+
 ### Sequence
 
 Choose **Run** or drag across the ruler to preview. **Repeat** loops this preview. Scrubbing never fires gameplay events. Click a diamond to inspect a key. Drag it to change its time. The arrows beside Run step between keys. Use the zoom controls to change the visible time range. Scroll the track list when it overflows.
@@ -443,6 +457,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Build `hc/test/edit/surface_test.amni` and run the executable with an unused file prefix in an empty scratch folder and the path to `hc/apps/editor/Crucible.forge`. The test writes a scene, four PNGs and a project subfolder. It checks graph validation, undo, library operations, texture caching, rendering and the playable objective. Pass `offline` as the sole argument to run just the local classifier tests.
 
 Build `hc/test/edit/effects_test.amni` and run the executable with a fresh scratch file path and `hc/apps/editor/Aurora.forge`. The test writes the scratch file. It checks effect settings, scene persistence, GPU spawn counts, child events, playback, history and the relay objective. Pass `offline` instead of the two paths to run the local suggestion checks alone.
 

@@ -63,7 +63,7 @@ fn candidate(mode int,sel int) int {
 	for e in edit::E { if edit::note(e.kind) || takes::target(e)!=takes::NONE { continue; }
 		var rank = -1;
 		if mode==LOGIC { var keys byte[..64][>..] = []; wires::events(e,keys); rank = if keys.len>0 { 10+keys.len+(if edit::has(e.props[..],"key.F") { 10 } else { 0 }) } else if mesh(e) { 1 } else { 0 }; }
-		if mode==MATERIAL && mesh(e) { rank = if edit::has(e.props[..],"tex") && e.kind!=edit::PLANE { 5 } else if edit::solid(e.kind) { 3 } else { 1 }; }
+		if mode==MATERIAL && mesh(e) { rank = if edit::has(e.props[..],"surface") { 7 } else if edit::has(e.props[..],"tex") && e.kind!=edit::PLANE { 5 } else if edit::solid(e.kind) { 3 } else { 1 }; }
 		if rank>score { score=rank; best=e.id; }
 	}
 	best
@@ -190,9 +190,10 @@ fn sample(c ui::Context,tex gfx::Texture,r ui::Rect,k int) {
 	let n=library::COLS; let w=library::WIDTH; let h=library::HEIGHT; let img=ui::subimage_id(tex.id,(n*w) as u16,(library::rows()*h) as u16,ui::rect(k%n*w,k/n*h,w,h)); let width=min(r.w,r.h*w as f32/h as f32); let height=width*h as f32/w as f32; ui::draw_image(c,studio::box(r.x+(r.w-width)*0.5,r.y+(r.h-height)*0.5,width,height),img,studio::rgb(0xffffff));
 }
 fn update(e edit::Ent) { spline::change(e); DIRTY=true; }
-fn copy_surface(c ui::Context,id int,tex gfx::Texture) {
+fn copy_surface(c ui::Context,id int,tex gfx::Texture,only bool=false) {
 	let i=edit::idx(id); if i<0 || !mesh(edit::E[i]) { row(c,45.0,1); ui::label_wrap(c,"Select a shape or model to edit its surface."); return; } var e=edit::E[i];
 	row(c,29.0,2); if ui::button_label(c,"Copy surface") { COPIED=true; CLIP=e; tell("Select another mesh and paste its surface"); } if ui::button_label(c,"Paste surface") { if COPIED && wires::transfer(id,CLIP) { DIRTY=true; tell("Surface applied"); } else { tell("Copy a surface first"); } }
+	if only { return; }
 	row(c,29.0,2); for k in 2 { if studio::tool(c,"",wires::NAMES[k],MAT==k) { MAT=k; } }
 	var found int[>..]=[]; for a,j in library::ITEMS { if a.tex.len>0 { found.push(j); } }
 	let pages=max(1,(found.len+8)/9); studio::layout(c,25.0,[31,0,31]);

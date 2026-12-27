@@ -13,6 +13,7 @@ import edit.layout;
 import edit.soil;
 import edit.grove;
 import edit.plumes;
+import edit.surface;
 import edit.view;
 import edit.kits;
 import edit.people;
@@ -22,6 +23,7 @@ struct Knob { k byte[..24], v byte[..120] }
 struct Var { name byte[..32], v real }
 struct Word { key const byte[:], use const byte[:], about const byte[:] }
 let WORDS = [
+	Word { "surface","look","surface:graph stored by the Material editor or matset" },
 	Word { "tube","look","tube:torus cross section as a fraction of its diameter" },
 	Word { "vchild","effects","vchild:death|hit,count,inherit on a child of an emitter" },Word { "vemit","effects","vemit:rate,burst,minLife,maxLife" },Word { "vshape","effects","vshape:point0|sphere1|box2,x,y,z" },Word { "vpush","effects","vpush:minSpeed,maxSpeed,spreadRadians,tiltDegrees" },Word { "vforce","effects","vforce:gravity,drag,curl,frequency" },Word { "vdraw","effects","vdraw:alpha,stretch,trail,softness" },Word { "vradius","effects","vradius:start,early,late,end" },Word { "vtint0","effects","vtint0:red,green,blue,opacity at birth" },Word { "vtint1","effects","vtint1:red,green,blue,opacity at one third" },Word { "vtint2","effects","vtint2:red,green,blue,opacity at two thirds" },Word { "vtint3","effects","vtint3:red,green,blue,opacity at death" },Word { "vclock","effects","vclock:start,duration,repeat,bounce (-1 disables collision)" },Word { "vmute","effects","disable emission" },
 	Word { "brush","terrain","brush:tool,radius,strength,softness,height" },Word { "sweep","terrain","sweep:x,z|x,z" },Word { "foliage","terrain","foliage:tool,types,density,seed,align,solid,radius,gap,minscale,maxscale,slope,low,high,fade" },
@@ -131,6 +133,7 @@ fn tokens(e edit::Ent&, t const byte[:], fresh bool) bool {
 		else if c == 33 { let _d = edit::put(e, r, ""); }
 		else if starts_with(w, "name:") { var u = edit::unique(w[5..]); e.name = u[..min(u.len, 64)]; }
 		else if is_file(w) && !contains(w, ":") { e.asset = w[..min(w.len, 240)]; }
+		else if w=="surface" || starts_with(w,"surface:") { var g=default<surf::Graph>(); if w.len<=8 || !surf::decode(w[8..],g) || !surf::apply(e,g) { ok=fail("invalid material graph or insufficient property space"); } }
 		else if known(w) { var k = w.len; for i in w.len { if w[i] == 58 { k = i; break; } } if !edit::put(e, w[..k], w) { ok = fail("too many words on one thing"); } }
 		else { ok = fail(str("unknown word ", w, hint(w, 0)[..])[..]); }
 	}
@@ -222,6 +225,13 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if v == "+" { let id = add(rest); if id < 0 { return false; } sel = id; return ERR.len == 0; }
 	if v == "rep" { var nx = 0; var nz = 1; for k in w.len { if w[k] == 120 { nz = max(edit::num(w[k + 1..], 1.0) as int, 1); nx = edit::num(w[..k], 0.0) as int; } } if nx == 0 { nx = edit::num(w, 0.0) as int; } if nx == 0 && w[..1] == "0" { return true; } if nx <= 0 || nx * nz > 7000 { return fail("rep takes 0 to 7000"); } let mark = NOTE.len; for z in nz { for x in nx { COUNT = (nx * nz) as real; IX = x as real; IZ = z as real; var t = fill(more); if !exec(t[..], cam, sel) { COUNT = 0.0; return false; } } } while NOTE.len > mark { NOTE.pop(); } COUNT = 0.0; return true; }
 	if v == "var" || v == "keep" || v == "state" || v == "bag" { let e, f = edit::token(l, d); let x = eval(l[e..f]); if w.len == 0 { return fail("var name value"); } if v == "bag" { store(BAG, w, x); return true; } put(w, x); return v == "state" || hold(if v == "var" { "vars" } else { "keep" }, w, x); }
+	if v=="matset" {
+		let i=named(w); if i<0 || !(edit::solid(edit::E[i].kind) || edit::E[i].kind==edit::MODEL) { return fail("matset needs a shape or model name"); }
+		let text=trim(more); var e=edit::E[i];
+		if text=="off" { if !edit::has(e.props[..],"surface") { return fail("No procedural surface to remove"); } let _ok=edit::put(e,"surface",""); }
+		else { let k=surf::suggest(text); if k<0 { return fail("Try matset Box molten lava"); } let g=surf::preset(k); if !surf::apply(e,g) { return fail("No room on this mesh for a graph"); } }
+		spline::change(e); sel=e.id; return true;
+	}
 	if v=="vfxadd" {
 		var plan plumes::Node[>..]=[]; if !plumes::design(trim(rest),plan) { return fail(plumes::GUIDE); }
 		let id=plumes::instantiate(plan[..],cam.target); if id<0 { return fail("GPU emitter limit reached"); } sel=id; ADDED+=plan.len+1; return true;

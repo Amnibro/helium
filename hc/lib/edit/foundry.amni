@@ -1,0 +1,355 @@
+import std;
+import math;
+import os;
+import gfx;
+import ui;
+import edit.scene;
+import edit.lang;
+import edit.view;
+import edit.surface;
+import edit.desk;
+import edit.studio;
+import edit.browser;
+import edit.catalog;
+namespace foundry;
+let SIZE=79;
+let MASTER=715;
+let MAPS=["Base color","Normal","Packed ORM","Emissive"];
+let RAMP=["Shadow","Midtone","Highlight"];
+let CHIPS=[0x171322,0x464051,0xff5341,0xff9629,0xffdc77,0x59dfac,0x29dcff,0x406aff,0xae69ff,0xff66ba,0xfff8e9];
+let HUE=[studio::TEAL,studio::VIOLET,studio::BLUE,studio::AMBER,0xff879e];
+var SWATCH=gfx::Texture { 0 }; var TILES=gfx::Texture { 0 }; var BOUND byte[>..]=[];
+var G=default<surf::Graph>(); var ACTIVE=false; var SEL= -1; var CHOSEN=0; var TAB=0; var STOP=1;
+var PANE=0; var ASK byte[>..]=[]; var LAST byte[>..]=[]; var IDEA= -1; var WRITING=false; var GEN= -1;
+var GRAB= -1; var SOURCE=0; var ADJUST=false; var OLD edit::Ent; var CLICK=float2 { 0.0,0.0 };
+var FIT=true; var PAN=float2 { 0.0,0.0 }; var Z f32=1.0; var WIDTH f32=0.0; var HEIGHT f32=0.0; var PRIOR byte[>..]=[];
+var LASTTAB= -1; var MX=MASTER; var MY=25; var QUALITY=1;
+let FOLDER="Content/Materials";
+let SUFFIX=".hmat";
+var NAMES byte[..47][>..]=[]; var TITLE byte[>..]=[]; var OFFSET=0; var BOOK=gfx::Texture { 0 }; var READABLE=[false;5]; var PANEL= -1;
+var SOLO=false; var HOME edit::Cam;
+fn clean(name const byte[:]) bool {
+	if name.len==0 || name.len>47 { return false; }
+	for v in name { if !isalpha(v) && (v<48 || v>57) && v!=95 && v!=45 { return false; } } true
+}
+fn path(name const byte[:]) byte[>..] { str(FOLDER,"/",name,SUFFIX) }
+fn read(name const byte[:],g surf::Graph&) bool {
+	if !clean(name) { return false; } let key=path(name); var raw byte[>..]=[];
+	catalog::confined(key[..]) && read_file_range(catalog::project(key[..])[..],0,475,raw) && raw.len<475 && surf::decode(trim(raw[..]),g)
+}
+fn save(name const byte[:],g const surf::Graph&) bool {
+	if !clean(name) || !surf::valid(g) || !catalog::directory(FOLDER) { return false; }
+	let key=path(name); let file=catalog::project(key[..]); let code=surf::encode(g);
+	code.len<=472 && !file_exists(file[..]) && write_file_atomic(file[..],code[..])
+}
+fn thumbs() {
+	if BOOK.id==0 { BOOK=gfx::texture2d(SIZE*5,SIZE); }
+	var px byte[>..]=[]; px.resize(SIZE*SIZE*5*4,255); var g=default<surf::Graph>(); var m=surf::Maps {};
+	for i in OFFSET..min(NAMES.len,OFFSET+5) { READABLE[i-OFFSET]=read(NAMES[i][..],g) && surf::bake(g,SIZE,m); if READABLE[i-OFFSET] { fill(px,i-OFFSET,m.base[..]); } }
+	let _ok=gfx::update_texture(BOOK,px[..]);
+}
+fn refresh(root const byte[:]) {
+	PANE=4; OFFSET=0; NAMES.clear(); if root.len<2 { return; }
+	if root!=catalog::ROOT[..] { catalog::refresh(root); }
+	var names byte[>..]=[]; if !catalog::confined(FOLDER) || !list_dir(catalog::project(FOLDER)[..],names) { return; }
+	for file in split(names[..],10) {
+		if !ends_with(file,SUFFIX) { continue; }
+		let name=file[..file.len-SUFFIX.len]; if !clean(name) { continue; } var v byte[..47]; v=name;
+		var k=NAMES.len; NAMES.push(v); while k>0 && NAMES[k-1][..]>v[..] { NAMES[k]=NAMES[k-1]; k-=1; } NAMES[k]=v;
+	}
+	for n,i in NAMES { if n[..]==TITLE[..] { OFFSET=i/5*5; break; } }
+	thumbs();
+}
+fn library(c ui::Context,root const byte[:]) {
+	desk::heading(c,if ACTIVE { "Material name" } else { "Project materials" },studio::TEAL);
+	if ACTIVE {
+		desk::row(c,29.0,1); WRITING=ui::edit_string(c,ui::EDIT_FIELD as int,TITLE,ui::FILTER_DEFAULT as int)&1>0;
+		desk::row(c,29.0,1); if studio::tool(c,"save","Save as new",clean(TITLE[..])) {
+			if !clean(TITLE[..]) { desk::tell("Name it with letters, digits, _ or -"); }
+			else if save(TITLE[..],G) { refresh(root); desk::tell("Material saved in Content/Materials"); }
+			else { desk::tell("Choose an unused name and check folder permissions"); }
+		}
+	}
+	if NAMES.len==0 { desk::row(c,97.0,1); ui::label_wrap(c,"Choose a preset. Return here and name your material to save a copy."); return; }
+	studio::layout(c,27.0,[31,0,31]);
+	if studio::tool(c,"left","") && OFFSET>0 { OFFSET-=5; thumbs(); }
+	studio::label(c,"",str(OFFSET/5+1,"   /   ",(NAMES.len+4)/5)[..],studio::SOFT);
+	if studio::tool(c,"right","") && OFFSET+5<NAMES.len { OFFSET+=5; thumbs(); }
+	for i in OFFSET..min(OFFSET+5,NAMES.len) {
+		desk::row(c,55.0,1); let s,r=ui::widget(c); if s==0 { continue; } let name=NAMES[i]; studio::solid(c,r,4.0,if s==1 { studio::HOT } else { studio::FILL });
+		if !READABLE[i-OFFSET] { studio::text(c,r,7.0,str("Invalid   ",name[..])[..],studio::AMBER,13.0); continue; }
+		vault::atlas(c,studio::box(r.x+4.0,r.y+4.0,47.0,47.0),BOOK,i-OFFSET,SIZE,SIZE,5,1); studio::text(c,r,57.0,name[..],studio::TEXT,14.0);
+		if studio::pressed(c,s) { var g=default<surf::Graph>(); if !read(name[..],g) { desk::tell("Cannot read this material"); } else if install(g) { TITLE=str(name[..]); reset(); desk::tell("Applied a copy   /   Ctrl + Z to undo"); } }
+	}
+}
+fn isolate(cam edit::Cam&,id int) {
+	if SOLO { let w=cam.w; let h=cam.h; cam=HOME; cam.w=w; cam.h=h; SOLO=false; }
+	else if ready(id) { HOME=cam; SOLO=true; lang::frame_on(cam,id); cam.eye=cam.target+(cam.eye-cam.target)*0.57; }
+}
+fn arrange() {
+	var g=G; var rank=[0;18]; var depths=[0;18]; var ids int[>..]=[]; if !surf::order(g,ids) { return; }
+	for i in ids { let n=g.nodes[i]; rank[i]=max(rank[n.a],rank[n.b])+1; depths[rank[i]]+=1; }
+	var row=[0;18]; for i in ids { let k=rank[i]; g.nodes[i].x=21+(k-1)*227; g.nodes[i].y=81+137*row[k]-(depths[k]-1)*69; row[k]+=1; }
+	if install(g) { FIT=true; output(); }
+}
+fn output() {
+	MX=MASTER; MY=25;
+	for i in 1..G.count+1 { MX=max(MX,G.nodes[i].x+231); }
+}
+fn settle(cancel bool=false) {
+	if ADJUST && (cancel || !gfx::mouse_down(1)) {
+		if cancel && edit::idx(OLD.id)>=0 { edit::set(OLD); }
+		edit::drag_end(); ADJUST=false;
+	}
+	if cancel { GRAB= -1; SOURCE=0; }
+}
+fn reset() { FIT=true; CHOSEN=0; TAB=0; output(); GRAB= -1; SOURCE=0; }
+fn ready(id int) bool { let i=edit::idx(id); i>=0 && desk::mesh(edit::E[i]) }
+fn prepare(id int) {
+	settle(); WRITING=false;
+	if GEN!=edit::GENERATION || SEL!=id { settle(true); reset(); PRIOR.clear(); GEN=edit::GENERATION; SEL=id; }
+	let i=edit::idx(id); ACTIVE=ready(id) && edit::has(edit::E[i].props[..],"surface");
+	if !ACTIVE { PRIOR.clear(); return; }
+	let key=edit::val(edit::E[i].props[..],"surface");
+	if PRIOR[..]!=key[..] {
+		ACTIVE=surf::decode(key[..],G);
+		if ACTIVE { if PRIOR.len==0 { reset(); } else { output(); FIT=true; } PRIOR=copy(key); if CHOSEN>G.count { CHOSEN=0; TAB=0; } }
+		else { PRIOR.clear(); }
+	}
+}
+fn install(g surf::Graph,group bool=false) bool {
+	let i=edit::idx(SEL); if !ready(SEL) { desk::tell("Pick a mesh to apply the graph"); return false; }
+	var e=edit::E[i]; if !surf::apply(e,g) { desk::tell("Graph exceeds the remaining space on this mesh"); return false; }
+	if e.props[..]!=edit::E[i].props[..] {
+		if group && !ADJUST && gfx::mouse_down(1) { OLD=edit::E[i]; edit::drag_begin(); ADJUST=true; }
+		desk::update(e);
+	}
+	G=g; ACTIVE=true; PRIOR=surf::encode(g); return true
+}
+fn choose(k int) { if k>=0 && k<surf::TITLES.len && install(surf::preset(k)) { reset(); desk::tell(str(surf::TITLES[k]," applied   /   Ctrl + Z to undo")[..]); } }
+fn restore() { let i=edit::idx(SEL); if i<0 { return; } var e=edit::E[i]; if edit::put(e,"surface","") { desk::update(e); ACTIVE=false; reset(); PRIOR.clear(); } }
+fn remove() { var g=G; if CHOSEN>0 && surf::remove(g,CHOSEN) && install(g) { CHOSEN=0; TAB=0; } }
+fn link(src int,dest int,pin int) {
+	var g=G;
+	if !surf::connect(g,src,dest,pin) { desk::tell("That connection would create a cycle"); return; }
+	if install(g) { desk::tell(if src>0 { "Connected" } else { "Input disconnected" }); }
+}
+fn add(mode int,duplicate bool=false) {
+	var g=G; if !ACTIVE { desk::tell("Choose a material preset first"); return; }
+	let old=G.nodes[CHOSEN]; let a=if CHOSEN>0 && surf::INPUTS[mode]>0 { CHOSEN } else { 0 };
+	var x=if duplicate { old.x+27 } else if a>0 { old.x+227 } else { 21 }; var y=if duplicate { old.y+57 } else { 13 };
+	x=min(x,MASTER-223);
+	for step in g.count+1 { var blocked=false; for j in 1..g.count+1 { if abs(g.nodes[j].x-x)<179 && abs(g.nodes[j].y-y)<117 { blocked=true; break; } } if !blocked { break; } y+=137; if y>497 { y=13; x-=219; } }
+	let k=surf::append(g,mode,if duplicate { old.p } else if mode<8 { 7 } else { 51 },if duplicate { old.q } else { 29 },x,y,if duplicate { old.a } else { a },if duplicate { old.b } else { 0 });
+	if k==0 { desk::tell("Graph limit reached"); return; }
+	if install(g) { FIT=true; CHOSEN=k; TAB=1; }
+}
+fn fill(px byte[>..]&,slot int,data const byte[:],off int= -1,field const f32[:]=[]) {
+	let size=SIZE*SIZE; for j in size {
+		let at=((slot/5*SIZE+j/SIZE)*SIZE*5+slot%5*SIZE+j%SIZE)*4;
+		if off>=0 { let v=surf::chan(field[off+j] as real); for k in 3 { px[at+k]=v; } }
+		else { for k in 3 { px[at+k]=data[j*4+k]; } }
+	}
+}
+fn swatches() {
+	if SWATCH.id!=0 { return; } var px byte[>..]=[]; px.resize(SIZE*SIZE*15*4,255);
+	for k in surf::TITLES.len { var m=surf::Maps {}; let g=surf::preset(k); if surf::bake(g,SIZE,m) { fill(px,k,m.base[..]); } }
+	SWATCH=gfx::texture2d(SIZE*5,SIZE*3); let _ok=gfx::update_texture(SWATCH,px[..]);
+}
+fn preview() {
+	let key=surf::cache_key(G); if TILES.id>0 && BOUND[..]==key[..] { return; }
+	var m=surf::Maps {}; if !surf::bake(G,SIZE,m) { return; } var px byte[>..]=[]; px.resize(SIZE*SIZE*25*4,255);
+	for i in 1..G.count+1 { fill(px,i-1,m.base[..],i*SIZE*SIZE,m.fields[..]); }
+	fill(px,20,m.base[..]); fill(px,21,m.normal[..]); fill(px,22,m.orm[..]); fill(px,23,m.light[..]);
+	if TILES.id==0 { TILES=gfx::texture2d(SIZE*5,SIZE*5); }
+	let _ok=gfx::update_texture(TILES,px[..]); BOUND=copy(key);
+}
+fn tile(c ui::Context,r ui::Rect,k int,library bool=false) { vault::atlas(c,r,if library { SWATCH } else { TILES },k,SIZE,SIZE,5,if library { 3 } else { 5 }); }
+fn local() { LAST=copy(ASK); IDEA=surf::suggest(ASK[..]); PANE=3; if IDEA<0 { desk::tell("Try a material such as rusty copper"); } }
+fn side(c ui::Context,sel int&,cam edit::Cam&,w int,root const byte[:]) {
+	if PANEL!=PANE { ui::window_set_scroll(c,0,0); PANEL=PANE; } swatches(); desk::row(c,29.0,2);
+	if studio::tool(c,"","Presets",PANE==0) { PANE=0; }
+	if studio::tool(c,"","Meshes",PANE==1) { PANE=1; }
+	desk::row(c,29.0,2); if studio::tool(c,"","Nodes",PANE==2) { PANE=2; }
+	if studio::tool(c,"spark","Local",PANE==3) { PANE=3; }
+	if PANE==4 { library(c,root); return; }
+	if PANE==1 {
+		for e in edit::E { if desk::mesh(e) { desk::row(c,29.0,1); if studio::tool(c,if edit::has(e.props[..],"surface") { "layers" } else { "cube" },e.name[..],sel==e.id) { sel=e.id; prepare(sel); lang::frame_on(cam,sel); } } }
+		return;
+	}
+	if PANE==2 {
+		if !ACTIVE { desk::row(c,55.0,1); ui::label_wrap(c,"Choose a preset before adding nodes."); return; }
+		for title,k in surf::LABEL { if k==0 || k==8 || k==12 { desk::heading(c,if k==0 { "Patterns" } else if k==8 { "Adjustments" } else { "Combine" },if k==0 { studio::BLUE } else if k==8 { studio::VIOLET } else { studio::AMBER }); }
+			desk::row(c,27.0,1); if studio::tool(c,"plus",title) { add(k); }
+		} return;
+	}
+	if PANE==3 {
+		desk::heading(c,"Local material draft",studio::TEAL);
+		desk::row(c,41.0,1); ui::label_wrap(c,"Describe a finish or choose a prompt. Runs on your CPU.");
+		desk::row(c,31.0,1); WRITING=ui::edit_string(c,ui::EDIT_FIELD as int,ASK,ui::FILTER_DEFAULT as int)&1>0;
+		desk::row(c,31.0,1); if studio::tool(c,"spark","Suggest",true) { local(); }
+		for text in ["Molten lava","Rusty copper","White marble"] { desk::row(c,27.0,1); if ui::button_label(c,text) { ASK=str(text); local(); } }
+		if IDEA>=0 && ASK[..]==LAST[..] { desk::row(c,87.0,1); let s,r=ui::widget(c); if s>0 { tile(c,studio::box(r.x+(r.w-83.0)/2.0,r.y,83.0,83.0),IDEA,true); }
+			desk::row(c,31.0,1); if studio::tool(c,"check",str("Apply ",surf::TITLES[IDEA])[..],true) { choose(IDEA); }
+		} return;
+	}
+	let cols=if w>251 { 3 } else { 2 }; let key=if ACTIVE { surf::encode(G,false) } else { str("") };
+	desk::row(c,87.0,cols); for title,k in surf::TITLES {
+		let s,r=ui::widget(c); if s==0 { continue; }
+		let g=surf::preset(k); let on=ACTIVE && key[..]==surf::encode(g,false)[..]; let size=min(57.0 as f32,r.w-7.0);
+		studio::solid(c,r,5.0,if on { studio::ACTIVE } else if s==1 { studio::HOT } else { studio::FILL });
+		tile(c,studio::box(r.x+(r.w-size)/2.0,r.y+4.0,size,size),k,true);
+		let x=max(3.0 as f32,(r.w-ui::text_width(ui::font(c),title))*0.5); studio::text(c,studio::box(r.x,r.y+59.0,r.w,27.0),x,title,studio::TEXT,13.0);
+		if on { ui::stroke_rect(c,r,5.0,1.7,studio::rgb(studio::TEAL)); }
+		if studio::pressed(c,s) { choose(k); }
+	}
+}
+fn number(c ui::Context,title const byte[:],v int,low int=0,high int=100) int {
+	studio::layout(c,25.0,[0,89]); studio::label(c,"",title,studio::SOFT);
+	var a=v as real; let typed=ui::property_double(c,str("##",title)[..],low as real,a,high as real,1.0,0.5);
+	desk::row(c,13.0,1); var b=v as f32; let slid=ui::slider_float(c,low as f32,b,high as f32,1.0);
+	if typed { clamp(round(a) as int,low,high) } else if slid { clamp(round(b as real) as int,low,high) } else { v }
+}
+fn gradient(c ui::Context,r ui::Rect,g const surf::Graph&) {
+	for i in 77 { let v=i as real/77.0; let col=surf::ramp(g,v,0) as int*65536+surf::ramp(g,v,1) as int*256+surf::ramp(g,v,2) as int; studio::solid(c,studio::box(r.x+r.w*v as f32,r.y,r.w/77.0+1.0,r.h),0.0,col); }
+}
+fn ramp(c ui::Context,g surf::Graph&) {
+	desk::heading(c,"Color ramp",studio::TEAL); desk::row(c,19.0,1); let state,r=ui::widget(c); if state>0 { gradient(c,r,g); if studio::pressed(c,state) { STOP=clamp(round(((gfx::mouse_pos().x-r.x)/r.w*2.0) as real) as int,0,2); } }
+	desk::row(c,31.0,3);
+	for title,k in RAMP { let s,b=ui::widget(c); if s==0 { continue; } studio::solid(c,b,4.0,if k==STOP { studio::ACTIVE } else if s==1 { studio::HOT } else { studio::FILL });
+		studio::disc(c,b.x+11.0,b.y+15.0,13.0,g.colors[k]); studio::text(c,b,21.0,title,studio::TEXT,13.0); if studio::pressed(c,s) { STOP=k; }
+	}
+	desk::row(c,21.0,CHIPS.len); for col in CHIPS { let s,b=ui::widget(c); if s>0 { studio::solid(c,b,4.0,col); if s==1 { ui::stroke_rect(c,b,3.0,2.0,studio::rgb(0xffffff)); } if studio::pressed(c,s) { g.colors[STOP]=col; } } }
+	for label,j in ["Red","Green","Blue"] {
+		let bit=8*(2-j); let v=(g.colors[STOP]>>bit)&255; let q=number(c,label,v,0,255); g.colors[STOP]+=(q-v)*(1<<bit);
+	}
+}
+fn settings(c ui::Context,g surf::Graph&) {
+	ramp(c,g); desk::heading(c,"Surface response",studio::BLUE);
+	g.scale=number(c,"Tiling / 10",g.scale,1); g.depth=number(c,"Relief",g.depth); g.rough=number(c,"Roughness",g.rough);
+	g.metal=number(c,"Metallic",g.metal); g.glow=number(c,"Emission",g.glow);
+	desk::row(c,31.0,1); if ui::button_label(c,"Restore original channels") { restore(); }
+}
+fn inputs(c ui::Context,i int) {
+	for j in count(i) {
+		let id=input(i,j);
+		studio::layout(c,29.0,[if i==0 { 93 } else { 71 },0,33]); studio::label(c,"",if i==0 { surf::SOCKET[j] } else if j==0 { "Input A" } else { "Input B" },HUE[j]);
+		let caption=str(id,"  ",surf::LABEL[G.nodes[id].mode]); if ui::combo_begin_label(c,if id>0 { caption[..] } else { "Default" },float2 { 185.0,255.0 }) {
+			desk::row(c,25.0,1); for jn in 1..G.count+1 { if jn!=i && ui::combo_item_label(c,str(jn,"  ",surf::LABEL[G.nodes[jn].mode])[..],ui::TEXT_LEFT as int) { link(jn,i,j); } } ui::combo_end(c);
+		}
+		if studio::tool(c,"minus","") && id>0 { link(0,i,j); }
+	}
+}
+fn node_details(c ui::Context,g surf::Graph&) {
+	let i=CHOSEN; if i<1 || i>g.count { desk::heading(c,"Output connections",studio::TEAL); inputs(c,0); return; }
+	let mode=g.nodes[i].mode; desk::heading(c,str(i,"    ",surf::LABEL[mode])[..],studio::VIOLET);
+	desk::row(c,137.0,1); let s,r=ui::widget(c); if s>0 { tile(c,studio::box(r.x+(r.w-131.0)/2.0,r.y,131.0,131.0),i-1); }
+	desk::row(c,31.0,2); if ui::button_label(c,"Duplicate") { add(mode,true); return; } if ui::button_label(c,"Delete node") { remove(); return; }
+	if mode<8 { g.nodes[i].p=number(c,"Frequency",g.nodes[i].p,1); }
+	else if mode==8 || mode>=10 && mode<=13 || mode==16 { g.nodes[i].p=number(c,if mode==8 { "Value" } else if mode==10 { "Threshold" } else if mode==11 { "Contrast" } else { "Amount" },g.nodes[i].p); }
+	let names=["Detail","", "Crack width","Mortar","Shadows","Angle","Phase","Weft shade"];
+	if mode<8 && mode!=1 || mode==10 || mode==11 { g.nodes[i].q=number(c,if mode<8 { names[mode] } else if mode==10 { "Softness" } else { "Bias" },g.nodes[i].q); }
+	if surf::INPUTS[mode]>0 { desk::heading(c,"Connections",studio::BLUE); inputs(c,i); }
+	desk::heading(c,"Route to output",studio::TEAL); desk::row(c,29.0,2);
+	for label,j in surf::SOCKET { if studio::tool(c,"",label,G.links[j]==i) { link(if G.links[j]==i { 0 } else { i },0,j); } }
+}
+fn export_panel(c ui::Context,root const byte[:]) {
+	desk::heading(c,"Texture maps",studio::TEAL); desk::row(c,133.0,2);
+	for name,j in MAPS { let s,r=ui::widget(c); if s>0 { let w=min(105.0 as f32,r.w-7.0); tile(c,studio::box(r.x+(r.w-w)/2.0,r.y,w,w),20+j); studio::text(c,studio::box(r.x,r.y+107.0,r.w,23.0),max(1.0 as f32,(r.w-ui::text_width(ui::font(c),name))/2.0),name,studio::TEXT,13.0); } }
+	desk::row(c,51.0,1); ui::label_wrap(c,"Packed ORM stores occlusion in red, roughness in green and metal in blue.");
+	desk::row(c,29.0,3); for name,j in ["256","512","1024"] { if studio::tool(c,"",name,j==QUALITY) { QUALITY=j; } }
+	desk::row(c,35.0,1); if studio::tool(c,"plus","Export PNG maps",true) {
+		var name byte[>..]=[]; for v in edit::E[edit::idx(SEL)].name { name.push(if v>=65 && v<=90 || v>=97 && v<=122 || v>=48 && v<=57 { v } else { 95 }); }
+		let stem=str("M_",name[..],"_",time_ns()); let path=str(root,"/",stem[..]);
+		let msg=str("Saved four textures in the project   /   ",stem[..]); desk::tell(if surf::export_maps(G,path[..],editview::SURFACE_SIZE<<QUALITY) { msg[..] } else { "Cannot export here. Check project permissions." });
+	}
+	desk::row(c,35.0,1); ui::label_wrap(c,"Exports four square images to the project folder.");
+	desk::heading(c,"Connections",studio::TEAL); inputs(c,0);
+}
+fn details(c ui::Context,id int,atlas gfx::Texture,root const byte[:]) {
+	desk::copy_surface(c,id,atlas,true); let writing=WRITING; prepare(id); WRITING=writing;
+	if !ACTIVE || SEL!=id { return; } preview();
+	desk::row(c,31.0,3); for title,j in ["Surface","Node","Maps"] { if studio::tool(c,"",title,TAB==j) { TAB=j; } }
+	let before=surf::encode(G); var g=G;
+	if TAB==0 { settings(c,g); } else if TAB==1 { node_details(c,g); } else { export_panel(c,root); }
+	if ACTIVE && surf::encode(g)[..]!=before[..] { let _ok=install(g,true); }
+}
+fn count(i int) int { if i==0 { 5 } else { surf::INPUTS[G.nodes[i].mode] } }
+fn input(i int,j int) int { if i==0 { G.links[j] } else if j==0 { G.nodes[i].a } else { G.nodes[i].b } }
+fn tint(i int) int { let kind=G.nodes[i].mode; if i==0 { studio::TEAL } else if kind<8 { studio::BLUE } else if kind<12 { studio::VIOLET } else { studio::AMBER } }
+fn coords(r ui::Rect,i int) ui::Rect {
+	let m=G.nodes[i]; let x=if i==0 { MX } else { m.x }; let y=if i==0 { MY } else { m.y };
+	studio::box(r.x+PAN.x+x as f32*Z,r.y+PAN.y+y as f32*Z,if i==0 { 179.0*Z } else { 171.0*Z },if i==0 { 219.0*Z } else { 109.0*Z })
+}
+fn pin(b ui::Rect,i int,j int) float2 {
+	if j<0 { float2 { b.x+b.w,b.y+55.0*Z } }
+	else { float2 { b.x,b.y+Z*(if i==0 { 71.0 as f32+j as f32*31.0 } else { 51.0 as f32+j as f32*33.0 }) } }
+}
+fn fit(r ui::Rect) {
+	var x=MX; var y=MY; var a=x+179; var b=y+219;
+	for i in 1..G.count+1 { let n=G.nodes[i]; x=min(x,n.x); y=min(y,n.y); a=max(a,n.x+171); b=max(b,n.y+109); }
+	Z=clamp(min((r.w-31.0)/(a-x) as f32,(r.h-23.0)/(b-y) as f32),0.05 as f32,1.31 as f32);
+	PAN=float2 { (r.w-(x+a) as f32*Z)*0.5,(r.h-(y+b) as f32*Z)*0.5 }; FIT=false; WIDTH=r.w; HEIGHT=r.h;
+}
+fn card(c ui::Context,b ui::Rect,i int,hot int,p int) {
+	let on=i==CHOSEN; let color=tint(i); let large=Z>0.73; let n=G.nodes[i];
+	desk::panel(c,b,color,on);
+	let head=studio::box(b.x+2.0,b.y+2.0,b.w-4.0,27.0*Z); studio::solid(c,head,4.0,if i==0 { 0x174b48 } else if n.mode<8 { 0x203d61 } else if n.mode<12 { 0x44305a } else { 0x573a24 });
+	if Z>0.51 { let caption=str(i,"   ",surf::LABEL[n.mode]); studio::text(c,head,7.0,if i==0 { "PBR Surface" } else if large { caption[..] } else { surf::LABEL[n.mode] },color,14.0); }
+	if i==0 { gradient(c,studio::box(b.x+9.0*Z,b.y+35.0*Z,159.0*Z,13.0*Z),G); }
+	else {
+		let size=67.0*Z; tile(c,studio::box(b.x+89.0*Z,b.y+35.0*Z,size,size),i-1);
+		if count(i)==0 && large { studio::text(c,studio::box(b.x,b.y+41.0*Z,87.0*Z,27.0*Z),11.0,if n.mode==8 { "Value" } else { "Scale" },studio::SOFT,13.0); studio::text(c,studio::box(b.x,b.y+67.0*Z,87.0*Z,23.0*Z),11.0,str(n.p)[..],studio::TEXT,14.0); }
+		let out=pin(b,i,-1); desk::port(c,out.x,out.y,if SOURCE==i { 0xffffff } else { color },true);
+	}
+	for j in count(i) {
+		let pt=pin(b,i,j); let id=input(i,j); let col=if i==0 { HUE[j] } else if id>0 { tint(id) } else { studio::SOFT };
+		desk::port(c,pt.x,pt.y,if hot==i && p==j { 0xffffff } else { col },id>0 || hot==i && p==j);
+		if Z>0.51 { studio::text(c,studio::box(b.x,pt.y-11.0,if i==0 { 137.0*Z } else { 83.0*Z },22.0),13.0,if i==0 && Z<0.71 { ["Base","Relief","Rough","Metal","Light"][j] } else if i==0 { surf::SOCKET[j] } else if j==0 { "A" } else { "B" },if id>0 { studio::TEXT } else { studio::SOFT },13.0); }
+		if id>0 && Z>0.49 { let size=23.0*Z; tile(c,studio::box(b.x+(if i==0 { 141.0 as f32 } else { 49.0 as f32 })*Z,pt.y-size*0.5,size,size),id-1); }
+	}
+}
+fn canvas(c ui::Context,w int,h int) {
+	preview(); let wide=w>719; studio::layout(c,29.0,[if wide { 175 } else { -1 },0,109,if w>579 { 91 } else { -1 },71,85]);
+	if wide { studio::label(c,"layers","Material graph",studio::TEAL); }
+	studio::label(c,"",str(G.count," nodes     /     ",round((Z*100.0) as real) as int,"%   ",if w>995 { "    Drag a socket to connect   /   Right-click to unlink" } else { "" })[..],studio::SOFT);
+	if studio::tool(c,"plus","Add node",PANE==2) { PANE=2; } if w>579 && studio::tool(c,"grid","Arrange") { arrange(); } if studio::tool(c,"frame","Fit") { FIT=true; }
+	if studio::tool(c,"","Delete") && CHOSEN>0 { remove(); }
+	desk::row(c,max(97,h-43) as f32,1); let state,r=ui::widget(c); if state==0 { return; }
+	if FIT || WIDTH!=r.w || HEIGHT!=r.h { fit(r); }
+	let mp=gfx::mouse_pos(); let hot=state==1 && !studio::LOCK && desk::inside(r,mp);
+	if hot {
+		let wheel=gfx::mouse_wheel(); if wheel!=0.0 { let z=clamp(Z*(if wheel>0.0 { 1.11 as f32 } else { 0.9 as f32 }),0.05 as f32,2.1 as f32); let rel=mp-float2 { r.x,r.y }; PAN=rel-(rel-PAN)*(z/Z); Z=z; }
+	}
+	var node= -1; var dest= -1; var port= -1; var source=0;
+	if hot {
+		for i in G.count+1 {
+			let b=coords(r,i); if desk::inside(b,mp) { node=i; }
+			if i>0 { let pt=pin(b,i,-1); if abs(mp.x-pt.x)<11.0 && abs(mp.y-pt.y)<11.0 { source=i; } }
+			for j in count(i) { let pt=pin(b,i,j); if abs(mp.x-pt.x)<13.0 && abs(mp.y-pt.y)<min(13.0 as f32,15.0*Z) { dest=i; port=j; } }
+		}
+		if gfx::mouse_pressed(2) && dest>=0 { link(0,dest,port); }
+		else if gfx::mouse_down(3) || gfx::mouse_down(2) && dest<0 { PAN=PAN+gfx::mouse_delta(); }
+		if studio::pressed(c,state) {
+			if source>0 { SOURCE=source; }
+			else if dest>=0 { CHOSEN=dest; TAB=1; }
+			else if node>=0 { CHOSEN=node; TAB=if node==0 { 0 } else { 1 }; GRAB=node; let b=coords(r,node); CLICK=(mp-float2 { b.x,b.y })/Z; }
+			else { CHOSEN=0; TAB=0; }
+		}
+	}
+	if !gfx::mouse_down(1) {
+		if SOURCE>0 && SOURCE<=G.count && dest>=0 { link(SOURCE,dest,port); }
+		SOURCE=0; GRAB= -1;
+	}
+	if GRAB>=0 && GRAB<=G.count {
+		let rel=(mp-float2 { r.x,r.y }-PAN)/Z-CLICK; let x=clamp(round(rel.x as real) as int,-4095,4095); let y=clamp(round(rel.y as real) as int,-4095,4095);
+		if GRAB==0 { MX=x; MY=y; }
+		else if x!=G.nodes[GRAB].x || y!=G.nodes[GRAB].y { var g=G; g.nodes[GRAB].x=x; g.nodes[GRAB].y=y; let _ok=install(g,true); }
+	}
+	ui::push_scissor(c,r); desk::grid(c,r,PAN,Z);
+	for i in G.count+1 { let b=coords(r,i); for j in count(i) { let id=input(i,j); if id>0 { desk::wire(c,pin(coords(r,id),id,-1),pin(b,i,j),if i==0 { HUE[j] } else { tint(id) },false); } } }
+	for i in G.count+1 { if i!=CHOSEN { card(c,coords(r,i),i,dest,port); } }
+	card(c,coords(r,CHOSEN),CHOSEN,dest,port);
+	if SOURCE>0 && SOURCE<=G.count { desk::wire(c,pin(coords(r,SOURCE),SOURCE,-1),if dest>=0 { pin(coords(r,dest),dest,port) } else { mp },studio::TEAL,false); }
+	ui::push_scissor(c,ui::window_get_content_region(c));
+}

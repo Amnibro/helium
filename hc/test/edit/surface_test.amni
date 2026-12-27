@@ -1,0 +1,123 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.codec_png;
+import edit.surface;
+import edit.scene;
+import gfx.scene3d;
+import gfx.gltf;
+import edit.view;
+import edit.lang;
+import edit.play;
+import edit.agent;
+import edit.wires;
+import edit.layout;
+import edit.foundry;
+var CAM=edit::Cam { eye:float3 { 1.0,2.0,7.0 },target:float3 { 0.0,1.5,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.91,w:775.0,h:475.0 };
+var FAILED=0;
+fn check(t bool,s const byte[:]) { if t { print("PASS ",s); } else { print("FAIL ",s); FAILED+=1; } }
+fn local() {
+	let prompts=["volcanic lava","turquoise mineral","white marble","rusty copper","carbon fiber","oak wood","violet prism","obsidian rock","gold leaf","glacier ice","sandstone dunes","circuit grid"];
+	for w,i in prompts { check(surf::suggest(w)==i,w); }
+	check(surf::suggest("no wood")<0 && surf::suggest("nothing")<0 && surf::suggest("lava;clear")<0,"reject unsupported suggestions");
+	let start=time_ns(); var n=0; for j in 10000 { n+=if surf::suggest("rusty copper")==3 { 1 } else { 0 }; } let dt=time_ns()-start;
+	check(n==10000,"warm local material suggestions"); print(n," local material suggestions, ",dt/10000," ns per warm request");
+}
+fn graphs() {
+	for label,k in surf::TITLES {
+		let g=surf::preset(k); var parsed=default<surf::Graph>(); let code=surf::encode(g);
+		check(surf::valid(g) && surf::decode(code[..],parsed) && surf::encode(parsed)[..]==code[..],str(label," round trip")[..]);
+		var m=surf::Maps {}; let start=time_ns(); let ok=surf::bake(g,1<<8,m); let dt=time_ns()-start;
+		check(ok && m.base.len==262144 && m.normal.len==m.base.len && m.light.len==m.base.len && m.orm.len==m.base.len,str(label," PBR maps")[..]);
+		var low=255; var high=0; for i in m.base.len/4 { low=min(low,m.base[i*4] as int); high=max(high,m.base[i*4] as int); }
+		check(high-low>7,str(label," tonal range")[..]); print(label," ",dt/1000," us ",code[..]);
+		var other=surf::Maps {}; let _ok=surf::bake(parsed,1<<8,other);
+		check(other.base[..]==m.base[..] && other.normal[..]==m.normal[..] && other.orm[..]==m.orm[..] && other.light[..]==m.light[..],str(label," repeatable bake")[..]);
+	}
+}
+fn safeguards() {
+	var g=surf::preset(0); let code=surf::encode(g); var tmp=default<surf::Graph>();
+	for bad in ["","2/255,255,255/21,11,0,0,1,0,0,0,0,0","1/-1,0,0/1,1,1,1,1,0,0,0,0,0","1/0,0,0/1,1,1,1,0,0,0,0,0,0","1/0,0,0/1,1,1,1,1,0,0,0,0,0/9,1,0,0,0,0,0","1/0,0,0/1,1,1,1,1,0,0,0,0,0/19,0,0,1,1,1,1"] { check(!surf::decode(bad,tmp),"reject bad version, range or cycle"); }
+	check(!surf::connect(g,5,3,0) && !surf::connect(g,1,1,0) && !surf::connect(g,4,4,0) && !surf::connect(g,3,0,5) && !surf::connect(g,19,0,0) && code[..]==surf::encode(g)[..],"reject loops and invalid ports without mutation");
+	let v=surf::append(g,8,77,0,-21,17); check(v==6 && surf::connect(g,v,3,0) && surf::connect(g,3,0,2),"rewire from later nodes");
+	var m=surf::Maps {}; check(surf::bake(g,37,m) && abs(m.fields[3*37*37]-0.77)<0.001,"evaluate in dependency order");
+	check(surf::remove(g,2) && g.count==5 && g.nodes[2].a==5 && g.nodes[2].b==0 && g.links[0]==4 && g.links[2]==2 && surf::valid(g),"remove node and reindex every wire");
+	for j in 5 { check(surf::connect(g,0,0,j) && g.links[j]==0,surf::SOCKET[j]); }
+	check(surf::bake(g,37,m) && m.orm[0]==255 && m.orm[2]==0 && m.light[0]==0 && m.normal[2]==255 && m.base[0]==surf::ramp(g,0.5,0),"unconnected channels use flat defaults");
+	check(!surf::bake(g,0,m) && !surf::bake(g,2049,m),"bound resolution");
+	for mode in surf::LABEL.len {
+		var h=surf::preset(5); let node=surf::append(h,mode,9,31,0,0,if surf::INPUTS[mode]>0 { 1 } else { 0 },if surf::INPUTS[mode]>1 { 2 } else { 0 });
+		var ok=node>0 && surf::connect(h,node,0,0) && surf::bake(h,31,m); for i in 31*31 { let z=m.fields[node*31*31+i]; if !(z>=0.0 && z<=1.0) { ok=false; break; } }
+		check(ok,str("bounded samples from ",surf::LABEL[mode])[..]);
+	}
+	for j in g.count..surf::LIMIT { let _n=surf::append(g,8,73,0,0,0); }
+	check(g.count==surf::LIMIT && surf::append(g,0,7,5,7,7)==0 && surf::valid(g),"limit reached without corruption");
+	var cube=edit::shape(edit::CUBE,"Block"); var full=str("text:"); full.resize(477,65); cube.props=full[..];
+	check(!surf::apply(cube,g) && cube.props[..]==full[..],"property overflow is atomic");
+}
+fn output(path const byte[:]) {
+	let g=surf::preset(0); let n=1<<8; var m=surf::Maps {};
+	check(surf::bake(g,n,m) && surf::export_maps(g,path,n),"write all four production maps");
+	for suffix,k in ["_BaseColor.png","_Normal.png","_ORM.png","_Emissive.png"] {
+		var data byte[>..]=[]; var rgba byte[>..]=[]; let loaded=read_file(str(path,suffix)[..],data); let w,h,ok=codec_png::decode(data[..],rgba);
+		check(loaded && ok && w==n && h==n && rgba[..]==(if k==0 { m.base[..] } else if k==1 { m.normal[..] } else if k==2 { m.orm[..] } else { m.light[..] }),str("lossless PNG ",suffix)[..]);
+	}
+	check(!surf::export_maps(surf::preset(1),path,n),"do not overwrite existing maps");
+}
+fn frame(t gfx::Texture) {
+	editview::tick(0.07); editview::camera(CAM); editview::sync(); s3d::render(t); gfx::finish();
+}
+fn live(path const byte[:]) {
+	var sel= -1; check(lang::load_text("+ world World\n+ sphere Orb @0,1.5,0 *3 tex:steel\n+ cube Box @3,0,0"),"open ordinary materials");
+	let i=edit::find_name("Orb"); let j=edit::find_name("Box"); let original=edit::E[i].props;
+	forge::PAUSED=true; forge::run("matidea rusty copper",-1,"",CAM,sel); forge::run("matset Orb rusty copper",-1,"",CAM,sel);
+	check(forge::read_only("matidea") && !forge::read_only("matset") && edit::E[i].props[..]==original[..],"paused previews leave the level untouched"); forge::PAUSED=false;
+	check(!lang::exec("matset World lava",CAM,sel) && !lang::exec("matset Orb unknown",CAM,sel) && !lang::exec("= Orb surface:bad",CAM,sel) && edit::E[i].props[..]==original[..],"reject invalid material changes"); lang::ERR.clear();
+	check(lang::exec("matset Orb lava",CAM,sel) && sel==edit::E[i].id && edit::has(edit::E[i].props[..],"surface"),"apply named recipe");
+	check(edit::undo() && edit::E[i].props[..]==original[..] && edit::redo(),"restore and redo");
+	check(lang::exec("matset Orb off",CAM,sel) && edit::E[i].props[..]==original[..] && edit::undo(),"restore inputs");
+	let file=str(path,".forge"); let saved=edit::val(edit::E[i].props[..],"surface"); check(lang::save_file(file[..]) && lang::load_file(file[..]) && edit::val(edit::E[i].props[..],"surface")[..]==saved[..],"save and reopen graph including layout");
+	check(gfx::open_headless(77,77),"open GPU"); editview::sky(); editview::size(775,475); play::SHUT=true;
+	let screen=gfx::render_target(775,475,gfx::RGBA8); frame(screen); frame(screen); let pixels=gfx::read_pixels(screen);
+	check(editview::BAKES==1 && editview::FINISHES.len==1,"one renderer bake across frames");
+	let mat=editview::finish_of(edit::E[i],gltf::default_material()); check(mat.tri==0.0 && mat.base_tex.m.x==2.0 && mat.base_tex.m.x==mat.emissive_tex.m.x && mat.normal_tex.m.y==mat.emissive_tex.m.y && mat.mr_tex.m.x==mat.occlusion_tex.m.x,"sphere channels share UV scale as the actor moves");
+	foundry::prepare(edit::E[i].id); var g=foundry::G; g.nodes[1].x=35; let moved=foundry::install(g); frame(screen);
+	check(moved && editview::BAKES==1 && editview::FINISHES.len==1,"layout changes do not rebake");
+	var uniform=g; uniform.glow=13; uniform.scale=27; check(editview::surface_slot(uniform)==0 && editview::BAKES==1,"uniform changes reuse baked maps");
+	let folder=str(path,"_project"); check(make_dir(folder[..]),"create an isolated project"); foundry::refresh(folder[..]);
+	check(!foundry::save("../bad",g) && !foundry::save("/",g) && !foundry::save("",g),"reject unsafe project library names");
+	check(foundry::save("Volcano",g) && !foundry::save("Volcano",surf::preset(1)),"create material without overwriting");
+	var copy_=default<surf::Graph>(); check(append_file(str(folder[..],"/Content/Materials/Volcano.hmat")[..],"\r\n") && foundry::read("Volcano",copy_) && surf::encode(copy_)[..]==surf::encode(g)[..],"read named graph and positions");
+	for title,k in ["Sun","Moon","Water","Ember","Copper"] { check(foundry::save(title,surf::preset(k)),str("save ",title)[..]); }
+	foundry::TITLE=str("Volcano"); foundry::refresh(folder[..]); check(foundry::NAMES.len==6 && foundry::NAMES[0][..]=="Copper" && foundry::OFFSET==0,"sort and page project recipes");
+	foundry::TITLE=str("Water"); foundry::refresh(folder[..]); check(foundry::OFFSET==5 && foundry::NAMES[5][..]=="Water","locate newest recipe");
+	foundry::arrange(); check(foundry::G.nodes[5].x>foundry::G.nodes[4].x && foundry::MX>foundry::G.nodes[5].x && surf::encode(foundry::G,false)[..]==surf::encode(g,false)[..],"arrange by dependency without changing the surface");
+	check(edit::undo(),"undo arrange"); foundry::prepare(edit::E[i].id); frame(screen); check(editview::BAKES==1,"layout undo uses cached maps");
+	let eye=CAM.eye; foundry::isolate(CAM,edit::E[i].id); editview::sync(edit::E[i].id);
+	check(foundry::SOLO && s3d::items[editview::ROW[edit::E[i].id]].visible && !s3d::items[editview::ROW[edit::E[j].id]].visible,"solo isolates one mesh");
+	foundry::isolate(CAM,edit::E[i].id); frame(screen); check(!foundry::SOLO && CAM.eye.z==eye.z && s3d::items[editview::ROW[edit::E[j].id]].visible,"solo restores camera and scene");
+	check(wires::transfer(edit::E[j].id,edit::E[i]),"copy graph to a second mesh"); frame(screen); check(editview::BAKES==1,"share identical maps");
+	foundry::choose(1); frame(screen); let updated=gfx::read_pixels(screen);
+	check(editview::BAKES==2 && editview::FINISHES.len==2 && pixels[..]!=updated[..],"changing one mesh retains the other bake");
+	for k in 7 { foundry::choose(k+2); frame(screen); }
+	check(editview::BAKES==9 && editview::FINISHES.len==2,"reuse GPU storage across edits");
+	foundry::CHOSEN=1; foundry::add(9); check(foundry::G.count==6 && foundry::G.nodes[6].a==1,"add a connected node"); foundry::link(6,0,0); check(foundry::G.links[0]==6,"connect to base color"); foundry::remove(); check(foundry::G.links[0]==0 && foundry::G.count==5,"delete and disconnect");
+	let ids=[edit::E[i].id,edit::E[j].id]; check(layout::paint(ids[..],"tex","tex:wood")==2 && !edit::has(edit::E[i].props[..],"surface") && !edit::has(edit::E[j].props[..],"surface") && edit::undo() && edit::has(edit::E[i].props[..],"surface") && edit::has(edit::E[j].props[..],"surface"),"replacing graphs with shelf textures is undoable");
+	foundry::restore(); check(!edit::has(edit::E[i].props[..],"surface") && edit::has(edit::E[i].props[..],"tex"),"restore the original texture in the inspector");
+	if arg_count()>2 {
+		var scene byte[>..]=[]; arg(2,scene); check(lang::load_file(scene[..]),"open Crucible"); frame(screen); foundry::refresh(edit::folder(scene[..])[..]);
+		for name in ["AuroraGlass","CopperMesh","SolarCore"] { check(foundry::read(name,copy_),str("load bundled recipe ",name)[..]); } let items=edit::E.len;
+		let actor=edit::find_name("Crucible"); let code=edit::val(edit::E[actor].props[..],"surface");
+		check(code[..]==surf::encode(surf::preset(0))[..] && edit::has(edit::E[edit::find_name("Moon")].props[..],"surface") && edit::has(edit::E[edit::find_name("Sun")].props[..],"surface"),"three live surfaces");
+		play::start(CAM,scene[..]); play::press("F"); check(!play::WON,"forge starts locked");
+		var report byte[>..]=[]; play::sim(report,"1 >ShardA,1 >ShardB,1.5 >ShardC"); play::press("F"); print(report[..]); check(play::WON && lang::get("score")==3.0,"collect the shards and ignite the forge"); play::stop(); frame(screen);
+		check(edit::E.len==items && edit::find_name("ShardA")>=0 && edit::val(edit::E[actor].props[..],"surface")[..]==code[..],"play restores the scene and graph");
+	}
+	gfx::release(screen); editview::reset(); gfx::close();
+}
+fn main() {
+	local(); var opt byte[>..]=[]; if arg_count()>1 { arg(1,opt); }
+	if opt[..]!="offline" { graphs(); safeguards(); if opt.len>0 { output(opt[..]); live(opt[..]); } }
+	if FAILED>0 { exit(1); }
+}

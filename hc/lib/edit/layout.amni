@@ -130,13 +130,17 @@ fn pattern(center float3,step float3,radius f32,turn bool,total int,i int,cols i
 	} x
 }
 fn erase(ids const int[:]) { edit::begin(); for id in ids { edit::remove(id); } edit::commit(); }
+fn paint_one(e edit::Ent&,key const byte[:],value const byte[:]) bool {
+	var target=e; if key=="tex" && edit::has(e.props[..],"surface") && !edit::put(target,"surface","") { return false; }
+	if !edit::put(target,key,value) { return false; } e=target; true
+}
 fn paint(ids const int[:],key const byte[:],value const byte[:]) int {
 	let mask=members(ids);
 	var edits edit::Ent[>..]=[];
 	for a in edit::E {
 		if key!="hide" && !edit::solid(a.kind) && a.kind!=edit::MODEL || a.kind==edit::RULE || a.kind==edit::GROUP { continue; }
 		if !mask[a.id] { continue; }
-		var e=a; if !edit::put(e,key,value) { return -1; } if e.props[..]!=a.props[..] { edits.push(e); }
+		var e=a; if !paint_one(e,key,value) { return -1; } if e.props[..]!=a.props[..] { edits.push(e); }
 	}
 	if edits.len>0 { edit::begin(); for e in edits { edit::set(e); } edit::commit(); } edits.len
 }
