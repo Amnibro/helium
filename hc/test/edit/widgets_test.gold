@@ -1,0 +1,103 @@
+use std
+into widgets_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import edit.scene;
+import edit.view;
+import edit.lang;
+import edit.play;
+import edit.widgets;
+import edit.idea;
+import edit.interface;
+var CAM=edit::Cam { eye:float3 { 0.0,7.0,9.0 },target:float3 { 0.0,0.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:1.0,w:1280.0,h:720.0 };
+var SEL= -1;
+fn check(ok bool,t const byte[:]) { if !ok { print("FAIL ",t," ",lang::ERR[..]); exit(1); } print("PASS ",t); }
+fn id(name const byte[:]) int { let i=edit::find_name(name); if i<0 { -1 } else { edit::E[i].id } }
+fn go(t const byte[:]) bool { lang::ERR.clear(); lang::exec(t,CAM,SEL) }
+fn close(x f32,y f32) bool { abs((x-y) as real)<0.013 }
+fn main() {
+	for key,j in widgets::KEYS { check(idea::widget(key).mode==j,key); }
+	let a=idea::widget("health bar 7 top right"); let b=idea::widget("map lower left");
+	check(a.mode==widgets::METER && a.x==2 && a.y==0 && a.amount==7 && b.mode==widgets::RADAR && b.x==0 && b.y==2,"widget suggestions and anchors");
+	for t in ["delete labels","button radar","12 buttons","map left right","no label","pips 777","meter 3 7","panel; save","widget unknown","without text"] { check(idea::widget(t).mode<0,t); }
+var matched=0; var cases=0;
+	for names,k in [["card","backdrop","panel"],["label","caption","title"],["health bar 7","stamina 7","energy meter 7"],["lives 7","7 hearts","pips 7"],["button","action","retry"],["radar","minimap","map"],["compass","heading","bearing"],["reticle","crosshair","sights"],["counter","coins","score"]] {
+		for caption in names { for vertical,y in ["upper","middle","bottom"] { for horizontal,x in ["left","center","right"] {
+			let request=str("Place a ",caption," at the ",vertical," ",horizontal); let guess=idea::widget(request[..]); cases+=1;
+			if guess.mode==k && guess.x==x && guess.y==y && guess.amount==(if k==widgets::METER || k==widgets::PIPS { 7 } else { 0 }) { matched+=1; } else { print("miss ",request[..]); }
+		} } }
+	}
+	check(matched==cases && cases==243,"all widget types and anchors"); print(matched," distinct template and anchor prompts matched");
+	let started=time_ns(); var hits=0; for j in 10000 { let m=idea::widget("health bar 7 top right"); if m.mode==widgets::METER && m.amount==7 && m.x==2 && m.y==0 { hits+=1; } }
+	check(hits==10000,"warm widget suggestions"); print(hits," widget suggestions, ",(time_ns()-started)/10000," ns per warm request");
+	var path byte[>..]=[]; if arg_count()>1 { arg(1,path); if path[..]=="offline" { return; } }
+	check(go("+ text Legacy at:5,5 size:17 text:Hi") && widgets::kind(edit::E[0])<0,"legacy screen label stays separate");
+	check(go("+ text Card widget:panel at:100,0 offset:-30,40 extent:300,200"),"panel");
+	check(go("+ text Door widget:button at:50,100 offset:0,-20 extent:100,50 click:score+1 key.E:score+1 cursor >Card"),"nested screen button");
+	let c=widgets::canvas(1280.0,720.0,[0.0,0.0,0.0,0.0]); let list=widgets::layout(c); let card=id("Card"); let door=id("Door"); let v=widgets::lookup(list,door);
+	check(list.items.len==2 && v.level==1 && close(v.r.x,1050.0) && close(v.r.y,170.0) && close(v.r.w,100.0),"parent anchor and child offset");
+	check(widgets::cursor() && widgets::hit(list,1050.0,170.0)==door && widgets::hit(list,1150.0,170.0)<0 && widgets::hit(list,970.0,55.0,true)==card,"hit bounds and click through");
+	let inset=widgets::canvas(1380.0,740.0,[55.0,7.0,45.0,13.0]); let child=widgets::lookup(widgets::layout(inset),door);
+	check(close(child.r.x,1105.0) && close(child.r.y,177.0),"safe area insets");
+	let mobile=widgets::canvas(287.5,975.0,[0.0,0.0,0.0,0.0]); let phone=widgets::lookup(widgets::layout(mobile),door);
+	check(close(phone.r.x,172.5) && close(phone.r.w,50.0) && close(phone.r.y,85.0),"phone preview anchors");
+	var mobileDoor=edit::E[edit::idx(door)]; check(widgets::place(mobileDoor,phone.parent,widgets::Rect { 175.0,55.0,71.0,31.0 },mobile,1),"store portrait layout"); edit::set(mobileDoor);
+	let alternate=widgets::lookup(widgets::layout(mobile),door); check(close(alternate.r.y,55.0) && close(alternate.r.w,71.0) && close(widgets::lookup(widgets::layout(c),door).r.x,1050.0),"portrait overrides keep desktop geometry");
+	let w=widgets::lookup(widgets::layout(c,true,card,widgets::Rect { 0.0,0.0,500.0,300.0 }),door);
+	check(close(w.r.x,200.0) && close(w.r.y,230.0) && close(widgets::lookup(widgets::layout(c),door).r.x,1050.0),"non destructive resize preview");
+	var e=edit::E[edit::idx(door)]; check(widgets::place(e,v.parent,v.r,c,0),"reanchor while retaining bounds"); edit::set(e);
+	check(close(widgets::lookup(widgets::layout(c),door).r.x,1050.0) && edit::undo(),"reanchor undo");
+	check(go("= Card locked") && widgets::hit(widgets::layout(c,true),1100.0,199.0,true)<0 && widgets::hit(widgets::layout(c),1100.0,199.0)==door,"lock inherited only in designer");
+	check(go("= Card hide") && widgets::layout(c).items.len==0 && !widgets::cursor() && widgets::layout(c,true).items.len==2,"hidden parent suppresses descendants");
+	check(go("= Card !hide !locked") && go("+ text Front widget:button at:0,0 offset:1050,170 extent:100,50 zindex:7 showif:score>=1 click:score+3"),"conditional overlay");
+	lang::put("score",0.0); check(widgets::hit(widgets::layout(c),1100.0,200.0)==door,"conditional button starts inactive");
+	lang::put("score",1.0); check(widgets::hit(widgets::layout(c),1100.0,200.0)==id("Front"),"frontmost button after condition");
+	designer::prepare(1280,720,SEL); designer::SAMPLE=true; designer::SIMVAL=0.0; designer::rebuild(); check(!designer::synced(id("Front")).visible && lang::get("score")==1.0,"preview variable isolated from game");
+	designer::SAMPLE=false; designer::rebuild(); check(designer::synced(id("Front")).visible,"clear preview restores binding");
+	check(go("= Front zindex:-1") && widgets::hit(widgets::layout(c),1100.0,200.0)==door && edit::undo(),"sibling order and undo");
+	let value,full=widgets::values("bar:score+2,7"); check(value==3.0 && full==7.0,"live expression meter");
+	SEL=door; designer::prepare(1280,720,SEL); let steps=edit::steps();
+	designer::BASE=designer::synced(door); designer::DRAG=4; designer::motion(35.0,-25.0,true); designer::rebuild();
+	check(close(designer::synced(door).r.x,1085.0) && edit::steps()==steps,"preview drag has no history");
+	designer::cancel(); designer::rebuild(); check(close(designer::synced(door).r.x,1050.0),"cancel preview");
+	designer::DRAG=8; designer::motion(75.0,15.0,true); designer::position(designer::BASE,designer::GHOST); designer::cancel(); designer::rebuild();
+	check(close(designer::synced(door).r.w,175.0) && close(designer::synced(door).r.h,65.0) && close(designer::synced(door).r.x,1050.0) && edit::undo(),"corner resize anchored button and undo");
+	designer::rebuild(); designer::bind(door,-1); designer::rebuild(); check(designer::synced(door).level==0 && close(designer::synced(door).r.x,1050.0) && edit::undo(),"detach keeps global position");
+	designer::rebuild(); SEL=card; designer::duplicate(SEL); designer::rebuild(); check(SEL!=card && designer::LIST.items.len==5 && edit::undo(),"copy panel hierarchy as one transaction");
+	designer::ASK=lang::copied("minimap top right"); designer::suggest(); check(designer::PLAN.mode==widgets::RADAR && edit::steps()==steps,"draft makes no edits");
+	designer::create(SEL,designer::PLAN.mode,2,0,0); let placed=designer::synced(SEL); check(placed.mode==widgets::RADAR && close(placed.r.x,1074.0) && close(placed.r.y,31.0) && edit::undo(),"place radar draft");
+	designer::create(SEL,widgets::BUTTON,1,1,0,true,441.0,333.0); let drop=designer::synced(SEL); check(close(drop.r.x+drop.r.w*0.5 as f32,441.0) && close(drop.r.y+drop.r.h*0.5 as f32,333.0) && edit::undo(),"center dropped button at pointer");
+	designer::DEVICE=3; designer::prepare(1280,720,SEL); check(designer::FRAME.area.w<designer::FRAME.area.h,"portrait canvas"); designer::DEVICE=0; designer::reset();
+	check(go("+ world World key.Click:miss+1"),"world click binding");
+	if path.len>0 { check(lang::save_file(path[..]) && lang::load_file(path[..]),"save and reload widgets"); check(edit::E[edit::find_name("Door")].parent==id("Card"),"widget parent persisted"); check(close(widgets::lookup(widgets::layout(mobile),id("Door")).r.w,71.0),"portrait layout persisted"); }
+	check(gfx::open_headless(64,64),"headless device"); editview::sky(); editview::size(1280,720); play::SHUT=true;
+	play::start(CAM,""); play::click(1100.0,200.0); check(lang::get("score")==1.0 && lang::get("miss")==0.0,"button consumes click");
+	play::click(1100.0,200.0); check(lang::get("score")==4.0 && lang::get("miss")==0.0,"reactive hit testing");
+	play::click(55.0,55.0); check(lang::get("miss")==1.0,"world receives empty click");
+	play::run("Card.hide",id("Card"),-1); play::press("E"); check(!play::free() && lang::get("score")==4.0,"hidden button shortcut blocked"); play::stop();
+	if arg_count()>2 {
+		var file byte[>..]=[]; arg(2,file); check(lang::load_file(file[..]),"open Wayfinder"); let tall=widgets::layout(mobile); let quest=widgets::lookup(tall,id("Mission")).r; let compass=widgets::lookup(tall,id("North")).r; let map_=widgets::lookup(tall,id("TrailMap")).r;
+		check(quest.y+quest.h<compass.y && quest.x+quest.w<map_.x && map_.x+map_.w<=mobile.area.w,"portrait dashboard separates mission, compass and radar"); let count=edit::E.len; play::start(CAM,file[..]); play::step(0.07);
+		play::press("F"); check(!play::WON && play::free(),"beacon locked before the lights");
+		gfx::MX=1281.0; gfx::MY=821.0; gfx::button_event(1,true,1); play::poll(1440,900); gfx::button_event(1,false,1); gfx::PBTN=0;
+		check(play::CAM.w==1440.0 && play::CAM.h==900.0 && !edit::has(edit::E[edit::find_name("Journal")].props[..],"hide"),"pointer uses render size on a smaller host surface"); play::poll(1280,720);
+		play::click(637.0,449.0); check(edit::has(edit::E[edit::find_name("Journal")].props[..],"hide"),"nested button after resize");
+		play::click(1139.0,651.0); check(!edit::has(edit::E[edit::find_name("Journal")].props[..],"hide"),"open field guide");
+		play::click(637.0,449.0); check(edit::has(edit::E[edit::find_name("Journal")].props[..],"hide"),"nested close button");
+		let phone=designer::device(1440,900,3); let origin=float2 { phone.x,phone.y }; let phoneLayout=widgets::layout(widgets::canvas(phone.w,phone.h,play::PAD)); let guide=widgets::lookup(phoneLayout,id("Logbook")).r;
+		check(phone.w<phone.h && phone.x>0.0 && phone.y==0.0 && phone.x*2.0+phone.w>=1439.0,"phone screen fits host");
+		gfx::MX=guide.x+7.0; gfx::MY=guide.y+7.0; gfx::button_event(1,true,1); play::poll(phone.w as int,phone.h as int,origin); gfx::button_event(1,false,1); gfx::PBTN=0;
+		check(edit::has(edit::E[edit::find_name("Journal")].props[..],"hide"),"side margins ignore game clicks");
+		gfx::MX+=phone.x; gfx::button_event(1,true,1); play::poll(phone.w as int,phone.h as int,origin); gfx::button_event(1,false,1); gfx::PBTN=0;
+		check(!edit::has(edit::E[edit::find_name("Journal")].props[..],"hide"),"phone pointer translated to local game coordinates"); play::press("G"); play::poll(1280,720);
+		play::press("G"); check(widgets::lookup(widgets::layout(c),id("ReturnToTrail")).id>=0,"keyboard opens guide"); play::press("G");
+		var report byte[>..]=[]; play::sim(report,"1 >Spark,1.5 >Spark2,1.5 >Spark3,1.5 >Spark4,1.5 >Spark5,1.5 >Spark7,1.5 >Spark8"); check(!play::OVER && lang::get("score")==7.0,"unlock by collecting lights");
+		check(widgets::hit(widgets::layout(c),640.0,511.0)==id("Ignite"),"finishing button appears"); play::click(640.0,511.0); check(play::WON,"win using screen action"); play::stop();
+		check(edit::E.len==count && id("Spark")>=0 && lang::get("score")==0.0,"exit restores scene and state");
+	}
+	editview::reset(); gfx::close();
+}
+```

@@ -1,0 +1,176 @@
+use std
+into widgets.amni
+```amni
+namespace widgets;
+import std;
+import math;
+import gfx;
+import gfx.sdf_font;
+import edit.scene;
+import edit.lang;
+let PANEL=0; let LABEL=1; let METER=2; let PIPS=3; let BUTTON=4; let RADAR=5; let COMPASS=6; let RETICLE=7; let COUNTER=8;
+let KEYS=["panel","label","meter","pips","button","radar","compass","reticle","counter"];
+let TITLES=["Panel","Label","Meter","Pips","Button","Radar","Compass","Reticle","Counter"];
+let WIDTH=[301,225,251,205,199,175,339,51,151]; let HEIGHT=[131,39,23,25,51,175,47,51,51];
+struct Rect { x f32=0.0,y f32=0.0,w f32=0.0,h f32=0.0 }
+struct Canvas { area Rect=Rect {},scale f32=1.0,portrait bool=false }
+struct Geometry { x f32,y f32,offset Rect }
+struct Item { id int= -1,mode int=0,r Rect=Rect {},parent Rect=Rect {},level int=0,visible bool=true,locked bool=false }
+struct Layout { canvas Canvas=Canvas {},items Item[>..]=[] }
+fn canvas(w f32,h f32,margin real[4]) Canvas {
+	let r=Rect { margin[0] as f32,margin[1] as f32,max(1.0 as f32,w-(margin[0]+margin[2]) as f32),max(1.0 as f32,h-(margin[1]+margin[3]) as f32) };
+	let phone=r.h>r.w; Canvas { r,min(r.h/720.0 as f32,r.w/(if phone { 575.0 as f32 } else { 1125.0 as f32 })),phone }
+}
+fn kind(e const edit::Ent&) int {
+	if e.kind!=edit::TEXT { return -1; } let t=edit::val(e.props[..],"widget"); for key,k in KEYS { if key==t[..] { return k; } } -1
+}
+fn geometry(p const byte[:],mode int,phone bool) Geometry {
+	let override_=if phone { edit::val(p,"phone") } else { str("") };
+	var fields=[0.0 as f32,0.0,0.0,0.0,0.0,0.0]; let defaults=[50.0,50.0,0.0,0.0,WIDTH[mode] as real,HEIGHT[mode] as real];
+	for j in fields.len { let raw=edit::of(p,["at","offset","extent"][j/2],j%2,defaults[j]); let v=if override_.len>0 { edit::list(override_[..],j,raw) } else { raw };
+		fields[j]=clamp(v,if j<2 { 0.0 } else if j<4 { -7777.0 } else { 1.0 },if j<2 { 100.0 } else { 7777.0 }) as f32;
+	}
+	Geometry { fields[0],fields[1],Rect { fields[2],fields[3],fields[4],fields[5] } }
+}
+fn bounds(p const byte[:],mode int,parent Rect,c Canvas) Rect {
+	let g=geometry(p,mode,c.portrait); let r=g.offset; let w=r.w*c.scale; let h=r.h*c.scale;
+	Rect { parent.x+(parent.w-w)*g.x*0.01+r.x*c.scale,parent.y+(parent.h-h)*g.y*0.01+r.y*c.scale,w,h }
+}
+fn store(e edit::Ent&,g Geometry,phone bool) bool {
+	var q=e; let r=g.offset; let fields=[g.x,g.y,r.x,r.y,r.w,r.h]; let names=["at","offset","extent"];
+	for k in (if phone { 1 } else { 3 }) {
+		let key=if phone { "phone" } else { names[k] }; var t byte[>..]=[]; t.append(key); t.push(58);
+		for j in (if phone { fields.len } else { 2 }) { if j>0 { t.push(44); } edit::short(t,fields[k*2+j] as real); }
+		if !edit::put(q,key,t[..]) { return false; }
+	}
+	e=q; true
+}
+fn place(e edit::Ent&,p Rect,r Rect,c Canvas,anchor int= -1) bool {
+	let mode=kind(e); let s=c.scale; if mode<0 || s<=0.0 || r.w<=0.0 || r.h<=0.0 { return false; } var g=geometry(e.props[..],mode,c.portrait);
+	if anchor>=0 && anchor<9 { g.x=(anchor%3) as f32*50.0; g.y=(anchor/3) as f32*50.0; }
+	g.offset=Rect { (r.x-p.x-(p.w-r.w)*g.x*0.01)/s,(r.y-p.y-(p.h-r.h)*g.y*0.01)/s,r.w/s,r.h/s }; store(e,g,c.portrait)
+}
+fn inside(r Rect,x f32,y f32) bool { x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h }
+fn order(e const edit::Ent&) int { clamp(edit::of(e.props[..],"zindex",0,0.0),-9999.0,9999.0) as int }
+fn branch(list Layout&,ids const int[:],root int,parent Rect,depth int,shown bool,locked bool,ghost int,r Rect,design bool,reveal bool) {
+	if depth>31 { return; }
+	for i in ids {
+		let e=edit::E[i]; if e.parent!=root { if root>=0 || e.parent<0 { continue; } let j=edit::idx(e.parent); if j>=0 && kind(edit::E[j])>=0 { continue; } }
+		let mode=kind(e); let p=e.props[..]; let test=edit::val(p,"showif"); let open=shown && !edit::has(p,"hide") && (reveal || test.len==0 || lang::holds(test[..]));
+		if !open && !design { continue; }
+		let frozen=locked || edit::has(p,"locked"); let b=if e.id==ghost { r } else { bounds(p,mode,parent,list.canvas) };
+		list.items.push(Item { e.id,mode,b,parent,depth,open,frozen }); branch(list,ids,e.id,b,depth+1,open,frozen,ghost,r,design,reveal);
+	}
+}
+fn layout(c Canvas,design bool=false,ghost int= -1,r Rect=Rect {},reveal bool=false) Layout {
+	var list=Layout { canvas:c,.. }; var ids int[>..]=[]; var layers int[>..]=[];
+	for e,i in edit::E { if kind(e)<0 { continue; } let z=order(e); var j=ids.len; ids.push(i); layers.push(z);
+		while j>0 && layers[j-1]>z { layers[j]=layers[j-1]; ids[j]=ids[j-1]; j-=1; } ids[j]=i; layers[j]=z;
+	}
+	branch(list,ids[..],-1,c.area,0,true,false,ghost,r,design,reveal); list
+}
+fn lookup(list const Layout&,id int) Item { for v in list.items { if v.id==id { return v; } } Item {} }
+fn hit(list const Layout&,x f32,y f32,design bool=false) int {
+	if !inside(list.canvas.area,x,y) { return -1; } for j in list.items.len { let v=list.items[list.items.len-1-j]; if !v.visible || !inside(v.r,x,y) { continue; }
+		if design { if !v.locked { return v.id; } } else if v.mode==BUTTON { return v.id; }
+	} -1
+}
+fn cursor() bool {
+	for e in edit::E { if e.kind==edit::TEXT && edit::has(e.props[..],"cursor") {
+		let list=layout(Canvas {});
+		for v in list.items { if v.mode==BUTTON && edit::has(edit::E[edit::idx(v.id)].props[..],"cursor") { return true; } } return false;
+	} } false
+}
+fn values(p const byte[:]) real,real {
+	let raw=edit::val(p,"bar"); let j=find(raw[..],","); if j<1 || j+1>=raw.len { return 0.0,1.0; }
+	return lang::eval(raw[..j]),max(0.001,lang::eval(raw[j+1..]));
+}
+fn ink(e const edit::Ent&) byte[4] {
+	[lang::screen(e.color.x) as byte,lang::screen(e.color.y) as byte,lang::screen(e.color.z) as byte,clamp(edit::of(e.props[..],"opacity",0,1.0)*255.0,0.0,255.0) as byte]
+}
+fn fade(c byte[4],alpha f32) byte[4] { [c[0],c[1],c[2],(c[3] as f32*alpha) as byte] }
+fn vertex(p float2,c byte[4]) TextVtx { TextVtx { pos:p,uv:float2 { -1.0,-1.0 },col:c } }
+fn tri(vs TextVtx[>..]&,a float2,b float2,d float2,c byte[4]) { vs.append([vertex(a,c),vertex(b,c),vertex(d,c)]); }
+fn line(vs TextVtx[>..]&,a float2,b float2,w f32,c byte[4]) {
+	let d=b-a; let n=float2 { -d.y,d.x }*(w*0.5 as f32/max(0.001,sqrt((d.x*d.x+d.y*d.y) as real)) as f32);
+	let p=vertex(a+n,c); let q=vertex(b-n,c); vs.append([p,vertex(b+n,c),q,p,q,vertex(a-n,c)]);
+}
+fn polar(a real) float2 { float2 { sin(a) as f32,-cos(a) as f32 } }
+fn circle(vs TextVtx[>..]&,o float2,r f32,thick f32,c byte[4]) {
+	let n=if r<9.0 { 17 } else { 79 }; var a=float2 { 0.0,-1.0 };
+	for j in n { let b=polar((j+1) as real*6.283185307179586/n as real);
+		if thick<=0.0 { tri(vs,o,o+a*r,o+b*r,c); } else { line(vs,o+a*r,o+b*r,thick,c); } a=b;
+	}
+}
+fn panel(vs TextVtx[>..]&,r Rect,radius f32,c byte[4]) {
+	let w=min(radius,min(r.w,r.h)*0.5 as f32); if w<0.7 { sdf_rect(vs,r.x,r.y,r.w,r.h,c); return; }
+	sdf_rect(vs,r.x+w,r.y,r.w-2.0*w,r.h,c); for side in 2 { let x=if side==0 { r.x } else { r.x+r.w-w }; sdf_rect(vs,x,r.y+w,w,r.h-2.0*w,c); }
+	for k in 4 { let o=float2 { if k<2 { r.x+r.w-w } else { r.x+w },if k==0 || k==3 { r.y+w } else { r.y+r.h-w } };
+		var a=polar(k as real*1.5707963267948966);
+		for j in 7 { let b=polar((k as real+(j+1) as real/7.0)*1.5707963267948966); tri(vs,o,o+a*w,o+b*w,c); a=b; }
+	}
+}
+fn caption(vs TextVtx[>..]&,r Rect,px f32,t const byte[:],c byte[4],align f32=0.5) {
+	if t.len==0 || r.w<=0.0 || r.h<=0.0 { return; } let h=min(min(px,r.h*0.79 as f32),px*r.w/max(0.01 as f32,sdf_text_w(t,px)));
+	if h<1.0 { return; } sdf_text(vs,r.x+max(0.0 as f32,r.w-sdf_text_w(t,h))*align,r.y+(r.h-h)*0.5,h,t,c,1,false);
+}
+fn heading(cam edit::Cam) real { let d=cam.target-cam.eye; if abs(d.x as real)+abs(d.z as real)<0.0001 { 0.0 } else { atan2(d.x as real,-d.z as real) } }
+fn radar(vs TextVtx[>..]&,r Rect,p const byte[:],cam edit::Cam,c byte[4],s f32) {
+	let radius=min(r.w,r.h)*0.5 as f32; let center=float2 { r.x+r.w*0.5,r.y+r.h*0.5 };
+	circle(vs,center,radius,0.0,[8,18,32,(c[3] as f32*0.83) as byte]); circle(vs,center,radius,2.0*s,fade(c,0.9));
+	for k in [0.45,0.83] { circle(vs,center,radius*k as f32,s,fade(c,0.27)); }
+	for k in 24 { let dir=polar(k as real*0.2617993877991494); line(vs,center+dir*(radius*(if k%3==0 { 0.87 as f32 } else { 0.93 as f32 })),center+dir*radius,s,fade(c,0.77)); }
+	let d=polar(heading(cam)); let u=float2 { -d.y,d.x }; let nose=center+d*radius;
+	tri(vs,center,nose+u*radius*0.51 as f32,nose-u*radius*0.51 as f32,fade(c,0.13));
+	let span=max(1.0,edit::of(p,"range",0,45.0)); let tag=edit::val(p,"track"); var hero=edit::idx(lang::PC);
+	if hero<0 { for e,i in edit::E { if edit::has(e.props[..],"player") { hero=i; break; } } }
+	var origin=float2 { cam.target.x,cam.target.z }; if hero>=0 { let t=edit::world(edit::E[hero].id).c3; origin=float2 { t.x,t.z }; }
+	for e in edit::E { if !edit::has(e.props[..],"tag") || edit::has(e.props[..],"hide") || edit::val(e.props[..],"tag")[..]!=(if tag.len>0 { tag[..] } else { "star" }) { continue; }
+		let pos=edit::world(e.id).c3; let v=(float2 { pos.x,pos.z }-origin)*(radius/span as f32); if v.x*v.x+v.y*v.y>radius*radius*0.91 { continue; }
+		let a=center+v; let w=min(s*3.9 as f32,radius*0.081 as f32); circle(vs,a,w*1.4,0.0,[13,21,35,c[3]]); circle(vs,a,w,0.0,[255,203,91,c[3]]);
+	}
+	tri(vs,center+d*(11.0*s),center-d*(7.0*s)+u*(7.0*s),center-d*(7.0*s)-u*(7.0*s),c);
+	caption(vs,Rect { r.x,r.y+s*3.0,r.w,19.0*s },11.0*s,"N",[249,252,255,c[3]]);
+}
+fn compass(vs TextVtx[>..]&,r Rect,cam edit::Cam,c byte[4],s f32) {
+	let x=r.x+r.w*0.5; let a=heading(cam)*57.29577951308232; let labels=["N","NE","E","SE","S","SW","W","NW"]; let mid=round(a/15.0) as int;
+	for k in -7..8 { let j=mid+k; let u=((j*15) as real-a)/107.0; if abs(u)>0.5 { continue; } let px=x+r.w*u as f32;
+		let f=fade(c,(1.0-abs(u)*1.55) as f32); let h=if j%3==0 { 9.0 as f32 } else { 4.0 as f32 };
+		sdf_rect(vs,px-s,r.y+r.h*0.77-h*s,s*2.0,h*s,f);
+		if j%3==0 { caption(vs,Rect { px-19.0*s,r.y+s*3.0,38.0*s,r.h*0.49 },13.0*s,labels[((j+48)/3)%8],f); }
+	}
+	let base=r.y+r.h; tri(vs,float2 { x,base-8.0*s },float2 { x-5.0*s,base },float2 { x+5.0*s,base },[255,207,105,c[3]]);
+}
+fn draw(vs TextVtx[>..]&,list const Layout&,cam edit::Cam,hot int= -1) {
+	let s=list.canvas.scale;
+	for v in list.items {
+		if !v.visible { continue; } let i=edit::idx(v.id); if i<0 { continue; } let e=edit::E[i]; let p=e.props[..]; let k=v.mode; let r=v.r; let c=ink(e);
+		let dark=[11 as byte,21,38,(c[3] as f32*0.87) as byte]; let white=[249 as byte,252,255,c[3]]; let px=clamp(edit::of(p,"size",0,17.0),1.0,500.0) as f32*s; let rad=clamp(edit::of(p,"round",0,11.0),0.0,500.0) as f32*s;
+		if k==PANEL { panel(vs,r,rad,c); continue; }
+		if k==COMPASS { panel(vs,r,rad,fade(dark,0.73)); compass(vs,r,cam,c,s); continue; }
+		if k==RADAR { radar(vs,r,p,cam,c,s); continue; }
+		if k==RETICLE {
+			let o=float2 { r.x+r.w*0.5,r.y+r.h*0.5 }; let a=min(r.w,r.h)*0.5 as f32; circle(vs,o,a*0.13,0.0,c);
+			for j in 4 { let d=polar(j as real*1.5707963267948966); line(vs,o+d*a*0.49 as f32,o+d*a,max(1.0 as f32,s*2.5 as f32),c); } continue;
+		}
+		let text=lang::fill(edit::val(p,"text")[..]); let align=edit::val(p,"align"); let ax=if align[..]=="right" { 1.0 as f32 } else if align[..]=="left" { 0.0 as f32 } else { 0.5 as f32 };
+		if k==LABEL { caption(vs,r,px,text[..],c,ax); continue; }
+		if k==BUTTON || k==COUNTER {
+			if hot==v.id { let inset=min(3.0*s,min(r.w,r.h)*0.25 as f32); panel(vs,r,rad,c); panel(vs,Rect { r.x+inset,r.y+inset,r.w-2.0*inset,r.h-2.0*inset },max(0.0 as f32,rad-inset),fade(dark,0.85)); } else { panel(vs,r,rad,dark); } let left=r.x+23.0*s; let y=r.y+r.h*0.5; let h=min(9.0*s,r.h*0.27 as f32); let accent=if hot==v.id { white } else { c };
+			if k==COUNTER {
+				let a=float2 { left-h,y }; let b=float2 { left+h,y }; tri(vs,a,float2 { left,y-h*1.31 },b,accent); tri(vs,b,float2 { left,y+h*1.31 },a,fade(accent,0.71));
+			} else { tri(vs,float2 { left-h*0.5,y-h },float2 { left+h,y },float2 { left-h*0.5,y+h },accent); }
+			caption(vs,Rect { r.x+39.0*s,r.y,r.w-53.0*s,r.h },px,text[..],white,ax); continue;
+		}
+		let value,full=values(p); let fraction=clamp(value/full,0.0,1.0);
+		if k==METER {
+			panel(vs,r,rad,dark); let margin=min(s*3.0 as f32,r.h*0.19 as f32); let width=(r.w-2.0*margin)*fraction as f32;
+			if width>0.0 { panel(vs,Rect { r.x+margin,r.y+margin,width,r.h-2.0*margin },rad,c); }
+			caption(vs,r,px,text[..],white,ax);
+		} else {
+			let n=clamp(round(full) as int,1,71); let w=r.w/n as f32; let gap=min(w*0.23 as f32,5.0*s);
+			for j in n { let b=Rect { r.x+j as f32*w+gap*0.5,r.y,w-gap,r.h }; panel(vs,b,rad,if j as real<fraction*n as real { c } else { fade(white,0.31) }); }
+		}
+	}
+}
+```

@@ -48,6 +48,21 @@ fn brush(text const byte[:]) Brush {
 		else if key=="softness" && n<=100 && !fall { b.soft=n; fall=true; } else { return empty; }
 	} b
 }
+var OVERLAY=Rank {};
+let PARTS=[Style { "panel","card backdrop background window container group" },Style { "label","title text words caption header" },Style { "meter","health hp energy stamina mana progress fuel bar gauge" },Style { "pips","hearts lives charges dots segments" },Style { "button","action click interact restart retry" },Style { "radar","minimap map navigation tracker scan" },Style { "compass","bearing heading directions north" },Style { "reticle","crosshair aim target sights" },Style { "counter","points coins count score gems total" }];
+struct Widget { mode int= -1,x int=1,y int=1,amount int=0 }
+fn widget(text const byte[:]) Widget {
+	let none=Widget {}; if text.len==0 || text.len>700 || contains(text,"-") || contains(text,";") || contains(text,".") || contains(text,":") { return none; }
+	let ts=words(text); let scores_=scores(OVERLAY,false,ts[..],PARTS[..]); let k=winner(scores_[..]); if k<0 { return none; }
+	for v,j in scores_ { if j!=k && v>=0.7 { return none; } }
+	var draft=Widget { mode:k,.. }; var horiz=false; var vert=false;
+	for word in ts { let t=word[..];
+		if t=="not" || t=="no" || t=="don" || t=="never" || t=="dont" || t=="delete" || t=="remove" || t=="without" { return none; }
+		if t=="top" || t=="bottom" || t=="upper" || t=="lower" { if vert { return none; } vert=true; draft.y=if t=="top" || t=="upper" { 0 } else { 2 }; }
+		if t=="left" || t=="right" { if horiz { return none; } horiz=true; draft.x=if t=="left" { 0 } else { 2 }; }
+		if t.len>0 && t[0]>=48 && t[0]<=57 { let a,ok=parse_int(t); if !ok || a<=0 || a>9999 || draft.amount>0 || k!=2 && k!=3 || k==3 && a>71 { return none; } draft.amount=a; }
+	} draft
+}
 struct Plan { style int= -1,total int=5,cols int=1,space int=3,rise int=1,axis int=0 }
 fn words(text const byte[:]) byte[..32][>..] {
 	var out byte[..32][>..] = []; var token byte[>..] = [];

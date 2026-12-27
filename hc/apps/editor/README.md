@@ -45,6 +45,31 @@ The agent gets one tool named `forge`. **Pause agents** in Output Log stops it a
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Design the game interface
+
+Open [Wayfinder](Wayfinder.forge) and choose **HUD**. It uses the Cloudpass landscape. The player can open a field guide and collect seven lights to unlock a button that lights the beacon. Follow the trail in Play with WASD. Right-drag to look around. Press G or click **Field guide**. At seven lights, press F or choose **Light the beacon**.
+
+- Drag a widget from the palette to place it. Click a tile to add it at center. Select a widget in the tree or on the canvas. Hold Ctrl when selecting a child to move the panel. Drag handles to resize. Shift bypasses snapping. Arrow keys nudge by one design unit or ten with Shift. Escape cancels a drag.
+- The eye toggles visibility. Lock a panel to protect it and its children in the designer. Duplicate copies a whole subtree. **Order** controls stacking among siblings. Higher values draw later. Buttons receive clicks from front to back. Labels and panels let pointer events through.
+- Select a dot in the anchor grid to pin the widget to a corner, side or center. The current position stays fixed as the offset changes. Click the parent name beside **Order**, then pick a panel in the tree or **Move to screen root**. Children use their parent's bounds.
+- Switch among **Fit**, **Desktop**, **Tablet** and **Phone**. The **Safe** guide marks an inset for checking edge spacing. **Preview** hides selection and layout aids. Portrait edits to position, size and anchor create a separate layout. **Use default** clears that override. Content, hierarchy and appearance apply across sizes.
+- Start Play in **HUD** to use the selected aspect ratio. Press F9 to cycle layouts without restarting the game. When the side margins are wide enough, the controls move to the left and **Live bindings** shows current values and visibility on the right. Inspect switches to the full window. The preview uses the desktop runtime and mouse input.
+- Confirm text fields with Enter or the check mark. **Preview data** tests a variable in the designer. Try `score` with value `7` to reveal the finish button. **Clear** returns to the original value. Preview data never changes saved variables or Play.
+- Select **Logbook**, then **Edit logic** to open its click event in Logic. A visible **Free cursor** button releases mouse capture in first-person and follow cameras. Dialogue and end screens take priority.
+- Try `health bar 7 top right`, `score bottom left` or `map upper right` in **Local widget suggestion**. **Suggest** classifies the prompt on the CPU. Choose **Add** to place the proposed widget. Edit its value and caption to match your game.
+
+The palette includes Panel, Label, Meter, Pips, Button, Radar, Compass, Reticle and Counter. Radar plots tagged objects north up with the camera direction in teal. Compass follows the view. A meter or row of pips takes two expressions in **Value**, such as `player.hp,3`. Labels and counters interpolate expressions in braces. **Show if** accepts conditions such as `score>=7`.
+
+These commands add a panel with a counter and a button that increments it.
+
+```text
++ text Status widget:panel at:0,0 offset:31,31 extent:255,153 #142139
++ text Points widget:counter at:50,0 offset:0,17 extent:205,47 text:"{score} points" #ffcd57 >Status
++ text Earn widget:button at:50,100 offset:0,-17 extent:205,49 text:"Add point" click:score+1 cursor #70efd3 >Status
+```
+
+`at` specifies horizontal and vertical anchor percentages. `offset` and `extent` use design units scaled to the available area. `phone` stores both anchor percentages, both offsets, width and height for tall screens. Legacy screen text and bars keep their original rendering until converted in the widget tree.
+
 ## Sculpt a playable landscape
 
 Open [Cloudpass](Cloudpass.forge) and choose **Terrain**. The valley starts with ten editable strokes. The first three raise hills. The next two carve a river. A flat path and four coats of paint finish the trail. Press **F5** and follow the seven gold lights. **Escape** returns to the editor.
@@ -103,11 +128,12 @@ Use X, Y or Z in lowercase with `min`, `center`, `max` or `space` for alignment.
 
 ## Inspect a running game
 
-Use **F5** or **Play** to start. If the game captures your mouse, use **Shift+F1** to release or recapture the cursor. The playback bar shows elapsed time and the physics tick number. Cycle the speed control between full, half and quarter speed. **Restart** begins a fresh run from the editor scene.
+Use **F5** or **Play** to start. If the game captures your mouse, use **Shift+F1** to release or recapture the cursor. Games with a visible cursor button hide the playback bar during play. Press **Shift+F1** to show it and again to return input to the game. The playback bar shows elapsed time and the physics tick number. Cycle the speed control between full, half and quarter speed. **Restart** begins a fresh run from the editor scene.
 
 | Key | Action during Play |
 | --- | --- |
 | F7 | Pause or resume the simulation |
+| F9 | Cycle screen sizes in HUD play mode |
 | F10 | Pause and advance exactly one physics tick |
 | F8 | Switch between player control and the inspection camera |
 | Escape or F5 | Stop and restore the editor scene |
@@ -346,6 +372,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Run `hc hc/test/edit/widgets_test.amni /tmp/forge-widgets.forge hc/apps/editor/Wayfinder.forge` with a fresh scratch path. This checks parent layout, safe insets, portrait overrides, preview isolation, history, button ownership and the Wayfinder win. Use `offline` as the first argument for local widget classification with one warm prompt repeated 10,000 times.
 
 Run `hc hc/test/edit/soil_test.amni /tmp/forge-surface.forge hc/apps/editor/Cloudpass.forge` with a fresh scratch path. The second path enables the Cloudpass isolation and win tests. Use `offline` as the first argument to test just the local brush prompts. Timing covers 10,000 warm repetitions of one prompt and excludes rendering.
 
