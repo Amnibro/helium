@@ -39,7 +39,7 @@ let WORDS = [
 	Word { "send","effects","send:room reverb level" },Word { "occlude","effects","occlude:spatial muffling" },Word { "atsec","effects","atsec:delay in seconds" },
 	Word { "poly","mesh","poly:sides,height,color on an editable model" },Word { "facet","mesh","facet:face,tool,height,scale,u,v,segments,color on a child rule" },
 	Word { "flow","flow","flow:event on a node rule" },Word { "card","flow","card:id,kind,x,y,next,else,a,b,u,v" },Word { "arg","flow","arg:expression or action" },
-	Word { "foot","motion","stance side, start, end, fade, right/up/forward mm, yaw tenths, project, weight, swing mm" },Word { "travel","motion","root key frame, right, height, forward in mm, yaw in tenths of degrees, curve" },Word { "jointmap","motion","source bone indices for animation retargeting" },Word { "bspace","motion","blend space input, smoothing, speed and cycle" },Word { "bpoint","motion","blend sample under a model" },
+	Word { "ride","motion","foot support name, local point and normal in millionths, heading in thousandths of a degree" },Word { "foot","motion","stance side, start, end, fade, right/up/forward mm, yaw tenths, project, weight, swing mm" },Word { "travel","motion","root key frame, right, height, forward in mm, yaw in tenths of degrees, curve" },Word { "jointmap","motion","source bone indices for animation retargeting" },Word { "bspace","motion","blend space input, smoothing, speed and cycle" },Word { "bpoint","motion","blend sample under a model" },
 	Word { "mstate","motion","animation state under a model" },Word { "mlink","motion","transition between two states" },
 	Word { "rig","motion","rig:frames,mode,weight,rate" },Word { "joint","motion","joint:role,frame,x,y,z,easing on a model child rule" },
 	Word { "surface","look","surface:graph stored by the Material editor or matset" },
@@ -157,6 +157,7 @@ fn tokens(e edit::Ent&, t const byte[:], fresh bool) bool {
 		else if w=="poly" || starts_with(w,"poly:") { var sample=poly::Recipe {}; var mesh=edit::Mesh {}; if e.kind!=edit::MODEL || !edit::put(e,"poly",w) || !poly::read(e,sample) || !poly::base(sample,mesh) { ok=fail("invalid polygon base"); } }
 		else if w=="bspace" || w=="bpoint" || starts_with(w,"bspace:") || starts_with(w,"bpoint:") { if e.kind!=edit::RULE || !blends::word(w) || !edit::put(e,w[..find(w,":")],w) { ok=fail("invalid blend rule"); } }
 		else if w=="mstate" || w=="mlink" || starts_with(w,"mstate:") || starts_with(w,"mlink:") { if e.kind!=edit::RULE || !motor::word(w) || !edit::put(e,w[..find(w,":")],w) { ok=fail("invalid motion rule"); } }
+		else if w=="ride" || starts_with(w,"ride:") { var p=joints::Step {}; if e.kind!=edit::RULE || w.len<7 || !joints::ride(w[5..],p) || !edit::put(e,"ride",w) { ok=fail("invalid foot support"); } }
 		else if w=="foot" || starts_with(w,"foot:") { var p=joints::Step {}; if e.kind!=edit::RULE || w.len<7 || !joints::foot(w[5..],p) || !edit::put(e,"foot",w) { ok=fail("invalid foot contact"); } }
 		else if starts_with(w,"travel:") { var p=travel::Knot {}; if e.kind!=edit::RULE || !travel::decode(w[7..],p) || !edit::put(e,"travel",w) { ok=fail("invalid root key"); } }
 		else if starts_with(w,"jointmap:") { var p=retarget::Plan {}; if e.kind!=edit::RULE || !retarget::decode(w[9..],p) || !edit::put(e,"jointmap",w) { ok=fail("invalid bone map"); } }

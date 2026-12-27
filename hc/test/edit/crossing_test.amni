@@ -1,0 +1,124 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import gfx.motion;
+import edit.scene;
+import edit.gait;
+import edit.view;
+import edit.play;
+import edit.lang;
+import edit.agent;
+import edit.joints;
+import edit.takes;
+import edit.motor;
+import edit.retarget;
+import gfx.gltf;
+import edit.travel;
+import edit.footing;
+import edit.soil;
+import edit.poly;
+import edit.facetcast;
+import edit.prefab;
+var CAM=edit::Cam { eye:float3 { 0.0,8.1,3.51 },target:float3 { 0.0,7.97,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var FAILS=0;
+fn check(ok bool,desc const byte[:]) { if ok { print("PASS ",desc); } else { print("FAIL ",desc); FAILS+=1; } }
+fn near(a real,b real) bool { abs(a-b)<0.00001 }
+fn show(t real) { joints::TIME=t; editview::tick(0.033); editview::camera(CAM); editview::sync(); }
+fn dense() {
+	var tree=facetcast::Tree { asset: -1,revision:0 }; let up=footing::UP; let n=117;
+	for z in n { for x in n {
+		let a=float3 { x as f32,0.0,z as f32 }; let b=a+footing::FRONT; let c=a+float3 { 1.0,0.0,0.0 }; let d=c+footing::FRONT;
+		tree.faces.push(facetcast::Tri { a,b,c,(a+b+c)*(1.0/3.0),tree.faces.len,false }); tree.faces.push(facetcast::Tri { c,b,d,(b+c+d)*(1.0/3.0),tree.faces.len,false });
+	} }
+	facetcast::build(tree,0,tree.faces.len,0); facetcast::TESTS=0; var good=true; let start=time_ns();
+	for j in 7000 { let pos=float3 { (j%n) as f32+0.7,1.0,((j*37+j/n)%n) as f32+0.17 }; let h=facetcast::cast(tree,pos,-up,gfx::mat4_identity,2.0); if h.face<0 || abs(h.t-1.0)>0.00001 { good=false; } }
+	print(tree.faces.len," triangles, 7000 probes, ",facetcast::TESTS," triangle tests, ",(time_ns()-start)/7000," ns per probe");
+	check(good && facetcast::TESTS<7000*31,"dense mesh ray hits without scanning every face");
+}
+fn floors(path const byte[:]) {
+	var r=poly::Recipe {}; let glb=str(path,".glb"); check(poly::preset(7,r) && poly::glb(r,glb[..]),"export a pipe with an open bore");
+	let asset=gltf::load(glb[..]); check(asset>=0,"load exported glTF mesh");
+	var e=edit::ent(edit::MODEL,"Bridge"); e.s=float3 { 3.0,0.5,1.0 }; e.t=float3 { 1.0,0.0,1.0 }; e.id=edit::add(e); footing::deck(e,-1,asset);
+	let zero=travel::ZERO; let land=editview::LANDS[..]; let eye=e.t+float3 { 1.35,1.0,0.0 }; let hit=footing::cast(eye,footing::DOWN,2.0,land,-1);
+	check(hit.ok && hit.face>=0 && near(hit.pos.y,0.29375) && hit.normal.y>0.99,"ray hits actual rim of a scaled glTF");
+	check(!footing::probe(e.t,land,-1).ok,"no false floor in a mesh hole");
+	check(!footing::cast(eye,footing::DOWN,0.3,land,-1).ok,"reject surfaces beyond ray limit");
+	check(!footing::probe(e.t+float3 { 1.35,0.0,0.0 },land,e.id).ok,"actor cannot stand on itself");
+	let count=facetcast::BUILDS; for n in 37 { footing::FLOORS.clear(); footing::deck(e,-1,asset); }
+	check(count>0 && facetcast::BUILDS==count,"reuse local acceleration tree across frames");
+	var base=edit::ent(edit::GROUP,"Rail"); base.r=gait::spin(2,21.0); base.s=float3 { 1.1,1.3,0.79 }; base.id=edit::add(base); e.parent=base.id; edit::set(e); footing::FLOORS.clear(); footing::deck(e,-1,asset);
+	let world=edit::world(e.id); let wanted=linalg::point(world,float3 { 0.45,0.5875,0.0 }); let tilt=footing::probe(wanted,land,-1);
+	check(tilt.ok && gait::mag(tilt.pos-wanted)<0.0001 && gait::mag(tilt.normal-linalg::qrotate(base.r,footing::UP))<0.0001,"parent transform and inverse transpose preserve the slope");
+	let frame=footing::Frame { actor: -1 }; var pin=joints::Step { yaw:31.0 };
+	check(footing::follow(pin,tilt,frame),"bind to tilted rim"); let orig=footing::anchor(pin,frame,land);
+	check(orig.ok && gait::mag(orig.pos-wanted)<0.0001 && abs(footing::heading(orig.normal,linalg::qrotate(orig.turn,footing::FRONT))-31.0)<0.001,"bind preserves heading and position");
+	base.t=float3 { 5.0,0.7,1.0 }; base.r=gait::spin(1,37.0); edit::set(base); footing::FLOORS.clear(); footing::deck(e,-1,asset);
+	let moved=footing::anchor(pin,frame,land); check(moved.ok && gait::mag(moved.pos-linalg::point(edit::world(e.id),pin.pin))<0.0001 && gait::mag(moved.pos-orig.pos)>1.0,"bound sole follows its parent across a translation and turn");
+	var free=pin; footing::release(free,moved,frame,false); check(free.ride.len==0 && !free.floor && gait::mag(free.pos-moved.pos)<0.0001,"detach without a position jump");
+	footing::FLOORS.clear(); let lost=footing::anchor(pin,frame,land); check(!lost.ok && lost.weight==0.0,"absent support disables IK");
+	var bad=joints::Step {}; check(!joints::ride("Missing,1",bad) && !joints::ride("Bad,0,0,0,0,0,0,0",bad) && !joints::ride("Bad,0,0,0,0,1000000,0,900000",bad),"reject malformed attachments");
+	let prim=gltf::assets[asset].nodes.first; let root=gltf::ints[gltf::assets[asset].roots.first];
+	let prev=gltf::nodes[root]; gltf::nodes[root].t=footing::UP*0.25; gltf::nodes[root].has_matrix=false;
+	facetcast::dirty(asset); let changed=facetcast::tree(asset); let raised=facetcast::cast(facetcast::TREES[changed],float3 { 0.45,1.0,0.0 },footing::DOWN,gfx::mat4_identity,1.0);
+	check(prim>=0 && raised.face>=0 && near(raised.t,0.1625),"node transform participates in the imported surface"); gltf::nodes[root]=prev;
+	var recipe=poly::Recipe { sides:8,height:171,shade:5 }; let made=poly::create("Float",recipe,zero);
+	let board=edit::E[edit::idx(made)]; let source=poly::asset(board); footing::deck(board,-1,source);
+	let low=footing::probe(zero,land,-1); let builds=facetcast::BUILDS; recipe.height=337; check(poly::save(made,recipe),"edit a mesh without changing its topology");
+	footing::FLOORS.clear(); let modified=edit::E[edit::idx(made)]; let next=poly::asset(modified); footing::deck(modified,-1,next); let high=footing::probe(zero,land,-1);
+	check(next==source && low.ok && high.ok && near(high.pos.y-low.pos.y,0.083) && facetcast::BUILDS==builds+1,"same asset rebuilds its tree after vertex changes");
+	editview::reset(); edit::reset();
+}
+fn main() {
+	dense(); var path byte[>..]=[]; arg(1,path); var file byte[>..]=[]; arg(2,file);
+	if !gfx::open_headless(77,77) { exit(1); } play::SHUT=true; floors(path[..]); editview::sky(); editview::size(917,553);
+	if !lang::load_file(file[..]) { print(lang::ERR[..]); exit(1); }
+	let id=edit::E[edit::find_name("Mira")].id; let i=edit::find_name("Gyro"); let gyro=edit::E[i]; let origin=edit::world(gyro.id);
+	joints::TARGET=id; footing::WATCH=id; travel::VISIBLE=true; check(travel::read(id,travel::EDIT),"read the crossing");
+	var pins joints::Step[>..]=[]; check(footing::read(id,pins) && pins.len==7,"load seven attached pins"); if pins.len!=7 { exit(1); }
+	var missing=0; var stance=0; var peak=0.0; var slip=0.0; var reach=0.0;
+	for t in 98 {
+		show(t as real); let f=footing::POSE; let k=editview::ROW[id]; let rig=gait::RIGS[gait::rig(editview::LIVE[k].asset)]; s3d::pose(k);
+		for l,s in f.legs {
+			if !l.goal.ok { missing+=1; continue; }
+			if l.goal.swing { reach=max(reach,l.error); continue; }
+			for p in pins { if p.side!=s || p.first>t || p.last<t { continue; }
+				let support=edit::E[edit::find_name(p.ride[..])].id; let deck=s3d::items[editview::ROW[support]].place; let sole=gait::at(rig.node[5+s])-l.goal.normal*l.sole;
+				let expected=linalg::point(deck,p.pin); peak=max(peak,gait::mag(expected-sole)); stance+=1;
+				if support==gyro.id { slip=max(slip,gait::mag(expected-linalg::point(origin,p.pin))); }
+			}
+		}
+	}
+	print("peak ",peak," swing ",reach," travel ",slip," stance ",stance," missing ",missing);
+	check(missing==0 && stance>71 && peak<0.001 && reach<0.001,"solved ankles follow every animated mesh through the clip");
+	check(slip>0.07 && linalg::near_equal(edit::world(gyro.id),origin,0.000001) && takes::BACK.len==0,"preview moves meshes and restores scene transforms");
+	footing::SYNC=false; show(45.0); check(linalg::near_equal(s3d::items[editview::ROW[gyro.id]].place,origin,0.000001),"disable sequence preview"); footing::SYNC=true; show(45.0);
+	let deck=footing::surface(gyro.id); if deck<0 { exit(1); }
+	let beam=footing::FLOORS[deck]; let hit=footing::probe(linalg::point(beam.m,pins[3].pin),editview::LANDS[..],id);
+	check(hit.face>=0 && hit.support==gyro.id && gait::mag(hit.pos-footing::POSE.legs[0].goal.pos)<0.0001,"mesh projection coincides with planted sole");
+	let old=edit::steps(); var free=pins[3]; footing::release(free,footing::POSE.legs[0].goal,footing::POSE,false);
+	check(footing::store(free)==free.id && !edit::has(edit::E[edit::idx(free.id)].props[..],"ride") && edit::steps()==old+1,"release one attachment in one edit");
+	check(edit::undo() && edit::redo() && edit::undo(),"undo and redo release");
+	var fixed=copy(pins); for n in fixed.len { let a=footing::anchor(fixed[n],footing::POSE,editview::LANDS[..]); footing::release(fixed[n],a,footing::POSE,false); }
+	check(footing::replace(id,fixed[..]) && edit::steps()==old+1 && edit::undo(),"release both tracks as a single edit");
+	var pref edit::Ent[>..]=[]; let harbor=edit::E[edit::find_name("Harbor")].id;
+	check(prefab::capture([id,harbor],pref),"capture moving platforms and rig together");
+	let group=prefab::place(pref[..],"crossing.prefab","Copy",footing::UP*7.0);
+	var links=0; for e in edit::E { if group<0 || !edit::under(e.id,group) || !edit::has(e.props[..],"ride") { continue; } var p=joints::Step {};
+		if !joints::ride(edit::val(e.props[..],"ride")[..],p) { continue; } let j=edit::find_name(p.ride[..]); if j>=0 && edit::under(edit::E[j].id,group) { links+=1; }
+	}
+	check(group>0 && links==7 && edit::undo(),"prefab instances bind to their own decks");
+	check(lang::save_file(path[..]) && lang::load_file(path[..]),"save and reopen the crossing");
+	let who=edit::E[edit::find_name("Mira")].id; var again joints::Step[>..]=[]; var same=footing::read(who,again) && pins.len==again.len;
+	if same { for p,j in pins { if footing::word(p)[..]!=footing::word(again[j])[..] { same=false; } } } check(same,"preserve attachment data");
+	footing::WATCH= -1; travel::VISIBLE=false; joints::TARGET= -1; var report byte[>..]=[]; play::start(CAM,path[..]); play::sim(report,"1.5 F"); show(0.0);
+	let row=editview::ROW[who]; let g=gait::RIGS[gait::rig(editview::LIVE[row].asset)]; s3d::pose(row);
+	let arrow=s3d::items[editview::ROW[edit::E[edit::find_name("Gyro")].id]].place; let world=linalg::point(arrow,again[3].pin);
+	let norm=linalg::unit3(linalg::direction(linalg::normal_matrix(arrow),again[3].axis)); let delta=gait::at(g.node[5])-world;
+	print("game ",gait::mag(delta)," skew ",gait::mag(linalg::cross3(norm,delta))," score ",lang::get("score"));
+	check(!play::WON && gait::mag(linalg::cross3(norm,delta))<0.001 && linalg::dot3(norm,delta)>0.017,"Play follows the rotating mesh and refuses an early signal");
+	play::sim(report,"2"); play::sim(report,"0.1 F"); print("steps ",lang::get("score")," ready ",lang::get("ready"));
+	check(play::WON && lang::get("score")==7.0,"seven step events unlock the harbor beacon"); play::stop(); editview::reset(); gfx::close(); if FAILS>0 { exit(1); }
+}

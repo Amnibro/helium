@@ -1,0 +1,96 @@
+use std
+into facetcast.amni
+```amni
+namespace facetcast;
+import std;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.linalg;
+struct Tri { a float3,b float3,c float3,center float3,index int,both bool }
+struct Branch { lo float3,hi float3,first int,count int,skip int }
+struct Tree { asset int,revision int,faces Tri[>..]=[],nodes Branch[>..]=[] }
+struct Visit { node int,world gfx::mat4 }
+struct Hit { face int= -1,t f32=0.0,n float3=float3 { 0.0,1.0,0.0 } }
+var TREES Tree[>..]=[];
+var BUILDS=0; var TESTS=0;
+fn reset() { TREES.clear(); BUILDS=0; TESTS=0; }
+fn lower(a float3,b float3) float3 { float3 { min(a.x,b.x),min(a.y,b.y),min(a.z,b.z) } }
+fn upper(a float3,b float3) float3 { float3 { max(a.x,b.x),max(a.y,b.y),max(a.z,b.z) } }
+fn axis(a float3,k int) f32 { if k==0 { a.x } else if k==1 { a.y } else { a.z } }
+fn build(t Tree&,start int,end int,depth int) {
+	let index=t.nodes.len; var lo=t.faces[start].a; var hi=lo; var p=t.faces[start].center; var q=p;
+	for j in start..end {
+		let v=t.faces[j]; lo=lower(lo,lower(v.a,lower(v.b,v.c))); hi=upper(hi,upper(v.a,upper(v.b,v.c)));
+		p=lower(p,v.center); q=upper(q,v.center);
+	}
+	t.nodes.push(Branch { lo,hi,start,end-start,index+1 });
+	if end-start<=7 || depth>=37 { return; }
+	let size=q-p; let k=if size.x>=size.y && size.x>=size.z { 0 } else if size.y>=size.z { 1 } else { 2 }; let mid=axis((q+p)*0.5,k);
+	var split_at=start;
+	for j in start..end { if axis(t.faces[j].center,k)<mid { let v=t.faces[j]; t.faces[j]=t.faces[split_at]; t.faces[split_at]=v; split_at+=1; } }
+	if split_at==start || split_at==end { split_at=(start+end)/2; }
+	build(t,start,split_at,depth+1); build(t,split_at,end,depth+1); t.nodes[index].count=0; t.nodes[index].skip=t.nodes.len;
+}
+fn vertex(i int,m gfx::mat4) float3 {
+	let k=i*gltf::VERTEX_FLOATS+gltf::AT_POS; linalg::point(m,float3 { gltf::verts[k],gltf::verts[k+1],gltf::verts[k+2] })
+}
+fn collect(t Tree&,rev int) {
+	t.revision=rev; t.faces.clear(); t.nodes.clear(); BUILDS+=1;
+	let a=gltf::assets[t.asset]; var stack Visit[>..]=[];
+	for i in a.roots.count { stack.push(Visit { gltf::ints[a.roots.first+i],gfx::mat4_identity }); }
+	var seen=0; var number=0;
+	while stack.len>0 && seen<a.nodes.count {
+		let v=stack.pop(); seen+=1;
+		if v.node<a.nodes.first || v.node>=a.nodes.first+a.nodes.count { continue; }
+		let n=gltf::nodes[v.node]; let m=gfx::mul(v.world,if n.has_matrix { n.matrix } else { linalg::compose(n.t,n.r,n.s) });
+		for j in n.children.count { stack.push(Visit { gltf::ints[n.children.first+j],m }); }
+		if n.mesh<0 || n.skin>=0 { continue; }
+		let mesh=gltf::meshes[n.mesh];
+		for j in mesh.prims.count {
+			let pr=gltf::prims[mesh.prims.first+j]; if pr.skinned || pr.targets>0 { continue; }
+			let both=pr.material>=0 && pr.material<gltf::materials.len && gltf::materials[pr.material].double_sided;
+			for h in pr.icount/3 {
+				let ix=pr.ifirst+h*3; let x=gltf::indices[ix] as int; let y=gltf::indices[ix+1] as int; let z=gltf::indices[ix+2] as int; number+=1;
+				if x>=pr.vcount || y>=pr.vcount || z>=pr.vcount || min(x,min(y,z))<0 { continue; }
+				let pa=vertex(pr.vfirst+x,m); let pb=vertex(pr.vfirst+y,m); let pc=vertex(pr.vfirst+z,m);
+				let norm=linalg::cross3(pb-pa,pc-pa); if !(linalg::dot3(norm,norm)>1.0e-19) { continue; }
+				t.faces.push(Tri { pa,pb,pc,(pa+pb+pc)*(1.0/3.0),number-1,both });
+			}
+		}
+	}
+	if t.faces.len>0 { build(t,0,t.faces.len,0); }
+}
+fn dirty(asset int) { for i in TREES.len { if TREES[i].asset==asset { TREES[i].revision= -1; } } }
+fn tree(asset int,rev int=0) int {
+	if asset<0 || asset>=gltf::assets.len { return -1; }
+	let a=gltf::assets[asset]; if a.skins.count>0 || a.animations.count>0 { return -1; }
+	var k= -1; for i in TREES.len { if TREES[i].asset==asset { k=i; break; } }
+	if k<0 { k=TREES.len; TREES.push(Tree { asset:asset,revision:rev }); collect(TREES[k],rev); }
+	else if TREES[k].revision!=rev { collect(TREES[k],rev); }
+	if TREES[k].nodes.len==0 { -1 } else { k }
+}
+fn inside(b const Branch&,o float3,d float3,limit f32) bool {
+	var lo=0.0 as f32; var hi=limit;
+	for i in 3 {
+		let p=axis(o,i); let v=axis(d,i); let a=axis(b.lo,i)-p-0.000001; let z=axis(b.hi,i)-p+0.000001;
+		if abs(v)<1.0e-13 { if a>0.0 || z<0.0 { return false; } continue; }
+		let t=a/v; let u=z/v; lo=max(lo,min(t,u)); hi=min(hi,max(t,u)); if hi<lo { return false; }
+	} true
+}
+fn cast(t const Tree&,o float3,d float3,normal gfx::mat4,limit f32) Hit {
+	var h=Hit { t:limit }; var at=0;
+	while at<t.nodes.len {
+		let b=t.nodes[at]; if !inside(b,o,d,h.t) { at=b.skip; continue; } at+=1;
+		for j in b.first..b.first+b.count {
+			TESTS+=1; let f=t.faces[j]; let e=f.b-f.a; let r=f.c-f.a; let p=linalg::cross3(d,r); let det=linalg::dot3(e,p);
+			if abs(det)<1.0e-11 || det<0.0 && !f.both { continue; }
+			let s=o-f.a; let u=linalg::dot3(s,p)/det; if u< -0.000001 || u>1.000001 { continue; }
+			let q=linalg::cross3(s,e); let v=linalg::dot3(d,q)/det; if v< -0.000001 || u+v>1.000001 { continue; }
+			let dist=linalg::dot3(r,q)/det; if !(dist>=0.0 && dist<h.t) { continue; }
+			let n=linalg::cross3(e,r)*(if det<0.0 { -1.0 as f32 } else { 1.0 as f32 }); let up=linalg::unit3(linalg::direction(normal,n));
+			if up.y>=0.55 { h=Hit { j,dist,up }; }
+		}
+	} h
+}
+```

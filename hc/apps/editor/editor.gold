@@ -62,6 +62,7 @@ import edit.blendpad;
 import edit.relay;
 import edit.stride;
 import edit.footing;
+import edit.facetcast;
 import edit.contacts;
 import edit.travel;
 import edit.retarget;
@@ -1175,12 +1176,61 @@ fn draw_model(target gfx::Texture,m const edit::Mesh&) {
 	}
 	sdf_draw(target,VW,VH,vs);
 }
+fn draw_surface(vs TextVtx[>..]&,small bool,key int) {
+	let h=VH as f32; let w=VW as f32; let mint=[83 as byte,249,213,255]; let ink=[9 as byte,17,27,231]; let white=[233 as byte,243,255,255]; let gold=[255 as byte,197,95,255];
+	var hit=contacts::AIM;
+	if !contacts::PICKING && key>=0 && key<contacts::MARKS.len {
+		let a=contacts::MARKS[key]; if a.ok && a.support>=0 {
+			hit=if a.face>=0 { a } else { footing::cast(a.pos+footing::UP*0.017,footing::DOWN,0.035,editview::LANDS[..],footing::WATCH) };
+			if hit.support!=a.support { hit=footing::Anchor {}; }
+		}
+	}
+	let k=footing::surface(hit.support); var index= -1;
+	if hit.ok && k>=0 && hit.face>=0 {
+		let s=footing::FLOORS[k];
+		if s.tree>=0 && s.tree<facetcast::TREES.len && hit.face<facetcast::TREES[s.tree].faces.len {
+			let tri=facetcast::TREES[s.tree].faces[hit.face]; index=tri.index;
+			var pts=[float2 { 0.0,0.0 };3]; var visible=true;
+			for point,j in [tri.a,tri.b,tri.c] { let at,ok=stride::project(linalg::point(s.m,point)); pts[j]=at; visible=visible && ok; }
+			if visible {
+				for pt in pts { vs.push(TextVtx { pos:pt,uv:float2 { -1.0,-1.0 },col:[83,249,213,71] }); }
+				for j in 3 { let a=pts[j]; let b=pts[(j+1)%3]; quad(vs,a.x,a.y,b.x,b.y,1.7,mint); }
+			}
+		}
+	}
+	if contacts::PICKING {
+		let i=edit::idx(hit.support); var title=str("Pick a walkable face"); if i>=0 && hit.ok { title=str(edit::E[i].name[..]); if index>=0 { title.append(str("   /   Face ",index+1)); } }
+		if hit.ok {
+			let p,ok=stride::project(hit.pos); let n,on=stride::project(hit.pos+hit.normal*0.27);
+			if ok { bone_ring(vs,p,11.0,ink,7.0); bone_ring(vs,p,11.0,mint,2.7); if on { quad(vs,p.x,p.y,n.x,n.y,5.0,ink); quad(vs,p.x,p.y,n.x,n.y,2.3,white); bone_ring(vs,n,3.0,mint,3.0); } }
+		}
+		let text=str(title[..],if small { "" } else { "      /      Click to attach      Esc to cancel" }); let width=min(w-17.0,sdf_text_w(text[..],11.0)+25.0); let x=(w-width)*0.5;
+		sdf_rect(vs,x,h-45.0,width,31.0,ink); sdf_text(vs,x+11.0,h-37.0,11.0,text[..],if hit.ok { mint } else { gold },0,false); return;
+	}
+	if contacts::PATH.len<2 || contacts::SPAN<0.00001 || !contacts::chosen() || contacts::RAW { return; }
+	let pin=contacts::KEYS[contacts::INDEX]; let trace=contacts::PATH[..]; var low=trace[0].y; var high=low;
+	for pt,j in trace {
+		low=min(low,pt.y); high=max(high,pt.y);
+		if j==0 { continue; } let a,pa=stride::project(trace[j-1]); let b,pb=stride::project(pt); if !pa || !pb { continue; }
+		quad(vs,a.x,a.y,b.x,b.y,4.5,ink); quad(vs,a.x,a.y,b.x,b.y,1.9,gold); if j%10==0 { bone_ring(vs,b,2.9,gold,1.7); }
+	}
+	if !contacts::chart(w,h) { return; }
+	let x=contacts::CHART_X as f32; let y=h-53.0; let width=contacts::CHART_W as f32; let top=y-31.0; let span=max(0.00001 as f32,high-low);
+	sdf_rect(vs,x-11.0,top,width+23.0,71.0,ink); sdf_rect(vs,x-11.0,top,3.0,71.0,mint);
+	let title=str(pin.ride[..min(11,pin.ride.len)],"  /  Range   ",contacts::inches((high-low) as real)[..]); sdf_text(vs,x,top+5.0,11.0,title[..],white,0,false);
+	let step=width/stride::OPT.frames as f32; sdf_rect(vs,x+step*pin.first as f32,y-3.0,step*max(1,pin.last-pin.first) as f32,33.0,[35,83,93,251]);
+	for j in 1..trace.len { let u=width/(trace.len-1) as f32; let a=x+(j-1) as f32*u; quad(vs,a,y+(high-trace[j-1].y)/span*25.0,a+u,y+(high-trace[j].y)/span*25.0,2.1,mint); }
+	let cursor=x+joints::TIME as f32*step; sdf_rect(vs,cursor,y-5.0,1.9,35.0,white);
+	let n=clamp(round(joints::TIME*(trace.len-1) as real/stride::OPT.frames as real) as int,0,trace.len-1);
+	let dot=float2 { cursor,y+(high-trace[n].y)/span*25.0 }; bone_ring(vs,dot,3.0,ink,5.0); bone_ring(vs,dot,3.0,white,2.7);
+}
 fn draw_contacts(target gfx::Texture) {
 	let f=footing::POSE; if f.actor!=rigging::ID { return; }
 	var vs TextVtx[>..]=[]; let w=VW as f32; let h=VH as f32; let small=w<523.0 || h<311.0;
 	let ink=[8 as byte,17,27,225]; let pale=[239 as byte,247,255,255]; let red=[255 as byte,95,109,255];
 	let tones=[[83 as byte,249,213,255],[255 as byte,191,93,255]];
 	let key=if contacts::HOT>=0 { contacts::HOT } else { contacts::INDEX };
+	if contacts::SCOPE { draw_surface(vs,small,key); }
 	if contacts::BONES {
 		for leg,j in f.legs {
 			let color=tones[j]; let a,ok=stride::project(leg.start); let b,mid=stride::project(leg.knee); let c,end=stride::project(leg.foot);
@@ -1223,11 +1273,11 @@ fn draw_contacts(target gfx::Texture) {
 		let active=i==key; let color=if !a.ok { red } else { tones[p.side] }; let x=pt.x as real; let y=pt.y as real;
 		let toe,front=stride::project(a.pos+linalg::qrotate(a.turn,footing::FRONT)*0.17);
 		if front { quad(vs,x,y,toe.x as real,toe.y as real,9.0,ink); quad(vs,x,y,toe.x as real,toe.y as real,5.0,color); }
-		let size=if active { 9.0 } else { 5.7 };
+		let size=if small { if active { 7.0 } else { 3.7 } } else if active { 9.0 } else { 5.7 };
 		bone_ring(vs,pt,size*0.55,ink,size*1.73); bone_ring(vs,pt,size,color,2.7);
 		if active { bone_ring(vs,pt,size+5.0,pale,1.7); }
 		if !small && active {
-			let title=str(contacts::LABEL[p.side],"   /   ",p.first," - ",p.last); let sz=sdf_text_w(title[..],10.0)+21.0;
+			var title=str(contacts::LABEL[p.side],"   /   ",p.first," - ",p.last); if p.ride.len>0 { title.append(str("   /   ",p.ride[..min(p.ride.len,17)])); } let sz=sdf_text_w(title[..],10.0)+21.0;
 			let tx=clamp(pt.x-sz*0.5,5.0 as f32,w-sz-5.0); let ty=clamp(pt.y+23.0,7.0 as f32,h-33.0);
 			sdf_rect(vs,tx,ty,sz,25.0,ink); sdf_text(vs,tx+9.0,ty+5.0,10.0,title[..],color,0,false);
 		}
@@ -1700,6 +1750,7 @@ fn shortcuts() {
 	if level() && gfx::key_pressed("L") { organize::switch(!organize::OPEN); reveal(1); return; }
 	if level() && gfx::key_pressed("H") { layers::show(); return; }
 	if level() && gfx::key_pressed("A") { if organize::OPEN { layer_selection(layers::index(layers::ACTIVE[..]),false); } else { all_visible(); } } if level() && gfx::key_pressed("G") { if shift_key() { ungroup_selection(); } else { group_selection(); } } if gfx::key_pressed("0") { restore_panels(); } if gfx::key_pressed("Z") { cmd("undo"); } if gfx::key_pressed("Y") { cmd("redo"); } if gfx::key_pressed("S") { cmd("save"); } if desk::PAGE!=desk::TERRAIN && desk::PAGE!=desk::GROVE && desk::PAGE!=desk::HUD && gfx::key_pressed("D") && edit::idx(SEL)>=0 { create_copies(false); } }
+fn open_rig(pane int) { FOCUS=false; if desk::PAGE!=desk::RIG { rigging::NEXT=pane; REQUEST=desk::RIG; } else { rigging::stop(); rigging::PANE=pane; } }
 fn input(c ui::Context) {
 	if reel::BUSY { return; }
 	if workbench::PAGE>=0 { workbench::input(); return; }
@@ -1731,7 +1782,7 @@ fn handle_input(c ui::Context,dx int,dy int) {
 	if !play::ON && !busy && !EDITING && !ctrl && shift_key() && gfx::key_pressed("9") { REQUEST=desk::PHYSICS; return; }
 	if !play::ON && !busy && !EDITING && !ctrl && shift_key() && gfx::key_pressed("8") { REQUEST=desk::LIGHTING; return; }
 	if !play::ON && !busy && !EDITING && !ctrl && shift_key() && gfx::key_pressed("7") { REQUEST=desk::MODEL; return; }
-	if !play::ON && !busy && !EDITING && !ctrl && shift_key() && (gfx::key_pressed("M") || gfx::key_pressed("B") || gfx::key_pressed("T") || gfx::key_pressed("R") || gfx::key_pressed("P")) { let pane=if gfx::key_pressed("P") { 7 } else if gfx::key_pressed("R") { 5 } else if gfx::key_pressed("T") { 4 } else if gfx::key_pressed("B") { 3 } else { 2 }; if desk::PAGE!=desk::RIG { rigging::NEXT=pane; REQUEST=desk::RIG; } else { rigging::stop(); rigging::PANE=pane; } return; }
+	if !play::ON && !busy && !EDITING && !ctrl && shift_key() && (gfx::key_pressed("M") || gfx::key_pressed("B") || gfx::key_pressed("T") || gfx::key_pressed("R") || gfx::key_pressed("P")) { let pane=if gfx::key_pressed("P") { 7 } else if gfx::key_pressed("R") { 5 } else if gfx::key_pressed("T") { 4 } else if gfx::key_pressed("B") { 3 } else { 2 }; open_rig(pane); return; }
 	if !play::ON && !busy && !EDITING && !ctrl && shift_key() && gfx::key_pressed("5") { REQUEST=desk::RIG; return; }
 	if !play::ON && !busy && !EDITING && !ctrl && shift_key() && gfx::key_pressed("4") { REQUEST=desk::VFX; return; }
 	if !play::ON && !busy && !EDITING && !ctrl && shift_key() && gfx::key_pressed("3") { REQUEST=desk::GROVE; return; }
@@ -2135,6 +2186,7 @@ fn accept_result() {
 		let mode=finder::related(k); if mode>=0 { only(k); REQUEST=mode; return; }
 	}
 	if h.group==finder::SPACE { if desk::PAGE!=k { REQUEST=k; } else { FOCUS=false; } return; }
+	if h.group==finder::COMMAND && finder::rig_pane(k)>=0 { open_rig(finder::rig_pane(k)); return; }
 	FIND_ACTION=j;
 	let target=if h.group==finder::LOCAL { k } else if h.group!=finder::COMMAND { desk::LEVEL } else if k==24 || k==25 { desk::SEQUENCE } else if k>=2 && k<=6 || k==8 || k==9 || k==14 || k==15 || k==18 || k>=20 && k<=23 || k>=27 { desk::LEVEL } else { desk::PAGE };
 	if target!=desk::PAGE { REQUEST=target; }

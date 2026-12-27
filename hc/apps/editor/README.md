@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains nineteen playable scenes. Choose Ascent to plant feet on stairs, Vault to edit a jump, Relay to transfer a robot's motion, Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains twenty playable scenes. Choose Crossing to attach footsteps to moving platforms, Ascent to plant feet on stairs, Vault to edit a jump, Relay to transfer a robot's motion, Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -246,6 +246,19 @@ Use `retarget Mira Coda Greeting` to transfer a named glTF clip or `retarget Ada
 
 Build the fixture generator with `hc build hc/apps/editor/codapack.amni -o codapack`. Run `./codapack coda.glb` and compare the result against `hc/apps/editor/kit/coda.glb`. Build `hc/test/edit/retarget_test.amni` and pass an unused scene output path followed by `hc/apps/editor/Relay.forge` to test the workflow.
 
+## Follow a moving platform
+
+Open [Crossing](Crossing.forge) and press **Shift+P**. You can also press **Ctrl+K**, search for `moving platforms` and press **Enter**. In **Rig → Contacts**, use **Surface** (or **Bind** on smaller screens). Teal tracks the left foot. Amber tracks the right. Press **Space** to watch the plates roll, turn and rise. Press **F5** to play. Wait for seven footfalls and press **F** to signal the harbor.
+
+1. Select a stance on the timeline. Choose **Follow** to bind the pin to the surface directly below it. Press **P** or choose **Pick surface** to attach it elsewhere. The highlighted triangle and normal show the candidate. Click to confirm or press **Esc** to cancel. Dragging a bound pin in Move mode picks a new surface.
+2. Select **Sync sequence** to preview animated supports at the current clip time in a scene with Sequence playback enabled. Scrubbing restores the original scene transforms after each preview. The gold line traces the selected pin. The graph shows its height through the clip and shades the stance interval. Drag across the graph to scrub or press **Esc** during the drag to return to your starting frame. **Travel** measures length along that path.
+3. Choose **Fixed** to release a pin at its current point or **Floor** to project it again. **Attach floors** binds all projected pins at the displayed frame. **Release all** fixes all attached pins at that frame. Each batch is one undo step. Use **Ctrl+Z** to restore both tracks.
+4. To reuse a rig and its moving platforms, capture them in the same prefab. Each instance connects to its own supports. A missing or steep support turns its marker red and disables that correction. Pick another face to repair the link.
+
+A foot rule can include `ride:Gyro,0,120000,-127000,0,1000000,0,90000`. The first field is the support name. Use letters, digits, hyphens or underscores. The next three fields are the point in local coordinates multiplied by one million. The following three are the local unit normal at the same precision. The last is heading in thousandths of a degree. The regular foot heading adds an offset. Renaming the support requires repairing the link.
+
+Rigid glTF meshes, editable polygon models and built geometry use triangle intersections. Each asset shares a local acceleration tree across instances. Rebuilding a polygon mesh invalidates its tree. Skinning, morph targets and internal glTF animation are excluded. Follow stores the local point and orientation. Pick the surface again if the mesh itself changes shape. The solver moves the leg within reach. Use a root path or other gameplay movement to carry the character across a longer distance.
+
 ## Plant feet on uneven ground
 
 Open [Ascent](Ascent.forge) and press **Shift+P** or select **Rig → Contacts**. On narrow windows the tab reads **Feet**. Press **Space** to watch the climb. Switch between **Original** and **Foot IK** to compare the uncorrected clip and the solved pose. Press **F5** and then **F** to try the climb in Play.
@@ -255,7 +268,7 @@ Open [Ascent](Ascent.forge) and press **Shift+P** or select **Rig → Contacts**
 - Teal marks the left foot. Amber marks the right. Click a pin in the viewport or its row in the list to select it. Use **Move** to drag it across the ground, **Lift** to set a fixed height or **Turn** to change direction. The short line shows the heading. The dashed curve shows the swing between contacts.
 - Scrub above the tracks or step with the arrow keys. Drag a block to move it through time. Drag either edge to trim it. The number fields also work on short blocks. **Esc** cancels a drag. **Ctrl+Z** undoes a completed edit.
 - Choose a foot and press **K** on a free frame to pin the current pose. **Delete** removes the selected contact. Two pins on the same foot cannot share a frame. The other foot can plant at the same time.
-- **Floor** projects the pin onto the highest eligible surface within 1.87 ft (0.57 m) above or 2.43 ft (0.74 m) below the probe. The solver uses terrain, planes, box tops, cylinder caps and wedge ramps. It ignores hidden and ghost surfaces. **Fixed** keeps the exact point even over empty space.
+- **Floor** projects the pin onto the highest eligible surface within 1.87 ft (0.57 m) above or 2.43 ft (0.74 m) below the probe. The solver uses terrain, planes, box tops, cylinder caps, wedge ramps and eligible triangle surfaces. It ignores hidden and ghost surfaces. **Fixed** keeps the exact point even over empty space.
 - **Weight** blends each ankle toward its goal. **Swing** sets lift between this pin and the next on the same track. Set it to zero for an interval that returns to the source animation. **Fade frames** softens the edges of such intervals.
 - The live monitor reports ankle error and hip drop. If a pin is out of reach, move it closer or adjust the root path. The solver can lower the hips by up to 11.4 in (29 cm) at model scale. The game keeps the skeleton's limb lengths. Contact corrections affect the pose and leave the collision capsule and root path unchanged.
 
@@ -263,7 +276,7 @@ Open [Ascent](Ascent.forge) and press **Shift+P** or select **Rig → Contacts**
 
 Choose **Generate** on a character with a path. **Even** spaces the steps evenly over the clip. **Stairs** samples the floor at each path frame. It centers the interior steps on successive supporting surfaces. Use a continuous path over at least three surfaces with five or more frames between footfalls. Gaps and crowded timing stop detection. Adjust the leading foot, lateral offset from the path and swing height. **Apply steps** replaces both contact tracks in a single undo step. Reapply after changing the path.
 
-Each pin stores a position in the actor's clip-start coordinates. Moving the actor moves the track. Leg targets are calculated after the pose and root motion. Contacts use the rig's playback clock and reset with each loop. They do not attach a foot to a moving object's local axes. Test moving platforms and obstacles in Play.
+Generated pins start in the actor's clip coordinates. Moving the actor moves the track. Choose **Surface → Attach floors** to follow platforms at the displayed frame. Leg targets are calculated after the pose and root motion. Contacts use the rig's playback clock and reset with each loop.
 
 ### Scene format and events
 
@@ -339,7 +352,7 @@ Press **Shift+Space** over the level to switch between a single viewport and fou
 
 ## Support the developer
 
-Choose **Support the Developer** in the project library or editor status bar to see the local supporter leaderboard. **Support on Ko-fi** opens [Anthony’s Ko-fi page](https://ko-fi.com/amnibro) in the system browser. **Copy link** copies its address. Use **Close** or Escape to return to the editor. Search by display name or page through the rankings. To opt in, include “Credit me as” and a display name in your Ko-fi message. Approved names appear after a rebuild.
+Choose **Support the Developer** in the project library or editor status bar to see the local supporter leaderboard. In the editor you can also press **Ctrl+K**, type `thanks` and press **Enter**. **Support on Ko-fi** opens [Anthony’s Ko-fi page](https://ko-fi.com/amnibro) in the system browser. **Copy link** copies its address. Use **Close** or Escape to return to the editor. Search by display name or page through the rankings. To opt in, include “Credit me as” and a display name in your Ko-fi message. Approved names appear after a rebuild.
 
 The editor embeds `leaderboard.txt` at build time. It lists approved display names ranked by contribution count. Tied counts share a rank. To refresh the list, copy the generated file from the Amni-Scient site’s `offline-app` directory and rebuild the editor.
 

@@ -14,18 +14,23 @@ import edit.soil;
 import edit.gait;
 import edit.joints;
 import edit.travel;
+import edit.facetcast;
 let UP=float3 { 0.0,1.0,0.0 };
 let DOWN=float3 { 0.0,-1.0,0.0 };
 let FRONT=float3 { 0.0,0.0,1.0 };
 let LIMIT=257;
-struct Surface { id int,kind int,m gfx::mat4,inv gfx::mat4,normal gfx::mat4,field int }
-struct Anchor { pos float3=travel::ZERO, normal float3=UP, turn linalg::Quat=linalg::quat_identity(), support int= -1, ok bool=false, weight f32=0.0, swing bool=false, key int= -1 }
+struct Surface { id int,kind int,m gfx::mat4,inv gfx::mat4,normal gfx::mat4,field int,tree int }
+struct Anchor { pos float3=travel::ZERO, normal float3=UP, turn linalg::Quat=linalg::quat_identity(), support int= -1, face int= -1, ok bool=false, weight f32=0.0, swing bool=false, key int= -1 }
 struct Leg { start float3=travel::ZERO, knee float3=travel::ZERO, foot float3=travel::ZERO, before float3=travel::ZERO, sole f32=0.0, goal Anchor=Anchor {}, error real=0.0 }
 struct Frame { actor int= -1, origin float3=travel::ZERO, facing linalg::Quat=linalg::quat_identity(), hip f32=0.0, legs Leg[2]=[Leg {};2] }
 var FLOORS Surface[>..]=[];
-var WATCH= -1; var POSE=Frame {}; var ENABLED=true; var DRAG=joints::Step {};
+var SYNC=true; var WATCH= -1; var POSE=Frame {}; var ENABLED=true; var DRAG=joints::Step {};
 fn word(p const joints::Step&) byte[>..] {
-	str("foot:",p.side,",",p.first,",",p.last,",",p.fade,",",round(p.pos.x as real*1000.0) as int,",",round(p.pos.y as real*1000.0) as int,",",round(p.pos.z as real*1000.0) as int,",",round(p.yaw*10.0) as int,",",if p.floor { 1 } else { 0 },",",p.weight,",",p.lift)
+	var out=str("foot:",p.side,",",p.first,",",p.last,",",p.fade,",",round(p.pos.x as real*1000.0) as int,",",round(p.pos.y as real*1000.0) as int,",",round(p.pos.z as real*1000.0) as int,",",round(p.yaw*10.0) as int,",",if p.floor { 1 } else { 0 },",",p.weight,",",p.lift);
+	if p.ride.len>0 {
+		out.append(str(" ride:",p.ride[..])); for v in [p.pin.x,p.pin.y,p.pin.z,p.axis.x,p.axis.y,p.axis.z] { out.append(str(",",round(v as real*1000000.0) as int)); }
+		out.append(str(",",round(p.heading*1000.0) as int));
+	} out
 }
 fn overlap(a const joints::Step&,b const joints::Step&) bool { a.side==b.side && a.first<=b.last && b.first<=a.last }
 fn read(id int,out joints::Step[>..]&) bool {
@@ -44,7 +49,7 @@ fn allowed(p const joints::Step&) bool {
 fn store(p const joints::Step&) int {
 	if !allowed(p) { return -1; }
 	let i=edit::idx(p.id); var e=if i>=0 { edit::E[i] } else { edit::ent(edit::RULE,edit::unique("Foot")[..]) };
-	if !edit::put(e,"foot",word(p)[..]) { return -1; } e.parent=p.actor;
+	if !edit::put(e,"ride","") || !edit::put(e,"foot",word(p)[..]) { return -1; } e.parent=p.actor;
 	if i>=0 && e.props[..]==edit::E[i].props[..] { return e.id; }
 	edit::begin(); if !edit::has(edit::E[edit::idx(p.actor)].props[..],"rig") && !joints::configure(p.actor,joints::options(p.actor)) { edit::commit(); return -1; }
 	if i<0 { e.id=edit::add(e); } else { edit::set(e); } edit::commit(); e.id
@@ -59,19 +64,33 @@ fn replace(id int,steps const joints::Step[:]) bool {
 	for p,i in steps { let _k=joints::subrule(id,if i<old.len { old[i].id } else { -1 },"Foot",word(p)[..]); }
 	for i in steps.len..old.len { edit::remove(old[i].id); } edit::commit(); true
 }
-fn deck(e const edit::Ent&,field int= -1) {
-	if e.kind!=edit::CUBE && e.kind!=edit::PLANE && e.kind!=edit::WEDGE && e.kind!=edit::CYLINDER && e.kind!=edit::TERRAIN { return; }
+fn deck(e const edit::Ent&,field int= -1,asset int= -1,version int=0) {
 	if edit::has(e.props[..],"ghost") || edit::has(e.props[..],"hide") || e.kind==edit::TERRAIN && field<0 { return; }
-	let m=edit::world(e.id); FLOORS.push(Surface { e.id,e.kind,m,linalg::inverse(m),linalg::normal_matrix(m),field });
+	let mesh=e.kind==edit::MODEL || e.kind==edit::BUILD || e.kind==edit::TORUS || e.kind==edit::SPHERE || e.kind==edit::CAPSULE || e.kind==edit::CONE;
+	if !mesh && e.kind!=edit::CUBE && e.kind!=edit::PLANE && e.kind!=edit::WEDGE && e.kind!=edit::CYLINDER && e.kind!=edit::TERRAIN { return; }
+	let tree=if mesh { facetcast::tree(asset,version) } else { -1 }; if mesh && tree<0 { return; }
+	let m=edit::world(e.id); let inv=linalg::inverse(m);
+	if !linalg::near_equal(gfx::mul(inv,m),gfx::mat4_identity,0.005) { return; }
+	FLOORS.push(Surface { e.id,e.kind,m,inv,linalg::normal_matrix(m),field,tree });
 }
+fn surface(id int) int { for s,j in FLOORS { if s.id==id { return j; } } -1 }
 fn probe(at float3,land const soil::Land[:],id int) Anchor {
-	var a=Anchor { pos:at }; let eye=at+UP*0.57; var best=1.31 as f32;
+	var a=cast(at+UP*0.57,DOWN,1.31,land,id); if !a.ok { a.pos=at; } a
+}
+fn cast(eye float3,dir float3,limit f32,land const soil::Land[:],id int) Anchor {
+	var a=Anchor { pos:eye }; var best=limit;
 	for s in FLOORS {
-		let o=linalg::point(s.inv,eye); let d=linalg::direction(s.inv,DOWN); var n=UP; var t=0.0 as f32;
+		if s.id==id || id>=0 && edit::under(s.id,id) { continue; }
+		let o=linalg::point(s.inv,eye); let d=linalg::direction(s.inv,dir); var n=UP; var t=0.0 as f32;
+		if s.tree>=0 {
+			if s.tree>=facetcast::TREES.len { continue; }
+			let h=facetcast::cast(facetcast::TREES[s.tree],o,d,s.normal,best);
+			if h.face>=0 { best=h.t; a=Anchor { pos:eye+dir*h.t,normal:h.n,support:s.id,face:h.face,ok:true }; } continue;
+		}
 		if s.field>=0 {
 			if s.field>=land.len { continue; }
-			let pt,ok=soil::ray_field(land[s.field].f,s.m,edit::r3(eye),edit::r3(DOWN)); if !ok { continue; }
-			t=eye.y-linalg::point(s.m,pt).y;
+			let pt,ok=soil::ray_field(land[s.field].f,s.m,edit::r3(eye),edit::r3(dir)); if !ok { continue; }
+			t=linalg::dot3(linalg::point(s.m,pt)-eye,dir);
 			let h=land[s.field].f.cell*0.07; let x=pt.x as real; let z=pt.z as real;
 			let dx=soil::sample(land[s.field].f,x-h,z)-soil::sample(land[s.field].f,x+h,z);
 			let dz=soil::sample(land[s.field].f,x,z-h)-soil::sample(land[s.field].f,x,z+h);
@@ -83,8 +102,8 @@ fn probe(at float3,land const soil::Land[:],id int) Anchor {
 			t=(level-linalg::dot3(o,n))/denom; let q=o+d*t;
 			if abs(q.x)>0.50001 || abs(q.z)>0.50001 || s.kind==edit::CYLINDER && q.x*q.x+q.z*q.z>0.25 { continue; }
 		}
-		if t<0.0 || t>=best || s.id==id || edit::under(s.id,id) { continue; } let up=linalg::unit3(linalg::direction(s.normal,n)); if up.y<0.55 { continue; }
-		best=t; a.pos=eye+DOWN*t; a.ok=true; a.support=s.id; a.normal=up;
+		if t<0.0 || t>=best { continue; } let up=linalg::unit3(linalg::direction(s.normal,n)); if up.y<0.55 { continue; }
+		best=t; a.face= -1; a.pos=eye+dir*t; a.ok=true; a.support=s.id; a.normal=up;
 	} a
 }
 fn base(id int,m gfx::mat4,t real) Frame {
@@ -95,7 +114,38 @@ fn base(id int,m gfx::mat4,t real) Frame {
 }
 fn point(f const Frame&,loc float3) float3 { f.origin+linalg::qrotate(f.facing,loc) }
 fn local(f const Frame&,p float3) float3 { linalg::qrotate(gait::conj(f.facing),p-f.origin) }
+fn heading(n float3,dir float3) real {
+	let v=linalg::qrotate(gait::conj(joints::arc(UP,n)),dir); atan2(v.x as real,v.z as real)*57.29577951308232
+}
+fn follow(p joints::Step&,a const Anchor&,f const Frame&) bool {
+	let k=surface(a.support); let i=edit::idx(a.support);
+	if !a.ok || a.normal.y<0.55 || k<0 || i<0 || edit::under(a.support,p.actor) || edit::E[i].name.len==0 || edit::find_name(edit::E[i].name[..])!=i { return false; }
+	let s=FLOORS[k]; var v=p; v.ride=edit::E[i].name[..]; v.floor=true; v.pin=linalg::point(s.inv,a.pos);
+	v.axis=linalg::unit3(linalg::direction(linalg::transpose(s.m),a.normal)); v.pos=local(f,a.pos);
+	let front=linalg::qrotate(joints::arc(UP,a.normal),linalg::qrotate(f.facing,FRONT));
+	v.heading=heading(v.axis,linalg::direction(s.inv,front));
+	if !joints::fits(v) { return false; } p=v; true
+}
+fn release(p joints::Step&,a const Anchor&,f const Frame&,floor_ bool) {
+	if a.ok {
+		p.pos=local(f,a.pos);
+		if p.ride.len>0 {
+			let face=linalg::qrotate(gait::conj(f.facing),linalg::qrotate(gait::conj(joints::arc(UP,a.normal)),linalg::qrotate(a.turn,FRONT)));
+			p.yaw=heading(UP,face);
+		}
+	}
+	p.floor=floor_; p.ride="";
+}
 fn anchor(p const joints::Step&,f const Frame&,land const soil::Land[:]) Anchor {
+	if p.ride.len>0 {
+		let i=edit::find_name(p.ride[..]); let k=if i<0 { -1 } else { surface(edit::E[i].id) };
+		var a=Anchor { pos:point(f,p.pos),key:p.id }; if k<0 || edit::under(FLOORS[k].id,p.actor) { return a; }
+		let s=FLOORS[k]; a.pos=linalg::point(s.m,p.pin); a.normal=linalg::unit3(linalg::direction(s.normal,p.axis)); a.support=s.id;
+		if a.normal.y<0.55 { return a; }
+		let forward=linalg::qrotate(joints::arc(UP,p.axis),linalg::qrotate(gait::spin(1,p.heading),FRONT));
+		a.turn=linalg::qmul(joints::arc(UP,a.normal),gait::spin(1,heading(a.normal,linalg::direction(s.m,forward))+p.yaw));
+		a.ok=true; a.weight=p.weight as f32*0.01; return a;
+	}
 	let pos=point(f,p.pos); var a=if p.floor { probe(pos,land,p.actor) } else { Anchor { pos:pos,ok:true } };
 	a.key=p.id; a.turn=linalg::qmul(joints::arc(UP,a.normal),linalg::qmul(f.facing,gait::spin(1,p.yaw))); a.weight=if a.ok { p.weight as f32*0.01 } else { 0.0 as f32 }; a
 }

@@ -38,10 +38,23 @@ struct Options { frames int=75, mode int=0, weight int=100, rate int=100 }
 struct Key { actor int= -1, role int= -1, frame int=0, rot float3=float3 { 0.0,0.0,0.0 }, ease int=0, id int= -1, cue byte[..47]="" }
 struct Play { actor int, start real, mode int }
 var CONTROLLED int[>..]=[];
-struct Step { actor int= -1, side int=0, first int=0, last int=15, fade int=3, pos float3=float3 { 0.0,0.0,0.0 }, yaw real=0.0, floor bool=true, weight int=100, lift int=171, id int= -1 }
+struct Step { actor int= -1, side int=0, first int=0, last int=15, fade int=3, pos float3=float3 { 0.0,0.0,0.0 }, yaw real=0.0, floor bool=true, weight int=100, lift int=171, id int= -1, ride byte[..64]="", pin float3=float3 { 0.0,0.0,0.0 }, axis float3=float3 { 0.0,1.0,0.0 }, heading real=0.0 }
 var STEPS Step[>..]=[];
+fn attachment(p const Step&) bool {
+	if p.ride.len==0 { return true; }
+	for c in p.ride { if !isalpha(c) && (c<48 || c>57) && c!=95 && c!=45 { return false; } }
+	let size=linalg::dot3(p.axis,p.axis);
+	p.floor && size>0.9999 && size<1.0001 && abs(p.pin.x)<=1500.0 && abs(p.pin.y)<=1500.0 && abs(p.pin.z)<=1500.0 && abs(p.heading)<=181.0
+}
+fn ride(t const byte[:],p Step&) bool {
+	let a=split(t,44); if a.len!=8 || a[0].len==0 || a[0].len>64 { return false; } var b=[0;7];
+	for i in 7 { let n,ok=parse_int(a[i+1]); if !ok || n< -1500000000 || n>1500000000 { return false; } b[i]=n; }
+	var q=p; q.ride=a[0]; q.pin=float3 { b[0] as f32,b[1] as f32,b[2] as f32 }*0.000001;
+	q.axis=float3 { b[3] as f32,b[4] as f32,b[5] as f32 }*0.000001; q.heading=b[6] as real*0.001;
+	if !attachment(q) { return false; } p=q; true
+}
 fn fits(p const Step&) bool {
-	p.side>=0 && p.side<2 && p.first>=0 && p.first<=p.last && p.last<=LIMIT && p.fade>=0 && p.fade<=LIMIT && p.weight>=0 && p.weight<=100 && p.lift>=0 && p.lift<=1000 && abs(p.yaw)<=7200.0 && abs(p.pos.x)<=500.0 && abs(p.pos.y)<=500.0 && abs(p.pos.z)<=500.0
+	attachment(p) && p.side>=0 && p.side<2 && p.first>=0 && p.first<=p.last && p.last<=LIMIT && p.fade>=0 && p.fade<=LIMIT && p.weight>=0 && p.weight<=100 && p.lift>=0 && p.lift<=1000 && abs(p.yaw)<=7200.0 && abs(p.pos.x)<=500.0 && abs(p.pos.y)<=500.0 && abs(p.pos.z)<=500.0
 }
 fn foot(t const byte[:],p Step&) bool {
 	let a=split(t,44); if a.len!=11 { return false; } var b=[0;11];
@@ -80,7 +93,7 @@ fn refresh() {
 	for e in edit::E {
 		if e.kind!=edit::RULE { continue; }
 		if e.parent>=0 && edit::has(e.props[..],"foot") {
-			var p=Step { actor:e.parent,id:e.id }; if foot(edit::val(e.props[..],"foot")[..],p) { STEPS.push(p); if p.weight>0 { NOTICES.push(Key { actor:e.parent,role:5+p.side,frame:p.first,id:e.id }); } }
+			var p=Step { actor:e.parent,id:e.id }; if foot(edit::val(e.props[..],"foot")[..],p) && (!edit::has(e.props[..],"ride") || ride(edit::val(e.props[..],"ride")[..],p)) { STEPS.push(p); if p.weight>0 { NOTICES.push(Key { actor:e.parent,role:5+p.side,frame:p.first,id:e.id }); } }
 		} else { let k=read(e); if k.role>=0 { KEYS.push(k); if k.cue.len>0 { NOTICES.push(k); } } }
 	}
 }

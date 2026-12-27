@@ -13,10 +13,16 @@ import edit.stride;
 import edit.studio;
 import edit.desk;
 import edit.foundry;
+import edit.takes;
+import edit.facetcast;
+import edit.poly;
 namespace contacts;
 let LABEL=["Left","Right"];
 let TONE=[studio::TEAL,studio::AMBER];
 let INCH=39.37007874015748;
+let CHART_X=25.0; let CHART_W=213.0;
+var PATH_ID= -1; var PATH_REV= -1; var PATH_CLIP= -1;
+var PICKING=false; var SCOPE=false; var AIM=footing::Anchor {}; var PATH float3[>..]=[]; var SPAN=0.0;
 var KEYS joints::Step[>..]=[]; var MARKS footing::Anchor[>..]=[];
 var INDEX= -1; var HOT= -1; var SIDE=0; var GRAB=0; var OLD=joints::Step {}; var ORIGIN=float2 { 0.0,0.0 }; var START=0;
 var TIMES int[>..]=[]; var BY_STEP=false; var MODE=0; var ALL=true; var BONES=true; var RAW=false; var PLAN=false; var STEPS=7; var LEAD=1; var WIDTH=5.0; var LIFT=7.0; var FIT=true; var REV= -1; var BAD=false; var TUNING=false;
@@ -35,15 +41,27 @@ fn load(id int,keep int) {
 	pick(if slot>=0 { slot } else { nearest(frame()) });
 }
 fn finish() { if TUNING { edit::drag_end(); TUNING=false; } }
-fn stop() { GRAB=0; HOT= -1; footing::DRAG=joints::Step {}; }
-fn leave() { finish(); stop(); footing::WATCH= -1; footing::ENABLED=true; footing::POSE=footing::Frame {}; REV= -1; }
+fn stop() { PICKING=false; AIM=footing::Anchor {}; GRAB=0; HOT= -1; footing::DRAG=joints::Step {}; }
+fn leave() { finish(); stop(); PATH.clear(); PATH_ID= -1; footing::WATCH= -1; footing::ENABLED=true; footing::POSE=footing::Frame {}; REV= -1; }
 fn prepare(id int,changed bool) {
 	if !gfx::mouse_down(1) { finish(); }
 	if changed || footing::WATCH!=id {
-		leave(); footing::WATCH=id; FIT=true; MODE=0; PLAN=false; BY_STEP=false; TIMES.clear(); RAW=false; stride::seek(stride::OPT.frames as real*0.5);
-		load(id,-1); STEPS=clamp(round(stride::LENGTH/1.53*stride::FEET) as int,2,max(2,min(31,stride::OPT.frames/5)));
+		leave(); footing::WATCH=id; FIT=true; MODE=0; PLAN=false; SCOPE=false; footing::SYNC=true; BY_STEP=false; TIMES.clear(); RAW=false; stride::seek(stride::OPT.frames as real*0.5);
+		load(id,-1); for p in KEYS { if p.ride.len>0 { SCOPE=true; break; } } STEPS=clamp(round(stride::LENGTH/1.53*stride::FEET) as int,2,max(2,min(31,stride::OPT.frames/5)));
 		if chosen() { STEPS=clamp(KEYS.len-3,2,max(2,min(31,stride::OPT.frames/5))); let p=KEYS[INDEX]; if p.first<=frame() && frame()<=p.last { stride::seek(p.first as real*0.25+p.last as real*0.75); } }
 	} else if REV!=edit::SURFACES { stop(); load(id,if chosen() { KEYS[INDEX].id } else { -1 }); }
+}
+fn path() {
+	if !SCOPE || !chosen() || !footing::SYNC || !takes::enabled() { PATH.clear(); SPAN=0.0; PATH_ID= -1; return; }
+	if PATH_ID==KEYS[INDEX].id && PATH_REV==edit::REVISION && PATH_CLIP==edit::SURFACES { return; }
+	PATH_ID=KEYS[INDEX].id; PATH_REV=edit::REVISION; PATH_CLIP=edit::SURFACES; PATH.clear(); SPAN=0.0;
+	let p=KEYS[INDEX]; if p.ride.len==0 { return; } let i=edit::find_name(p.ride[..]); if i<0 { return; }
+	let id=edit::E[i].id; let rate=max(1,joints::FPS*stride::OPT.rate) as real*0.01;
+	for n in 51 {
+		let t=stride::OPT.frames as real*n as real/(50.0*rate); var e=edit::E[i]; let _tween=takes::tween(id,t,e);
+		let root=gfx::mul(takes::parent_at(id,t),linalg::compose(e.t,e.r,e.s)); let at=linalg::point(root,p.pin);
+		if n>0 { SPAN+=gait::mag(at-PATH[n-1]); } PATH.push(at);
+	}
 }
 fn bind(cam edit::Cam&,focus bool&) {
 	let f=footing::POSE; if f.actor!=footing::WATCH { return; }
@@ -55,7 +73,7 @@ fn bind(cam edit::Cam&,focus bool&) {
 		let face=linalg::qrotate(f.facing,linalg::unit3(float3 { -1.0,0.31,0.37 }));
 		cam.target=(lo+hi)*0.5+footing::UP*(0.73*scale); cam.eye=cam.target+face*depth; cam.up=footing::UP; cam.fov_y=0.79; cam.ortho=0.0; FIT=false; focus=false;
 	}
-	stride::CAM=cam; MARKS.clear(); for key in KEYS { let p=if key.id==footing::DRAG.id { footing::DRAG } else { key }; MARKS.push(footing::anchor(p,f,editview::LANDS[..])); }
+	stride::CAM=cam; path(); MARKS.clear(); for key in KEYS { let p=if key.id==footing::DRAG.id { footing::DRAG } else { key }; MARKS.push(footing::anchor(p,f,editview::LANDS[..])); }
 }
 fn save(p joints::Step,tune bool=false) {
 	if BAD || REV!=edit::SURFACES || !footing::allowed(p) { desk::tell("Keep each foot on a separate interval within the clip"); return; }
@@ -90,15 +108,55 @@ fn plan(steps joints::Step[>..]&) bool {
 fn release() {
 	if footing::DRAG.id>=0 && footing::word(footing::DRAG)[..]!=footing::word(OLD)[..] { save(footing::DRAG); } stop();
 }
+fn attach(active bool) {
+	if BAD || !chosen() || MARKS.len!=KEYS.len || REV!=edit::SURFACES { return; }
+	var pins=copy(KEYS); var changed=0; let id=KEYS[INDEX].id;
+	for i in pins.len {
+		if active && pins[i].ride.len==0 && pins[i].floor {
+			if !footing::follow(pins[i],MARKS[i],footing::POSE) { desk::tell("A floor has no surface here. Move its pin first."); return; }
+			changed+=1;
+		} else if !active && pins[i].ride.len>0 {
+			if !MARKS[i].ok { desk::tell("A surface is missing. Repair that pin first."); return; }
+			footing::release(pins[i],MARKS[i],footing::POSE,false); changed+=1;
+		}
+	}
+	if changed==0 { desk::tell(if active { "Switch a pin to Floor first" } else { "No attached pins" }); return; }
+	if !footing::replace(footing::WATCH,pins[..]) { desk::tell("Check the foot tracks and custom rules"); return; }
+	load(footing::WATCH,id); stride::RUN=false; desk::DIRTY=true; desk::tell(str(if active { "Attached " } else { "Fixed " },changed," pins    /    Undo to restore")[..]);
+}
+fn aim(x real,y real) footing::Anchor {
+	let o,d=edit::ray(stride::CAM,x,y);
+	footing::cast(poly::f3(o),poly::f3(d),1700.0,editview::LANDS[..],footing::WATCH)
+}
+fn toggle_pick() {
+	if !chosen() { desk::tell("Select a pin first"); return; }
+	stride::RUN=false; MODE=0; PICKING= !PICKING; SCOPE=true; PLAN=false; AIM=footing::Anchor {};
+}
+fn chart(w real,h real) bool { SCOPE && !PICKING && !RAW && chosen() && SPAN>0.00001 && PATH.len>1 && w>=477.0 && h>=303.0 }
 fn pointer(x real,y real,over bool,busy bool,ctrl bool,visible bool) bool {
-	HOT= -1;
+	HOT= -1; AIM=footing::Anchor {};
+	if PICKING && gfx::key_pressed("Escape") { stop(); return true; }
+	if GRAB==0 && !busy && !ctrl && gfx::key_pressed("P") { toggle_pick(); return true; }
+	if PICKING && visible && !over && !busy && chosen() {
+		AIM=aim(x,y);
+		if gfx::mouse_pressed(1) {
+			var p=KEYS[INDEX]; if !footing::follow(p,AIM,footing::POSE) { desk::tell("Point at a walkable surface"); return true; }
+			save(p); stop();
+		}
+		return true;
+	}
 	if GRAB>0 && gfx::key_pressed("Escape") { stride::seek(START as real); stop(); return true; }
+	let h=stride::CAM.h as real;
+	if GRAB==0 && !busy && !ctrl && visible && !over && chart(stride::CAM.w as real,h) && x>=CHART_X-11.0 && x<=CHART_X+CHART_W+11.0 && y>=h-84.0 && y<h-13.0 && gfx::mouse_pressed(1) { START=frame(); GRAB=7; }
+	if GRAB==7 { stride::seek((x-CHART_X)*stride::OPT.frames as real/CHART_W); if !gfx::mouse_down(1) { stop(); } return true; }
 	if GRAB==1 {
-		let f=footing::POSE; let center=edit::r3(footing::point(f,OLD.pos)); let up=edit::r3(footing::UP); var p=OLD;
-		if MODE==0 {
+		let f=footing::POSE; let at=footing::anchor(OLD,f,editview::LANDS[..]); let center=edit::r3(if at.ok { at.pos } else { footing::point(f,OLD.pos) }); let up=edit::r3(footing::UP); var p=OLD;
+		if MODE==0 && OLD.ride.len>0 {
+			let a=aim(x,y); if !footing::follow(p,a,f) { p=footing::DRAG; }
+		} else if MODE==0 {
 			let d=edit::drag_plane(stride::CAM,center,up,ORIGIN.x as real,ORIGIN.y as real,x,y);
 			p.pos=OLD.pos+linalg::qrotate(gait::conj(f.facing),float3 { d.x as f32,0.0,d.z as f32 });
-		} else if MODE==1 { p.floor=false; if OLD.floor { let a=footing::anchor(OLD,f,editview::LANDS[..]); if a.ok { p.pos=footing::local(f,a.pos); } } p.pos.y+=edit::drag_axis(stride::CAM,center,up,ORIGIN.x as real,ORIGIN.y as real,x,y) as f32; }
+		} else if MODE==1 { footing::release(p,at,f,false); p.pos.y+=edit::drag_axis(stride::CAM,center,up,ORIGIN.x as real,ORIGIN.y as real,x,y) as f32; }
 		else { p.yaw+=(x-ORIGIN.x as real)*0.91; }
 		if x==ORIGIN.x as real && y==ORIGIN.y as real { p=OLD; }
 		if joints::fits(p) { footing::DRAG=p; }
@@ -114,7 +172,7 @@ fn pointer(x real,y real,over bool,busy bool,ctrl bool,visible bool) bool {
 		let pt,ok=stride::project(a.pos); if !ok { continue; } let dx=x-pt.x as real; let dy=y-pt.y as real; let d=dx*dx+dy*dy;
 		if d<best || d==best && i==INDEX { best=d; HOT=i; }
 	}
-	if HOT>=0 && gfx::mouse_pressed(1) { select(HOT); OLD=KEYS[HOT]; footing::DRAG=OLD; START=frame(); GRAB=1; ORIGIN=float2 { x as f32,y as f32 }; return true; } false
+	if HOT>=0 && gfx::mouse_pressed(1) { if KEYS[HOT].ride.len>0 { pick(HOT); stride::RUN=false; } else { select(HOT); } OLD=KEYS[HOT]; footing::DRAG=OLD; START=frame(); GRAB=1; ORIGIN=float2 { x as f32,y as f32 }; return true; } false
 }
 fn planner(c ui::Context) {
 	desk::heading(c,"Generate footsteps",studio::TEAL);
@@ -135,14 +193,37 @@ fn planner(c ui::Context) {
 		var list joints::Step[>..]=[]; if plan(list) && footing::replace(footing::WATCH,list[..]) { load(footing::WATCH,-1); PLAN=false; desk::DIRTY=true; stride::RUN=false; FIT=true; desk::tell("Steps placed along the path"); } else { desk::tell("Cannot replace this contact track"); }
 	}
 }
+fn supports(c ui::Context,small bool) {
+	desk::heading(c,"Surface binding",studio::TEAL);
+	desk::row(c,31.0,1); if studio::tool(c,"frame",if PICKING { "Cancel pick" } else { "Pick surface" },PICKING,"P   /   Click a triangle to attach this pin. Escape cancels.") { toggle_pick(); }
+	desk::row(c,29.0,2); if studio::tool(c,"",if small { "Attach" } else { "Attach floors" },false,"Attach all Floor pins at this frame") { attach(true); }
+	if studio::tool(c,"",if small { "Release" } else { "Release all" },false,"Replace attached pins with fixed clip positions at this frame") { attach(false); }
+	if takes::enabled() {
+		desk::row(c,29.0,1); if studio::tool(c,"sequence",if small { "Sequence" } else { "Sync sequence" },footing::SYNC,"Scrub moving platforms alongside this clip") { footing::SYNC= !footing::SYNC; }
+	}
+	if !chosen() || INDEX>=MARKS.len { return; }
+	let p=KEYS[INDEX]; let a=MARKS[INDEX]; let k=footing::surface(a.support); let i=edit::idx(a.support);
+	desk::heading(c,if p.ride.len>0 { "Attached to" } else { "Under foot" },studio::BLUE);
+	desk::row(c,29.0,1); studio::label(c,"frame",if i>=0 { edit::E[i].name[..] } else if p.ride.len>0 { p.ride[..] } else { "None" },if a.ok { studio::TEAL } else { studio::RED });
+	if k>=0 && i>=0 {
+		let n=footing::FLOORS[k].tree; desk::row(c,25.0,1);
+		let kind=if n>=0 { str(facetcast::TREES[n].faces.len," triangles") } else { str(edit::kind_name(edit::E[i].kind)) }; studio::label(c,"",kind[..],studio::SOFT);
+		if SPAN>0.00001 { desk::row(c,25.0,1); studio::label(c,"",str("Travel   ",inches(SPAN)[..])[..],studio::TEAL); }
+	}
+	if !a.ok { desk::row(c,59.0,1); ui::label_wrap(c,"Pick a visible surface to repair this pin."); }
+}
 fn side(c ui::Context) {
 	let small=ui::window_get_content_region(c).w<207.0;
-	desk::row(c,29.0,2); if studio::tool(c,"","Pins",!PLAN) { PLAN=false; } if studio::tool(c,"","Generate",PLAN) { PLAN=true; }
+	desk::row(c,29.0,3); if studio::tool(c,"","Pins",!PLAN && !SCOPE) { stop(); PLAN=false; SCOPE=false; }
+	if studio::tool(c,"",if small { "Auto" } else { "Generate" },PLAN) { stop(); PLAN=true; SCOPE=false; }
+	if studio::tool(c,"",if small { "Bind" } else { "Surface" },SCOPE) { PLAN=false; SCOPE=true; MODE=0; }
 	if BAD { desk::row(c,71.0,1); ui::label_wrap(c,"Separate overlapping contact ranges on the same foot."); return; }
 	if PLAN { planner(c); return; }
+	if SCOPE { supports(c,small); } else {
 	desk::heading(c,"Viewport tools",studio::BLUE);
 	desk::row(c,29.0,3); for name,i in ["Move","Lift","Turn"] { if studio::tool(c,"",name,MODE==i) { MODE=i; } }
 	desk::row(c,29.0,2); if studio::tool(c,"","All pins",ALL) { ALL= !ALL; } if studio::tool(c,"","Bones",BONES) { BONES= !BONES; }
+	}
 	desk::heading(c,str("Foot contacts    /    ",KEYS.len)[..],studio::TEAL);
 	desk::row(c,29.0,2); for name,i in LABEL { if studio::tool(c,"",name,SIDE==i) { SIDE=i; pick(nearest(frame(),i)); } }
 	desk::row(c,29.0,2); if studio::tool(c,"plus","Pin",false,"K   /   Plant this foot on the current frame") { add(); }
@@ -155,7 +236,7 @@ fn side(c ui::Context) {
 		if i==INDEX || hover || i%2==0 { studio::solid(c,b,3.0,if i==INDEX { studio::ACTIVE } else if hover { studio::HOT } else { 0x1c2430 }); }
 		studio::disc(c,b.x+11.0,b.y+12.0,7.0,TONE[p.side]); studio::text(c,b,23.0,LABEL[p.side],studio::TEXT,13.0);
 		studio::text(c,b,if small { 71.0 } else { 81.0 },str(p.first,"  -  ",p.last)[..],studio::SOFT,12.0);
-		if !small { studio::text(c,b,b.w-57.0,if p.floor { "Floor" } else { "Fixed" },TONE[p.side],12.0); }
+		if !small { let lost=p.ride.len>0 && i<MARKS.len && !MARKS[i].ok; studio::text(c,b,b.w-57.0,if lost { "Lost" } else if p.ride.len>0 { "Bound" } else if p.floor { "Floor" } else { "Fixed" },if lost { studio::RED } else { TONE[p.side] },12.0); }
 	}
 }
 fn state(l const footing::Leg&) const byte[:] {
@@ -166,23 +247,36 @@ fn details(c ui::Context) {
 	if chosen() {
 		let p=if footing::DRAG.id==KEYS[INDEX].id { footing::DRAG } else { KEYS[INDEX] }; var v=p;
 		desk::heading(c,str(LABEL[p.side]," foot     /     Pin ",INDEX+1)[..],TONE[p.side]);
-		desk::row(c,29.0,2); if studio::tool(c,"","Floor",p.floor,"Project onto the surface below") { v.floor=true; }
-		if studio::tool(c,"","Fixed",!p.floor,"Place the sole at an exact height") { v.floor=false; if p.floor && INDEX<MARKS.len && MARKS[INDEX].ok { v.pos=footing::local(f,MARKS[INDEX].pos); } }
+		let bound=p.ride.len>0; let hit=if INDEX<MARKS.len { MARKS[INDEX] } else { footing::Anchor {} };
+		desk::row(c,29.0,3); if studio::tool(c,"","Floor",p.floor && !bound,"Project onto the surface below") { if bound { footing::release(v,hit,f,true); } else { v.floor=true; } }
+		if studio::tool(c,"","Fixed",!p.floor,"Keep a fixed clip position") { footing::release(v,hit,f,false); }
+		if studio::tool(c,"","Follow",bound,"Track this surface as it moves") && !bound {
+			let floor_=if p.floor { hit } else { footing::probe(hit.pos,editview::LANDS[..],p.actor) };
+			if footing::follow(v,floor_,f) { SCOPE=true; PLAN=false; MODE=0; } else { toggle_pick(); }
+		}
 		let lo,hi=bounds(p);
 		v.first=round(stride::value(c,"Start",p.first as real,lo as real,min(p.last,hi) as real,1.0)) as int;
 		v.last=round(stride::value(c,"End",p.last as real,v.first as real,hi as real,1.0)) as int;
 		v.fade=round(stride::value(c,"Fade frames",p.fade as real,0.0,271.0,1.0)) as int;
 		v.weight=round(stride::value(c,"Weight (%)",p.weight as real,0.0,100.0,5.0)) as int;
+		if bound {
+			desk::heading(c,"Surface coordinates",studio::BLUE);
+			for k in 3 {
+				let value=if k==0 { p.pin.x } else if k==1 { p.pin.y } else { p.pin.z }; let label=["Local X","Local Y","Local Z"];
+				desk::row(c,27.0,2); studio::label(c,"",label[k],studio::SOFT); studio::label(c,"",str(round(value as real*10000.0)/10000.0)[..],studio::TEXT);
+			}
+		} else {
 		desk::heading(c,"Anchor in clip space",studio::BLUE);
 		v.pos.x=(stride::value(c,"Local X (ft)",v.pos.x as real*stride::FEET,-1700.0,1700.0,0.05)/stride::FEET) as f32;
 		v.pos.y=(stride::value(c,if v.floor { "Probe (ft)" } else { "Up (ft)" },v.pos.y as real*stride::FEET,-1700.0,1700.0,0.05)/stride::FEET) as f32;
 		v.pos.z=(stride::value(c,"Forward (ft)",v.pos.z as real*stride::FEET,-1700.0,1700.0,0.05)/stride::FEET) as f32;
+		}
 		v.yaw=stride::value(c,"Heading (deg)",p.yaw,-7200.0,7200.0,1.0);
 		v.lift=round(stride::value(c,"Swing (in)",p.lift as real*INCH*0.001,0.0,INCH,0.5)*1000.0/INCH) as int;
 		if GRAB==0 && footing::word(p)[..]!=footing::word(v)[..] { save(v,true); }
 		if INDEX>=0 && INDEX<MARKS.len {
 			let a=MARKS[INDEX]; let id=edit::idx(a.support); desk::row(c,31.0,1);
-			studio::label(c,"frame",if !p.floor { "Fixed anchor" } else if id<0 { "No floor in range" } else { edit::E[id].name[..] },if a.ok { studio::TEAL } else { studio::RED });
+			let name=str("Following   /   ",p.ride[..]); studio::label(c,"frame",if bound && !a.ok { "Missing or too steep" } else if bound { name[..] } else if !p.floor { "Fixed anchor" } else if id<0 { "No floor in range" } else { edit::E[id].name[..] },if a.ok { studio::TEAL } else { studio::RED });
 		}
 	}
 	desk::heading(c,"Live contact monitor",studio::VIOLET);
@@ -225,7 +319,7 @@ fn shelf(c ui::Context,w int,h int) {
 		if GRAB==0 { GRAB=2; START=frame(); }
 	}
 	if GRAB==2 { stride::seek(cur as real); if !gfx::mouse_down(1) { stop(); } }
-	if GRAB>=3 {
+	if GRAB>=3 && GRAB<=5 {
 		let lo,hi=bounds(OLD); var p=OLD;
 		if GRAB==3 { p.first=clamp(OLD.first+cur-START,lo,OLD.last); }
 		else if GRAB==4 { p.last=clamp(OLD.last+cur-START,OLD.first,hi); }
@@ -263,7 +357,8 @@ fn shelf(c ui::Context,w int,h int) {
 		prior[j]=i; let r=studio::box(a,y,length,h0);
 		studio::solid(c,r,3.0,if p.weight==0 { 0x252c37 } else if j==0 { 0x184c4b } else { 0x584029 });
 		studio::solid(c,studio::box(a,y,length,3.0),1.0,hue);
-		if length>29.0 { studio::text(c,r,9.0,(if p.weight==0 { str("Off") } else if length>73.0 { str(p.first,"  -  ",p.last) } else { str(p.first) })[..],studio::TEXT,12.0); }
+		if p.ride.len>0 && length>71.0 && h0>43.0 { studio::text(c,studio::box(a,y+7.0,length,21.0),9.0,p.ride[..min(p.ride.len,max(1,((length-17.0)/9.0) as int))],hue,13.0); studio::text(c,studio::box(a,y+h0-29.0,length,21.0),9.0,str(p.first,"  -  ",p.last)[..],studio::TEXT,12.0); }
+		else if length>29.0 { studio::text(c,r,9.0,(if p.weight==0 { str("Off") } else if length>73.0 { str(p.first,"  -  ",p.last) } else { str(p.first) })[..],studio::TEXT,12.0); }
 		if length>17.0 { for u in [a+3.0,z-3.0] { ui::stroke_line(c,u,y+h0*0.31,u,y+h0*0.73,1.7,color); } }
 		if INDEX==i { ui::stroke_rect(c,r,3.0,1.7,studio::rgb(studio::TEXT)); }
 	}
