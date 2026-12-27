@@ -1,0 +1,89 @@
+use std
+into prefab.amni
+```amni
+namespace prefab;
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.layout;
+fn file(p const byte[:]) bool {
+	if p.len==0 || p.len>240 || p[0]==47 || contains(p,"..") || contains(p,"//") { return false; }
+	for c in p { if !isalpha(c) && (c<48 || c>57) && c!=95 && c!=45 && c!=47 && c!=46 { return false; } } true
+}
+fn capture(ids const int[:],out edit::Ent[>..]&) bool {
+	out.clear(); let roots=layout::roots(ids); if roots.len==0 { return false; }
+	let mask=layout::members(roots[..]); var floor_=1.0e19 as f32; for id in roots { let e=edit::E[edit::idx(id)]; floor_=min(floor_,if e.kind==edit::BUILD || e.kind==edit::PLANT { layout::pos(id).y } else { layout::measure(id).lo.y }); }
+	var center=layout::middle(roots[..]); center.y=floor_; var pending=0;
+	var map int[>..]=[]; map.resize(edit::NEXT,0); for e in edit::E { if mask[e.id] { pending+=1; } }
+	if pending>layout::MAX_NEW { return false; }
+	while pending>0 {
+		let before=pending;
+		for a,i in edit::E {
+			if !mask[a.id] || map[a.id]>0 { continue; } let root=a.parent<0 || !mask[a.parent]; if !root && map[a.parent]==0 { continue; }
+			var e=a; let key=a.kind==edit::RULE && edit::has(a.props[..],"pose") && layout::in_set(roots[..],a.parent);
+			if root || key {
+				let owner=if root { i } else { edit::idx(a.parent) }; let w=gfx::mul(edit::world(edit::E[owner].parent),edit::local(i)); let b,ok=layout::expressed(a,-1,w);
+				if !ok { return false; } e=b; e.t=e.t-center;
+			}
+			e.id=out.len+1; map[a.id]=e.id; e.parent=if root { -1 } else { map[a.parent] }; out.push(e); pending-=1;
+		}
+		if before==pending { return false; }
+	}
+	valid(out[..])
+}
+fn valid(data const edit::Ent[:]) bool {
+	if data.len==0 || data.len>layout::MAX_NEW { return false; } var depth int[>..]=[];
+	for e,i in data {
+		let k=e.kind; if e.id!=i+1 || e.parent!= -1 && (e.parent<=0 || e.parent>=e.id) || e.name.len==0 || k<0 || k>=edit::KINDS.len || edit::note(k) || k==edit::WORLD || k==edit::TERRAIN || k==edit::WATER || k==edit::SCATTER { return false; }
+		let n=if e.parent<0 { 1 } else { depth[e.parent-1]+1 }; if n>29 { return false; } depth.push(n);
+		for b in data[..i] { if e.name[..]==b.name[..] { return false; } }
+		for c in e.name { if c<=32 || c==34 || c==58 { return false; } }
+		if e.asset.len>0 && !file(e.asset[..]) { return false; }
+		for key in ["tex","prefab","sound"] { let t=edit::val(e.props[..],key); if t.len>0 && contains(t[..],".") && !file(t[..]) { return false; } }
+		for c in e.props { if c<32 { return false; } }
+		for v in [e.s.x,e.s.y,e.s.z] { if !(abs(v as real)>0.00001 && abs(v as real)<1.0e7) { return false; } }
+		for v in [e.t.x,e.t.y,e.t.z,e.color.x,e.color.y,e.color.z] { if !(abs(v as real)<1.0e9) { return false; } }
+		let q=e.r; if !(abs((q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w) as real-1.0)<0.01) { return false; }
+	} true
+}
+fn read(path const byte[:],data edit::Ent[>..]&) bool {
+	var raw byte[>..]=[]; data.clear(); read_file(path,raw) && raw.len<=10000000 && edit::decode(raw[..],data,true) && valid(data[..])
+}
+fn save(path const byte[:],ids const int[:]) bool {
+	if file_exists(path) || !ends_with(path,".prefab") { return false; } var data edit::Ent[>..]=[]; if !capture(ids,data) { return false; }
+	var out byte[>..]=[]; edit::encode(out,data[..],true); write_file_atomic(path,out[..])
+}
+fn word(c byte) bool { isalpha(c) || c==95 || c>=48 && c<=57 }
+fn rewrite(p const byte[:],data const edit::Ent[:],placed const edit::Ent[:]) byte[>..] {
+	var out byte[>..]=[]; var at=0;
+	while at<p.len {
+		let a,b=edit::token(p,at); if a>=b { break; } at=b; if out.len>0 { out.push(32); } let t=p[a..b]; let j=find(t,":");
+		if j<1 { out.append(t); continue; }
+		let key=t[..j]; let direct=key=="face" || key=="follow" || key=="path" || key=="chase" || key=="flee" || key=="patrol" || key=="target" || key=="trackto";
+		let event=key=="start" || key=="click" || key=="touch" || key=="leave" || key=="dead" || key=="hit" || key=="when" || key=="every" || key=="showif" || key=="bar" || starts_with(key,"key.") || starts_with(key,"on.");
+		if !direct && !event { out.append(t); continue; }
+		out.append(t[..j+1]); var k=j+1;
+		while k<t.len {
+			if !word(t[k]) { out.push(t[k]); k+=1; continue; }
+			let first=k; while k<t.len && word(t[k]) { k+=1; }
+			var match_= -1; if direct && (first==j+1 || first==j+2 && t[first-1]==34) || k<t.len && t[k]==46 && (first==j+1 || t[first-1]!=46) {
+				for old,i in data { if t[first..k]==old.name[..] { match_=i; break; } }
+			}
+			out.append(if match_>=0 { placed[match_].name[..] } else { t[first..k] });
+		}
+	} out
+}
+fn place(data const edit::Ent[:],source const byte[:],name const byte[:],at float3) int {
+	if !valid(data) || !file(source) || name.len==0 { return -1; }
+	let size=edit::E.len; let id=edit::NEXT; let title=edit::unique(name[..min(57,name.len)]); var root=edit::ent(edit::GROUP,title[..]); root.t=at; root.id=id;
+	if !edit::put(root,"prefab",str("prefab:",source)[..]) { return -1; }
+	edit::E.push(root); var made edit::Ent[>..]=[];
+	for old in data { var e=old; let nm=edit::unique(old.name[..]); e.name=nm[..]; e.id=id+old.id; e.parent=if old.parent<0 { id } else { id+old.parent }; edit::E.push(e); made.push(e); }
+	while edit::E.len>size { edit::E.pop(); }
+	for i in made.len { let p=rewrite(data[i].props[..],data,made[..]); if p.len>480 { return -1; } made[i].props=p[..]; }
+	edit::begin(); let _g=edit::add(root); for e in made { let _child=edit::add(e); } edit::commit(); id
+}
+```

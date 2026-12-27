@@ -83,14 +83,18 @@ fn apply(frames const Frame[:],s Shift,only int= -1) {
 		e.s=float3 { max(0.001 as f32,e.s.x*s.factor.x),max(0.001 as f32,e.s.y*s.factor.y),max(0.001 as f32,e.s.z*s.factor.z) }; edit::set(e);
 	} edit::commit();
 }
+fn expressed(a edit::Ent,np int,w gfx::mat4) edit::Ent,bool {
+	let x=edit::placed(a,np,w); let m=gfx::mul(edit::world(np),linalg::compose(x.t,x.r,x.s));
+	for k in [float3 { 1.0,0.0,0.0 },UP,float3 { 0.0,0.0,1.0 }] { if !(linalg::length3(linalg::direction(m,k)-linalg::direction(w,k))<=0.001) { return x,false; } }
+	return x,true;
+}
 fn link(ids const int[:],np int) bool {
 	if ids.len==0 || np>=0 && edit::idx(np)<0 { return false; }
 	var edits edit::Ent[>..]=[];
 	for id in ids { let i=edit::idx(id); if i<0 || edit::under(np,id) { return false; } let e=edit::E[i]; if e.parent==np { continue; }
 		let old=edit::world(e.parent);
 		for a,j in edit::E { if a.id!=id && !(a.parent==id && a.kind==edit::RULE && edit::has(a.props[..],"pose")) { continue; }
-			let w=gfx::mul(old,edit::local(j)); var x=edit::placed(a,np,w); let m=gfx::mul(edit::world(np),linalg::compose(x.t,x.r,x.s));
-			for k in [float3 { 1.0,0.0,0.0 },UP,float3 { 0.0,0.0,1.0 }] { if linalg::length3(linalg::direction(m,k)-linalg::direction(w,k))>0.001 { return false; } }
+			var x,ok=expressed(a,np,gfx::mul(old,edit::local(j))); if !ok { return false; }
 			if a.id!=id { x.parent=id; } edits.push(x);
 		}
 	}
@@ -102,7 +106,7 @@ fn group(ids const int[:]) int {
 	edit::begin(); let id=edit::add(e); let ok=link(ids,id); if !ok { edit::remove(id); } edit::commit(); if ok { id } else { -1 }
 }
 fn ungroup(id int) int[>..] {
-	var out int[>..]=[]; let i=edit::idx(id); if i<0 || edit::E[i].kind!=edit::GROUP || edit::E[i].props.len>0 { return out; }
+	var out int[>..]=[]; let i=edit::idx(id); if i<0 || edit::E[i].kind!=edit::GROUP { return out; } var root=edit::E[i]; let _source=edit::put(root,"prefab",""); if root.props.len>0 { return out; }
 	for e in edit::E { if e.parent==id { if !usable(e) { out.clear(); return out; } out.push(e.id); } }
 	edit::begin(); if link(out[..],edit::E[i].parent) { edit::remove(id); } else { out.clear(); } edit::commit(); out
 }

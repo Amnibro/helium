@@ -1,0 +1,166 @@
+use std
+into catalog.amni
+```amni
+namespace catalog;
+import std;
+import os;
+import proc;
+import math;
+import edit.scene;
+import edit.library;
+import edit.layout;
+import edit.lang;
+import edit.prefab;
+import edit.idea;
+let PREFAB=5; let MODEL=6; let IMAGE=7; let AUDIO=8; let LEVEL=9;
+let TYPES=["Prop","Gameplay","Shape","Character","Material","Prefab","Mesh","Texture","Sound","Level"];
+let GROUPS=["Props","Gameplay","Shapes","People","Materials","Prefabs","Meshes","Textures","Sounds","Levels"];
+let ALL= -1; let PINNED= -2; let RECENT= -3; let USED= -4; let PROJECT= -5; let BUILT= -7;
+struct Entry { kind int,slot int= -1,key byte[..240]="",name byte[..240]="",tags byte[..480]="",refs int[>..]=[],favorite bool=false,recent int=0 }
+var ITEMS Entry[>..]=[]; var DIRS byte[..240][>..]=[]; var ROOT byte[>..]=[]; var PINS byte[..240][>..]=[]; var HISTORY byte[..240][>..]=[]; var REV=0;
+let CONCEPTS=[
+	idea::Style { "camp","outdoors campsite rest shelter camping sleeping wilderness" },
+	idea::Style { "village","homes hamlet town medieval buildings cottage cabins neighborhood roof" },
+	idea::Style { "garden","forest nature woods foliage park greenery wild trees plants landscape" },
+	idea::Style { "market","shop vendor trade goods trading merchant bazaar selling store" },
+	idea::Style { "interior","furniture sitting sit seat dining room cozy indoors furnishings living library" },
+	idea::Style { "light","night glow warm lighting illuminate street lamps fire dark" },
+	idea::Style { "loot","collect reward pickups coins treasure prize pickup valuables collectable" },
+	idea::Style { "danger","trap hazard hazards damage lethal hurt spiked explosive traps enemies" },
+	idea::Style { "gate","open unlock access entrance puzzle doors security" },
+	idea::Style { "ice","winter frozen mountain snowy snow glacier cold" },
+	idea::Style { "metal","industrial metallic factory futuristic spaceship sci fi technology space" },
+	idea::Style { "road","path street paving ground pavement driving racing lanes" },
+	idea::Style { "cast","actors people characters npc villagers humans hero person" }
+];
+let FAMILIES=["tent campfire bench cart tree rock camp trail","house hall well stone wall market stall street lantern cobble brick rooftile thatch cottage lodge village","tree grass meadow dirt forest hedge bark soil mossy mossrock boulder pebbles rock fir grove","market stall cart crate coin barrel table shop","table bookshelf rug bench carpet parquet wallpaper wood planks fabric","street lantern campfire lamp torch fire","coin gem heart chest key beacon","enemy spike exploding barrel","key locked door swinging door","snow ice cliff","steel plate rust panel hex","race track asphalt cobble paving concrete","player villager enemy"];
+var RANK=idea::Rank {};
+fn intent(q const byte[:]) int { let tokens=idea::words(q); let scores=idea::scores(RANK,false,tokens[..],CONCEPTS[..]); idea::winner(scores[..]) }
+fn fold(t const byte[:]) byte[>..] { var out byte[>..]=[]; for c in t { out.push(if c==95 || c==45 { 32 as byte } else { lower(c) }); } out }
+fn ext(p const byte[:]) int {
+	if ends_with(p,".prefab") { PREFAB } else if ends_with(p,".forge") { LEVEL } else if ends_with(p,".glb") || ends_with(p,".gltf") { MODEL } else if ends_with(p,".ogg") || ends_with(p,".wav") { AUDIO } else if lang::is_file(p) { IMAGE } else { -1 }
+}
+fn title(p const byte[:]) byte[>..] { let leaf=edit::leaf(p); var n=leaf.len; while n>0 && leaf[n-1]!=46 { n-=1; } var t=lang::copied(leaf[..if n>0 { n-1 } else { leaf.len }]); for k in t.len { if t[k]==95 { t[k]=32; } } t }
+fn index(key const byte[:]) int { for e,k in ITEMS { if key==e.key[..] { return k; } } -1 }
+fn position(keys const byte[..240][:],key const byte[:]) int { for v,k in keys { if key==v[..] { return k; } } -1 }
+fn project(key const byte[:]) byte[>..] { str(ROOT[..],"/",key) }
+fn confined(key const byte[:]) bool { if !prefab::file(key) { return false; } let full=project(key); let actual=proc::realpath(full[..]); actual[..]==full[..] }
+fn references(a Entry&) {
+	a.refs.clear(); if a.kind==LEVEL { return; }
+	let tex=if a.kind==4 { library::ITEMS[a.slot].tex[..] } else { a.key[..] }; let line=if a.slot<0 { "" } else { library::ITEMS[a.slot].line[..] };
+	let _start,end=edit::token(line,min(2,line.len)); let build=edit::val(line[end..],"build"); let plant=edit::val(line[end..],"plant"); let name=fold(a.name[..]);
+	for e in edit::E {
+		let p=e.props[..]; var hit=false;
+		if a.kind==PREFAB { hit=edit::val(p,"prefab")[..]==a.key[..]; }
+		else if a.kind==IMAGE || a.kind==4 { hit=edit::val(p,"tex")[..]==tex || e.kind==edit::DECAL && e.asset[..]==tex; }
+		else if a.kind==MODEL || a.kind==AUDIO { hit=e.asset[..]==a.key[..] || a.kind==AUDIO && edit::val(p,"sound")[..]==a.key[..]; }
+		else if a.kind==3 { hit=edit::val(p,"cast")[..]==name[..]; }
+		else if a.kind==0 { hit=build.len>0 && edit::val(p,"build")[..]==build[..] || plant.len>0 && edit::val(p,"plant")[..]==plant[..]; }
+		else if a.kind==2 { let l,r=edit::token(line,2); hit=e.kind==edit::kind_of(line[l..r]) && !edit::has(p,"build"); }
+		else { hit=edit::has(p,"player") && name[..]=="player" || edit::val(p,"build")[..]==name[..] || edit::val(p,"tag")[..]==name[..]; }
+		if hit { a.refs.push(e.id); }
+	}
+}
+fn entry(kind int,key const byte[:],name const byte[:],slot int= -1) {
+	if key.len>240 || name.len==0 || name.len>240 { return; } var a=Entry { kind:kind,slot:slot,.. }; a.key=key; a.name=name;
+	let tags=fold(str(name," ",GROUPS[kind]," ",key)[..]); a.tags=tags[..min(tags.len,480)]; references(a);
+	a.favorite=position(PINS[..],key)>=0; a.recent=position(HISTORY[..],key)+1; ITEMS.push(copy(a));
+}
+fn scan(folder const byte[:],depth int) {
+	if depth>9 || DIRS.len>777 || ITEMS.len>7000 { return; }
+	var names byte[>..]=[]; if !list_dir(project(folder)[..],names) { return; }
+	for part in split(names[..],10) {
+		if part.len==0 || part[0]==46 || ITEMS.len>=7000 { continue; }
+		let path=if folder.len==0 { str(part) } else { str(folder,"/",part) }; let key=path[..]; let kind=ext(key);
+		if depth==0 && part!="Content" && kind<0 || !confined(key) { continue; }
+		if is_dir(project(key)[..]) { if DIRS.len>=777 { continue; } var d byte[..240]; d=key; DIRS.push(d); scan(key,depth+1); continue; }
+		if kind<0 { continue; }
+		if depth==0 && kind==IMAGE { var used=false; for e in edit::E { if e.asset[..]==key || contains(e.props[..],key) { used=true; break; } } if !used { continue; } }
+		entry(kind,key,title(key)[..]);
+	}
+}
+fn refresh(root const byte[:]) {
+	let full=proc::realpath(root); ROOT=copy(full); ITEMS.clear(); DIRS.clear(); PINS.clear(); HISTORY.clear(); REV+=1;
+	var file_=str(ROOT[..],"/.forge-browser"); var t byte[>..]=[]; if full.len>1 && proc::realpath(file_[..])[..]==file_[..] && read_file(file_[..],t) {
+		for l in split(t[..],10) { if l.len<2 || l.len>241 { continue; } var v byte[..240]; v=l[1..]; if l[0]==43 { PINS.push(v); } else if l[0]==42 && HISTORY.len<31 { HISTORY.push(v); } }
+	}
+	library::load(); for a,k in library::ITEMS { entry(a.group,str("Kit/",library::GROUPS[a.group],"/",a.name[..])[..],a.name[..],k); }
+	if full.len>1 { scan("",0); }
+}
+fn remember(k int,pin bool) bool {
+	if k<0 || k>=ITEMS.len || ROOT.len<2 { return false; }
+	let key=ITEMS[k].key; var t byte[>..]=[]; let fav=pin && !ITEMS[k].favorite;
+	for p in PINS { if !pin || p[..]!=key[..] { t.append(str("+",p[..],"\n")); } }
+	if fav { t.append(str("+",key[..],"\n")); }
+	var recent byte[..240][>..]=[]; if !pin { recent.push(key); }
+	for p in HISTORY { if recent.len<31 && (pin || p[..]!=key[..]) { recent.push(p); } }
+	for p in recent { t.append(str("*",p[..],"\n")); }
+	if !write_file_atomic(project(".forge-browser")[..],t[..]) { return false; }
+	HISTORY=copy(recent); if pin { ITEMS[k].favorite=fav; PINS.clear(); for e in ITEMS { if e.favorite { PINS.push(e.key); } } }
+	for j in ITEMS.len { ITEMS[j].recent=position(HISTORY[..],ITEMS[j].key[..])+1; } REV+=1; true
+}
+fn belongs(a const Entry&,scope int,folder const byte[:]) bool {
+	if scope==ALL { true } else if scope==PINNED { a.favorite } else if scope==RECENT { a.recent>0 } else if scope==USED { a.refs.len>0 } else if scope==BUILT { a.slot>=0 } else if scope==PROJECT { a.slot<0 && (folder.len==0 || a.key.len>folder.len && starts_with(a.key[..],folder) && a.key[folder.len]==47) } else { a.kind==scope }
+}
+fn related(a const Entry&,topic int) bool {
+	if topic<0 { return false; } if topic==12 && a.kind==3 { return true; } let name=fold(a.name[..]); let keys=str(" ",FAMILIES[topic]," ");
+	if a.slot>=0 { return contains(keys[..],str(" ",name[..]," ")[..]); }
+	for w in idea::words(name[..]) { if contains(keys[..],str(" ",w[..]," ")[..]) { return true; } } false
+}
+fn filter(out int[>..]&,scope int,folder const byte[:],query const byte[:],smart bool=true,sort int=0) int {
+	out.clear(); let q=fold(query); let ts=idea::words(q[..]); let topic=if smart && ts.len>0 { intent(q[..]) } else { -1 }; var extra int[>..]=[];
+	for a,k in ITEMS {
+		if !belongs(a,scope,folder) { continue; } var ok=true;
+		for word in ts { if !contains(a.tags[..],word[..]) { ok=false; break; } }
+		if ok { out.push(k); } else if related(a,topic) { extra.push(k); }
+	}
+	out.append(extra[..]); if scope==RECENT || sort!=0 {
+		for i in out.len { let k=out[i]; var j=i;
+			while j>0 { let left=out[j-1]; let move=if scope==RECENT { ITEMS[left].recent>ITEMS[k].recent } else if sort==2 { ITEMS[left].refs.len<ITEMS[k].refs.len } else { earlier(ITEMS[k].tags[..],ITEMS[left].tags[..]) }; if !move { break; } out[j]=left; j-=1; } out[j]=k;
+		}
+	} topic
+}
+fn earlier(a const byte[:],b const byte[:]) bool { for j in min(a.len,b.len) { if a[j]!=b[j] { return a[j]<b[j]; } } a.len<b.len }
+fn directory(name const byte[:]) bool {
+	if ROOT.len<2 || !prefab::file(name) || !starts_with(name,"Content/") && name!="Content" { return false; }
+	var path byte[>..]=[]; for part in split(name,47) { if part.len==0 || part[0]==46 { return false; } if path.len>0 { path.push(47); } path.append(part);
+		let p=project(path[..]); if !is_dir(p[..]) && !make_dir(p[..]) || !confined(path[..]) { return false; }
+	} true
+}
+fn bring(src const byte[:],folder const byte[:],name const byte[:],raw const byte[:],more const byte[..240][:]) byte[>..] {
+	let kind=ext(name); if kind<MODEL || kind> AUDIO || !prefab::file(name) || contains(name,"/") || raw.len==0 || ROOT.len<2 { return str(""); }
+	let from=proc::realpath(edit::folder(src)[..]); let target=if folder.len==0 { "Content" } else { folder }; var parts byte[>..][>..]=[];
+	for p in more {
+		let path=str(from[..],"/",p[..]); var data byte[>..]=[];
+		if p[..]==name || !prefab::file(p[..]) || proc::realpath(path[..])[..]!=path[..] || !read_file(path[..],data) { return str(""); } parts.push(copy(data));
+	}
+	if !directory(target) { return str(""); }
+	let stem=title(name); for i in stem.len { if stem[i]==32 { stem[i]=95; } }
+	for k in 1..1000 {
+		let suffix=if k==1 { str("") } else { str("_",k) };
+		let dir=if more.len>0 { str(target,"/",stem[..],suffix[..]) } else { str(target) };
+		let dest=if more.len==0 && k>1 { str(dir[..],"/",k,"_",name) } else { str(dir[..],"/",name) };
+		if !prefab::file(dest[..]) { return str(""); }
+		let path=project(dest[..]); var had byte[>..]=[];
+		if file_exists(path[..]) || is_dir(path[..]) || more.len>0 && is_dir(project(dir[..])[..]) {
+			if !confined(dest[..]) || !read_file(path[..],had) || had[..]!=raw { continue; } var equal=true;
+			for p,j in more { let side=str(dir[..],"/",p[..]); had.clear(); if !confined(side[..]) || !read_file(project(side[..])[..],had) || had[..]!=parts[j][..] { equal=false; break; } }
+			if equal { return dest; } continue;
+		}
+		if !directory(dir[..]) { return str(""); } var added=0;
+		for p,j in more {
+			let side=str(dir[..],"/",p[..]); let to=project(side[..]); if !prefab::file(side[..]) || !directory(edit::folder(side[..])[..]) || file_exists(to[..]) || !write_file_atomic(to[..],parts[j][..]) { break; } added+=1;
+		}
+		if added==more.len && write_file_atomic(path[..],raw) { return dest; }
+		for p in more[..added] { let _r=delete_file(str(ROOT[..],"/",dir[..],"/",p[..])[..]); } return str("");
+	} str("")
+}
+fn create(folder const byte[:],label const byte[:],ids const int[:],dir bool) byte[>..] {
+	var name byte[>..]=[]; for c in label { if c!=32 && !prefab::word(c) && c!=45 { return str(""); } name.push(if c==32 { 95 as byte } else { c }); }
+	if name.len==0 || name.len>57 { return str(""); } let path=str(if folder.len>0 { folder } else { "Content" },"/",name[..],if dir { "" } else { ".prefab" });
+	if !prefab::file(path[..]) || file_exists(project(path[..])[..]) || is_dir(project(path[..])[..]) { return str(""); }
+	if dir { if !directory(path[..]) { return str(""); } }
+	else if ids.len==0 || !directory(edit::folder(path[..])[..]) || !prefab::save(project(path[..])[..],ids) { return str(""); }
+	refresh(ROOT[..]); path
+}
+```

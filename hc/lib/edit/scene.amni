@@ -134,10 +134,10 @@ fn placed(e0 Ent, np int, w gfx::mat4) Ent {
 }
 fn reparent(id int, np int) bool { let i = idx(id); if i < 0 || np >= 0 && (idx(np) < 0 || under(np, id)) { return false; } set(placed(E[i], np, world(id))); true }
 fn nums(out byte[>..]&, v const f32[:]) { out.push(91); for k in v.len { if k > 0 { out.push(44); } json::format_number(out, v[k] as real); } out.push(93); }
-fn save(out byte[>..]&) {
-	out.clear(); out.append("{\"entities\":[");
-	for i in E.len {
-		let e = E[i];
+fn save(out byte[>..]&) { encode(out,E[..]); }
+fn encode(out byte[>..]&,items const Ent[:],prefab bool=false) {
+	out.clear(); out.append(if prefab { "{\"forgePrefab\":1,\"entities\":[" } else { "{\"entities\":[" });
+	for e,i in items {
 		if i > 0 { out.push(44); }
 		out.append(str("\n{\"id\":", e.id, ",\"parent\":", e.parent, ",\"kind\":", e.kind, ",\"name\":"));
 		json::format_string(out, e.name[..]);
@@ -154,26 +154,31 @@ fn save(out byte[>..]&) {
 fn fl(d json::Doc&, n int, key const byte[:], k int) f32 { let v, ok = json::as_f64(d, json::element(d, json::member(d, n, key), k)); let _o = ok; v as f32 }
 fn it(d json::Doc&, n int, key const byte[:]) int { let v, ok = json::as_i64(d, json::member(d, n, key)); let _o = ok; v }
 fn load(text const byte[:]) bool {
+	var data Ent[>..]=[]; if !decode(text,data) { return false; } reset(); E.append(data[..]); for e in E { NEXT=max(NEXT,e.id+1); } true
+}
+fn decode(text const byte[:],data Ent[>..]&,prefab bool=false) bool {
 	var d = json::Doc {};
 	let root, err = json::parse(text, d);
 	if root < 0 { print("edit: load failed: ", err[..]); return false; }
 	let arr = json::member(d, root, "entities");
 	if arr < 0 { return false; }
-	reset();
+	if prefab && it(d,root,"forgePrefab")!=1 { return false; } data.clear();
 	var k = 0;
 	while true {
 		let n = json::element(d, arr, k);
 		if n < 0 { break; }
 		let nm, ok = json::as_string(d, json::member(d, n, "name")); let _o = ok;
-		var e = ent(it(d, n, "kind"), nm);
+		let kind,valid=json::as_i64(d,json::member(d,n,"kind"));
+		if prefab && (!ok || nm.len==0 || nm.len>64 || !valid || kind<0 || kind>=KINDS.len || k>=7000) { return false; }
+		var e=ent(kind,nm);
 		e.id = it(d, n, "id"); e.parent = it(d, n, "parent");
 		e.t = float3 { fl(d, n, "t", 0), fl(d, n, "t", 1), fl(d, n, "t", 2) };
 		e.r = linalg::Quat { fl(d, n, "r", 0), fl(d, n, "r", 1), fl(d, n, "r", 2), fl(d, n, "r", 3) };
 		e.s = float3 { fl(d, n, "s", 0), fl(d, n, "s", 1), fl(d, n, "s", 2) };
 		e.color = float3 { fl(d, n, "color", 0), fl(d, n, "color", 1), fl(d, n, "color", 2) };
-		let am = json::member(d, n, "asset"); if am >= 0 { let av, aok = json::as_string(d, am); if aok { e.asset = av[..min(av.len, 240)]; } }
-		let pm = json::member(d, n, "props"); if pm >= 0 { let pv, pok = json::as_string(d, pm); if pok { e.props = pv[..min(pv.len, 480)]; } }
-		E.push(e); NEXT = max(NEXT, e.id + 1);
+		let am = json::member(d, n, "asset"); if am >= 0 { let av, aok = json::as_string(d, am); if prefab && (!aok || av.len>240) { return false; } if aok { e.asset = av[..min(av.len, 240)]; } }
+		let pm = json::member(d, n, "props"); if pm >= 0 { let pv, pok = json::as_string(d, pm); if prefab && (!pok || pv.len>480) { return false; } if pok { e.props = pv[..min(pv.len, 480)]; } }
+		data.push(e);
 		k += 1;
 	}
 	true

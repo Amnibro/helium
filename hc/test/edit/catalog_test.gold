@@ -1,0 +1,90 @@
+use std
+into catalog_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.layout;
+import edit.library;
+import edit.catalog;
+import edit.lang;
+import edit.prefab;
+import edit.idea;
+import edit.play;
+import edit.turntable;
+import edit.view;
+var CAM=edit::Cam { eye:float3 { 0.0,7.0,9.0 },target:layout::ZERO,up:layout::UP,fov_y:1.0,w:1280.0,h:720.0 };
+var SEL= -1;
+fn check(ok bool,t const byte[:]) { if !ok { print("FAIL ",t," ",lang::ERR[..]); exit(1); } print("PASS ",t); }
+fn id(name const byte[:]) int { let i=edit::find_name(name); if i<0 { -1 } else { edit::E[i].id } }
+fn go(t const byte[:]) bool { lang::ERR.clear(); lang::exec(t,CAM,SEL) }
+fn main() {
+	for q,k in ["a campsite","medieval village","nature and foliage","street market shop","furniture for sitting","warm lighting","collect treasure","hazards","unlock doors","frozen mountain","industrial metal","road paving","characters"] { check(catalog::intent(q)==k,q); }
+	check(catalog::intent("purple mushroom")== -1 && catalog::intent("camp village")== -1,"unknown and ambiguous concepts");
+	let started=time_ns(); var hits=0; for j in 10000 { if catalog::intent("medieval town buildings")==1 { hits+=1; } }
+	check(hits==10000,"local content search"); print(hits," content queries, ",(time_ns()-started)/10000," ns per warm request");
+	var path byte[>..]=[]; if arg_count()<2 { exit(1); } arg(1,path); if path[..]=="offline" { return; }
+	check(is_dir(path[..]),"scratch project"); catalog::refresh(path[..]); check(catalog::ITEMS.len>=97,"index kit");
+	check(!catalog::directory("Content/../escape") && !catalog::directory("/etc") && !catalog::directory("other"),"reject invalid folders");
+	check(catalog::create("","Props",[],true)[..]=="Content/Props","create folder");
+	check(catalog::create("Content/Props","Props",[],true)[..]=="Content/Props/Props","nested folder");
+	check(catalog::create("","Props",[],true).len==0,"preserve existing folder");
+	check(write_file(catalog::project("Content/Props/Oak.glb")[..],"sample") && write_file(catalog::project("Content/Props/Planks.png")[..],"test") && write_file(catalog::project("Content/Props/Props/Day.wav")[..],"sound"),"fixture files");
+let src=catalog::project("Box.gltf"); var deps byte[..240][>..]=[]; var dep byte[..240]; dep="body.bin"; deps.push(dep);
+	check(catalog::bring(src[..],"Content/Imports","Box.gltf","mesh",deps[..]).len==0,"reject missing sidecar");
+	check(write_file(catalog::project("body.bin")[..],"abc"),"create sidecar"); let imported=catalog::bring(src[..],"Content/Imports","Box.gltf","mesh",deps[..]);
+	check(imported[..]=="Content/Imports/Box/Box.gltf" && file_exists(catalog::project("Content/Imports/Box/body.bin")[..]),"import model with adjacent buffer");
+	check(catalog::bring(src[..],"Content/Imports","Box.gltf","mesh",deps[..])[..]==imported[..],"reuse identical model and sidecar");
+	check(write_file(catalog::project("body.bin")[..],"def") && catalog::bring(src[..],"Content/Imports","Box.gltf","mesh",deps[..])[..]=="Content/Imports/Box_2/Box.gltf","separate different buffers under same filename");
+	deps[0]="../body.bin"; check(catalog::bring(src[..],"Content/Imports","Box.gltf","mesh",deps[..]).len==0,"reject outside sidecar");
+	check(catalog::bring(src[..],"Content/Imports","Road.png","a",[])[..]=="Content/Imports/Road.png" && catalog::bring(src[..],"Content/Imports","Road.png","b",[])[..]=="Content/Imports/2_Road.png","preserve both texture versions");
+	check(catalog::bring(src[..],"Content/Imports","level.forge","x",[]).len==0,"do not import a level as a texture");
+	check(go("+ group Pair @5,2,3 ^90") && go("+ cube Door @1,2,0 >Pair tex:Content/Props/Planks.png") && go("+ cube Switch @0,1,0 >Pair click:Door.toggle face:Door tag:Door"),"author linked children");
+	check(go("+ model Tree Content/Props/Oak.glb @7,1,5"),"project model"); let base=id("Pair"); let leaf=id("Door"); let tree=id("Tree"); let old=edit::steps();
+	let saved=catalog::create("Content/Props","Puzzle Gate",[base,leaf,tree],false); check(saved[..]=="Content/Props/Puzzle_Gate.prefab","save selected roots");
+	check(catalog::create("Content/Props","Puzzle Gate",[base],false).len==0 && catalog::create("Content/Props","../Gate",[base],false).len==0,"do not overwrite existing or invalid paths");
+	check(edit::steps()==old && edit::E.len==4 && edit::E[edit::idx(leaf)].parent==base,"save does not alter scene or history");
+	var items edit::Ent[>..]=[]; check(prefab::read(catalog::project(saved[..])[..],items) && items.len==4,"round trip hierarchy");
+	let found=catalog::index(saved[..]); check(found>=0 && catalog::ITEMS[found].name[..]=="Puzzle Gate","prefab indexed");
+	let mesh=catalog::index("Content/Props/Oak.glb"); let image=catalog::index("Content/Props/Planks.png");
+	check(mesh>=0 && image>=0 && catalog::ITEMS[mesh].refs[0]==tree && catalog::ITEMS[image].refs[0]==leaf,"find level references");
+	var results int[>..]=[]; let _a=catalog::filter(results,catalog::PROJECT,"Content/Props",""); check(results.len==4,"recursive listing");
+	let _b=catalog::filter(results,catalog::ALL,"","puzzle gate",false); check(results.len==1 && results[0]==found,"match file tokens");
+	let topic=catalog::filter(results,catalog::ALL,"","somewhere for sitting"); check(topic==4 && results.len>=4 && layout::in_set(results[..],catalog::index("Kit/Props/Bench")),"local meaning search");
+	let _c=catalog::filter(results,catalog::ALL,"","somewhere for sitting",false); check(results.len==0,"literal-only search");
+	check(catalog::remember(found,true) && catalog::remember(mesh,false) && catalog::remember(found,false),"favorite and recently used"); catalog::refresh(path[..]);
+	let _d=catalog::filter(results,catalog::RECENT,"",""); check(results.len==2 && results[0]==found && results[1]==mesh,"recent order persisted");
+	let _e=catalog::filter(results,catalog::PINNED,"",""); check(results.len==1 && results[0]==found && catalog::remember(found,true),"toggle pinned entry");
+	let placed=prefab::place(items[..],saved[..],"PuzzleGate",float3 { 21.0,0.0,9.0 }); check(placed>0 && edit::steps()==old+1 && edit::E.len==9,"single transaction with wrapper");
+	let second=id("Switch2"); let door=id("Door2"); check(second>0 && door>0 && edit::under(door,placed),"unique names and parents");
+	check(edit::val(edit::E[edit::idx(second)].props[..],"click")[..]=="Door2.toggle" && edit::val(edit::E[edit::idx(second)].props[..],"tag")[..]=="Door" && edit::val(edit::E[edit::idx(second)].props[..],"face")[..]=="Door2","remap internal targets only");
+	check(linalg::length3((layout::pos(door)-layout::pos(second))-(layout::pos(leaf)-layout::pos(id("Switch"))))<0.001,"relative world transforms preserved");
+	check(edit::undo() && edit::E.len==4 && edit::idx(placed)<0,"undo whole prefab"); check(edit::redo() && edit::E.len==9,"redo whole prefab");
+	let scene=catalog::project("Result.forge"); check(lang::save_file(scene[..]) && lang::load_file(scene[..]) && id("Switch2")>0 && id("Door2")>0,"persist expanded actors");
+	play::fire(id("Switch2"),"click",-1); check(edit::has(edit::E[edit::find_name("Door2")].props[..],"hide") && !edit::has(edit::E[edit::find_name("Door")].props[..],"hide"),"click affects only the copied door");
+	catalog::refresh(path[..]); check(catalog::ITEMS[catalog::index(saved[..])].refs.len==1,"find placed instance");
+	items[0].parent=items[0].id; check(prefab::place(items[..],saved[..],"Test",layout::ZERO)<0 && edit::E.len==9,"reject cycles without partial insertion");
+	items[0].parent= -1; items[0].asset="../file.glb"; check(!prefab::valid(items[..]),"reject escaping dependencies"); items[0].asset=""; items[0].s.x=0.0; check(!prefab::valid(items[..]),"reject singular transforms");
+let wrapper=id("PuzzleGate"); let out=layout::ungroup(wrapper); check(out.len==2 && edit::idx(wrapper)<0 && edit::E.len==8 && edit::undo() && edit::E.len==9,"unpack and undo a placed prefab");
+	if arg_count()<3 { return; } var game byte[>..]=[]; arg(2,game); check(lang::load_file(game[..]),"load Wayfinder");
+	for spec in ["Beacon_Light Beacon","Forest_Camp Camp Tent","Twin_Lanterns GateA GateB","Mountain_Lodge Lodge Camp Tent Cart","Pine_Grove Pine PineB","Village_House Cottage Oak","Trail_Cart Cart"] {
+		let words=split(spec,32); var roots int[>..]=[]; for name in words[1..] { let n=id(name); if n<0 { exit(1); } roots.push(n); }
+		let key=catalog::create("Content/Village",words[0],roots[..],false); check(key.len>0 && prefab::read(catalog::project(key[..])[..],items),words[0]);
+	}
+catalog::refresh(path[..]); let home=catalog::index("Kit/Props/House"); check(home>=0 && catalog::ITEMS[home].refs.len==3,"locate all houses in Wayfinder");
+	let state=edit::steps(); let next=edit::NEXT; let gen=edit::GENERATION; var before byte[>..]=[]; edit::save(before); let tree_=id("Pine");
+	for k in library::ITEMS.len { if !turntable::build(k,items) || items.len==0 { print("FAIL build ",library::ITEMS[k].name[..]); exit(1); } }
+	check(edit::steps()==state && edit::NEXT==next && edit::GENERATION==gen && id("Pine")==tree_,"kit previews preserve selection identifiers and history");
+	check(gfx::open_headless(64,64),"headless preview device"); editview::sky(); editview::size(1280,720); turntable::select(0); turntable::update();
+	check(turntable::DRAWN==1 && turntable::STAGE.id>0,"render kit mesh"); let camp=catalog::index("Content/Village/Forest_Camp.prefab");
+	turntable::select(camp); turntable::update(); gfx::finish(); check(turntable::DRAWN==2,"render prefab without insertion");
+let lodge=catalog::index("Content/Village/Mountain_Lodge.prefab"); let first=turntable::preview(camp,true); let other=turntable::preview(lodge,true); gfx::finish();
+	turntable::retain([lodge]); check(first>0 && other>0 && turntable::KEYS.len==1 && turntable::preview(camp,false)==0 && turntable::preview(lodge,false)==other,"release only offscreen thumbnails");
+	check(turntable::preview(camp,true)>0,"rebuild a previous page"); gfx::finish();
+	var after byte[>..]=[]; edit::save(after); check(before[..]==after[..] && edit::steps()==state && edit::NEXT==next,"GPU preview leaves the level byte identical");
+	turntable::clear(); editview::reset(); gfx::close();
+}
+```

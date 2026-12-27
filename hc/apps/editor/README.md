@@ -26,7 +26,7 @@ The agent gets one tool named `forge`. **Pause agents** in Output Log stops it a
 
 ## Editor workspace
 
-**Content** shows the props, gameplay objects, shapes, people and materials included with Forge. Search across all categories or switch pages with the arrows. Click to add at the camera target or drag into the viewport to place on terrain or the ground plane. A material click changes the selected shape or model. Drag it onto a mesh to change the object under the pointer. Escape cancels a drag. Ctrl+Z undoes one placement or material change.
+The **content shelf** shows the props, gameplay objects, shapes, people and materials included with Forge. Search across all categories or switch pages with the arrows. Click to add at the camera target or drag into the viewport to place on terrain or the ground plane. A material click changes the selected shape or model. Drag it onto a mesh to change the object under the pointer. Escape cancels a drag. Ctrl+Z undoes one placement or material change.
 
 **Outliner** searches names, types and properties. Expand a group with its arrow. Drag an object onto a parent to keep its world transform while attaching it. Drop it on World to detach. Spline children stay with their path during tree drags. The eye changes saved visibility, including during play. Hidden objects remain in the Outliner and can still participate in simulation.
 
@@ -41,9 +41,30 @@ The agent gets one tool named `forge`. **Pause agents** in Output Log stops it a
 | Drag a panel border | Resize the Outliner, inspector or lower panel |
 | Ctrl+0 | Restore default panel sizes |
 | Ctrl+Space | Toggle the content shelf |
+| Ctrl+B | Open or close the Content Browser |
 | Output Log | Run commands, read results or pause agent edits |
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
+
+## Browse project content
+
+Press **Ctrl+B** or choose **Content**. Select **Prefabs** and drag **Forest Camp** into the valley. The level takes over as you drag. Release to place the whole camp or press Escape to cancel. Ctrl+Z undoes the placement. **Add to level** places at the camera target. Textures and materials apply to the selection.
+
+- Drag the large preview to orbit, scroll over it to zoom and press **F** to reset. Use the left and right arrows to select adjacent results. Press Enter to use the selected item. Click an actor under **In this level** to frame it. **Select matching actors** frames all editable matches together. In Details use **Browse source** to return to the project asset. Project file matches use paths. Forge kit matches use the actor's current type and properties.
+- Star a tile to add it to **Favorites**. Project favorites and the last 31 used items live in `.forge-browser` beside the level. **Refresh** or F5 rescans. The grid button cycles through two tile sizes and a list. The sort button cycles through default, alphabetical and most used.
+- Search for `medieval village` or `somewhere for sitting`. **Local AI** uses a CPU word classifier with 13 built-in categories. It appends related assets to literal matches. It runs offline and sends no prompt to a provider. Switch to **Text** for literal terms alone.
+
+### Import and organize files
+
+**New folder** creates a directory in the selected folder or in `Content`. Use **Import** to paste a local file path or drop files into the open browser. Forge copies GLB, glTF, PNG, JPG, WebP, KTX2, WAV and OGG files into the project. glTF files with external dependencies need their referenced files alongside them or in subfolders. Forge groups these files together, reuses exact copies and gives different files with the same name separate paths.
+
+The browser scans `Content` recursively. It also lists levels, prefabs, models and sounds beside the project file and root textures used by the current scene. Keep filenames portable with letters, digits, underscores, dashes and dots. Scanning skips hidden entries and symbolic links. Select a level and choose **Open level**. **Save and open level** saves pending edits before switching.
+
+### Make a reusable prefab
+
+Select one or more actors in the level, then choose **Save prefab** under Details or **Save selection** in the browser. Give it a new name. Children travel with their parents. The resulting `.prefab` stores versioned JSON with project-relative asset paths. Keep the referenced files with the project. World settings, landscape, water and scatter layers stay in the level.
+
+Each placement makes an independent group with unique actor names. Use **Ungroup** to edit the roots separately. Common internal targets such as `click:Door.toggle`, `face`, `follow` and `path` follow renamed actors. Check custom scripts and outside targets after placement. Saving another prefab leaves existing copies unchanged.
 
 ## Design the game interface
 
@@ -372,6 +393,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Build with `hc build hc/test/edit/catalog_test.amni -o catalog-test`. Run `./catalog-test /path/to/empty-directory hc/apps/editor/Wayfinder.forge` with a fresh writable directory. It creates fixtures and the seven example prefabs, checks import collisions, tests a copied switch and door and verifies that GPU previews leave the level intact. Run `./catalog-test offline` to check local content searches without a project or GPU.
 
 Run `hc hc/test/edit/widgets_test.amni /tmp/forge-widgets.forge hc/apps/editor/Wayfinder.forge` with a fresh scratch path. This checks parent layout, safe insets, portrait overrides, preview isolation, history, button ownership and the Wayfinder win. Use `offline` as the first argument for local widget classification with one warm prompt repeated 10,000 times.
 

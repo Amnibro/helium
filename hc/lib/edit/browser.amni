@@ -1,0 +1,214 @@
+import std;
+import os;
+import math;
+import gfx;
+import ui;
+import edit.scene;
+import edit.layout;
+import edit.studio;
+import edit.desk;
+import edit.view;
+import edit.lang;
+import edit.library;
+import edit.catalog;
+import edit.turntable;
+namespace vault;
+let HUES=[0xf9b85b,0x51d9bc,0xb7a5ff,0xff97bb,0x70b7ff,0x68edd3,0x74acf9,0xce9aff,0xf5ca71,0xff978b];
+let ICONS=["cube","play","grid","person","sun","layers","cube","grid","step","land"];
+var OPEN=false; var SCOPE=catalog::ALL; var FOLDER byte[>..]=[]; var QUERY byte[>..]=[]; var FILTER int[>..]=[]; var PAGE=0; var PICK= -1; var SORT=0; var MODE=0; var SMART=true; var TOPIC= -1; var MESSAGE byte[>..]=[]; var TITLE byte[>..]=[]; var FORM=0; var FOCUS=false; var TYPING=false; var ACTION=0; var TARGET= -1; var HOLD= -1; var START float2; var ORBIT=false; var DOC byte[>..]=[]; var SELECTED int[>..]=[]; var LIMIT=1; var REBUILD=true; var SCROLL=true;
+fn tip(t const byte[:]) { MESSAGE=lang::copied(t); }
+fn choose(k int) { if k!=PICK { PICK=k; SCROLL=true; MESSAGE.clear(); ORBIT=false; } }
+fn scope(k int,folder const byte[:]="") { SCOPE=k; FOLDER=lang::copied(folder); PAGE=0; QUERY.clear(); REBUILD=true; choose(-1); FORM=0; }
+fn locate(key const byte[:]) {
+	let pos=catalog::index(key); let folder=edit::folder(key); scope(catalog::PROJECT,if pos>=0 && contains(key,"/") { folder[..] } else { "" });
+	if pos<0 { tip("Source file missing from this project"); return; } choose(pos);
+}
+fn capture() {
+	if SELECTED.len==0 { tip("Select one or more actors in the level first"); return; }
+	FORM=1; TITLE.clear(); FOCUS=true; SCROLL=true; MESSAGE.clear();
+}
+fn show(root const byte[:],doc const byte[:],ids const int[:]) {
+	let changed=catalog::ROOT[..]!=root; OPEN=true; ACTION=0; FORM=0; HOLD= -1; SCROLL=true; FOCUS=false; TYPING=false; ORBIT=false; DOC=lang::copied(doc); MESSAGE.clear(); SELECTED.clear(); SELECTED.append(ids);
+	var old byte[>..]=[]; if !changed && PICK>=0 && PICK<catalog::ITEMS.len { old.append(catalog::ITEMS[PICK].key[..]); }
+	catalog::refresh(root); PICK=catalog::index(old[..]); if changed { scope(catalog::ALL); } REBUILD=true;
+}
+fn close() { OPEN=false; TYPING=false; ORBIT=false; HOLD= -1; FORM=0; turntable::clear(); editview::sky(); editview::SKY=0; }
+fn begin(c ui::Context,title const byte[:],x int,y int,w int,h int,scroll bool=false) bool { ui::begin(c,title,ui::rect(x,y,w,h),ui::WINDOW_BORDER as int | (if scroll { 0 } else { ui::WINDOW_NO_SCROLLBAR as int })) }
+fn search(c ui::Context,buf byte[>..]&,hint const byte[:],focus bool=false) bool {
+	let prev=editview::mark(1,buf[..]); let r=ui::widget_bounds(c); if focus { ui::edit_focus(c,ui::EDIT_FIELD as int); }
+	let s=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,buf,ui::FILTER_DEFAULT as int);
+	if s&1>0 { TYPING=true; } else if buf.len==0 { studio::icon(c,r.x+13.0,r.y+r.h*0.5,"find",studio::SOFT); studio::text(c,r,28.0,hint,studio::SOFT,14.0); }
+	prev!=editview::mark(1,buf[..])
+}
+fn star(c ui::Context,x f32,y f32,on bool) {
+	let col=if on { studio::AMBER } else { studio::SOFT };
+	studio::line(c,x,y,[0,-8,2,-3,8,-2,4,2,5,7,0,4,-5,7,-4,2,-8,-2,-2,-3,0,-8],col);
+	if on { studio::disc(c,x,y,8.0,col); }
+}
+fn heading(c ui::Context,title const byte[:]) {
+	desk::row(c,31.0,1); let s,r=ui::widget(c); if s==0 { return; } studio::text(c,r,7.0,title,studio::SOFT,13.0);
+}
+fn category(c ui::Context,kind int,label const byte[:],icon const byte[:],hue int,folder const byte[:]="",indent int=0) {
+	let on=kind==SCOPE && FOLDER[..]==folder; desk::row(c,31.0,1); let s,r=ui::widget(c); if s==0 { return; }
+	let d=min(indent,5) as f32*11.0; if s==1 || on { studio::solid(c,r,5.0,if on { studio::ACTIVE } else { studio::HOT }); }
+	if kind==catalog::PINNED { star(c,r.x+17.0,r.y+15.0,true); } else { studio::icon(c,r.x+d+17.0,r.y+15.0,icon,hue); }
+	var count=0; for a in catalog::ITEMS { if catalog::belongs(a,kind,folder) { count+=1; } }
+	studio::text(c,studio::box(r.x,r.y,r.w-37.0,r.h),d+35.0,label,studio::TEXT,14.0); studio::text(c,r,r.w-31.0,str(count)[..],if on { studio::TEXT } else { studio::SOFT },13.0);
+	if studio::pressed(c,s) { scope(kind,folder); }
+}
+fn tree(c ui::Context) {
+	category(c,catalog::ALL,"All assets","grid",studio::TEAL); category(c,catalog::PINNED,"Favorites","",studio::AMBER);
+	category(c,catalog::RECENT,"Recent","undo",studio::BLUE); category(c,catalog::USED,"In this level","eye",studio::BLUE);
+	heading(c,"PROJECT"); category(c,catalog::PROJECT,"Project files","folder",studio::AMBER);
+	for dir in catalog::DIRS { var depth=0; for ch in dir { if ch==47 { depth+=1; } } category(c,catalog::PROJECT,edit::leaf(dir[..])[..],"folder",studio::AMBER,dir[..],depth+1); }
+	for k in catalog::PREFAB..catalog::LEVEL+1 { var found=false; for a in catalog::ITEMS { if a.kind==k { found=true; break; } } if found { category(c,k,catalog::GROUPS[k],ICONS[k],HUES[k]); } }
+	heading(c,"FORGE KIT"); for group,k in library::GROUPS { category(c,k,group,ICONS[k],HUES[k]); }
+}
+fn caption() const byte[:] { if SCOPE==catalog::ALL { "All assets" } else if SCOPE==catalog::PINNED { "Favorites" } else if SCOPE==catalog::RECENT { "Recently used" } else if SCOPE==catalog::USED { "In this level" } else if SCOPE==catalog::PROJECT { if FOLDER.len>0 { FOLDER[..] } else { "Project files" } } else { catalog::GROUPS[SCOPE] } }
+fn titlebar(c ui::Context,w int) {
+	let wide=w>=1001;
+	studio::layout(c,37.0,[if wide { 133 } else { 93 },0,if wide { 115 } else { 87 },if wide { 155 } else { 123 },119,if wide { 111 } else { 39 },39]);
+	if studio::tool(c,"left",if wide { "Back to level" } else { "Level" }) { ACTION=1; }
+	studio::label(c,"folder","Content Browser",studio::AMBER);
+	if studio::tool(c,"up","Import",FORM==3) { FORM=3; TITLE.clear(); FOCUS=true; SCROLL=true; MESSAGE.clear(); }
+	if studio::tool(c,"plus",if wide { "Save selection" } else { "New prefab" },FORM==1) {
+		capture();
+	}
+	if studio::tool(c,"folder","New folder",FORM==2) { FORM=2; TITLE.clear(); FOCUS=true; SCROLL=true; MESSAGE.clear(); }
+	if studio::tool(c,"turn",if wide { "Refresh" } else { "" }) { ACTION=5; }
+	if studio::tool(c,"wide","") { ACTION=1; }
+}
+fn filterbar(c ui::Context,w int) {
+	let wide=w>=555; let clear_=QUERY.len>0; studio::layout(c,35.0,[0,if clear_ { 31 } else { -1 },if wide { 111 } else { 55 },if wide { 107 } else { 39 },39]);
+	if search(c,QUERY,if wide { "Find assets by name or idea" } else { "Search" }) { PAGE=0; REBUILD=true; }
+	if clear_ && studio::tool(c,"minus","") { QUERY.clear(); REBUILD=true; PAGE=0; }
+	if studio::tool(c,if wide { "find" } else { "" },if SMART { if wide { "Local AI" } else { "AI" } } else { "Text" },SMART) { SMART= !SMART; REBUILD=true; PAGE=0; }
+	if studio::tool(c,"sliders",if wide { ["Default","A to Z","Most used"][SORT] } else { "" },SORT!=0) { SORT=(SORT+1)%3; PAGE=0; REBUILD=true; }
+	if studio::tool(c,if MODE==2 { "layers" } else { "grid" },"",MODE>0) { MODE=(MODE+1)%3; PAGE=0; }
+}
+fn resolve() {
+	if !REBUILD { return; } REBUILD=false; TOPIC=catalog::filter(FILTER,SCOPE,FOLDER[..],QUERY[..],SMART,SORT);
+	if !layout::in_set(FILTER[..],PICK) { choose(if FILTER.len>0 { FILTER[0] } else { -1 }); }
+}
+fn focus(k int) {
+	if FILTER.len==0 { return; } let n=clamp(k,0,FILTER.len-1); choose(FILTER[n]); PAGE=n/LIMIT;
+}
+fn key(ctrl bool) {
+	if gfx::key_pressed("Escape") { if FORM>0 { FORM=0; } else { ACTION=1; } return; }
+	if ctrl && gfx::key_pressed("B") { ACTION=1; return; }
+	if TYPING || FORM>0 { return; }
+	if gfx::key_pressed("Return") && PICK>=0 { ACTION=2; }
+	if gfx::key_pressed("F5") { ACTION=5; }
+	if gfx::key_pressed("F") { turntable::home(); }
+	for k,i in FILTER { if k!=PICK { continue; } if gfx::key_pressed("Left") { focus(i-1); } else if gfx::key_pressed("Right") { focus(i+1); } break; }
+	if HOLD>=0 { let d=gfx::mouse_pos()-START; if !gfx::mouse_down(1) { HOLD= -1; } else if d.x*d.x+d.y*d.y>77.0 && catalog::ITEMS[HOLD].kind!=catalog::LEVEL { ACTION=4; PICK=HOLD; } }
+}
+fn image(c ui::Context,r ui::Rect,id u32) { if id>0 { ui::draw_image(c,r,ui::image_id(id),studio::rgb(0xffffff)); } }
+fn atlas(c ui::Context,r ui::Rect,tex gfx::Texture,k int,w int,h int,cols int,rows int) {
+	if tex.id==0 { return; } let img=ui::subimage_id(tex.id,(w*cols) as u16,(h*rows) as u16,ui::rect(k%cols*w,k/cols*h,w,h)); ui::draw_image(c,r,img,studio::rgb(0xffffff));
+}
+fn cover(c ui::Context,r ui::Rect,k int,tex gfx::Texture,budget int&) {
+	let kind=catalog::ITEMS[k].kind; let slot=catalog::ITEMS[k].slot; if slot>=0 { atlas(c,r,tex,slot,library::WIDTH,library::HEIGHT,library::COLS,library::rows()); return; }
+	if kind==catalog::PREFAB || kind==catalog::MODEL || kind==catalog::IMAGE {
+		let n=turntable::KEYS.len+turntable::BROKEN.len; let id=turntable::preview(k,budget>0); if turntable::KEYS.len+turntable::BROKEN.len>n { budget-=1; } if id>0 { image(c,r,id as u32); return; }
+	}
+	let x=r.x+r.w*0.5; let y=r.y+r.h*0.5; let hue=HUES[kind]; studio::solid(c,r,4.0,0x111e2c);
+	if kind==catalog::LEVEL { for i in 3 { let a=x-37.0+i as f32*21.0; ui::fill_triangle(c,a,y+15.0,a+21.0,y-(if i==1 { 25.0 as f32 } else { 9.0 as f32 }),a+41.0,y+15.0,studio::rgb(if i==1 { hue } else { 0xab6473 })); } }
+	else if kind==catalog::AUDIO { for i in 15 { let h=(abs(sin(i as real*1.37))*23.0+4.0) as f32; studio::solid(c,studio::box(x-35.0+i as f32*5.0,y-h*0.5,3.0,h),1.0,hue); } }
+	else { studio::icon(c,x,y,ICONS[kind],hue); }
+}
+fn favorite(k int) {
+	if !catalog::remember(k,true) { tip("Could not save favorites in this project"); return; } REBUILD=true;
+}
+fn tile(c ui::Context,k int,tex gfx::Texture,budget int&) {
+	let s,r=ui::widget(c); if s==0 { return; } let hue=HUES[catalog::ITEMS[k].kind]; let kind=catalog::ITEMS[k].kind; let list=MODE==2; let chosen=PICK==k; let side=if list { 73.0 as f32 } else { r.w-4.0 as f32 };
+	let name=catalog::ITEMS[k].name; let n=catalog::ITEMS[k].refs.len;
+	studio::solid(c,r,5.0,if chosen { studio::ACTIVE } else if s==1 { studio::HOT } else { studio::FILL });
+	let h=if list { r.h-4.0 as f32 } else { r.h-53.0 as f32 }; let width=min(side,h*1.31 as f32); let off=if list { 0.0 as f32 } else { (r.w-width)*0.5-2.0 as f32 };
+	studio::solid(c,studio::box(r.x+2.0,r.y+2.0,side,h),3.0,0x172231);
+	cover(c,studio::box(r.x+2.0+off,r.y+2.0,width,h),k,tex,budget);
+	let tx=if list { 89.0 as f32 } else { 9.0 as f32 }; let y=if list { r.y+3.0 as f32 } else { r.y+h+4.0 as f32 };
+	if !list { studio::solid(c,studio::box(r.x+2.0,y-2.0,r.w-4.0,2.0),0.0,hue); }
+	studio::text(c,studio::box(r.x,y,r.w-7.0,25.0),tx,name[..],studio::TEXT,14.0);
+	studio::text(c,studio::box(r.x,y+23.0,r.w,19.0),tx,catalog::TYPES[kind],hue,13.0);
+	if n>0 { let dx=if list { 87.0 } else { 41.0 }; studio::icon(c,r.x+r.w-dx as f32,y+32.0,"layers",studio::SOFT); studio::text(c,studio::box(r.x,y+23.0,r.w,19.0),r.w-dx as f32+13.0,str(n)[..],studio::SOFT,13.0); }
+	if chosen || s==1 { ui::stroke_rect(c,r,5.0,1.5,studio::rgb(if chosen { studio::BLUE } else { studio::SOFT })); }
+	let box=studio::box(r.x+r.w-31.0,r.y+5.0,25.0,25.0); let fav=catalog::ITEMS[k].favorite;
+	if s==1 || fav { studio::solid(c,box,5.0,0x111925); star(c,box.x+12.0,box.y+12.0,fav); }
+	if studio::pressed(c,s) {
+		if ui::input_is_mouse_hovering_rect(c,box) { favorite(k); return; }
+		choose(k); FORM=0; if kind!=catalog::LEVEL { HOLD=k; START=gfx::mouse_pos(); }
+	}
+}
+fn grid(c ui::Context,left int,w int,h int,tex gfx::Texture) {
+	filterbar(c,w); let changed=REBUILD; resolve(); let unit=if MODE==1 { 191 } else { 141 }; let cols=if MODE==2 { 1 } else { max(1,(w-11)/unit) };
+	let rh=if MODE==2 { 57 } else { min(if MODE==1 { 207 } else { 175 },(w-17)/cols*7/9+51) };
+	let rows=max(1,(h-95)/(rh+3)); if changed || LIMIT!=cols*rows { for k,j in FILTER { if k==PICK { PAGE=j/(cols*rows); break; } } } LIMIT=cols*rows; let pages=max(1,(FILTER.len+LIMIT-1)/LIMIT); PAGE=clamp(PAGE,0,pages-1);
+	let small=w<505; studio::layout(c,31.0,[0,if small { -1 } else { 89 },31,51,31]);
+	studio::label(c,"",caption(),studio::TEXT); if !small { studio::label(c,"",str(FILTER.len,if FILTER.len==1 { " asset" } else { " assets" })[..],studio::SOFT); }
+	if studio::tool(c,"left","") { focus(((PAGE+pages-1)%pages)*LIMIT); }
+	studio::label(c,"",str(PAGE+1," / ",pages)[..],studio::SOFT);
+	if studio::tool(c,"right","") { focus(((PAGE+1)%pages)*LIMIT); }
+	if FILTER.len==0 { desk::row(c,79.0,1); ui::label_wrap(c,if SCOPE==catalog::PINNED { "Select the star on an asset to keep it here." } else if SCOPE==catalog::RECENT { "Placed assets appear here." } else { "No matches. Choose All assets or try a shorter search." }); return; }
+	let wheel=gfx::mouse_wheel(); if wheel!=0.0 && ui::input_is_mouse_hovering_rect(c,ui::rect(left,131,w,h-81)) { let next=clamp(PAGE+(if wheel<0.0 { 1 } else { -1 }),0,pages-1); if next!=PAGE { focus(next*LIMIT); } }
+	desk::row(c,rh as f32,cols); var budget=1;
+	let page=FILTER[PAGE*LIMIT..min(FILTER.len,(PAGE+1)*LIMIT)]; turntable::retain(page); for k in page { tile(c,k,tex,budget); }
+}
+fn create(c ui::Context) {
+	let folder=if FOLDER.len>0 { FOLDER[..] } else { "Content" }; let dir=FORM==2; let importing=FORM==3;
+	desk::row(c,33.0,1); studio::label(c,if importing { "up" } else if dir { "folder" } else { "layers" },if importing { "Import into project" } else if dir { "New folder" } else { "Save selection as prefab" },studio::TEAL);
+	desk::row(c,29.0,1); studio::label(c,"",str(folder," /")[..],studio::SOFT);
+	desk::row(c,37.0,1); let _change=search(c,TITLE,if importing { "Paste a local file path" } else if dir { "Folder name" } else { "Prefab name" },FOCUS); FOCUS=false;
+	desk::row(c,33.0,2); let go=studio::tool(c,"check",if importing { "Import" } else if dir { "Create" } else { "Save" },true) || gfx::key_pressed("Return");
+	if studio::tool(c,"","Cancel") { FORM=0; return; }
+	desk::row(c,71.0,1); ui::label_wrap(c,if importing { "Drop files here or paste one path. Models, textures and sounds are copied into the project." } else if dir { "Letters, numbers, spaces, dashes and underscores." } else { "Includes selected actors and all their children. Placed copies are independent." });
+	if go {
+		if importing { ACTION=7; return; }
+		let path=catalog::create(folder,TITLE[..],SELECTED[..],dir);
+		if path.len==0 { tip("Could not create item. Check the name, folder and selection."); return; }
+		turntable::select(-1); if dir { scope(catalog::PROJECT,path[..]); } else { locate(path[..]); }
+		tip(str("Created   ",path[..])[..]); FORM=0;
+	}
+}
+fn inspect(c ui::Context,w int,h int,dirty bool) {
+	if SCROLL { ui::window_set_scroll(c,0,0); SCROLL=false; }
+	if FORM>0 { create(c); return; }
+	if PICK<0 || PICK>=catalog::ITEMS.len { heading(c,"ASSET DETAILS"); desk::row(c,73.0,1); ui::label_wrap(c,"Select an asset to inspect it here."); return; }
+	let k=PICK; let name=catalog::ITEMS[k].name; let kind=catalog::ITEMS[k].kind; let hue=HUES[kind]; let key_=catalog::ITEMS[k].key; let n=catalog::ITEMS[k].refs.len; let slot=catalog::ITEMS[k].slot;
+	studio::layout(c,37.0,[0,39]); studio::label(c,ICONS[kind],name[..],hue); let s,b=ui::widget(c); if s>0 { star(c,b.x+b.w*0.5,b.y+b.h*0.5,catalog::ITEMS[k].favorite); if studio::pressed(c,s) { favorite(k); } }
+	turntable::select(k); let ht=min((w-21)*turntable::HEIGHT/turntable::WIDTH,max(117,h/3)); desk::row(c,ht as f32,1); let state,r=ui::widget(c);
+	if !gfx::mouse_down(1) { ORBIT=false; }
+	if state>0 {
+		if studio::pressed(c,state) { ORBIT=true; START=gfx::mouse_pos(); }
+		if ORBIT { let p=gfx::mouse_pos(); let delta=p-START; START=p; turntable::PAN-=delta.x as real*0.013; turntable::TILT=clamp(turntable::TILT+delta.y as real*0.013,-1.51,1.51); turntable::DIRTY=true; turntable::SPIN=false; }
+		if state==1 && gfx::mouse_wheel()!=0.0 { turntable::ZOOM=clamp(turntable::ZOOM*(if gfx::mouse_wheel()>0.0 { 0.9 } else { 1.11 }),0.25,4.0); turntable::DIRTY=true; }
+		turntable::update(); studio::solid(c,r,5.0,0x101924);
+		if turntable::DRAWN>0 { let rw=min(r.w,r.h*turntable::WIDTH as f32/turntable::HEIGHT as f32); image(c,studio::box(r.x+(r.w-rw)*0.5,r.y,rw,r.h),turntable::STAGE.id); }
+		else { var budget=0; cover(c,r,k,gfx::Texture { 0 },budget); }
+	}
+	if turntable::DRAWN>0 { desk::row(c,31.0,2); if studio::tool(c,"turn",if turntable::SPIN { "Stop spin" } else { "Spin" },turntable::SPIN) { turntable::SPIN= !turntable::SPIN; } if studio::tool(c,"frame","Reset") { turntable::home(); } }
+	studio::layout(c,33.0,[0,97]); studio::label(c,"",catalog::TYPES[kind],hue); studio::label(c,"",if slot>=0 { "Forge kit" } else { "Project" },studio::SOFT);
+	desk::row(c,35.0,1); let mat=kind==4 || kind==catalog::IMAGE;
+	let current=kind==catalog::LEVEL && catalog::project(key_[..])[..]==DOC[..];
+	if studio::tool(c,if kind==catalog::LEVEL { "folder" } else if mat { "sun" } else { "plus" },if current { "Return to level" } else if kind==catalog::LEVEL { if dirty { "Save and open level" } else { "Open level" } } else if mat { "Apply to selection" } else { "Add to level" },true) { ACTION=if current { 1 } else { 2 }; }
+	if kind==catalog::PREFAB { desk::row(c,29.0,1); studio::label(c,"layers",str(turntable::MODEL.len,if turntable::MODEL.len==1 { " actor   /   " } else { " actors   /   " },turntable::DRAWN,if turntable::DRAWN==1 { " mesh" } else { " meshes" })[..],studio::TEAL); }
+	heading(c,"SOURCE"); desk::row(c,45.0,1); ui::label_wrap(c,key_[..]);
+	if kind!=catalog::LEVEL {
+		heading(c,str("IN THIS LEVEL     ",n)[..]);
+		if n==0 { desk::row(c,31.0,1); studio::label(c,"","No matching actors",studio::SOFT); }
+		if n>1 { desk::row(c,31.0,1); if studio::tool(c,"layers","Select matching actors") { ACTION=8; } }
+		for id in catalog::ITEMS[k].refs { let i=edit::idx(id); if i<0 { continue; } desk::row(c,31.0,1); if studio::tool(c,"frame",edit::E[i].name[..]) { ACTION=3; TARGET=id; } }
+	}
+}
+fn display(c ui::Context,w int,h int,atlas_ gfx::Texture,dirty bool) {
+	studio::LOCK=false; studio::TIP.clear(); TYPING=false; let left=if w<1001 { 171 } else { clamp(w/5-39,201,259) }; let right=if w<1001 { 233 } else { clamp(w/4,281,405) }; let body=h-83; let width=w-left-right;
+	if begin(c,"Content top",0,0,w,51) { titlebar(c,w); } ui::end(c);
+	if begin(c,"Content sources",0,51,left,body,true) { tree(c); } ui::end(c);
+	if begin(c,"Content grid",left,51,width,body) { grid(c,left,width,body,atlas_); } ui::end(c);
+	if begin(c,"Content details",w-right,51,right,body,true) { inspect(c,right,body,dirty); } ui::end(c);
+	if begin(c,"Content footer",0,h-32,w,32) {
+		studio::layout(c,21.0,[0,if w>1051 { 311 } else { 177 }]);
+		let suggestion=str("Local match   /   ",catalog::CONCEPTS[max(0,TOPIC)].name); studio::label(c,"",if MESSAGE.len>0 { MESSAGE[..] } else if FORM==3 { "GLB, glTF, PNG, JPG, WebP, KTX2, WAV and OGG" } else if FORM>0 { "Enter a name to save inside the project" } else if TOPIC>=0 { suggestion[..] } else if w>1071 { "Drag into the level    /    Drag preview to orbit    /    Scroll to zoom    /    Ctrl + B to close" } else { "Drag to place    /    Ctrl + B to close" },if MESSAGE.len>0 || TOPIC>=0 { studio::TEAL } else { studio::SOFT });
+		studio::label(c,"",if w>1051 { "Drop models, textures or audio to import" } else { "Drop files to import" },studio::SOFT);
+	} ui::end(c);
+}

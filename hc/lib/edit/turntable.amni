@@ -1,0 +1,83 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import edit.scene;
+import edit.view;
+import edit.layout;
+import edit.lang;
+import edit.library;
+import edit.prefab;
+import edit.catalog;
+namespace turntable;
+let WIDTH=515; let HEIGHT=399;
+var STAGE gfx::Texture; var CURRENT= -1; var PAN=0.55; var TILT=0.33; var ZOOM=1.0; var SPIN=false; var DIRTY=false; var MODEL edit::Ent[>..]=[]; var DRAWN=0;
+var IMAGES gfx::Texture[>..]=[]; var KEYS byte[..240][>..]=[]; var BROKEN byte[..240][>..]=[];
+fn clear() {
+	if STAGE.id>0 { gfx::release(STAGE); STAGE=gfx::Texture { 0 }; } CURRENT= -1; MODEL.clear(); DRAWN=0; DIRTY=false;
+	for t in IMAGES { gfx::release(t); } IMAGES.clear(); KEYS.clear(); BROKEN.clear();
+}
+fn home() {
+	PAN=if CURRENT>=0 && (catalog::ITEMS[CURRENT].kind==3 || catalog::ITEMS[CURRENT].kind==catalog::MODEL) { 2.87 } else { 0.55 }; TILT=if CURRENT>=0 && catalog::ITEMS[CURRENT].kind==3 { 0.07 } else { 0.33 }; ZOOM=1.0; DIRTY=true;
+}
+fn build(k int,data edit::Ent[>..]&) bool {
+	data.clear(); if k<0 || k>=catalog::ITEMS.len { return false; }
+	let kind=catalog::ITEMS[k].kind; let slot=catalog::ITEMS[k].slot; let key=catalog::ITEMS[k].key;
+	if kind==catalog::LEVEL || kind==catalog::AUDIO || slot<0 && !catalog::confined(key[..]) { return false; }
+	if kind==catalog::PREFAB { if !prefab::read(catalog::project(key[..])[..],data) { data.clear(); return false; } return true; }
+	if slot<0 {
+		var e=edit::ent(if kind==catalog::IMAGE { edit::SPHERE } else { edit::MODEL },"Sample"); e.id=1; e.color=layout::ONE;
+		if kind==catalog::IMAGE { e.props=str("tex:",key[..])[..]; } else { e.asset=key; }
+		data.push(e); return true;
+	}
+	let old=edit::GENERATION; let rev=edit::SURFACES; var held=edit::Shelf {}; edit::shelve(held); let n=lang::ADDED; let err=copy(lang::ERR); let note=copy(lang::NOTE); let seed=lang::SEED;
+	edit::reset(); lang::ERR.clear(); let id=lang::add(library::ITEMS[slot].line[2..]); if id>=0 { data.append(edit::E[..]); }
+	edit::unshelve(held); edit::GENERATION=old; edit::SURFACES=rev; lang::ADDED=n; lang::ERR=copy(err); lang::NOTE=copy(note); lang::SEED=seed;
+	data.len>0
+}
+fn render(t gfx::Texture,data const edit::Ent[:],pan real,tilt real,zoom real) int {
+	if data.len==0 || edit::TX>0 { return 0; }
+	let old=copy(edit::E); let next=edit::NEXT; let boxes=copy(edit::BOXES); let fits=copy(edit::FITS);
+	edit::E.clear(); edit::E.append(data); edit::NEXT=data.len+1; let width=editview::W; let height=editview::H; let before=editview::SELF; editview::SELF= -1;
+	editview::size(WIDTH,HEIGHT); editview::sync(); var count=0; var b=layout::Bound { layout::ONE*1.0e20,layout::ONE*(-1.0e20) };
+	for e,i in edit::E { if !editview::drawn(e.kind) || edit::has(e.props[..],"hide") { continue; }
+		let mesh=editview::asset(e); let lo,hi=s3d::asset_box(mesh); let m=edit::world(e.id); for j in 8 { layout::include(b,linalg::point(m,layout::corner(layout::Bound { lo,hi },j))); } count+=1;
+	}
+	if count>0 {
+		let dir=float3 { (sin(pan)*cos(tilt)) as f32,sin(tilt) as f32,(cos(pan)*cos(tilt)) as f32 };
+		let center=(b.lo+b.hi)*0.5; let right=linalg::unit3(linalg::cross3(layout::UP,dir)); let up=linalg::cross3(dir,right); var distance=0.17;
+		for j in 8 { let p=layout::corner(b,j)-center; let half=max(abs(linalg::dot3(p,up) as real),abs(linalg::dot3(p,right) as real)*HEIGHT as real/WIDTH as real);
+			distance=max(distance,linalg::dot3(p,dir) as real+half*1.13/tan(0.285));
+		} distance*=zoom;
+		let cam=edit::Cam { eye:center+dir*distance as f32,target:center,up:layout::UP,fov_y:0.57,w:WIDTH as f32,h:HEIGHT as f32 };
+		editview::camera(cam); s3d::sky.draw=false; s3d::sky.backdrop_on=true; s3d::sky.backdrop=float3 { 0.021,0.033,0.055 }; s3d::sun.shadows=false; s3d::temporal=0; s3d::look.auto_exposure=false; s3d::look.bloom=0.13;
+		s3d::render(t);
+	}
+	edit::E=copy(old); edit::NEXT=next; edit::BOXES=copy(boxes); edit::FITS=copy(fits); editview::SELF=before; editview::SKY=0; editview::size(width,height); count
+}
+fn select(k int) {
+	if k==CURRENT { return; } CURRENT=k; SPIN=false; DRAWN=0; home(); let _ok=build(k,MODEL);
+}
+fn update() {
+	if !DIRTY || MODEL.len==0 { return; } if STAGE.id==0 { STAGE=gfx::render_target(WIDTH,HEIGHT,gfx::RGBA8); }
+	DRAWN=render(STAGE,MODEL[..],PAN,TILT,ZOOM); DIRTY=false;
+}
+fn retain(page const int[:]) {
+	var n=0;
+	for key,k in KEYS {
+		var keep=false; for j in page { if key[..]==catalog::ITEMS[j].key[..] { keep=true; break; } }
+		if keep { if n!=k { KEYS[n]=key; IMAGES[n]=IMAGES[k]; } n+=1; } else { gfx::release(IMAGES[k]); }
+	}
+	while KEYS.len>n { KEYS.pop(); IMAGES.pop(); }
+}
+fn preview(k int,load_ bool) int {
+	let key=catalog::ITEMS[k].key; let pos=catalog::position(KEYS[..],key[..]); if pos>=0 { return IMAGES[pos].id; }
+	if !load_ || catalog::position(BROKEN[..],key[..])>=0 { return 0; }
+	var data edit::Ent[>..]=[]; if build(k,data) {
+		let t=gfx::render_target(WIDTH,HEIGHT,gfx::RGBA8);
+		if render(t,data[..],0.55,0.39,1.0)>0 { IMAGES.push(t); KEYS.push(key); return t.id; } gfx::release(t);
+	}
+	BROKEN.push(key); 0
+}
