@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains fifteen playable scenes. Choose Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains sixteen playable scenes. Choose Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -82,7 +82,7 @@ In `EDIT_MOUSE`, mix pointer samples with `tap.Ctrl+K`, `type.scout`, `tap.Down`
 
 For headless UI captures set `EDIT_SHOT` to the final screenshot and `EDIT_RECORD` to an existing writable directory with an absolute path. Forge creates a new numbered take in its `Renders` folder. It saves one PNG per frame at a fixed 24 fps after ten warmup frames. The capture includes the editor panels and a pointer when a mouse script is present. It has no audio.
 
-For example, from the extracted Linux folder run `EDIT_SHOT="$PWD/patrol.png" EDIT_RECORD="$PWD" EDIT_SIZE=1478x974 EDIT_VIEW=routes EDIT_MOUSE="61,739,1 61,739,0" EDIT_FRAMES=131 ./Helium-Forge Citadel.forge`. The two mouse samples press and release **Rehearse**. The numbered frames start at `Editor-00001.png`. Use a copy of your project for scripts that perform edits or save files.
+For example, from the extracted Linux folder run `EDIT_SHOT="$PWD/patrol.png" EDIT_RECORD="$PWD" EDIT_SIZE=1478x974 EDIT_VIEW=routes EDIT_MOUSE="61,739,1 61,739,0" EDIT_FRAMES=131 ./Helium-Forge Citadel.forge`. The two mouse samples press and release **Rehearse**. To hold a movement key across frames, use `down.A` and later `up.A` in the same mouse script. Use `tap.F5` to start Play. The numbered frames start at `Editor-00001.png`. Use a copy of your project for scripts that perform edits or save files.
 
 ## Physics workspace
 
@@ -212,6 +212,21 @@ Open [Encore](Encore.forge) and press **Shift+M** or choose **Rig → States**. 
 Each graph supports 12 states and 31 transitions. Each state accepts one outgoing link per condition. The actor receives `on.state1` through `on.state12` on entry and named cues from its active clip. Transitions blend rotations over locomotion on the mapped humanoid joints. The graph is loaded at Play start. Save the scene to keep edits and card positions.
 
 Use `motionidea wave then bow` for a read-only suggestion, `motionset Mira wave then bow` to install the sequence or `motionset Mira off` to remove the graph. The preset names are `signals`, `patrol` and `greeter`.
+
+## Blend animations with two inputs
+
+Open [Slipstream](Slipstream.forge) and press **Shift+B** or choose **Rig → Blend**. Drag on the empty grid to steer Mira. Watch the white cursor and **Live weights**. The colored lines connect the poses contributing to the result. **Orbit** sweeps the grid. **C** centers the preview. **Space** toggles playback. Drag the frame bar to scrub a cycle.
+
+Press **F5** to play the flight test. Hold **A** to bank left, **W** to dive, **D** to bank right and **S** to climb in that order. The arrow keys and the gamepad stick work too. Each challenge listens for the corresponding pose to take the lead. Press **Escape** to return to editing.
+
+1. Select a point or a row in **Sample library**. Drag points to reposition them. Turn **Snap** off for single-unit edits. **Add sample** uses the input cursor or a free position. Points must have distinct coordinates.
+2. Change the animation, mirror its pose, adjust strength or hold one frame. **Rig clip** follows edits on the active rig. **Store a copy** saves a separate clip under the sample. Animated clips share a normalized cycle so different lengths stay in phase.
+3. Choose **Movement input** for the player stick or movement keys. **Local velocity** uses world motion projected onto the model's local X and Z axes. **Speed** sets the scene units per second needed for full input. **Logic variables** reads `mixx` and `mixy` from -1 to 1. **Ease frames** sets the time to approach 95% of a new input at 30 fps. Zero follows the input immediately.
+4. Click **Open on.sample… in Logic** to trigger game actions when a sample reaches 57% influence. It rearms below 39%. Preview never fires game events. The controller runs on a standalone model or as the **Base gait** layer of a state graph. Other states can interrupt it.
+
+Choose a preset or type four comma-separated gestures under **Local** in left, forward, right, back order. **Preview layout** tests the draft without changing the scene. **Apply** replaces the space and any stored sample clips in one undo step. **Discard** restores the previous layout. Try `blendidea wave,cheer,bow,point` for a read-only local suggestion. Use `blendset Mira glider`, `blendset Mira lookout`, `blendset Mira signals`, `blendset Mira wave,cheer,bow,point` or `blendset Mira off` to edit the scene directly.
+
+Each actor supports up to 17 samples. The renderer blends up to three poses in the enclosing triangle. Beyond the boundary it projects onto the nearest edge. Collinear points form a one-dimensional strip. A single point supplies the entire pose.
 
 ## Build a particle effect
 

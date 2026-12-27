@@ -4,6 +4,7 @@ import gfx;
 import gfx.linalg;
 import edit.scene;
 import edit.joints;
+import edit.blends;
 import edit.idea;
 namespace motor;
 let MAX=12; let LINKS=31; let SAVED=12;
@@ -12,7 +13,7 @@ let GATES=["Finished","Key F","Key G","Key R","Moving","Stopped","Near player","
 let GUIDE="motionidea wave then bow then cheer previews a local draft. motionset Actor <draft> installs it. F starts a chain. motionset Actor off removes the graph. Use on.state1 through on.state12 for entry actions.";
 struct Node { slot int=1,clip int=0,rate int=100,weight int=100,looping int=1,initial int=0,x int=0,y int=0,frames int=75,id int= -1 }
 struct Wire { src int=1,dst int=2,gate int=0,fade int=9,limit int=3,id int= -1 }
-struct Graph { owner int= -1,nodes Node[>..]=[],links Wire[>..]=[] }
+struct Graph { owner int= -1,nodes Node[>..]=[],links Wire[>..]=[],space blends::Space=blends::Space {} }
 fn index(g const Graph&,slot int) int { for n,i in g.nodes { if n.slot==slot { return i; } } -1 }
 fn entry(g const Graph&) int { for n,i in g.nodes { if n.initial==1 { return i; } } -1 }
 fn contains_id(g const Graph&,id int) bool { for n in g.nodes { if n.id==id { return true; } } for e in g.links { if e.id==id { return true; } } false }
@@ -45,38 +46,29 @@ fn read(actor int,g Graph&) bool {
 		var n=Node {}; var e=Wire {}; let k=decode(s,a.id,n,e);
 		if k==1 { g.nodes.push(n); } else if k==2 { g.links.push(e); } else { return false; }
 	}
+	if !blends::read(actor,g.space) { g.space.points.clear(); g.space.faces.clear(); g.space.edges.clear(); }
 	valid(g)
-}
-fn rule(actor int,id int,state bool,token const byte[:]) int {
-	let i=edit::idx(id); var a=if i>=0 { edit::E[i] } else { edit::ent(edit::RULE,edit::unique(if state { "MotionState" } else { "MotionLink" })[..]) };
-	if i>=0 && token==a.props[..] { return id; }
-	a.parent=actor; a.props=token; if i<0 { return edit::add(a); } edit::set(a); id
-}
-fn safe_remove(id int) bool {
-	for a in edit::E { if a.parent==id { if joints::read(a).role<0 { return false; } for b in edit::E { if b.parent==a.id { return false; } } } } true
 }
 fn write(g Graph&) bool {
 	var old=Graph {}; if !valid(g) || !read(g.owner,old) { return false; }
 	for n in g.nodes { if n.id>=0 && (!contains_id(old,n.id) || !edit::has(edit::E[edit::idx(n.id)].props[..],"mstate")) { return false; } }
 	for e in g.links { if e.id>=0 && (!contains_id(old,e.id) || !edit::has(edit::E[edit::idx(e.id)].props[..],"mlink")) { return false; } }
-	for n in old.nodes { if !contains_id(g,n.id) && !safe_remove(n.id) { return false; } }
-	for e in old.links { if !contains_id(g,e.id) && !safe_remove(e.id) { return false; } }
+	for n in old.nodes { if !contains_id(g,n.id) && !joints::safe_remove(n.id) { return false; } }
+	for e in old.links { if !contains_id(g,e.id) && !joints::safe_remove(e.id) { return false; } }
 	edit::begin();
 	for e in old.links { if !contains_id(g,e.id) { edit::remove(e.id); } }
 	for n in old.nodes { if !contains_id(g,n.id) { edit::remove(n.id); } }
-	for n,i in g.nodes { g.nodes[i].id=rule(g.owner,n.id,true,str("mstate:",n.slot,",",n.clip,",",n.rate,",",n.weight,",",n.looping,",",n.initial,",",n.x,",",n.y,",",n.frames)[..]); }
-	for e,i in g.links { g.links[i].id=rule(g.owner,e.id,false,str("mlink:",e.src,",",e.dst,",",e.gate,",",e.fade,",",e.limit)[..]); }
+	for n,i in g.nodes { g.nodes[i].id=joints::subrule(g.owner,n.id,"MotionState",str("mstate:",n.slot,",",n.clip,",",n.rate,",",n.weight,",",n.looping,",",n.initial,",",n.x,",",n.y,",",n.frames)[..]); }
+	for e,i in g.links { g.links[i].id=joints::subrule(g.owner,e.id,"MotionLink",str("mlink:",e.src,",",e.dst,",",e.gate,",",e.fade,",",e.limit)[..]); }
 	edit::commit(); true
 }
 fn capture(g Graph&,at int) bool {
 	if at<0 || at>=g.nodes.len { return false; }
 	var keys joints::Key[>..]=[]; joints::collect(g.owner,keys); if keys.len==0 { return false; }
-	let old=g.nodes[at]; if old.id<0 || !safe_remove(old.id) { return false; }
+	let old=g.nodes[at]; if old.id<0 || !joints::safe_remove(old.id) { return false; }
 	let o=joints::options(g.owner); g.nodes[at].clip=SAVED; g.nodes[at].frames=max(o.frames,joints::span(g.owner)); g.nodes[at].weight=o.weight; g.nodes[at].rate=o.rate;
 	edit::begin(); if !write(g) { g.nodes[at]=old; edit::commit(); return false; }
-	let _gone=joints::clear(old.id); for k in keys {
-		var e=edit::ent(edit::RULE,edit::unique("StoredKey")[..]); e.parent=old.id; e.props=edit::E[edit::idx(k.id)].props[..]; let _id=edit::add(e);
-	}
+	joints::snapshot(old.id,keys[..]);
 	edit::commit(); true
 }
 fn drop(g Graph&,at int,link bool) {
@@ -118,24 +110,23 @@ fn preset(actor int,k int,g Graph&) bool {
 	let ok=connect(g,0,1,if k==1 { 4 } else { 6 }) && connect(g,1,0,if k==1 { 5 } else { 7 }) && connect(g,1,2,if k==1 { 3 } else { 0 }) && connect(g,2,0,0);
 	if k==2 { g.links[0].limit=5; g.links[1].limit=7; } ok
 }
-struct Input { keys int=0,speed real=0.0,distance real=1.0e9,score real=0.0 }
-struct Player { at int= -1,age real=0.0,elapsed real=0.0,via int= -1,blending real=0.0,blendtime real=0.0,prior linalg::Quat[18]=default<linalg::Quat[18]>(),visits int=0,origin float3=float3 { 0.0,0.0,0.0 },entered bool=true }
+struct Input { keys int=0,speed real=0.0,distance real=1.0e9,score real=0.0,axes float2=float2 { 0.0,0.0 } }
+struct Player { at int= -1,age real=0.0,elapsed real=0.0,via int= -1,blending real=0.0,blendtime real=0.0,prior linalg::Quat[18]=default<linalg::Quat[18]>(),visits int=0,origin float3=float3 { 0.0,0.0,0.0 },entered bool=true,mix blends::Cursor=blends::Cursor {} }
 struct Signal { actor int,tag byte[..64] }
 var EVENTS Signal[>..]=[]; var GRAPHS Graph[>..]=[]; var LIVE Player[>..]=[]; var PRESS=0;
 let KEYS=["F","G","R","E","Space"]; let BUTTON=[1,2,3,10,11];
 var SHOW=false; var EDIT=Graph {}; var PREVIEW=Player {}; var TEST=Input {}; var CLOCK=0.0;
-var LIB joints::Key[>..][>..]=[];
-fn warm() { if LIB.len>0 { return; } for k in joints::TITLES.len { var a joints::Key[>..]=[]; let _ok=joints::design(k,a); LIB.push(copy(a)); } }
 fn length(actor int,n Node) real { if n.clip==1 { joints::options(actor).frames as real } else { n.frames as real } }
 fn position(actor int,n Node,t real) real { let end=length(actor,n); if n.looping==1 { t-floor(t/end)*end } else { min(t,end) } }
 fn alpha(p const Player&) real { let t=if p.blendtime>0.0 { clamp(p.blending/p.blendtime,0.0,1.0) } else { 1.0 }; t*t*(3.0-2.0*t) }
 fn rotation(g const Graph&,p const Player&,role int) linalg::Quat {
 	if p.at<0 || p.at>=g.nodes.len { return linalg::quat_identity(); }
 	let n=g.nodes[p.at]; let f=position(g.owner,n,p.age); var q=linalg::quat_identity();
+	if n.clip==0 && g.space.points.len>0 { q=blends::rotation(g.space,p.mix,role); }
 	if n.clip!=0 && n.weight>0 {
 		var k=joints::Key {};
 		if n.clip==SAVED || n.clip==1 { k=joints::sample(if n.clip==1 { g.owner } else { n.id },role,f); }
-		else { warm(); k=joints::track(-1,role,f,LIB[n.clip-2][..]); }
+		else { k=joints::builtin(n.clip,role,f); }
 		q=linalg::qslerp(q,edit::euler(k.rot),n.weight as f32*0.01);
 	}
 	if p.blending<p.blendtime { linalg::qslerp(p.prior[role],q,alpha(p) as f32) } else { q }
@@ -144,6 +135,7 @@ fn active(id int) int { for g,i in GRAPHS { if g.owner==id { return i; } } -1 }
 fn showing(id int) bool { SHOW && !joints::GAME && EDIT.owner==id && PREVIEW.at>=0 && PREVIEW.at<EDIT.nodes.len }
 fn render(item int,id int,wall real) {
 	let i=if joints::GAME { active(id) } else { -1 };
+	if !joints::GAME && blends::VISIBLE && blends::EDIT.owner==id && blends::EDIT.points.len>0 { var layer linalg::Quat[18]; for k in layer.len { layer[k]=blends::rotation(blends::EDIT,blends::HEAD,k); } joints::pose(item,layer); return; }
 	if i<0 && !showing(id) { joints::draw(item,id,wall); return; }
 	var a linalg::Quat[18]; for k in a.len { a[k]=if i<0 { rotation(EDIT,PREVIEW,k) } else { rotation(GRAPHS[i],LIVE[i],k) }; }
 	joints::pose(item,a);
@@ -160,7 +152,7 @@ fn jump(g const Graph&,p Player&,to int,via int) {
 	p.at=to; p.age=0.0; p.elapsed=0.0; p.via=via; p.blending=0.0; p.blendtime=fade; p.visits+=1; p.entered=true;
 }
 fn notify(g const Graph&,p Player&) {
-	if !p.entered { return; } p.entered=false; var s=Signal { g.owner,"" }; s.tag=str("on.state",g.nodes[p.at].slot)[..]; EVENTS.push(s);
+	if !p.entered { return; } p.entered=false; if g.nodes[p.at].slot==0 { return; } var s=Signal { g.owner,"" }; s.tag=str("on.state",g.nodes[p.at].slot)[..]; EVENTS.push(s);
 }
 fn cues(g const Graph&,n Node,start real,end real,fresh bool) {
 	if n.clip!=1 && n.clip!=SAVED { return; }
@@ -177,6 +169,11 @@ fn advance(g const Graph&,p Player&,dt real,input Input,game bool=false) {
 	let n=g.nodes[p.at]; let start=p.age; let step=dt*joints::FPS as real; let fresh=p.entered || start==0.0;
 	p.age+=step*n.rate as real*0.01; p.elapsed+=step; p.blending=min(p.blending+step,p.blendtime);
 	if game { notify(g,p); cues(g,n,start,p.age,fresh); } else { p.entered=false; }
+	if g.space.points.len>0 {
+		let slot=blends::advance(g.space,p.mix,input.axes.x as real,input.axes.y as real,dt);
+		if n.clip!=0 { p.mix.slot=0; }
+		else if game && slot>0 { var ev=Signal { g.owner,"" }; ev.tag=str("on.sample",slot)[..]; EVENTS.push(ev); }
+	}
 	var choice= -1; let end=length(g.owner,n);
 	for e,j in g.links {
 		if e.src!=n.slot || !triggered(e,p,end,input) { continue; }
@@ -189,11 +186,13 @@ fn xyz(id int) float3 { let m=edit::world(id); float3 { m.c3.x,m.c3.y,m.c3.z } }
 fn game(on bool) {
 	EVENTS.clear(); GRAPHS.clear(); LIVE.clear(); PRESS=0; joints::CONTROLLED.clear(); if !on { return; }
 	for a in edit::E {
-		if a.kind!=edit::RULE || !edit::has(a.props[..],"mstate") || active(a.parent)>=0 { continue; }
-		var g=Graph {}; if read(a.parent,g) && g.nodes.len>0 { joints::CONTROLLED.push(g.owner); LIVE.push(Player { at:entry(g),origin:xyz(g.owner) }); GRAPHS.push(copy(g)); }
+		if a.kind!=edit::RULE || !edit::has(a.props[..],"mstate") && !edit::has(a.props[..],"bspace") || active(a.parent)>=0 { continue; }
+		var g=Graph {}; if !read(a.parent,g) { continue; }
+		if g.nodes.len==0 && g.space.points.len>0 { g.nodes.push(Node { slot:0,initial:1 }); }
+		if g.nodes.len>0 { joints::CONTROLLED.push(g.owner); LIVE.push(Player { at:entry(g),origin:xyz(g.owner) }); GRAPHS.push(copy(g)); }
 	}
 }
-fn tick(dt real,me int,score real) {
+fn tick(dt real,me int,score real,stick float2=float2 { 0.0,0.0 },vars float2=float2 { 0.0,0.0 }) {
 	if LIVE.len==0 { PRESS=0; return; }
 	let player=edit::idx(me)>=0; let eye=if player { xyz(me) } else { float3 { 0.0,0.0,0.0 } };
 	for i in GRAPHS.len {
@@ -201,7 +200,8 @@ fn tick(dt real,me int,score real) {
 		let here=xyz(id); let d=here-LIVE[i].origin; LIVE[i].origin=here;
 		let v=sqrt((d.x*d.x+d.z*d.z) as real)/max(0.00001,dt);
 		let distance=if player { linalg::length3(here-eye) as real } else { 1.0e9 };
-		advance(GRAPHS[i],LIVE[i],dt,Input { PRESS,v,distance,score },true);
+		let axes=if GRAPHS[i].space.points.len>0 { blends::driver(GRAPHS[i].space,stick,vars,d,dt) } else { float2 { 0.0,0.0 } };
+		advance(GRAPHS[i],LIVE[i],dt,Input { PRESS,v,distance,score,axes },true);
 	}
 	PRESS=0;
 }

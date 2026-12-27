@@ -171,7 +171,7 @@ fn draw(item int,id int,wall real) {
 fn pose(item int,rotations const linalg::Quat[18]&) {
 	let j=gait::rig(s3d::items[item].asset); if j<0 { return; } let g=gait::RIGS[j]; s3d::pose(item);
 	for w in gait::ROLES {
-		let i=g.node[w]; let d=rotations[w]; if i<0 || d.x==0.0 && d.y==0.0 && d.z==0.0 { continue; } let b=basis(g,w);
+		if g.hung && w==15 { continue; } let i=g.node[w]; let d=if g.hung && w==16 { linalg::qmul(rotations[15],rotations[w]) } else { rotations[w] }; if i<0 || d.x==0.0 && d.y==0.0 && d.z==0.0 { continue; } let b=basis(g,w);
 		let q=linalg::qmul(gait::conj(b),linalg::qmul(d,b)); s3d::set_node(item,i,motion::pose_t[i],linalg::qmul(q,motion::pose_r[i]),motion::pose_s[i]);
 	}
 }
@@ -237,5 +237,21 @@ fn solve(s const Arm&,goal float3,out Key[>..]&) bool {
 	var m=sample(s.actor,s.role-4,s.frame as real); var n=sample(s.actor,s.role-2,s.frame as real);
 	m.rot=delta(s.a,qa,s.qa); n.rot=delta(s.b,qb,s.qb); if !valid(m) || !valid(n) { return false; }
 	out.push(m); out.push(n); true
+}
+fn subrule(actor int,id int,name const byte[:],token const byte[:]) int {
+	let i=edit::idx(id); var a=if i>=0 { edit::E[i] } else { edit::ent(edit::RULE,edit::unique(name)[..]) };
+	if i>=0 && token==a.props[..] { return id; }
+	a.parent=actor; a.props=token; if i<0 { return edit::add(a); } edit::set(a); id
+}
+fn safe_remove(id int) bool {
+	for a in edit::E { if a.parent==id { if read(a).role<0 { return false; } for b in edit::E { if b.parent==a.id { return false; } } } } true
+}
+var LIB Key[>..][>..]=[];
+fn warm() { if LIB.len>0 { return; } for k in TITLES.len { var a Key[>..]=[]; let _ok=design(k,a); LIB.push(copy(a)); } }
+fn builtin(clip int,role int,f real) Key { warm(); track(-1,role,f,LIB[clip-2][..]) }
+fn snapshot(id int,keys const Key[:]) {
+	let _gone=clear(id); for k in keys {
+		var e=edit::ent(edit::RULE,edit::unique("StoredKey")[..]); e.parent=id; e.props=edit::E[edit::idx(k.id)].props[..]; let _id=edit::add(e);
+	}
 }
 ```

@@ -14,6 +14,7 @@ import edit.desk;
 import edit.foundry;
 import edit.joints;
 import edit.motor;
+import edit.blends;
 let TITLES=["Signals","Patrol","Greeter"];
 let COLORS=[0x50dfc0,0xa99bff,0x57baff,0xff91c3,0xffbd71,0x71dcff,0xbe9efa];
 let CW=189.0 as f32; let CH=87.0 as f32;
@@ -67,7 +68,7 @@ fn save(g motor::Graph&,restart bool=false,slider bool=false) bool {
 fn propose(target motor::Graph&,local bool) {
 	let id=target.owner; var g=motor::Graph {};
 	if !(if local { motor::draft(id,ASK[..],g) } else { motor::preset(id,TEMPLATE,g) }) { desk::tell("Try wave then bow, or choose a preset"); return; }
-	target=copy(g); DRAFT=true; SOURCE=if local { copy(ASK) } else { str(TITLES[TEMPLATE]) }; reset(g,true);
+	let _ok=blends::read(id,g.space); target=copy(g); DRAFT=true; SOURCE=if local { copy(ASK) } else { str(TITLES[TEMPLATE]) }; reset(g,true);
 	if local || TEMPLATE==0 { motor::TEST.keys=motor::key("F"); } else if TEMPLATE==1 { motor::TEST.speed=2.0; } else { motor::TEST.distance=1.0; }
 }
 fn pulse(k int) { motor::TEST.keys|=motor::key(motor::KEYS[k]); RUN=true; }
@@ -80,6 +81,15 @@ fn remove(g motor::Graph&) {
 	motor::drop(g,if edge { LINK } else { NODE },edge); NODE=motor::entry(g); LINK= -1;
 	let _ok=save(g,true);
 }
+fn steer() bool,real,real {
+	if gfx::key_pressed("C") { return true,0.0,0.0; }
+	let ax=gfx::pad_axis(0) as real; let ay= -gfx::pad_axis(1) as real;
+	if abs(ax)>0.13 || abs(ay)>0.13 { return true,ax*100.0,ay*100.0; }
+	let left=gfx::key_pressed("A") || gfx::key_down("A"); let right=gfx::key_pressed("D") || gfx::key_down("D");
+	let up=gfx::key_pressed("W") || gfx::key_down("W"); let down=gfx::key_pressed("S") || gfx::key_down("S");
+	if left || right || up || down { return true,if right { 100.0 } else if left { -100.0 } else { 0.0 },if up { 100.0 } else if down { -100.0 } else { 0.0 }; }
+	return false,0.0,0.0;
+}
 fn pointer(busy bool,ctrl bool) bool {
 	if gfx::key_pressed("Escape") && (PORT>=0 || DRAG>=0 || DRAFT) {
 		if DRAG>=0 { motor::EDIT.nodes[DRAG].x=START.x as int; motor::EDIT.nodes[DRAG].y=START.y as int; }
@@ -87,6 +97,7 @@ fn pointer(busy bool,ctrl bool) bool {
 	}
 	if PORT>=0 || DRAG>=0 || TUNING { return true; }
 	if busy || ctrl || BROKEN { return false; }
+	if motor::EDIT.space.points.len>0 { let hit,x,y=steer(); if hit { motor::TEST.axes=float2 { x as f32,y as f32 }; return true; } }
 	if gfx::key_pressed("Space") { RUN= !RUN; return true; }
 	for name,k in motor::KEYS { if k<4 && gfx::key_pressed(name) { pulse(k); return true; } }
 	if gfx::key_pressed("Delete") || gfx::key_pressed("Backspace") { remove(motor::EDIT); return true; }
@@ -95,7 +106,7 @@ fn pointer(busy bool,ctrl bool) bool {
 }
 fn side(c ui::Context,g motor::Graph&) {
 	if BROKEN { desk::row(c,59.0,1); ui::label_wrap(c,"Check motion rules on this model. A state or transition is invalid."); return; }
-	desk::heading(c,"Preview inputs",studio::TEAL);
+	desk::heading(c,if g.space.points.len>0 { "Preview   /   WASD to blend" } else { "Preview inputs" },studio::TEAL);
 	studio::layout(c,29.0,[0,0,0,0,71]);
 	for name,k in motor::KEYS { if studio::tool(c,"",name,motor::TEST.keys&motor::key(name)!=0,str("Send ",name," to this preview")[..]) { pulse(k); } }
 	desk::row(c,29.0,2);

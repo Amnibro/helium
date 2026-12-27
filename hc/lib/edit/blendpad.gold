@@ -1,0 +1,265 @@
+use std
+into blendpad.amni
+```amni
+namespace blendpad;
+import std;
+import math;
+import gfx;
+import gfx.sdf_font;
+import gfx.sdf_ttf;
+import ui;
+import edit.scene;
+import edit.studio;
+import edit.desk;
+import edit.foundry;
+import edit.joints;
+import edit.blends;
+import edit.motionlab;
+let HUES=[0x4eddbe,0x74c2ff,0xffbb71,0xea94ca,0xb4a1ff,0x9fec7f,0xff907f];
+var NODE= -1; var REV= -1; var GRAB= -1; var FROM=blends::Point {}; var INVALID=false; var BUSY=false; var TUNING=false;
+var RUN=true; var ORBIT=false; var SNAP=true; var LABELS=true; var DRAFT=false; var WRITING=false; var BROKEN=false; var SOURCE=0; var TEMPLATE=0;
+var X=0.0; var Y=0.0; var CLOCK=0.0; var START=float2 { 0.0,0.0 }; var ASK byte[>..]=str("wave,cheer,bow,point"); var NAME byte[>..]=[];
+fn color(p blends::Point) int { HUES[(p.slot-1)%HUES.len] }
+fn name(p blends::Point) byte[>..] { str(blends::CLIPS[p.clip],if p.flip==1 { "  L" } else { "" }) }
+fn percent(v real) byte[>..] { str(round(v*100.0) as int,"%") }
+fn update(s const blends::Space&,dt real) {
+	if ORBIT && RUN { CLOCK+=dt; X=71.0*cos(CLOCK*1.37); Y=59.0*sin(CLOCK*1.37); }
+	let _event=blends::advance(s,blends::HEAD,X,Y,dt);
+}
+fn aim(s const blends::Space&,x real,y real) { X=clamp(x,-100.0,100.0); Y=clamp(y,-100.0,100.0); ORBIT=false; if !RUN { update(s,0.0); } }
+fn select(s const blends::Space&,i int) { NODE=i; if i>=0 && i<s.points.len { aim(s,s.points[i].x as real,s.points[i].y as real); } }
+fn finish() { if TUNING { edit::drag_end(); REV=edit::REVISION; TUNING=false; } }
+fn leave() { finish(); blends::VISIBLE=false; REV= -1; GRAB= -1; BUSY=false; DRAFT=false; WRITING=false; INVALID=false; }
+fn reset(s const blends::Space&) {
+	blends::HEAD=blends::Cursor {}; GRAB= -1; BUSY=false; INVALID=false; RUN=true; ORBIT=false; CLOCK=0.0; X=0.0; Y=0.0;
+	update(s,0.0); NODE=blends::HEAD.lead;
+}
+fn prepare(id int,changed bool) {
+	WRITING=false; if !gfx::mouse_down(1) { finish(); }
+	if !changed && REV==edit::REVISION && blends::EDIT.owner==id && blends::VISIBLE { return; }
+	leave(); BROKEN= !blends::read(id,blends::EDIT); if BROKEN { blends::EDIT=blends::Space { owner:id }; }
+	REV=edit::REVISION; blends::VISIBLE=true; reset(blends::EDIT);
+}
+fn advance(dt real) { if blends::VISIBLE && RUN { update(blends::EDIT,dt); } }
+fn save(s blends::Space&,slider bool=false) bool {
+	if !blends::valid(s) { desk::tell("Choose a free position in the blend space"); return false; }
+	if !DRAFT && slider && !TUNING && gfx::mouse_down(1) { edit::drag_begin(); TUNING=true; }
+	if DRAFT { let _ok=blends::compile(s); }
+	else if REV!=edit::REVISION || !blends::write(s) { desk::tell("Blend edits could not be applied. Check the sample rules."); REV= -1; return false; }
+	else { REV=edit::REVISION; desk::DIRTY=true; }
+	blends::weights(s,blends::HEAD); true
+}
+fn draft(s blends::Space&) {
+	var copy_=blends::Space {}; let local=SOURCE==1;
+	if !(if local { blends::draft(s.owner,ASK[..],copy_) } else { blends::preset(s.owner,TEMPLATE,copy_) }) { desk::tell("Enter four gestures separated by commas"); return; }
+	s=copy(copy_); DRAFT=true; NAME=if local { copy(ASK) } else { str(blends::PRESETS[TEMPLATE]) }; reset(s); ORBIT=true;
+}
+fn remove(s blends::Space&) {
+	if NODE<0 || NODE>=s.points.len { return; } let i=NODE; blends::drop(s,i); let _ok=save(s); select(s,min(i,s.points.len-1));
+}
+fn add(s blends::Space&) {
+	var i=blends::add(s,round(X) as int,round(Y) as int,2);
+	if i<0 { for y in [75,-75,25,-25,0] { for x in [-75,75,-25,25,0] { if i<0 { i=blends::add(s,x,y,2); } } } }
+	if i<0 { desk::tell("A blend space can hold 17 samples"); return; }
+	let _ok=save(s); select(s,i);
+}
+fn cancel(s blends::Space&) {
+	if GRAB>=0 && GRAB<s.points.len { s.points[GRAB]=FROM; let _ok=blends::compile(s); select(s,GRAB); update(s,0.0); }
+	GRAB= -1; BUSY=false; INVALID=false;
+}
+fn pointer(busy bool,ctrl bool) bool {
+	if gfx::key_pressed("Escape") && (GRAB>=0 || BUSY || DRAFT) {
+		if GRAB>=0 || BUSY { cancel(blends::EDIT); } else { REV= -1; } return true;
+	}
+	if BUSY || GRAB>=0 || TUNING { return true; }
+	if busy || ctrl || BROKEN { return false; }
+	if gfx::key_pressed("Space") { RUN= !RUN; return true; }
+	if gfx::key_pressed("Delete") || gfx::key_pressed("Backspace") { remove(blends::EDIT); return true; }
+	if gfx::key_pressed("Right") { RUN=true; advance(1.0/joints::FPS as real); RUN=false; return true; }
+	let hit,x,y=motionlab::steer(); if hit { aim(blends::EDIT,x,y); return true; }
+	false
+}
+fn side(c ui::Context,s blends::Space&) {
+	if BROKEN { desk::row(c,51.0,1); ui::label_wrap(c,"Check for duplicate sample slots or overlapping points in this model."); return; }
+	desk::heading(c,if DRAFT { "Draft preview" } else { "Blend designer" },studio::VIOLET);
+	if DRAFT {
+		desk::row(c,31.0,1); studio::label(c,"graph",NAME[..],studio::TEXT);
+		desk::row(c,41.0,1); ui::label_wrap(c,"Apply replaces these samples and their stored clips in one undo step.");
+		desk::row(c,31.0,2); if studio::tool(c,"check","Apply",true) { DRAFT=false; let _ok=save(s); } if studio::tool(c,"","Discard") { REV= -1; }
+	} else {
+		desk::row(c,29.0,2); if studio::tool(c,"","Presets",SOURCE==0) { SOURCE=0; } if studio::tool(c,"spark","Local",SOURCE==1) { SOURCE=1; }
+		desk::row(c,31.0,1);
+		if SOURCE==0 {
+			if ui::combo_begin_label(c,blends::PRESETS[TEMPLATE],float2 { 197.0,119.0 }) { desk::row(c,29.0,1); for t,j in blends::PRESETS { if ui::combo_item_label(c,t,ui::TEXT_LEFT as int) { TEMPLATE=j; } } ui::combo_end(c); }
+		} else {
+			WRITING=ui::edit_string(c,ui::EDIT_FIELD as int,ASK,ui::FILTER_DEFAULT as int)&1>0; desk::row(c,41.0,1); ui::label_wrap(c,"Left, forward, right, back. Four gestures, ranked offline.");
+		}
+		desk::row(c,31.0,1); if studio::tool(c,"graph","Preview layout",true) { draft(s); }
+	}
+	if s.points.len==0 { desk::row(c,75.0,1); ui::label_wrap(c,"Start from a preset or add points to the grid. Each point can use a different animation."); return; }
+	desk::heading(c,"Gameplay input",studio::TEAL);
+	desk::row(c,31.0,1); var driver=s.driver;
+	if ui::combo_begin_label(c,blends::DRIVERS[s.driver],float2 { 201.0,119.0 }) { desk::row(c,29.0,1); for t,j in blends::DRIVERS { if ui::combo_item_label(c,t,ui::TEXT_LEFT as int) { driver=j; } } ui::combo_end(c); }
+	let speed=if driver==1 { foundry::number(c,"Speed",s.speed,1,99) } else { s.speed };
+	let smooth=foundry::number(c,"Ease frames",s.smooth,0,75); let frames=foundry::number(c,"Cycle frames",s.frames,1,max(301,s.frames));
+	if driver!=s.driver || smooth!=s.smooth || speed!=s.speed || frames!=s.frames {
+		let slider=driver==s.driver; s.driver=driver; s.smooth=smooth; s.speed=speed; s.frames=frames; let _ok=save(s,slider);
+	}
+	desk::row(c,55.0,1); ui::label_wrap(c,if driver==0 { "Play uses WASD, arrows or the gamepad stick." } else if driver==1 { "Local side and forward speed in scene units per second." } else { "Set mixx and mixy from -1 to 1 in Logic." });
+}
+fn details(c ui::Context,s blends::Space&) {
+	if NODE<0 || NODE>=s.points.len { desk::heading(c,"Sample inspector",studio::BLUE); desk::row(c,75.0,1); ui::label_wrap(c,"Pick a sample to set its animation and position. Drag on the grid to mix nearby poses."); return; }
+	let p=s.points[NODE]; var v=p;
+	desk::heading(c,str(if DRAFT { "Draft" } else { "Sample" },"  ",p.slot,"     /     ",name(p)[..])[..],color(p));
+	v.clip=motionlab::menu(c,"Animation",blends::CLIPS[..],p.clip,if p.id>=0 && joints::total(p.id)>0 { blends::CLIPS.len } else { blends::SAVED });
+	if p.clip!=v.clip { v.span=if v.clip==blends::SAVED { max(1,joints::span(p.id)) } else { 75 }; v.frame= -1; }
+	studio::layout(c,31.0,[0,0]); if studio::tool(c,"","Mirror",v.flip==1) { v.flip=1-v.flip; }
+	if studio::tool(c,"film",if v.frame<0 { "Animated" } else { "Hold frame" },v.frame>=0) { v.frame=if v.frame<0 { min(33,v.span) } else { -1 }; }
+	if v.clip==1 { v.span=max(1,joints::options(s.owner).frames); }
+	if v.frame>=0 { v.frame=foundry::number(c,"Hold frame",min(v.frame,v.span),0,v.span); }
+	v.weight=foundry::number(c,"Strength %",v.weight);
+	desk::heading(c,"Input coordinates",studio::BLUE);
+	v.x=foundry::number(c,"Horizontal",v.x,-100,100); v.y=foundry::number(c,"Vertical",v.y,-100,100);
+	if v.x!=p.x || v.y!=p.y || v.clip!=p.clip || v.flip!=p.flip || v.weight!=p.weight || v.frame!=p.frame {
+		s.points[NODE]=v;
+		if !blends::valid(s) { s.points[NODE]=p; desk::tell("Another sample occupies this point"); }
+		else { let _ok=save(s,p.clip==v.clip && p.flip==v.flip && (p.frame<0)==(v.frame<0)); select(s,NODE); }
+	}
+	desk::row(c,31.0,2); if studio::tool(c,"play","Audition",true) { select(s,NODE); RUN=true; }
+	if studio::tool(c,"minus","Remove") { remove(s); return; }
+	if !DRAFT {
+		desk::heading(c,"Clips and events",studio::VIOLET);
+		desk::row(c,31.0,1); if studio::tool(c,"film",if p.id>=0 && joints::total(p.id)>0 { "Replace stored clip from Rig" } else { "Store a copy of the Rig clip" }) {
+			if blends::capture(s,NODE) { REV=edit::REVISION; desk::DIRTY=true; select(s,NODE); RUN=true; }
+			else { desk::tell("Key a clip in Bones or choose a gesture in Clips first"); }
+		}
+		let ev=str("on.sample",p.slot); desk::row(c,31.0,1); if studio::tool(c,"graph",str("Open ",ev[..]," in Logic")[..]) { desk::PICK_CUE=s.owner; desk::QUEUED=ev[..]; desk::FROM_CUE= -1; }
+		desk::row(c,45.0,1); ui::label_wrap(c,"The event fires when this sample reaches 57% weight in Play. It rearms below 39%.");
+	}
+	desk::heading(c,"Sample library",studio::TEAL);
+	for q,j in s.points { desk::row(c,27.0,1); if studio::tool(c,"",str(q.slot,"    ",name(q)[..],"      (",q.x,", ",q.y,")")[..],j==NODE) { select(s,j); } }
+}
+fn screen(r ui::Rect,x real,y real) float2 { float2 { r.x+r.w*(0.5+x as f32*0.005),r.y+r.h*(0.5-y as f32*0.005) } }
+fn point(r ui::Rect,p blends::Point) float2 { screen(r,p.x as real,p.y as real) }
+fn distance(a float2,b float2) f32 { let d=a-b; d.x*d.x+d.y*d.y }
+fn ring(c ui::Context,p float2,r f32,col int) { ui::stroke_circle(c,studio::box(p.x-r,p.y-r,r*2.0,r*2.0),1.7,studio::rgb(col)); }
+fn line(c ui::Context,a float2,b float2,size f32,col int) { ui::stroke_line(c,a.x,a.y,b.x,b.y,size,studio::rgb(col)); }
+fn chart(c ui::Context,r ui::Rect,s const blends::Space&) {
+	let h=blends::HEAD; studio::solid(c,r,3.0,0x111a27);
+	for f,i in s.faces {
+		let a=point(r,s.points[f.a]); let b=point(r,s.points[f.b]); let d=point(r,s.points[f.c]);
+		ui::fill_triangle(c,a.x,a.y,b.x,b.y,d.x,d.y,studio::rgb(if i==h.face { 0x144050 } else if i%2==0 { 0x192c42 } else { 0x15253a }));
+	}
+	for j in 9 {
+		let u=(j*25-100) as real; let col=if j==4 { 0x425873 } else { 0x213247 };
+		line(c,screen(r,u,-100.0),screen(r,u,100.0),1.0,col); line(c,screen(r,-100.0,u),screen(r,100.0,u),1.0,col);
+		if j%2==0 { let a=screen(r,u,-100.0); let b=screen(r,-100.0,u);
+			let t=str(u as int); let w=t.len as f32*7.0;
+			studio::text(c,studio::box(a.x-w*0.5,a.y+5.0,w+9.0,19.0),1.0,t[..],studio::SOFT,11.0);
+			studio::text(c,studio::box(b.x-w-13.0,b.y-9.0,w+9.0,19.0),1.0,t[..],studio::SOFT,11.0);
+		}
+	}
+	for e in s.edges { line(c,point(r,s.points[e.a]),point(r,s.points[e.b]),1.7,0x537594); }
+	var cue=screen(r,h.x,h.y); let target=screen(r,X,Y);
+	if h.face<0 && h.lead>=0 { var x=0.0; var y=0.0; for p,i in s.points { x+=p.x as real*h.w[i]; y+=p.y as real*h.w[i]; } cue=screen(r,x,y); }
+	for p,i in s.points { if h.w[i]>0.0001 { line(c,point(r,p),cue,2.0+h.w[i] as f32*1.3,color(p)); } }
+	for p,i in s.points {
+		let a=point(r,p); let col=color(p); let sel=i==NODE; let on=h.w[i]>0.001;
+		if sel { ring(c,a,13.0,if INVALID { studio::RED } else { studio::TEXT }); }
+		studio::disc(c,a.x,a.y,19.0,0x0b1017); studio::disc(c,a.x,a.y,if on { 15.0 } else { 11.0 },col);
+		if !LABELS && !sel { continue; }
+		let text_=name(p); let w=text_.len as f32*7.3+23.0; let right=a.x<r.x+r.w*0.71;
+		let x=if right { a.x+19.0 } else { a.x-w-19.0 }; let y=if a.y<=r.y+19.0 { a.y+3.0 } else if a.y>=r.y+r.h-19.0 { a.y-25.0 } else { a.y-29.0 };
+		let chip=studio::box(x,y,w,23.0); studio::solid(c,chip,5.0,if sel { 0x263f57 } else { 0x0f1825 });
+		if on { ui::stroke_rect(c,chip,5.0,1.0,studio::rgb(col)); }
+		studio::text(c,chip,9.0,text_[..],col,13.0);
+	}
+	if s.points.len==0 { studio::text(c,r,21.0,"Add a sample or preview a layout to start blending",studio::SOFT,15.0); return; }
+	if distance(cue,target)>37.0 { line(c,cue,target,1.3,studio::TEXT); ring(c,target,7.0,studio::TEXT); }
+	let cursor=if INVALID { studio::RED } else { studio::TEXT };
+	line(c,float2 { cue.x-19.0,cue.y },float2 { cue.x+19.0,cue.y },1.3,cursor); line(c,float2 { cue.x,cue.y-19.0 },float2 { cue.x,cue.y+19.0 },1.3,cursor);
+	studio::disc(c,cue.x,cue.y,13.0,desk::GRAPH); ring(c,cue,9.0,cursor); studio::disc(c,cue.x,cue.y,5.0,cursor);
+}
+fn weights(c ui::Context,r ui::Rect,s const blends::Space&,press bool,m float2) {
+	studio::solid(c,r,5.0,0x19232f); let h=blends::HEAD;
+	studio::text(c,studio::box(r.x,r.y,r.w,33.0),13.0,"Live weights",studio::TEAL,15.0);
+	let split=r.y+35.0; let gap=min(45.0 as f32,(r.h-77.0)/3.0);
+	var used=[false;17];
+	for rank in 3 {
+		var pick= -1; for i in s.points.len { if !used[i] && h.w[i]>=0.005 && (pick<0 || h.w[i]>h.w[pick]) { pick=i; } }
+		if pick<0 { break; } used[pick]=true; let p=s.points[pick]; let w=h.w[pick];
+		let b=studio::box(r.x+7.0,split+gap*rank as f32,r.w-14.0,gap-3.0);
+		let hover=desk::inside(b,m); if hover { studio::solid(c,b,3.0,studio::HOT); if press { NODE=pick; } }
+		studio::text(c,studio::box(b.x,b.y,b.w-55.0,b.h-7.0),7.0,name(p)[..],studio::TEXT,13.0);
+		studio::text(c,studio::box(b.x+b.w-49.0,b.y,49.0,b.h-7.0),1.0,percent(w)[..],color(p),13.0);
+		let bar=studio::box(b.x+7.0,b.y+b.h-7.0,b.w-14.0,5.0); studio::solid(c,bar,3.0,0x324253); studio::solid(c,studio::box(bar.x,bar.y,bar.w*w as f32,bar.h),3.0,color(p));
+	}
+	let mark=r.y+r.h-35.0; let progress=h.age/s.frames as real;
+	if r.h>249.0 {
+		let y=mark-43.0;
+		studio::text(c,studio::box(r.x,y,r.w,25.0),13.0,str("X   ",round(h.x) as int,"        Y   ",round(h.y) as int)[..],studio::SOFT,13.0);
+	}
+	let time=studio::box(r.x+13.0,mark-7.0,r.w-27.0,39.0); let at=time.x+time.w*progress as f32;
+	studio::text(c,studio::box(time.x,time.y,time.w,19.0),0.0,str("Frame   ",h.age as int," / ",s.frames)[..],studio::SOFT,13.0);
+	line(c,float2 { time.x,mark+17.0 },float2 { time.x+time.w,mark+17.0 },3.0,0x415574); studio::disc(c,at,mark+17.0,9.0,studio::TEAL);
+	if desk::inside(time,m) && gfx::mouse_down(1) && GRAB<0 && !BUSY && !studio::LOCK { RUN=false; blends::HEAD.age=clamp(((m.x-time.x)/time.w) as real,0.0,1.0)*s.frames as real; }
+}
+fn interact(r ui::Rect,s blends::Space&,m float2,press bool) {
+	if BROKEN || r.w<1.0 || r.h<1.0 { return; }
+	let x=clamp((((m.x-r.x)/r.w-0.5)*200.0) as real,-100.0,100.0); let y=clamp(((0.5-(m.y-r.y)/r.h)*200.0) as real,-100.0,100.0);
+	if press {
+		var best=225.0 as f32; var hit= -1;
+		for p,i in s.points { let d=distance(point(r,p),m); if d<best { best=d; hit=i; } }
+		if hit>=0 { GRAB=hit; START=m; FROM=s.points[hit]; select(s,hit); }
+		else if desk::inside(r,m) { BUSY=true; }
+	}
+	if BUSY { aim(s,x,y); if !gfx::mouse_down(1) { BUSY=false; } return; }
+	if GRAB<0 { return; }
+	let moved=distance(m,START)>19.0; let pitch=if SNAP { 5.0 } else { 1.0 };
+	var p=FROM;
+	if moved { p.x=(round(x/pitch)*pitch) as int; p.y=(round(y/pitch)*pitch) as int; }
+	s.points[GRAB]=p; INVALID= !blends::compile(s);
+	if INVALID { s.points[GRAB]=FROM; let _ok=blends::compile(s); }
+	aim(s,p.x as real,p.y as real); if moved { update(s,0.0); }
+	if !gfx::mouse_down(1) {
+		if INVALID { cancel(s); desk::tell("Another sample occupies this point"); return; }
+		GRAB= -1; if moved && (p.x!=FROM.x || p.y!=FROM.y) { let _ok=save(s); }
+	}
+}
+fn shelf(c ui::Context,w int,h int,s blends::Space&) {
+	let wide=w>735; let large=w>993;
+	studio::layout(c,29.0,[if wide { 145 } else { -1 },if wide { 87 } else { 35 },if wide { 93 } else { 59 },if wide { 83 } else { 35 },0,if large { 77 } else { -1 },if wide { 77 } else { 51 },if wide { 133 } else { 35 },if wide { 99 } else { 35 }]);
+	if wide { studio::label(c,"graph",if DRAFT { "Draft blend" } else { "Blend space" },if DRAFT { studio::VIOLET } else { studio::TEAL }); }
+	if studio::tool(c,if RUN { "stop" } else { "play" },if !wide { "" } else if RUN { "Pause" } else { "Play" },RUN,"Space   /   Toggle cycle playback") { RUN= !RUN; }
+	if studio::tool(c,"","Orbit",ORBIT,"Test a sweep through the samples") { ORBIT= !ORBIT; RUN=true; }
+	if studio::tool(c,"frame",if wide { "Center" } else { "" },false,"C   /   Center the preview") { aim(s,0.0,0.0); }
+	studio::label(c,"",str(s.points.len," samples",if wide { "   /   " } else { "" },if wide { blends::DRIVERS[s.driver] } else { "" })[..],studio::SOFT);
+	if large && studio::tool(c,"","Labels",LABELS) { LABELS= !LABELS; }
+	if studio::tool(c,"","Snap",SNAP,"Snap samples to steps of five") { SNAP= !SNAP; }
+	if studio::tool(c,"plus",if wide { "Add sample" } else { "" },false,"Add a sample at the input cursor") && !BROKEN { add(s); }
+	if studio::tool(c,"minus",if wide { "Remove" } else { "" }) { remove(s); }
+	desk::row(c,max(95,h-43) as f32,1); let state,b=ui::widget(c); if state==0 { return; }
+	let m=gfx::mouse_pos(); let press=studio::pressed(c,state) && desk::inside(b,m); let panel=if b.w>471.0 && b.h>155.0 { min(237.0 as f32,b.w*0.29) } else { 0.0 as f32 };
+	ui::push_scissor(c,b); studio::solid(c,b,3.0,desk::GRAPH);
+	let r=studio::box(b.x+47.0,b.y+21.0,b.w-panel-85.0,b.h-51.0);
+	interact(r,s,m,press); chart(c,r,s);
+	if panel>0.0 { weights(c,studio::box(b.x+b.w-panel,b.y,panel,b.h),s,press,m); }
+	ui::push_scissor(c,ui::window_get_content_region(c));
+}
+fn overlay(target gfx::Texture,w int,h int) {
+	let i=blends::HEAD.lead; if !blends::VISIBLE || i<0 || i>=blends::EDIT.points.len { return; }
+	let p=blends::EDIT.points[i]; let hue=studio::rgb(color(p)); let live=blends::HEAD; var vs TextVtx[>..]=[];
+	let title=str(if DRAFT { "Draft" } else if RUN { "Live" } else { "Paused" },"    /    ",name(p)[..],"    ",percent(live.w[i])[..]);
+	if w<553 || h<291 {
+		let label=str(name(p)[..],"   ",percent(live.w[i])[..]); let y=max(1.0 as f32,h as f32-39.0);
+		sdf_rect(vs,9.0,y,sdf_text_w(label[..],11.0)+21.0,27.0,[11,19,31,225]); sdf_text(vs,19.0,y+5.0,11.0,label[..],[hue.r,hue.g,hue.b,255],0,false); sdf_draw(target,w,h,vs); return;
+	}
+	let width=max(181.0 as f32,sdf_text_w(title[..],13.0)+31.0);
+	sdf_rect(vs,17.0,17.0,width,59.0,[11,19,31,225]); sdf_rect(vs,17.0,17.0,3.0,59.0,[hue.r,hue.g,hue.b,255]);
+	sdf_text(vs,31.0,23.0,13.0,title[..],[hue.r,hue.g,hue.b,255],0,false);
+	let axes=str("X   ",round(live.x) as int,"      Y   ",round(live.y) as int);
+	sdf_text(vs,31.0,47.0,11.0,axes[..],[229,237,249,255],0,false);
+	var x=21.0 as f32; for q,j in blends::EDIT.points { let v=live.w[j] as f32*(width-4.0); if v>0.0 { let col=studio::rgb(color(q)); sdf_rect(vs,x,73.0,v,3.0,[col.r,col.g,col.b,255]); x+=v; } }
+	sdf_draw(target,w,h,vs);
+}
+```

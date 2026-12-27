@@ -14,6 +14,7 @@ import edit.plumes;
 import edit.surface;
 import edit.joints;
 import edit.motor;
+import edit.blends;
 import edit.pins;
 import edit.poly;
 import edit.wires;
@@ -33,6 +34,7 @@ let WORDS = [
 	Word { "send","effects","send:room reverb level" },Word { "occlude","effects","occlude:spatial muffling" },Word { "atsec","effects","atsec:delay in seconds" },
 	Word { "poly","mesh","poly:sides,height,color on an editable model" },Word { "facet","mesh","facet:face,tool,height,scale,u,v,segments,color on a child rule" },
 	Word { "flow","flow","flow:event on a node rule" },Word { "card","flow","card:id,kind,x,y,next,else,a,b,u,v" },Word { "arg","flow","arg:expression or action" },
+	Word { "bspace","motion","blend space input, smoothing, speed and cycle" },Word { "bpoint","motion","blend sample under a model" },
 	Word { "mstate","motion","animation state under a model" },Word { "mlink","motion","transition between two states" },
 	Word { "rig","motion","rig:frames,mode,weight,rate" },Word { "joint","motion","joint:role,frame,x,y,z,easing on a model child rule" },
 	Word { "surface","look","surface:graph stored by the Material editor or matset" },
@@ -148,6 +150,7 @@ fn tokens(e edit::Ent&, t const byte[:], fresh bool) bool {
 		else if w=="sets" || starts_with(w,"sets:") { if !layers::eligible(e) || w.len<=5 || !layers::names(w[5..]) || !edit::put(e,"sets",w) { ok=fail("invalid scene layers or insufficient property space"); } }
 		else if w=="facet" || starts_with(w,"facet:") { var op=poly::Op {}; if e.kind!=edit::RULE || w.len<7 || !poly::parse(w[6..],op) || !edit::put(e,"facet",w) { ok=fail("invalid face operation"); } }
 		else if w=="poly" || starts_with(w,"poly:") { var sample=poly::Recipe {}; var mesh=edit::Mesh {}; if e.kind!=edit::MODEL || !edit::put(e,"poly",w) || !poly::read(e,sample) || !poly::base(sample,mesh) { ok=fail("invalid polygon base"); } }
+		else if w=="bspace" || w=="bpoint" || starts_with(w,"bspace:") || starts_with(w,"bpoint:") { if e.kind!=edit::RULE || !blends::word(w) || !edit::put(e,w[..find(w,":")],w) { ok=fail("invalid blend rule"); } }
 		else if w=="mstate" || w=="mlink" || starts_with(w,"mstate:") || starts_with(w,"mlink:") { if e.kind!=edit::RULE || !motor::word(w) || !edit::put(e,w[..find(w,":")],w) { ok=fail("invalid motion rule"); } }
 		else if w=="joint" || starts_with(w,"joint:") { var test=e; test.parent=1; if !edit::put(test,"joint",w) || joints::read(test).role<0 { ok=fail("invalid joint key"); } else { e.props=test.props; } }
 		else if w=="surface" || starts_with(w,"surface:") { var g=default<surf::Graph>(); if w.len<=8 || !surf::decode(w[8..],g) || !surf::apply(e,g) { ok=fail("invalid material graph or insufficient property space"); } }
@@ -264,6 +267,13 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 		if i<0 || args.len!=3 { return fail(joints::GUIDE); } let bone,valid=parse_int(args[0]); let frame,ok=parse_int(args[1]);
 		if !valid || !ok || !joints::named_cue(edit::E[i].id,bone,frame,if args[2]=="off" { "" } else { args[2] }) { return fail("Choose a keyed joint, frame and event name"); }
 		sel=edit::E[i].id; return true;
+	}
+	if v=="blendset" {
+		let i=named(w); if i<0 || edit::E[i].kind!=edit::MODEL { return fail("blendset needs a model name"); }
+		let id=edit::E[i].id; let text=trim(more); var s=blends::Space { owner:id };
+		let p=if text=="glider" { 0 } else if text=="lookout" { 1 } else if text=="signals" { 2 } else { -1 };
+		if text!="off" && !(if p>=0 { blends::preset(id,p,s) } else { blends::draft(id,text,s) }) || !blends::write(s) { return fail(blends::GUIDE); }
+		sel=id; return true;
 	}
 	if v=="motionset" {
 		let i=named(w); if i<0 || edit::E[i].kind!=edit::MODEL { return fail("motionset needs a model name"); }

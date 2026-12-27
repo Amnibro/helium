@@ -1,0 +1,182 @@
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.joints;
+namespace blends;
+let MAX=17; let SAVED=17;
+let CLIPS=["Rest","Rig clip","Wave","Cheer","Bow","Point","Look around","Guard","Reach","Nod","Shake head","Stretch","Glide","Bank","Dive","Climb","Look aside","Stored clip"];
+let DRIVERS=["Movement input","Local velocity","Logic variables"];
+let PRESETS=["Glider","Lookout","Signals"];
+let GUIDE="blendidea wave,cheer,bow,point previews left, forward, right and back gestures offline. blendset Actor glider|lookout|signals or four gestures sets the blend space. blendset Actor off clears it. on.sample1 through on.sample17 fire when a sample dominates.";
+struct Point { slot int=1,x int=0,y int=0,clip int=0,flip int=0,weight int=100,frame int= -1,span int=75,id int= -1 }
+struct Face { a int,b int,c int }
+struct Edge { a int,b int }
+struct Space { owner int= -1,id int= -1,driver int=0,smooth int=5,speed int=5,frames int=75,points Point[>..]=[],faces Face[>..]=[],edges Edge[>..]=[] }
+struct Cursor { x real=0.0,y real=0.0,tx real=0.0,ty real=0.0,age real=0.0,face int= -1,lead int= -1,slot int=0,w real[17]=[0.0;17] }
+var VISIBLE=false; var EDIT=Space {}; var HEAD=Cursor {};
+fn index(s const Space&,slot int) int { for p,i in s.points { if p.slot==slot { return i; } } -1 }
+fn contains_id(s const Space&,id int) bool { for p in s.points { if p.id==id { return true; } } false }
+fn sane(p Point) bool { p.slot>=1 && p.slot<=MAX && p.x>= -100 && p.x<=100 && p.y>= -100 && p.y<=100 && p.clip>=0 && p.clip<CLIPS.len && p.flip>=0 && p.flip<=1 && p.weight>=0 && p.weight<=100 && p.span>0 && p.span<=joints::LIMIT && p.frame>= -1 && p.frame<=p.span }
+fn settings(s const Space&) bool { s.driver>=0 && s.driver<DRIVERS.len && s.smooth>=0 && s.smooth<=75 && s.speed>=1 && s.speed<=99 && s.frames>=1 && s.frames<=joints::LIMIT }
+fn valid(s const Space&) bool {
+	if !settings(s) || s.points.len>MAX { return false; }
+	for p,i in s.points {
+		if !sane(p) { return false; }
+		for j in i { let q=s.points[j]; if q.slot==p.slot || q.x==p.x && q.y==p.y || p.id>=0 && p.id==q.id { return false; } }
+	} true
+}
+fn cross(a Point,b Point,x real,y real) real { (b.x-a.x) as real*(y-a.y as real)-(b.y-a.y) as real*(x-a.x as real) }
+fn area(a Point,b Point,c Point) real { cross(a,b,c.x as real,c.y as real) }
+fn radius(a Point,b Point) real { let x=a.x-b.x; let y=a.y-b.y; (x*x+y*y) as real }
+fn inside(a Point,b Point,c Point,p Point) bool {
+	let u=area(b,c,p); let v=area(c,a,p); let w=area(a,b,p); let det=radius(a,p)*u+radius(b,p)*v+radius(c,p)*w;
+	if det!=0.0 { return det>0.0; }
+	let first=min(min(a.slot,b.slot),min(c.slot,p.slot));
+	if first==p.slot { true } else if first==a.slot { u<0.0 } else if first==b.slot { v<0.0 } else { w<0.0 }
+}
+fn edge(s Space&,a int,b int) {
+	let x=min(a,b); let y=max(a,b); for e in s.edges { if e.a==x && e.b==y { return; } } s.edges.push(Edge { x,y });
+}
+fn compile(s Space&) bool {
+	s.edges.clear(); s.faces.clear(); if !valid(s) { return false; }
+	for a,i in s.points { for j in i { for k in j {
+		let sign=area(a,s.points[j],s.points[k]); if sign==0.0 { continue; }
+		let b=if sign>0.0 { j } else { k }; let c=if sign>0.0 { k } else { j }; var good=true;
+		for p,h in s.points { if h!=i && h!=j && h!=k && inside(a,s.points[b],s.points[c],p) { good=false; break; } }
+		if good { s.faces.push(Face { i,b,c }); }
+	} } }
+	for i in s.faces.len { let t=s.faces[i]; edge(s,t.a,t.b); edge(s,t.b,t.c); edge(s,t.c,t.a); }
+	if s.faces.len==0 {
+		for i in s.points.len { for j in i {
+			let a=s.points[i]; let b=s.points[j]; let r=radius(a,b); var adjacent=true;
+			for p,k in s.points { if k!=i && k!=j && radius(a,p)<r && radius(b,p)<r { adjacent=false; break; } }
+			if adjacent { s.edges.push(Edge { j,i }); }
+		} }
+	} true
+}
+fn weights(s const Space&,h Cursor&) {
+	h.w=[0.0;17]; h.face= -1; h.lead= -1; if s.points.len==0 { return; }
+	if s.points.len==1 { h.w[0]=1.0; h.lead=0; return; }
+	for f,i in s.faces {
+		let a=s.points[f.a]; let b=s.points[f.b]; let c=s.points[f.c];
+		let u=cross(b,c,h.x,h.y); let v=cross(c,a,h.x,h.y); let w=cross(a,b,h.x,h.y);
+		if min(u,min(v,w))< -1.0e-9 { continue; } let total=max(0.0,u)+max(0.0,v)+max(0.0,w);
+		h.w[f.a]=max(u,0.0)/total; h.w[f.b]=max(v,0.0)/total; h.w[f.c]=max(w,0.0)/total; h.face=i; break;
+	}
+	if h.face<0 {
+		var best=1.0e12;
+		for e in s.edges {
+			let a=s.points[e.a]; let b=s.points[e.b]; let dx=(b.x-a.x) as real; let dy=(b.y-a.y) as real;
+			let x=h.x-a.x as real; let y=h.y-a.y as real; let t=clamp((x*dx+y*dy)/(dx*dx+dy*dy),0.0,1.0);
+			let d=(x-dx*t)*(x-dx*t)+(y-dy*t)*(y-dy*t);
+			if d<best { best=d; h.w=[0.0;17]; h.w[e.a]=1.0-t; h.w[e.b]=t; }
+		}
+	}
+	for i in s.points.len { if h.lead<0 || h.w[i]>h.w[h.lead] { h.lead=i; } }
+}
+fn advance(s const Space&,h Cursor&,x real,y real,dt real) int {
+	h.tx=clamp(x,-100.0,100.0); h.ty=clamp(y,-100.0,100.0);
+	let k=if s.smooth==0 || dt<=0.0 { 1.0 } else { 1.0-exp(-dt*joints::FPS as real*3.0/s.smooth as real) };
+	h.x+=(h.tx-h.x)*k; h.y+=(h.ty-h.y)*k; h.age+=dt*joints::FPS as real;
+	h.age-=floor(h.age/s.frames as real)*s.frames as real; weights(s,h);
+	let old=index(s,h.slot); if old<0 || h.w[old]<0.39 { h.slot=0; }
+	if h.lead>=0 && h.w[h.lead]>=0.57 && s.points[h.lead].slot!=h.slot { h.slot=s.points[h.lead].slot; return h.slot; } 0
+}
+fn add(s Space&,x int,y int,clip int,flip int=0) int {
+	for i in MAX { if index(s,i+1)<0 { s.points.push(Point { slot:i+1,x:x,y:y,clip:clip,flip:flip }); if valid(s) { return s.points.len-1; } s.points.pop(); break; } } -1
+}
+fn drop(s Space&,i int) { if i<0 || i>=s.points.len { return; } for j in i..s.points.len-1 { s.points[j]=s.points[j+1]; } s.points.pop(); let _ok=compile(s); }
+fn preset(actor int,k int,s Space&) bool {
+	s=Space { owner:actor }; let glide=k==0; let look=k==1;
+	let _center=add(s,0,0,if glide { 12 } else { 0 });
+	let _left=add(s,-100,0,if glide { 13 } else if look { 16 } else { 2 },1);
+	let _front=add(s,0,100,if glide { 14 } else if look { 5 } else { 3 });
+	let _right=add(s,100,0,if glide { 13 } else if look { 16 } else { 2 });
+	let _back=add(s,0,-100,if glide { 15 } else if look { 7 } else { 4 });
+	if !glide { for i in 1..s.points.len { s.points[i].frame=33; } } compile(s)
+}
+fn draft(actor int,t const byte[:],s Space&) bool {
+	if t.len>375 { return false; } let phrases=split(t,44); if phrases.len!=4 { return false; }
+	var g=Space {}; if !preset(actor,2,g) { return false; }
+	for phrase,i in phrases { let k=joints::suggest(phrase); if k<0 { return false; } g.points[i+1].clip=k+2; }
+	s=copy(g); true
+}
+fn advice(t const byte[:]) byte[>..] {
+	var s=Space {}; if !draft(-1,t,s) { return str(GUIDE,"\n"); } var out byte[>..]=[];
+	for label,j in ["Left","Forward","Right","Back"] { out.append(str(label,"    ",CLIPS[s.points[j+1].clip],"\n")); }
+	out.append(str("blendset <model> ",t,"\n")); out
+}
+fn decode(token const byte[:],id int,s Space&,p Point&) int {
+	let header=starts_with(token,"bspace:"); if !header && !starts_with(token,"bpoint:") { return -1; }
+	let args=split(token[7..],44); if args.len!=(if header { 4 } else { 8 }) { return -1; }
+	var v=[0;8]; for arg,i in args { if arg.len>5 { return -1; } let n,ok=parse_int(arg); if !ok || n< -100 || n>joints::LIMIT { return -1; } v[i]=n; }
+	if header { s.id=id; s.driver=v[0]; s.smooth=v[1]; s.speed=v[2]; s.frames=v[3]; return if settings(s) { 1 } else { -1 }; }
+	p=Point { v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],id }; if sane(p) { 2 } else { -1 }
+}
+fn word(token const byte[:]) bool { var s=Space {}; var p=Point {}; decode(token,-1,s,p)>0 }
+fn read(actor int,s Space&) bool {
+	s=Space { owner:actor }; if !joints::model(actor) { return false; }
+	for a in edit::E {
+		if a.kind!=edit::RULE || a.parent!=actor { continue; }
+		let t=a.props[..]; if !edit::has(t,"bpoint") && !edit::has(t,"bspace") { continue; }
+		let prior=s.id; var p=Point {}; let k=decode(t,a.id,s,p);
+		if k<0 || k==1 && prior>=0 { return false; } if k==2 { s.points.push(p); }
+	}
+	(s.points.len==0)==(s.id<0) && compile(s)
+}
+fn write(s Space&) bool {
+	var old=Space {}; if !compile(s) || !read(s.owner,old) || s.id>=0 && s.id!=old.id { return false; }
+	for p in s.points { if p.id>=0 && !contains_id(old,p.id) || p.clip==SAVED && (p.id<0 || joints::total(p.id)<1) { return false; } }
+	for p in old.points { if !contains_id(s,p.id) && !joints::safe_remove(p.id) { return false; } }
+	if s.points.len==0 && old.id>=0 && !joints::safe_remove(old.id) { return false; }
+	edit::begin();
+	for p in old.points { if !contains_id(s,p.id) { edit::remove(p.id); } }
+	if s.points.len==0 { if old.id>=0 { edit::remove(old.id); } s.id= -1; }
+	else { s.id=joints::subrule(s.owner,old.id,"BlendSpace",str("bspace:",s.driver,",",s.smooth,",",s.speed,",",s.frames)[..]); }
+	for p,i in s.points { s.points[i].id=joints::subrule(s.owner,p.id,"BlendSample",str("bpoint:",p.slot,",",p.x,",",p.y,",",p.clip,",",p.flip,",",p.weight,",",p.frame,",",p.span)[..]); }
+	edit::commit(); true
+}
+fn capture(s Space&,at int) bool {
+	if at<0 || at>=s.points.len { return false; } let old=s.points[at];
+	var keys joints::Key[>..]=[]; joints::collect(s.owner,keys); if keys.len==0 || old.id<0 || !joints::safe_remove(old.id) { return false; }
+	var prior=Space {}; if !read(s.owner,prior) || !contains_id(prior,old.id) { return false; }
+	let opt=joints::options(s.owner); s.points[at].clip=SAVED; s.points[at].span=max(opt.frames,joints::span(s.owner)); s.points[at].frame= -1; s.points[at].weight=opt.weight;
+	edit::begin(); joints::snapshot(old.id,keys[..]); let ok=write(s); edit::commit(); if !ok { let _undo=edit::undo(); s.points[at]=old; } ok
+}
+fn pose(clip int,role int,f real) float3 {
+	let a=sin(f*0.08377580409572782) as f32;
+	if clip==16 { return float3 { 0.0,if role==17 { -39.0 } else if role==16 { -15.0 } else { 0.0 },0.0 }; }
+	let roll=if clip==13 { -1.0 as f32 } else { 0.0 as f32 };
+	let pitch=if clip==14 { 1.0 as f32 } else if clip==15 { -1.0 as f32 } else { 0.0 as f32 };
+	let side=if role%2==1 { 1.0 as f32 } else { -1.0 as f32 };
+	if role==15 || role==16 { return float3 { pitch*17.0+3.0+a,roll*7.0,roll*15.0 }; }
+	if role==17 { return float3 { -pitch*21.0-5.0,roll*15.0,-roll*11.0 }; }
+	if role==9 || role==10 { return float3 { 9.0+pitch*31.0,0.0,side*(81.0-pitch*31.0+a*3.0)+roll*13.0 }; }
+	if role==11 || role==12 { return float3 { -21.0-pitch*13.0,0.0,side*(9.0-a*3.0) }; }
+	if role==13 || role==14 { return float3 { 0.0,0.0,-side*13.0 }; }
+	float3 { 0.0,0.0,0.0 }
+}
+fn sample(owner int,p Point,k int,phase real) linalg::Quat {
+	if p.clip==0 || p.weight==0 { return linalg::quat_identity(); }
+	let role=if p.flip==1 { joints::other(k) } else { k };
+	let span=if p.clip==1 { joints::options(owner).frames } else { p.span };
+	let t=if p.frame<0 { phase*span as real } else { min(p.frame,span) as real };
+	let v=if p.clip==1 || p.clip==SAVED { joints::sample(if p.clip==1 { owner } else { p.id },role,t).rot } else if p.clip<12 { joints::builtin(p.clip,role,t).rot } else { pose(p.clip,role,t) };
+	let q=edit::euler(if p.flip==1 { joints::mirrored(v) } else { v });
+	linalg::qslerp(linalg::quat_identity(),q,p.weight as f32*0.01)
+}
+fn rotation(s const Space&,h const Cursor&,role int) linalg::Quat {
+	if h.lead<0 { return linalg::quat_identity(); }
+	let phase=h.age/s.frames as real; var q=linalg::Quat { 0.0,0.0,0.0,0.0 };
+	for p,i in s.points { if h.w[i]<=0.0 { continue; } let r=sample(s.owner,p,role,phase); let f=(if r.w<0.0 { -h.w[i] } else { h.w[i] }) as f32;
+		q.x+=r.x*f; q.y+=r.y*f; q.z+=r.z*f; q.w+=r.w*f;
+	} linalg::qnorm(q)
+}
+fn driver(s const Space&,stick float2,vars float2,delta float3,dt real) float2 {
+	if s.driver!=1 { return if s.driver==0 { stick*100.0 } else { vars*100.0 }; }
+	let m=edit::world(s.owner); let right=linalg::unit3(float3 { m.c0.x,m.c0.y,m.c0.z }); let front=linalg::unit3(float3 { m.c2.x,m.c2.y,m.c2.z });
+	let scale=(100.0/(max(0.00001,dt)*s.speed as real)) as f32;
+	float2 { (right.x*delta.x+right.y*delta.y+right.z*delta.z)*scale,(front.x*delta.x+front.y*delta.y+front.z*delta.z)*scale }
+}

@@ -1,0 +1,100 @@
+use std
+into blend_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import gfx.motion;
+import edit.scene;
+import edit.gait;
+import edit.view;
+import edit.play;
+import edit.lang;
+import edit.agent;
+import edit.joints;
+import edit.takes;
+import edit.motor;
+import edit.blends;
+var CAM=edit::Cam { eye:float3 { 0.0,8.1,3.51 },target:float3 { 0.0,7.97,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var FAILS=0;
+fn check(ok bool,desc const byte[:]) { if ok { print("PASS ",desc); } else { print("FAIL ",desc); FAILS+=1; } }
+fn near(a real,b real) bool { abs(a-b)<0.00001 }
+fn coverage(s const blends::Space&) bool {
+	var h=blends::Cursor {};
+	for u in 41 { for v in 41 {
+		h.x=(u*5-100) as real; h.y=(v*5-100) as real; blends::weights(s,h); if h.lead<0 { return false; }
+		var total=0.0; var x=0.0; var y=0.0;
+		for p,i in s.points { let w=h.w[i]; if w<0.0 || w>1.0 { return false; } total+=w; x+=w*p.x as real; y+=w*p.y as real; }
+		if !near(total,1.0) || !near(x,h.x) || !near(y,h.y) { return false; }
+	} } true
+}
+fn math_checks() {
+	var s=blends::Space {}; var h=blends::Cursor {};
+	check(blends::preset(-1,0,s) && s.faces.len==4 && s.edges.len==8,"diamond triangulation");
+	let _k=blends::advance(s,h,25.0,35.0,0.0);
+	check(near(h.w[0],0.4) && near(h.w[2],0.35) && near(h.w[3],0.25),"barycentric three-way pose");
+	let _out=blends::advance(s,h,-100.0,100.0,0.0); check(h.face<0 && near(h.w[1],0.5) && near(h.w[2],0.5),"project beyond the hull");
+	for p,i in s.points { let _hit=blends::advance(s,h,p.x as real,p.y as real,0.0); check(h.lead==i && near(h.w[i],1.0),"exact pose at sample"); }
+	check(blends::add(s,0,0,2)<0 && blends::add(s,101,0,2)<0 && s.points.len==5,"overlap and range guards");
+	s=blends::Space {}; for x in [-100,100] { for y in [-100,100] { let _id=blends::add(s,x,y,2); } }
+	check(blends::compile(s) && s.faces.len==2 && s.edges.len==5 && coverage(s),"stable diagonal on a square");
+	let a=s.points[1]; s.points[1]=s.points[3]; s.points[3]=a;
+	check(blends::compile(s) && s.faces.len==2 && coverage(s),"stable coverage after reorder");
+	for j in 13 { let _id=blends::add(s,(j*37)%173-81,(j*59)%175-89,5); }
+	check(blends::compile(s) && s.faces.len==28 && coverage(s) && blends::add(s,75,75,3)<0,"full irregular mesh and limit");
+	s=blends::Space {}; for x in [-100,100,0,51] { let _id=blends::add(s,x,0,2); }
+	check(blends::compile(s) && s.faces.len==0 && s.edges.len==3,"collinear strip");
+	let _mid=blends::advance(s,h,17.0,99.0,0.0); check(near(h.w[2],2.0/3.0) && near(h.w[3],1.0/3.0),"one-dimensional interpolation");
+	blends::drop(s,3); blends::drop(s,1); blends::drop(s,0); blends::weights(s,h); check(h.lead==0 && h.w[0]==1.0,"one sample");
+	blends::drop(s,0); blends::weights(s,h); check(h.lead<0,"empty space");
+	check(blends::draft(-1,"wave hello,cheer,bow,point forward",s) && s.points[1].clip==2 && s.points[2].clip==3 && s.points[3].clip==4 && s.points[4].clip==5,"local four-way gesture draft");
+	check(!blends::draft(-1,"bow,cheer",s) && !blends::draft(-1,"wave,unknown,point,bow",s) && !blends::draft(-1,"wave;clear,point,bow,cheer",s),"reject incomplete or unsafe requests");
+	for t in ["bpoint:1,0,0,1,0","bspace:7,0,1,75","bpoint:1,0,0,1,0,200,-1,75","bpoint:1,0,0,1,0,100,79,75"] { check(!blends::word(t),"invalid sample record"); }
+	let begin=time_ns(); var n=0; for j in 10000 { if blends::draft(-1,"wave,cheer,bow,point",s) { n+=1; } }
+	check(n==10000,"offline drafts"); print(n," local four-gesture layouts, ",(time_ns()-begin)/10000," ns per warm draft");
+	var r=blends::Cursor {}; var q=blends::Cursor {};
+	for j in 30 { let _a=blends::advance(s,r,100.0,0.0,0.01); } let _b=blends::advance(s,q,100.0,0.0,0.3); check(near(r.x,q.x) && q.x<100.0,"frame rate independent smoothing");
+	let _start=blends::advance(s,r,0.0,0.0,0.0); check(blends::advance(s,r,59.0,0.0,0.0)==4 && blends::advance(s,r,49.0,0.0,0.0)==0 && blends::advance(s,r,59.0,0.0,0.0)==0,"dominance hysteresis");
+}
+fn show(t gfx::Texture) { editview::tick(0.03); editview::camera(CAM); editview::sync(); s3d::render(t); gfx::finish(); }
+fn lean(actor int,t gfx::Texture) real {
+	show(t); let item=editview::ROW[actor]; let r=gait::rig(editview::LIVE[item].asset); if r<0 { return 9999.0; }
+	s3d::pose(item); let g=gait::RIGS[r]; (gait::at(g.node[17]).x-gait::at(g.node[0]).x) as real
+}
+fn foot(actor int,side int) float3 { let item=editview::ROW[actor]; let r=gait::rig(editview::LIVE[item].asset); return gait::at(gait::RIGS[r].node[5+side]); }
+fn main() {
+	math_checks(); var path byte[>..]=[]; arg(1,path); var file byte[>..]=[]; arg(2,file); var sel= -1;
+	if !lang::load_file(file[..]) { print(lang::ERR[..]); exit(1); }
+	let id=edit::E[edit::find_name("Mira")].id; let count=edit::E.len; var s=blends::Space {};
+	check(blends::read(id,s) && s.points.len==5 && s.faces.len==4,"load Slipstream");
+	forge::PAUSED=true; forge::run("blendidea wave,cheer,bow,point",-1,"",CAM,sel); forge::run("blendset Mira off",-1,"",CAM,sel);
+	check(forge::read_only("blendidea") && !forge::read_only("blendset") && edit::E.len==count,"agent pause keeps preview read only"); forge::PAUSED=false;
+	check(lang::exec("poseset Mira wave",CAM,sel) && blends::capture(s,1) && joints::total(s.points[1].id)==19,"capture actor clip");
+	check(lang::exec("poseset Mira bow",CAM,sel) && joints::total(s.points[1].id)==19 && joints::total(id)==12,"independent stored sample");
+	s.points[1].x= -81; s.driver=2; check(blends::write(s) && lang::save_file(path[..]) && lang::load_file(path[..]),"save and reopen");
+	let actor=edit::E[edit::find_name("Mira")].id; check(blends::read(actor,s) && s.driver==2 && s.points[1].x== -81 && joints::total(s.points[1].id)==19,"restore settings and keys");
+	check(lang::exec("blendset Mira off",CAM,sel) && edit::undo() && edit::redo() && edit::undo() && edit::E.len==count+31,"undo removal restores nested data");
+	check(lang::exec("motionset Mira signals",CAM,sel),"combine with state graph");
+	if !gfx::open_headless(77,77) { exit(1); }
+	play::SHUT=true; editview::sky(); editview::size(917,553); let t=gfx::render_target(917,553,gfx::RGBA8);
+	play::start(CAM,path[..]); lang::put("mixx",1.0); var report byte[>..]=[]; play::sim(report,"0.5");
+	check(motor::LIVE.len==1 && motor::LIVE[0].mix.slot==4,"logic variables select a sample in a gait state");
+	play::press("F"); play::sim(report,"0.5"); check(motor::LIVE[0].at==1 && motor::LIVE[0].mix.slot==0,"gesture interrupts blend events"); play::stop();
+	if !lang::load_file(file[..]) { exit(1); } let pilot=edit::E[edit::find_name("Mira")].id;
+	check(blends::read(pilot,blends::EDIT),"reload original pilot"); blends::VISIBLE=true; joints::TARGET=pilot;
+	let _left=blends::advance(blends::EDIT,blends::HEAD,-100.0,0.0,0.0); let left=lean(pilot,t); let start=foot(pilot,0); let other=foot(pilot,1);
+	let _right=blends::advance(blends::EDIT,blends::HEAD,100.0,0.0,0.0); let right=lean(pilot,t); let drift=max(linalg::length3(foot(pilot,0)-start),linalg::length3(foot(pilot,1)-other)); print("foot drift ",drift); check(drift<0.01,"banking keeps the feet planted");
+	let _half=blends::advance(blends::EDIT,blends::HEAD,47.0,0.0,0.0); let half=lean(pilot,t); print("head offsets ",left," ",half," ",right);
+	check(left< -0.1 && right>0.1 && half>0.01 && half<right,"mirrored lean and actual intermediate pose");
+	var speed=blends::Space { owner:pilot,driver:1,speed:5 }; let zero=float2 { 0.0,0.0 }; let axes=blends::driver(speed,zero,zero,float3 { 0.25,0.0,0.5 },0.1);
+	check(abs(axes.x-50.0)<0.001 && abs(axes.y-100.0)<0.001,"local velocity axes");
+	blends::VISIBLE=false; play::start(CAM,file[..]); play::sim(report,"0.5 A"); let actual=lean(pilot,t); print("in game ",actual);
+	check(lang::get("score")==1.0 && abs(actual-left)<0.051,"game input matches rendered preview");
+	play::sim(report,"0.5 W,0.5 D,0.5 S,1"); check(play::WON && lang::get("score")==4.0,"win flight sequence through four dominant samples"); play::stop();
+	check(motor::LIVE.len==0 && edit::E.len==count,"stop restores game state");
+	gfx::release(t); editview::reset(); gfx::close(); if FAILS>0 { exit(1); }
+}
+```
