@@ -1,0 +1,128 @@
+use std
+into projects.amni
+```amni
+namespace projects;
+import std;
+import os;
+import proc;
+import edit.scene;
+import edit.agent;
+import edit.play;
+import edit.lang;
+import edit.gallery;
+import edit.kits;
+import edit.catalog;
+struct Project { path byte[>..]=[], title byte[>..]=[], key byte[>..]=[], pinned bool=false, draft bool=false, stamp int=0 }
+var HOME byte[>..]=[]; var LIST Project[>..]=[]; var ERROR byte[>..]=[];
+let HEADER="Helium Forge projects 1\n";
+fn fail(t const byte[:]) bool { ERROR=lang::copied(t); false }
+fn configure() {
+	HOME.clear(); var root byte[>..]=[];
+	if env("FORGE_PROJECTS",root) && root.len>0 { HOME=copy(root); }
+	else { root.clear(); if env("HOME",root) && root.len>0 { HOME=str(root[..],"/Helium Forge"); } }
+	while HOME.len>1 && HOME[HOME.len-1]==47 { HOME.pop(); }
+	if HOME.len<2 || HOME[0]!=47 { HOME.clear(); }
+}
+fn ready() bool {
+	if HOME.len<2 { return fail("Set FORGE_PROJECTS to an absolute folder path."); }
+	if !is_dir(HOME[..]) { forge::folder(HOME[..]); if !is_dir(HOME[..]) { return fail("Cannot create the project folder."); } }
+	let path=proc::realpath(HOME[..]); if path.len<2 { return fail("Cannot resolve the project folder."); } HOME=copy(path); true
+}
+fn registry() byte[>..] { str(HOME[..],"/.forge-projects") }
+fn valid(t const byte[:]) bool {
+	if t.len==0 || t.len>55 || trim(t).len!=t.len { return false; }
+	for c in t { if !isalpha(c) && (c<48 || c>57) && c!=32 && c!=95 && c!=45 { return false; } } true
+}
+fn clean_path(t const byte[:]) bool {
+	if t.len<2 || t.len>3072 || t[0]!=47 || !(ends_with(t,".forge") || ends_with(t,".json")) { return false; }
+	for c in t { if c<32 || c==127 { return false; } } true
+}
+fn index(path const byte[:]) int { for item,k in LIST { if item.path[..]==path { return k; } } -1 }
+fn label(path const byte[:]) byte[>..] {
+	let leaf=edit::leaf(path); if leaf[..]=="scene.forge" || leaf[..]=="scene.json" { let dir=edit::folder(path); let base=edit::leaf(dir[..]); if base.len>0 { return base; } }
+	catalog::title(path)
+}
+fn add(path const byte[:],key const byte[:],pin bool) {
+	if !clean_path(path) || index(path)>=0 || !file_exists(path) || is_dir(path) || LIST.len>=777 { return; }
+	LIST.push(Project { lang::copied(path),label(path),lang::copied(key),pin,forge::has_draft(path),file_mtime(path) });
+}
+fn refresh() {
+	LIST.clear(); if HOME.len<2 || !is_dir(HOME[..]) { return; }
+	var t byte[>..]=[]; if read_file(registry()[..],t) && starts_with(t[..],HEADER) {
+		for row in split(t[HEADER.len..],10) { let f=split(row,9); if f.len==3 && f[1].len<=71 { add(f[2],f[1],f[0]=="1"); } }
+	}
+	var names byte[>..]=[]; if !list_dir(HOME[..],names) { return; }
+	for n in split(names[..],10) { if !valid(n) { continue; } let p=str(HOME[..],"/",n,"/scene.forge"); if index(p[..])<0 && proc::realpath(p[..])[..]==p[..] { add(p[..],"",false); } }
+}
+fn persist() bool {
+	if !ready() { return false; } let file=registry(); var old byte[>..]=[];
+	if file_exists(file[..]) && (!read_file_range(file[..],0,HEADER.len,old) || old[..]!=HEADER) { return fail("The project index has an unknown format."); }
+	var data=str(HEADER); for item in LIST { data.append(str(if item.pinned { "1" } else { "0" },"\t",item.key[..],"\t",item.path[..],"\n")); }
+	write_file_atomic(file[..],data[..]) || fail("Cannot save the project index.")
+}
+fn remember(path const byte[:],key const byte[:]) bool {
+	if !clean_path(path) || !file_exists(path) || key.len>71 || contains(key,"\n") || contains(key,"\t") || !ready() { return false; }
+	refresh(); let old=index(path); let pin=old>=0 && LIST[old].pinned;
+	let kind=if key.len==0 && old>=0 { copy(LIST[old].key) } else { lang::copied(key) };
+	if old<0 && LIST.len>=777 { return fail("The project list is full."); }
+	if old<0 { LIST.push(Project {}); }
+	let top=if old<0 { LIST.len-1 } else { old }; for j in top { LIST[top-j]=copy(LIST[top-j-1]); }
+	LIST[0]=Project { lang::copied(path),label(path),copy(kind),pin,forge::has_draft(path),file_mtime(path) }; persist()
+}
+fn pin(k int) bool {
+	if k<0 || k>=LIST.len { return false; } LIST[k].pinned= !LIST[k].pinned; if persist() { return true; } LIST[k].pinned= !LIST[k].pinned; false
+}
+fn unique(base const byte[:]) byte[>..] {
+	for j in 10000 { let n=if j==0 { str(base) } else { str(base," ",j+1) }; if file_mtime(str(HOME[..],"/",n[..])[..])<0 { return n; } } str("")
+}
+fn resolve(input const byte[:]) byte[>..] {
+	let name=trim(input); var path=proc::realpath(name); if path.len>1 && is_dir(path[..]) { path=proc::realpath(str(path[..],"/scene.forge")[..]); }
+	if !clean_path(path[..]) || is_dir(path[..]) { path.clear(); } path
+}
+fn open(path const byte[:],sel int&,recover bool=false) bool {
+	ERROR.clear(); let file=resolve(path); if file.len==0 { return fail("Choose an existing scene file or a project folder."); }
+	if !forge::switch_doc(file[..],sel,ERROR,recover) { return false; }
+	let _recorded=remember(file[..],""); true
+}
+fn create(name const byte[:],sample int,games const byte[:],sel int&) bool {
+	ERROR.clear(); if !valid(name) { return fail("Use letters, digits, spaces, dashes or underscores."); }
+	if forge::JOB.pid>0 || edit::TX>0 { return fail("Finish the current edit or build first."); }
+	if !ready() { return false; }
+	var key byte[>..]=[];
+	if sample>=0 {
+		if sample>=gallery::SCENES.len { return fail("Choose a sample."); } key.append(gallery::SCENES[sample].key);
+	} else {
+		if games.len==0 || contains(games,"\n") || contains(games,"\r") { return fail("Choose a template."); }
+		for line in split(games,124) { let a,b=edit::token(line,0); if a==b || kits::text(line[a..b]).len==0 { return fail("Unknown game template."); } if key.len==0 { key.append(line[a..b]); } }
+	}
+	let dir=str(HOME[..],"/",name); let file=str(dir[..],"/scene.forge");
+	if file_mtime(dir[..])>=0 { return fail("That name is taken. Choose another name."); }
+	let pid=proc::spawn(["mkdir","--",dir[..]],""); if pid<=0 { return fail("Cannot create the project."); } let status,done=proc::wait(pid,true); if !done || status!=0 { return fail("Could not reserve that folder."); }
+	var ok=false;
+	if sample>=0 {
+		if write_file_atomic(file[..],gallery::SCENES[sample].source) { ok=forge::switch_doc(file[..],sel,ERROR); }
+	} else {
+		let doc=copy(forge::DOC); let dirty=forge::DIRTY; var out byte[>..]=[]; forge::open_doc(file[..]); forge::DIRTY=false;
+		forge::levels(str("scene=",games)[..],sel,out,ERROR);
+		ok=ERROR.len==0 && forge::DOC[..]==file[..]; if !ok { forge::open_doc(doc[..]); forge::DIRTY=dirty; }
+	}
+	if !ok { if ERROR.len==0 { ERROR.append("Could not create the scene."); } return false; }
+	let _recorded=remember(file[..],key[..]); true
+}
+var TRIAL=false; var OLD=edit::Shelf {}; var HOLD_VARS lang::Var[>..]=[]; var HOLD_BAG lang::Var[>..]=[]; var HOLD_LEAD byte[>..]=[]; var HELD=false; var PREVIOUS= -1;
+fn restore(sel int&) {
+	if !TRIAL { return; } if play::ON { play::stop(); }
+	edit::unshelve(OLD); OLD=edit::Shelf {}; lang::VARS=copy(HOLD_VARS); lang::BAG=copy(HOLD_BAG); lang::LEAD=copy(HOLD_LEAD); lang::ERR.clear(); forge::PAUSED=HELD; sel=PREVIOUS; TRIAL=false; play::PREVIEW=false;
+}
+fn try_game(sample int,game const byte[:],sel int&) bool {
+	if play::ON || TRIAL || edit::TX>0 || forge::JOB.pid>0 || sample>=gallery::SCENES.len { return false; }
+	TRIAL=true; edit::shelve(OLD); PREVIOUS=sel; sel= -1; HOLD_VARS=copy(lang::VARS); HOLD_BAG=copy(lang::BAG); HOLD_LEAD=copy(lang::LEAD);
+	HELD=forge::PAUSED; forge::PAUSED=true; lang::ERR.clear(); lang::VARS.clear(); lang::LEAD.clear(); var ok=false;
+	if sample>=0 { ok=lang::load_text(gallery::SCENES[sample].source); }
+	else {
+		let a,b=edit::token(game,0); let src=kits::text(game[a..b]); if src.len>0 { let data=lang::shaped(src,game[b..]); ok=lang::ERR.len==0 && lang::load_text(data[..]); }
+	}
+	if !ok { restore(sel); return fail("Cannot preview these settings."); }
+	play::PREVIEW=true; true
+}
+```

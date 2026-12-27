@@ -24,6 +24,7 @@ import edit.play;
 import edit.story;
 import edit.kits;
 import edit.idea;
+import edit.gallery;
 import edit.plumes;
 import edit.surface;
 import edit.joints;
@@ -53,7 +54,15 @@ fn txt(d json::Doc&, n int, key const byte[:]) byte[>..] { var out byte[>..] = [
 fn inside(p const byte[:]) bool { p.len > 0 && !contains(p, "..") && !starts_with(p, "/") && !contains(p, "~") }
 fn into(out byte[>..]&, name const byte[:], ext const byte[:]) { out.clear(); out.append(str(ROOT[..], "/", name)); if !contains(name, ".") { out.append(ext); } }
 fn code() bool { var to byte[>..] = []; to.append(str(ROOT[..], "/main.amni")); var src byte[>..] = []; if file_mtime(to[..]) > 0 { return false; } read_file(str(LIB[..], "/../apps/editor/game.amni")[..], src) && write_file(to[..], src[..]) }
-fn scenes(out byte[..64][>..]&) { let pid, o, e = proc::spawn_pipes(["ls", "-t", ROOT[..]], ROOT[..], []); if pid <= 0 { return; } let _c, _d = proc::wait(pid, true); var t byte[>..] = []; while proc::read_fd(o, t) > 0 {} proc::close_fd(o); proc::close_fd(e); for l in split(t[..], '\n') { if ends_with(l, ".forge") && l.len < 70 && out.len < 21 { var n byte[..64]; n = l[..l.len - 7]; out.push(n); } } }
+fn scenes(out byte[..64][>..]&) {
+	var names byte[>..]=[]; out.clear(); if !list_dir(ROOT[..],names) { return; }
+	var dates int[>..]=[]; for l in split(names[..],10) {
+		if !ends_with(l,".forge") || l.len<=(".forge").len || l[0]==46 || l.len-(".forge").len>64 { continue; }
+		let path=str(ROOT[..],"/",l); if is_dir(path[..]) { continue; }
+		var n byte[..64]; n=l[..l.len-(".forge").len]; let d=file_mtime(path[..]); var k=out.len; dates.push(d); out.push(n);
+		while k>0 && dates[k-1]<d { dates[k]=dates[k-1]; out[k]=out[k-1]; k-=1; } out[k]=n; dates[k]=d;
+	}
+}
 fn raw_kit(kit const byte[:], out byte[>..]&) bool { out.clear(); out.append(kits::text(kit)); if out.len > 0 { return true; } var p byte[>..] = []; into(p, kit, ".forge"); inside(kit) && read_file(p[..], out) }
 fn fresh(kit const byte[:], over const byte[:], cam edit::Cam&, sel int&) bool {
 	var raw byte[>..] = []; if !raw_kit(kit, raw) { return false; } var t = lang::shaped(raw[..], over); if lang::ERR.len > 0 { return true; }
@@ -61,10 +70,48 @@ fn fresh(kit const byte[:], over const byte[:], cam edit::Cam&, sel int&) bool {
 }
 fn seal(t const byte[:]) byte[>..] { var h = 7; for c in t { h = (h * 131 + c as int) % 1000000007; } str("# built ", h, "\n") }
 fn own_edits(path const byte[:]) bool { var t byte[>..] = []; if !read_file(path, t) { return false; } let k = find(t[..], "# built "); if k < 0 { return true; } let s = seal(t[..k]); t[k..] != s[..] }
-fn opened(name const byte[:], sel int&, err byte[>..]&) { if play::ON { play::stop(); } var p byte[>..] = []; into(p, name, ".forge"); if inside(name) && file_mtime(p[..]) > 0 { let ok = lang::load_file(p[..]); if !ok { err.append(str(lang::ERR[..], "\n")); lang::ERR.clear(); } DOC.clear(); DOC.append(p[..]); sel = -1; DIRTY = false; } else { err.append(str("no file ", name, "\n")); } }
+let DRAFT_HEADER="Forge recovery 1\n";
+var SAVES=0; var OPENED=0; var CHECK_AT=0.0; var CHECK_FAIL=false;
+fn recovery(path const byte[:]) byte[>..] { str(edit::folder(path)[..],"/.",edit::leaf(path)[..],".recovery") }
+fn has_draft(path const byte[:]) bool { var h byte[>..]=[]; read_file_range(recovery(path)[..],0,DRAFT_HEADER.len,h) && h[..]==DRAFT_HEADER }
+fn backup() bool {
+	if !DIRTY { return true; } if play::ON || edit::TX>0 || DOC.len==0 { return false; }
+	let dst=recovery(DOC[..]); var old byte[>..]=[]; let exists=file_exists(dst[..]); if exists && (!read_file(dst[..],old) || !starts_with(old[..],DRAFT_HEADER)) { return false; }
+	var body byte[>..]=[]; edit::save(body); let data=str(DRAFT_HEADER,body[..]); old[..]==data[..] || write_file_atomic(dst[..],data[..])
+}
+fn autosave() {
+	if !DIRTY || play::ON || edit::TX>0 || now()<CHECK_AT { return; }
+	CHECK_AT=now()+17.0; let ok=backup(); if !ok && !CHECK_FAIL { note("Recovery copy failed. Check folder permissions and save your scene."); } CHECK_FAIL= !ok;
+}
+fn save_as(path const byte[:]) bool {
+	if play::ON || path.len==0 || !lang::save_file(path) { return false; }
+	if has_draft(path) { let _removed=delete_file(recovery(path)[..]); }
+	if path!=DOC[..] { DOC=lang::copied(path); }
+	DIRTY=false; CHECK_FAIL=false; SAVES+=1; true
+}
+fn switch_doc(path const byte[:],sel int&,err byte[>..]&,restore bool=false) bool {
+	if play::ON { play::stop(); }
+	if edit::TX>0 || JOB.pid>0 { err.append("Finish the current edit or build first"); return false; }
+	var held=edit::Shelf {}; edit::shelve(held); let vars=copy(lang::VARS); let lead=copy(lang::LEAD); let previous=copy(editview::BASE);
+	editview::BASE=edit::folder(path); lang::ERR.clear(); lang::VARS.clear(); lang::LEAD.clear(); var ok=false;
+	if restore {
+		var data byte[>..]=[]; ok=read_file(recovery(path)[..],data) && starts_with(data[..],DRAFT_HEADER) && edit::load(data[DRAFT_HEADER.len..]) && poly::validate_scene();
+	} else { ok=lang::load_file(path); }
+	if !ok {
+		edit::unshelve(held); lang::VARS=copy(vars); lang::LEAD=copy(lead); editview::BASE=copy(previous);
+		err.append(if lang::ERR.len>0 { lang::ERR[..] } else { "Could not read the scene" }); lang::ERR.clear(); return false;
+	}
+	let next=lang::copied(path); open_doc(next[..]); sel= -1; DIRTY=restore; CHECK_FAIL=false; CHECK_AT=now()+17.0; OPENED+=1; true
+}
+fn opened(name const byte[:],sel int&,err byte[>..]&) {
+	var p byte[>..]=[]; into(p,name,".forge");
+	if !inside(name) || file_mtime(p[..])<=0 { err.append(str("no file ",name,"\n")); return; }
+	if DIRTY && !backup() { err.append("Could not protect unsaved edits\n"); return; }
+	let _ok=switch_doc(p[..],sel,err);
+}
 fn levels(rest const byte[:], sel int&, out byte[>..]&, err byte[>..]&) {
 	var names byte[..64][>..] = []; var texts byte[>..][>..] = []; var ways byte[>..][>..] = []; var here = edit::leaf(DOC[..]); for p, k in split(rest, '|') {
-		let a, b = edit::token(p, 0); let q = find(p[a..b], "="); let kit = if q > 0 { p[a + q + 1..b] } else { p[a..b] }; var n byte[..64]; n = str("Level", k + 1); if q > 0 { n = p[a..min(a + q, a + 64)]; } else if k == 0 && ends_with(here[..], ".forge") && !own_edits(DOC[..]) { n = here[..min(here.len - 7, 64)]; } names.push(n);
+		let a, b = edit::token(p, 0); let q = find(p[a..b], "="); let kit = if q > 0 { p[a + q + 1..b] } else { p[a..b] }; var n byte[..64]; n = str("Level", k + 1); if q > 0 { n = p[a..min(a + q, a + 64)]; } else if k == 0 && ends_with(here[..], ".forge") && !own_edits(DOC[..]) { n = here[..min(here.len - (".forge").len, 64)]; } names.push(n);
 		var cut = b; while cut < p.len { let c, d = edit::token(p, cut); if c == d || p[c] == 63 || p[c] == 62 { cut = min(c, p.len); break; } cut = d; }
 		var raw byte[>..] = []; if !raw_kit(kit, raw) { err.append(str("no game ", kit, ", use ", games()[..], "\n")); return; } let _s = lang::shaped(raw[..], p[b..cut]); if lang::ERR.len > 0 { err.append(str(kit, ": ", lang::ERR[..], "\n")); lang::ERR.clear(); return; }
 		var t byte[>..] = []; if starts_with(raw[..], "knobs ") { t.append(str("knobs ", lang::LEAD[..], "\n")); var e = 0; while e < raw.len && raw[e] != 10 { e += 1; } t.append(raw[min(e + 1, raw.len)..]); } else { t.append(raw[..]); } texts.push(copy(t)); ways.push(lang::copied(trim(p[cut..]))); }
@@ -74,8 +121,10 @@ fn levels(rest const byte[:], sel int&, out byte[>..]&, err byte[>..]&) {
 fn games() byte[>..] { var out byte[>..] = []; for g in kits::GAMES { if out.len > 0 { out.push(32); } out.append(g.name); } out }
 fn shoot(cam0 edit::Cam, path const byte[:], wide int) bool {
 	var cam = cam0; let w = cam.w as int; let h = cam.h as int; if SW != w || SH != h { SHOT = gfx::render_target(w, h, gfx::RGBA8); SW = w; SH = h; }
-	editview::camera(cam); editview::sync(); for k in 3 { s3d::render(SHOT); gfx::flush(); } play::hud(SHOT, cam); gfx::flush(); if wide >= w { return gfx::save_png(SHOT, path); }
-	var g = gfx::grab(SHOT); let q = wide * h / w; var px byte[>..] = []; px.resize(wide * q * 4, 0); for y in q { let y0 = y * h / q; let y1 = max((y + 1) * h / q, y0 + 1); for x in wide { let x0 = x * w / wide; let x1 = max((x + 1) * w / wide, x0 + 1); for c in 4 { var s = 0; for j in y0..y1 { for i in x0..x1 { s += g.px[(j * w + i) * 4 + c] as int; } } px[(y * wide + x) * 4 + c] = (s / ((y1 - y0) * (x1 - x0))) as byte; } } } g.px = copy(px); g.w = wide; g.h = q; gfx::save_shot(g, path)
+	editview::camera(cam); editview::sync(); for k in 3 { s3d::render(SHOT); gfx::flush(); } play::hud(SHOT, cam); gfx::flush(); preview_file(SHOT,path,wide)
+}
+fn preview_file(source gfx::Texture,path const byte[:],wide int) bool {
+	var g=gfx::grab(source); let w=g.w; let h=g.h; if w<1 || h<1 || wide<1 { return false; } if wide>=w { return gfx::save_shot(g,path); } let q=max(1,wide*h/w); var px byte[>..] = []; px.resize(wide * q * 4, 0); for y in q { let y0 = y * h / q; let y1 = max((y + 1) * h / q, y0 + 1); for x in wide { let x0 = x * w / wide; let x1 = max((x + 1) * w / wide, x0 + 1); for c in 4 { var s = 0; for j in y0..y1 { for i in x0..x1 { s += g.px[(j * w + i) * 4 + c] as int; } } px[(y * wide + x) * 4 + c] = (s / ((y1 - y0) * (x1 - x0))) as byte; } } } g.px = copy(px); g.w = wide; g.h = q; gfx::save_shot(g, path)
 }
 fn percent(out byte[>..]&, v real) { out.append(str(round(v) as int)); }
 fn look(out byte[>..]&, cam edit::Cam, pat const byte[:]) {
@@ -97,7 +146,7 @@ fn launch(argv const byte[:][:], conn int, kind int) bool { var envs byte[>..] =
 fn source() byte[>..] { var f byte[>..] = []; if file_mtime(str(ROOT[..], "/main.amni")[..]) > 0 { f.append(str(ROOT[..], "/main.amni")); } else { f.append(str(LIB[..], "/../apps/editor/game.amni")); } f }
 fn title() byte[>..] { var l = edit::leaf(DOC[..]); var out byte[>..] = []; for c in l { if c == 46 { break; } out.push(c); } if out[..] == "scene" { out = edit::leaf(ROOT[..]); } out }
 fn job(v const byte[:], w const byte[:], conn int, err byte[>..]&) bool {
-	if JOB.pid > 0 { err.append("a build is already running\n"); return false; } if (v == "run" || v == "ship") && !play::ON && !lang::save_file(DOC[..]) { err.append("could not save the scene\n"); return false; }
+	if JOB.pid > 0 { err.append("a build is already running\n"); return false; } if (v == "run" || v == "ship") && !play::ON && !save_as(copy(DOC)[..]) { err.append("could not save the scene\n"); return false; }
 	if v == "check" { if !inside(w) { err.append("check needs a file inside the project\n"); return false; } let ok = if ends_with(w, ".gold") { launch(["gold", "build", w], conn, 1) } else { launch([HC[..], "check", w], conn, 1) }; if !ok { err.append("could not start the compiler, set FORGE_HC\n"); } return ok; }
 	var src = source(); var ok = false; if v == "run" { if GAME > 0 { let _k = proc::kill(GAME, 9); let _c, _d = proc::wait(GAME, true); GAME = 0; } ok = launch([HC[..], "build", src[..], "-o", BIN[..]], conn, 2); }
 	else { let web = w == "web"; var dir byte[>..] = []; var name = title(); dir.append(str(ROOT[..], "/ship")); dir.append(if web { "/web" } else { "/desktop" }); folder(dir[..]); if !web { dir.push(47); dir.append(name[..]); } else { dir.append("/app.wasm"); } ok = if web { launch([HC[..], "build", "--web", "-DGS_WEB_MOVE=1", src[..], "-o", dir[..]], conn, 4) } else { launch([HC[..], "build", src[..], "-o", dir[..]], conn, 3) }; }
@@ -140,7 +189,7 @@ fn poll_job() {
 	if code_ != 0 { text.append(str("build failed ", code_, "\n", log[max(0, log.len - 1700)..])); } else if kind == 1 { text.append("ok"); } else if kind == 2 { GAME = proc::spawn([BIN[..], DOC[..], editview::KIT[..]], ROOT[..]); text.append(if GAME > 0 { "game window opened" } else { "built but did not start" }); } else { var t = pack(kind == 4); text.append(t[..]); }
 	var l byte[>..] = []; for c in text { if c == 10 { break; } l.push(c); } note(l[..]); if conn >= 0 { answer(conn, JOB_ID[..], text[..], "", code_ != 0); }
 }
-let ABOUT = "Helium Forge. One command per line in do. Local previews: idea <goal>, draft <action>, vfxidea, matidea, poseidea, meshidea. vfxadd fire, matset Box lava, poseset Actor wave. new village theme=snow (platformer village mystery heist shooter survival defense racer runner puzzle maze island boardwalk blank), auto 60x3 tests. + cube Box @0,1,0 *2 #abc, = Box ^45, - Box, rep 5 + coin @{i},1,0, spline Trail 17 0,1,0 5,2,3 9,1,0 + gem. ls [Name*], delta returns ID then delta ID shows changes, look, shot, undo, save, ship web. help all or help spline|story|people|actions|motion|physics|delta|effects|material|rig|flow|mesh.";
+let ABOUT = "Helium Forge. One command per line in do. Offline: idea <goal>, projectidea, draft <action>, vfxidea, matidea, poseidea, meshidea. vfxadd fire, matset Box lava, poseset Actor wave. new village theme=snow (platformer village mystery heist shooter survival defense racer runner puzzle maze island boardwalk blank), auto 60x3 tests. + cube Box @0,1,0 *2 #abc, = Box ^45, - Box, rep 5 + coin @{i},1,0, spline Trail 17 0,1,0 5,2,3 9,1,0 + gem. ls [Name*], delta returns ID then delta ID shows changes, look, shot, undo, save, ship web. help all or help spline|story|people|actions|motion|physics|delta|effects|material|rig|flow|mesh.";
 let REFERENCE = "Live Helium Forge game editor the user is watching. `do` holds one command per line; names are unique.\nSTART FROM A FINISHED GAME: new village theme=snow houses=9 (platformer village mystery heist shooter survival defense racer runner puzzle maze island boardwalk blank; the reply lists its knobs; themes meadow dusk autumn snow desert night volcanic neon) | levels platformer theme=dusk | maze size=11 | shooter (one chained game, a part may end ?score>=9 >Name) | auto 60x3 plays it and reports wins, stuck spots and unseen beats\n+ kind [Name] words (new) | = Name words (change) | - Name | copy Name New words | rep 5 or 4x3 + kind Name @{i*2},0,{z*2} | def name kind words, then + name | gen maze 9x9 / dungeon 7 / town 7 / house / car / blaster / SavedFile Name at=x,y,z turn=90 (adds a place; makes groups Start End Room1 Dead1) | template File [Thing] | sky words | clear | cam x,y,z x,y,z | ls [Name] | look (what is on screen) | shot [Name] (picture, costs more) | sim 3 W+Space,1 >Coin (plays seconds with keys or walks to a thing) | story | play | stop | undo | save | load f | run | ship [web] | help topic\nwords: @x,y,z or @Thing,dx,dy,dz *size ^yaw or ^x,y,z #rgb >Parent /RestOn file.glb key:value !key removes\nparts: player npc foe coin gem heart key door chest spike crate barrel platform goal bolt lamp wall floor roof (= kinds with sensible words, add yours after)\n+ build Name build:house|hall|tent|fire|well|stall|cart|bench|lantern|fence|track are finished real-size props; build:wall|pillar|tower|door|table|shelf|isle on a cube shapes it to fit\nkinds: person (dressed adult who walks and runs; name one Mara Theo Priya Dmitri Kenji June or cast:mara; #rgb jacket hair:#333 height:1.8 weight:.4 smile:.5; help people) cube sphere plane cylinder cone wedge capsule torus model plant light spot area world terrain water scatter fx sound decal text group camera rule\nName* and tag:x match many. Meters, degrees, Y up, forward is -z.\nuse:/plant: tree fir pine fern rock boulder flower log; terrain lush:1 grows grass\nlook metal rough glow glass wet top:snow tex:brick|rooftile|plaster|concrete|paving|marble|steel|panel|parquet|mossy|cobble|cliff|planks|grass|sand; physics body:kg hinge rope car; motion spin bob path follow; player:5 chase flee patrol shoot hp; events touch hit key.F when:score>=5 every:2 with actions like score+1;fx=pop;sfx=coin;kill;spawn=def;win\nstory: + npc Mara talk:Mara, beat Mara Mara: Hi! | Join me ;ally=1 >Beat2 | Bye, quest Name Text ?ally>0\nhelp look|light|physics|motion|character|world|make|effects|screen|events|actions|story gives exact forms.";
 let TALES = "+ npc Mara @2,0,0 #7a4fa3 talk:Mara (person who opens a beat with E)\nbeat Mara Mara: Will you help? | I will ;quest=Lamp >Brave | ?gold>=20 Take this ;gold-20;win=\"Friend\" >Paid | Goodbye\nfirst part is what is said, each | adds a choice: ?condition words ;actions >NextBeat. A first part can branch: ?won>0 >Later | Mara: Hi. | ...\nquest Lamp Bring the lamp ?lamp>0 ;gold+5 >NextQuest (done when the condition holds)\nmoods: def mad chase:,3 touch:player.hurt=1 when:hp<2;be=calm, then Rook.be=mad\nBeat.seen Quest.on Quest.done count in conditions; see and near test the player; win=\"Ending name\" ends; beat Next ?score>=9 >Cave | >Hills picks the level after a win; var gold 5; save=slot load=slot; beat Name - removes\nstory checks it all, auto 60x7 plays it seven times and lists endings and beats never reached\n";
 let ACTIONS = "actions, separated by ; and run on me unless a target. comes first (Name.kill, coin*.show, it.hurt=1, player.go=Start): name+1 -1 =5 *2 variables; ?score>=5 go on only if true; wait=2; kill hide show toggle; spawn=def @x,y,z; fx=pop|boom|sparks|magic; sfx=coin|jump|hit|boom|win|lose|shoot|click|file.wav; say=\"Hi {score}\"; push=x,y,z hurt=1 heal=1 explode=4 go=Name|x,y,z set=\"words\" anim=clip gesture=play|loop|hold|stop cam=Name slow=.5 tell=name win=text lose=text restart level=file.forge. Numbers take expressions with time, player.hp, me.x, it.y, sin(deg) rnd(a,b) min max mod floor.\n";
@@ -170,7 +219,7 @@ fn delta(out byte[>..]&, args const byte[:]) bool {
 	SERIAL += 1; now_.key = SERIAL; if HISTORY.len < 7 { HISTORY.push(copy(now_)); } else { HISTORY[(SERIAL - 1) % 7] = copy(now_); }
 	out.append(str("delta ", SERIAL, "\n")); out.append(changes[..]); true
 }
-fn read_only(v const byte[:]) bool { v=="meshidea" || v=="poseidea" || v=="matidea" || v=="vfxidea" || v == "idea" || v == "draft" || v == "delta" || v == "story" || v == "ls" || v == "look" || v == "shot" || v == "help" || v == "check" }
+fn read_only(v const byte[:]) bool { v=="projectidea" || v=="meshidea" || v=="poseidea" || v=="matidea" || v=="vfxidea" || v == "idea" || v == "draft" || v == "delta" || v == "story" || v == "ls" || v == "look" || v == "shot" || v == "help" || v == "check" }
 fn view_cam(cam edit::Cam) edit::Cam { if play::ON { var c = play::CAM; c.w = cam.w; c.h = cam.h; c } else { cam } }
 fn run(text const byte[:], conn int, id const byte[:], cam edit::Cam&, sel int&) {
 	var out byte[>..] = []; var err byte[>..] = []; var png byte[>..] = []; var open = false; var waits = false; var n = 0; CALLS += 1; lang::NOTE.clear(); lang::ERR.clear(); lang::ADDED = 0; lang::CHANGED = 0; lang::GONE = 0;
@@ -180,7 +229,8 @@ fn run(text const byte[:], conn int, id const byte[:], cam edit::Cam&, sel int&)
 		let own = read_only(v) || v == "undo" || v == "redo" || v == "save" || v == "load" || v == "new" || v == "code" || v == "sim" || v == "play" || v == "stop" || v == "run" || v == "ship" || v == "quit" || v == "wait" || v == "levels" || v == "template" || v == "story" || v == "auto";
 		if !own { if !open { edit::begin(); open = true; } if !lang::exec(l, cam, sel) || lang::ERR.len > 0 { err.append(str(n, ": ", lang::ERR[..], "\n")); lang::ERR.clear(); } if v!="cam" && v!="sel" { DIRTY=true; } continue; }
 		if open && !read_only(v) { edit::commit(); open = false; }
-		if v=="meshidea" {
+		if v=="projectidea" { out.append(gallery::advice(rest)[..]); out.push(10); }
+		else if v=="meshidea" {
 			var r=poly::Recipe {}; var m=edit::Mesh {}; let k=poly::suggest(rest);
 			if poly::preset(k,r) && poly::build(r,m) { out.append(str(poly::NAMES[k]," / ",m.count," faces / ",m.tris," triangles\nmeshnew ",poly::NAMES[k]," ",rest,"\n")); } else { out.append(poly::GUIDE); }
 		}
@@ -202,8 +252,8 @@ fn run(text const byte[:], conn int, id const byte[:], cam edit::Cam&, sel int&)
 		else if v == "ls" { lang::listing(out, rest); } else if v == "look" { look(out, view_cam(cam), rest); }
 		else if v == "help" { if rest == "all" { out.append(REFERENCE); out.append("\nidea <goal> suggests a starter offline. help spline for paths, help delta for scene changes.\n"); } else if rest=="rig" { out.append(joints::GUIDE); out.push(10); } else if rest=="material" { out.append("matidea rusty copper previews an offline PBR graph. matset Box rusty copper applies it. matset Box off restores the original channels.\n"); } else if rest == "idea" { out.append("idea Race cars in the snow for 5 laps\nReturns a new command for a built-in game without changing the scene.\n"); } else if rest == "delta" { out.append("delta marks this scene. delta ID returns the next ID and changed local rows (+ new, ~ edited, - removed). Large changes need delta ID full. Last 7 marks shared by all agents.\n"); } else if rest == "actions" { out.append(ACTIONS); } else if rest == "story" { out.append(TALES); } else if rest == "people" { people::about(out); } else { lang::help(out, rest); if rest == "events" { out.append("\nsee help actions"); } out.push(10); } }
 		else if v == "shot" { var c = view_cam(cam); let i = edit::find_name(rest); var wide = 640; if i >= 0 { lang::frame_on(c, edit::E[i].id); } else if rest.len > 0 { wide = clamp(edit::num(rest, 640.0) as int, 160, 1280); } png.clear(); png.append(str(BIN[..], "-view.png")); if !shoot(c, png[..], wide) { err.append("no picture\n"); png.clear(); } }
-		else if v == "undo" || v == "redo" { if play::ON { err.append("stop first\n"); } else { for k in clamp(edit::num(rest, 1.0) as int, 1, 100) { if !(if v == "undo" { edit::undo() } else { edit::redo() }) { break; } } } }
-		else if v == "save" { if play::ON { err.append("stop first\n"); } else { if rest.len > 0 && inside(rest) { into(DOC, rest, ".forge"); } if lang::save_file(DOC[..]) { DIRTY = false; var f = edit::leaf(DOC[..]); out.append(str("saved ", f[..], "\n")); } else { err.append("could not save\n"); } } }
+		else if v == "undo" || v == "redo" { if play::ON { err.append("stop first\n"); } else { for k in clamp(edit::num(rest, 1.0) as int, 1, 100) { if !(if v == "undo" { edit::undo() } else { edit::redo() }) { break; } DIRTY=true; } } }
+		else if v == "save" { if play::ON { err.append("stop first\n"); } else { var target=copy(DOC); if rest.len>0 { if !inside(rest) { err.append("Invalid save path\n"); continue; } into(target,rest,".forge"); } if save_as(target[..]) { var f = edit::leaf(DOC[..]); out.append(str("saved ", f[..], "\n")); } else { err.append("could not save\n"); } } }
 		else if v == "load" { opened(rest, sel, err); if err.len==0 { let _v=takes::recall(cam); } }
 		else if v == "levels" { levels(rest, sel, out, err); }
 		else if v == "template" { let c, d = edit::token(rest, 0); let g, h = edit::token(rest, d); let i = if h > g { edit::find_name(rest[g..h]) } else { -1 }; var p byte[>..] = []; var had byte[>..] = []; into(p, rest[c..d], ".forge"); if play::ON { err.append("stop first\n"); } else if d == c || !inside(rest[c..d]) || h > g && i < 0 { err.append("template File [Thing]\n"); } else if read_file(p[..], had) && !starts_with(had[..], "# forge template") { err.append(str(rest[c..d], ".forge is a scene, pick another name\n")); } else { let ok = if i >= 0 { lang::save_one(p[..], edit::E[i].id) } else { lang::save_file(p[..]) }; had.clear(); if ok && read_file(p[..], had) && write_file(p[..], str("# forge template", had[13..])[..]) { out.append(str("saved, use gen ", rest[c..d], " Name at=x,y,z\n")); } else { err.append("could not save\n"); } } }

@@ -1,0 +1,69 @@
+use std
+into projects_test.amni
+```amni
+import std;
+import os;
+import proc;
+import gfx;
+import edit.scene;
+import edit.lang;
+import edit.agent;
+import edit.projects;
+import edit.kits;
+import edit.gallery;
+import edit.view;
+import edit.play;
+var CAM=edit::Cam { eye:float3 { 9.0,7.0,14.0 },target:float3 { 0.0,0.5,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.9,w:1280.0,h:720.0 };
+var SEL= -1;
+fn check(ok bool,t const byte[:]) { if !ok { print("FAIL ",t); exit(1); } print("PASS ",t); }
+fn main() {
+	for phrase,k in ["extrude a hollow tower","particle fireworks","paint foliage","blueprint circuit","PBR texture","pose a hand","cinematic timeline","HUD widgets","sculpt mountains","camera bookmarks","quad viewports"] { check(gallery::suggest(phrase)==k,phrase); }
+	check(gallery::suggest("race in snow for 5 laps")== -1 && contains(gallery::advice("race in snow for 5 laps")[..],"racer"),"template fallback with options");
+	check(gallery::suggest("do not sculpt a valley")<0 && gallery::suggest("unknown words")<0 && gallery::suggest("material logic")<0,"abstain on negative, unknown and tied samples");
+	forge::PAUSED=true; let n=edit::CUR; forge::run("projectidea build a particle emitter",-1,"",CAM,SEL); check(edit::CUR==n && edit::E.len==0,"agent project suggestion is read only"); forge::PAUSED=false;
+	let t=time_ns(); var count=0; for i in 10000 { if gallery::suggest("sculpt a landscape with hills")==8 { count+=1; } }
+	check(count==10000,"offline project drafts"); print(count," local project suggestions, ",(time_ns()-t)/10000," ns per warm query");
+	var input byte[>..]=[]; arg(1,input); check(input.len>1 && !file_exists(input[..]) && make_dir(input[..]),"unused test root"); let root=proc::realpath(input[..]); if root.len<2 { exit(1); }
+	let first=str(root[..],"/work.forge"); let bad=str(root[..],"/bad.forge");
+	forge::open_doc(first[..]); forge::run("+ cube Original\nsave\n+ sphere Keep", -1,"",CAM,SEL);
+	check(forge::DIRTY && file_exists(first[..]) && edit::find_name("Keep")>=0 && write_file(bad[..],"+ model Bad poly:0,10,0"),"dirty scene and invalid target");
+	let steps=edit::CUR; var err byte[>..]=[]; forge::opened("bad",SEL,err);
+	check(err.len>0 && forge::DOC[..]==first[..] && forge::DIRTY && edit::CUR==steps && edit::find_name("Keep")>=0,"invalid open keeps current scene, path and undo history");
+	forge::run("save\nundo",-1,"",CAM,SEL); check(forge::DIRTY && edit::find_name("Keep")<0,"undo after save marks document dirty");
+	forge::run("save missing/folder/game",-1,"",CAM,SEL); check(forge::DOC[..]==first[..] && forge::DIRTY,"failed Save As keeps the path");
+	check(forge::backup() && forge::has_draft(first[..]),"snapshot after undo");
+	forge::run("+ sphere Temp",-1,"",CAM,SEL); err.clear(); check(forge::switch_doc(first[..],SEL,err,true) && forge::DIRTY && edit::find_name("Original")>=0 && edit::find_name("Keep")<0 && edit::find_name("Temp")<0,"recover exact scene");
+	check(forge::switch_doc(first[..],SEL,err) && edit::find_name("Keep")>=0 && forge::has_draft(first[..]),"recovery leaves saved version intact");
+	check(forge::save_as(first[..]) && !forge::has_draft(first[..]),"explicit save retires the recovery file");
+	var files byte[..64][>..]=[]; forge::scenes(files); var seen=false; for item in files { if item[..]=="work" { seen=true; } } check(seen,"scene list keeps the last character");
+	projects::HOME=str(root[..],"/First Use/Workspace/Library"); check(projects::ready() && is_dir(projects::HOME[..]),"nested library path at first launch");
+	projects::HOME=str(root[..],"/My Projects"); check(projects::ready() && !projects::valid("../escape") && !projects::valid("bad/name") && !projects::valid("  ") && projects::valid("Night Run"),"project folder validation");
+	check(!projects::create("Broken",-1,"unknown",SEL) && forge::DOC[..]==first[..] && !file_exists(str(projects::HOME[..],"/Broken")[..]),"unknown starter makes no folder");
+	for item,i in gallery::SCENES {
+		check(projects::create(item.title,i,"",SEL) && edit::E.len>0 && file_exists(forge::DOC[..]) && !forge::DIRTY,item.title);
+		var src byte[>..]=[]; check(read_file(forge::DOC[..],src) && src[..]==item.source,"sample copied exactly");
+	}
+	let doc=copy(forge::DOC); check(!projects::create("Sunspire",0,"",SEL) && forge::DOC[..]==doc[..],"existing project protected");
+	check(projects::unique("Sunspire")[..]=="Sunspire 2" && projects::pin(0),"suggest next project and pin");
+	for item in kits::GAMES { check(projects::create(item.title,-1,item.name,SEL) && ends_with(forge::DOC[..],"/scene.forge") && edit::E.len>0,item.title); }
+	check(projects::create("Night Run",-1,"racer theme=snow laps=5 | puzzle",SEL),"connected templates");
+	var data byte[>..]=[]; check(read_file(forge::DOC[..],data) && contains(data[..],"theme=snow") && contains(data[..],"laps=5") && contains(data[..],">Level2") && file_exists(str(forge::ROOT[..],"/Level2.forge")[..]),"linked levels and options persist");
+	projects::refresh(); let at=projects::index(doc[..]); check(at>=0 && projects::LIST[at].pinned && projects::LIST[0].title[..]=="Night Run","pins and recent order persist");
+	let parent=edit::folder(doc[..]); check(projects::open(parent[..],SEL) && forge::DOC[..]==doc[..] && projects::LIST[0].pinned,"reopen by folder");
+	forge::run("+ cube Unsaved",-1,"",CAM,SEL); check(forge::backup(),"save draft without changing project");
+	check(projects::open(first[..],SEL) && projects::open(doc[..],SEL,true) && edit::find_name("Unsaved")>=0 && forge::DIRTY,"recover after switching roots");
+	check(projects::open(doc[..],SEL) && edit::find_name("Unsaved")<0,"original stays independent");
+	var unchanged byte[>..]=[]; check(read_file(doc[..],unchanged) && unchanged[..]==gallery::SCENES[gallery::SCENES.len-1].source,"original sample preserved");
+	check(gfx::open_headless(71,71),"project preview device"); play::SHUT=true; editview::sky(); editview::size(917,553);
+	forge::run("+ sphere Uncommitted",-1,"",CAM,SEL); let actor=SEL; let count_=edit::E.len; let step=edit::CUR;
+	check(projects::try_game(3,"",SEL) && edit::find_name("Core")>=0 && play::PREVIEW && forge::PAUSED,"preview isolates editor and pauses agent edits");
+	play::start(CAM,forge::DOC[..]); play::press("F"); play::press("F"); play::press("R"); play::press("F");
+	check(play::WON,"win reactor in project preview"); play::keep_game("trial"); check(!file_exists(str(forge::ROOT[..],"/trial.save")[..]),"preview cannot write a save slot");
+	projects::restore(SEL);
+	check(!play::ON && !play::PREVIEW && !forge::PAUSED && forge::DIRTY && SEL==actor && edit::CUR==step && edit::E.len==count_ && edit::find_name("Uncommitted")>=0 && forge::DOC[..]==doc[..],"return to previous document and selection");
+	check(edit::undo() && edit::find_name("Uncommitted")<0 && edit::redo(),"preview preserves undo and redo");
+	check(projects::try_game(-1,"racer theme=snow laps=5",SEL),"customized template preview"); projects::restore(SEL);
+	check(!projects::try_game(-1,"racer theme=invalid",SEL) && !projects::TRIAL && SEL==actor && edit::E.len==count_,"invalid preview rolls back");
+	editview::reset(); gfx::close();
+}
+```

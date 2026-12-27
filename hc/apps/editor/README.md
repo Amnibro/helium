@@ -10,9 +10,27 @@ A game editor and engine in one window. You build with the mouse, your AI agent 
 hc hc/apps/editor/editor.amni
 ```
 
-Pick a starter game, press **F5** to play and **Escape** to stop. Your scene goes back to how it was when play ends.
+## Project library
 
-In **New**, type `Race cars in the snow for 5 laps` and press **Suggest**. Check the proposed game, theme and settings before pressing **Create game**. The same request in the command field starts with `idea` and prints `new racer theme=snow laps=5` for review.
+Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
+
+- **Samples** contains eleven playable scenes. Choose Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
+- **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
+- **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
+- For a local suggestion, enter `wire a reactor circuit` or `race in the snow for 5 laps`. **Suggest project** selects a sample or template for review. The read-only agent command `projectidea` uses the same on-device classifier. No remote model call is required.
+
+### Protecting work
+
+Switching projects with unsaved changes offers **Save and continue**, **Keep recovery copy and continue** or **Cancel**. The desktop editor checks for unsaved changes every 17 seconds outside Play and open editing transactions. It also attempts a recovery copy on normal exit. Open **Projects** and choose **Recover unsaved changes** to inspect a draft. Save explicitly to update the scene and retire its recovery copy. A recovery file is a single local snapshot of scene data. It excludes external asset files and undo history.
+
+The project index is `.forge-projects` in the library folder. The recovery and image files for `scene.forge` sit next to the scene as `.scene.forge.recovery` and `.scene.forge.preview.png`.
+
+## Starting a game
+
+Press **F5** in the editor to play and **Escape** to stop. Your scene goes back to how it was when play ends.
+
+In **New**, type `Race cars in the snow for 5 laps` and press **Suggest project**. Check the proposed game, theme and settings before pressing **Create project**. The same request in the command field starts with `idea` and prints `new racer theme=snow laps=5` for review.
 
 Suggestions run on your CPU. Forge builds a small word classifier from the game titles and [English examples](../../lib/edit/kits/ideas.txt). It uses Helium's signed 8-bit linear layer to rank games and themes separately. A second pass reads supported counts such as laps, gems and houses. Unknown words are ignored. A tie or a weak match asks for a clearer goal. It can select built-in games and settings. It cannot invent a new mechanic. There is no network request or API fee for this step. A separate agent can still bill for its own model use.
 
@@ -44,7 +62,7 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 | Ctrl+B | Open or close the Content Browser |
 | Output Log | Run commands, read results or pause agent edits |
 
-The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
+The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Use the same preview binary with `hc/apps/editor/gallery.png samples` to render the sample gallery. Rebuild the editor to embed the new images.
 
 ## Model a playable mesh
 
@@ -131,7 +149,7 @@ Press **Shift+Space** over the level to switch between a single viewport and fou
 
 ## Support the developer
 
-Choose **Support the Developer** in the status bar to see the local supporter leaderboard. **Support on Ko-fi** opens [Anthony’s Ko-fi page](https://ko-fi.com/amnibro) in the system browser. **Copy link** copies its address. Use **Close** or Escape to return to the editor. Search by display name or page through the rankings. To opt in, include “Credit me as” and a display name in your Ko-fi message. Approved names appear after a rebuild.
+Choose **Support the Developer** in the project library or editor status bar to see the local supporter leaderboard. **Support on Ko-fi** opens [Anthony’s Ko-fi page](https://ko-fi.com/amnibro) in the system browser. **Copy link** copies its address. Use **Close** or Escape to return to the editor. Search by display name or page through the rankings. To opt in, include “Credit me as” and a display name in your Ko-fi message. Approved names appear after a rebuild.
 
 The editor embeds `leaderboard.txt` at build time. It lists approved display names ranked by contribution count. Tied counts share a rank. To refresh the list, copy the generated file from the Amni-Scient site’s `offline-app` directory and rebuild the editor.
 
@@ -496,6 +514,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Build `hc build hc/test/edit/projects_test.amni -o projects-test` and run `./projects-test unused-directory`. Use a fresh writable destination for each run. The checks create independent sample and template projects, exercise recovery and validate play previews on a headless GPU.
 
 Build `hc/test/edit/surface_test.amni` and run the executable with an unused file prefix in an empty scratch folder and the path to `hc/apps/editor/Crucible.forge`. The test writes a scene, four PNGs and a project subfolder. It checks graph validation, undo, library operations, texture caching, rendering and the playable objective. Pass `offline` as the sole argument to run just the local classifier tests.
 

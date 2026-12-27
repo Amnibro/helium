@@ -1,0 +1,292 @@
+use std
+into hub.amni
+```amni
+namespace hub;
+import std;
+import os;
+import math;
+import gfx;
+import gfx.codec_png;
+import gfx.sdf_font;
+import ui;
+import edit.scene;
+import edit.lang;
+import edit.agent;
+import edit.kits;
+import edit.idea;
+import edit.studio;
+import edit.catalog;
+import edit.projects;
+import edit.gallery;
+import edit.thanks;
+import edit.browser;
+import edit.desk;
+let NAV=["Samples","Templates","Projects","Pinned"]; let GLYPH=["layers","grid","folder","star"];
+var OPEN=false; var TAB=0; var SELECT=0; var MATCH int[>..]=[]; var FILTER byte[>..]=[]; var NAME byte[>..]=[]; var PATH byte[>..]=[];
+var PICK=0; var LOOK_=0; var KS lang::Knob[>..]=[]; var CHAIN byte[>..]=[]; var READY=false; var CONFIRM=false; var PLAY=false; var RESTORE=false; var DIRECT=true; var MANUAL=false; var MODE=0; var ALERT byte[>..]=[]; var EXISTING=false;
+var GALLERY=gfx::Texture { 0 }; var STARTERS=gfx::Texture { 0 };
+struct Cover { id int, t gfx::Texture, w int, h int }
+var CACHE Cover[>..]=[]; var BUDGET=0;
+fn game_line() byte[>..] { var t = lang::copied(kits::GAMES[PICK].name); for k in KS { let q = if find(k.v[..], " ") >= 0 { "\"" } else { "" }; t.append(str(" ", k.k[..], "=", q, if k.k[..] == "theme" { kits::THEMES[LOOK_] } else { k.v[..] }, q)); } t }
+fn pick_game(k int) { PICK = k; KS.clear(); lang::pairs(kits::knobs(kits::GAMES[k].name), KS); for q in KS { for t, j in kits::THEMES { if q.k[..] == "theme" && q.v[..] == t { LOOK_ = j; } } } }
+var PROMPT byte[>..] = []; var HINT byte[>..] = [];
+fn suggest_game() {
+	let example=gallery::suggest(PROMPT[..]); if example>=0 { TAB=0; FILTER.clear(); choose(example); HINT.append("Play the preview or create an editable copy."); return; }
+	var g = idea::infer(trim(PROMPT[..])); HINT.clear(); if g.game < 0 { HINT.append("Name one goal, like racing cars or finding clues."); return; }
+	FILTER.clear(); TAB=1; choose(g.game); lang::pairs(g.options[..], KS); if g.theme >= 0 { LOOK_ = g.theme; }
+	HINT.append("Check the template settings before creating your project.");
+}
+fn proper(n const byte[:]) byte[>..] { var o byte[>..] = []; for c, k in n { o.push(if k == 0 && c >= 97 && c <= 122 { c - 32 } else { c }); } o }
+fn atlas(raw const byte[:], wide int, high int) gfx::Texture {
+	var px byte[>..] = []; let w,h,ok = codec_png::decode(raw,px);
+	if ok && w==wide && h==high { return atlas_raw(px[..],w,h); }
+	gfx::Texture { 0 }
+}
+fn atlas_raw(px const byte[:],w int,h int) gfx::Texture {
+	let t=gfx::texture2d(w,h); if gfx::update_texture(t,px) { return t; } gfx::release(t);
+	gfx::Texture { 0 }
+}
+fn brand(c ui::Context,wide bool,active bool) bool {
+		let s,r=ui::widget(c); if s==0 { return false; } if active && s==1 { studio::solid(c,r,5.0,studio::HOT); } let x = r.x+17.0; let y = r.y+17.0;
+		for j in 3 { let u = x-j as f32*3.0; let v = y+j as f32*8.0-11.0; let a = u+15.0-j as f32*5.0; let col = studio::rgb(if j == 0 { studio::TEAL } else if j == 1 { studio::BLUE } else { 0x458aff }); ui::fill_triangle(c,u-5.0,v,a,v,a-4.0,v+5.0,col); ui::fill_triangle(c,u-5.0,v,u-9.0,v+5.0,a-4.0,v+5.0,col); }
+		if wide { studio::text(c,r,41.0,"Helium Forge",studio::TEXT,17.0); }
+	active && studio::pressed(c,s)
+}
+fn clear() { for item in CACHE { if item.t.id>0 { gfx::release(item.t); } } CACHE.clear(); }
+fn close() { OPEN=false; CONFIRM=false; READY=false; }
+fn done() { clear(); if GALLERY.id>0 { gfx::release(GALLERY); } if STARTERS.id>0 { gfx::release(STARTERS); } }
+fn picture(path const byte[:]) byte[>..] { str(edit::folder(path)[..],"/.",edit::leaf(path)[..],".preview.png") }
+fn thumbnail(id int) int {
+	for item,i in CACHE { if item.id==id { return i; } }
+	if BUDGET<=0 || CACHE.len>=127 { return -1; }
+	var image=Cover { id,gfx::Texture { 0 },0,0 }; let path=picture(projects::LIST[id].path[..]); var data byte[>..]=[]; var px byte[>..]=[];
+	if read_file_range(path[..],0,25,data) && data.len==25 && data[16]==0 && data[17]==0 && data[18]<3 && data[20]==0 && data[21]==0 && data[22]<5 {
+		BUDGET-=1; data.clear(); if read_file_range(path[..],0,3770000,data) { let w,h,ok=codec_png::decode(data[..],px); if ok { image.t=atlas_raw(px[..],w,h); image.w=w; image.h=h; } }
+	}
+	let k=CACHE.len; CACHE.push(image); k
+}
+fn title(k int) byte[>..] {
+	if k<0 { str("") } else if TAB==0 { str(gallery::SCENES[k].title) } else if TAB==1 { str(kits::GAMES[k].title) } else { copy(projects::LIST[k].title) }
+}
+fn key(k int) byte[>..] {
+	if k<0 { str("") } else if TAB==0 { str(gallery::SCENES[k].key) } else if TAB==1 { str(kits::GAMES[k].name) } else { copy(projects::LIST[k].key) }
+}
+fn mode(k int) int {
+	let tag=key(k); for s in gallery::SCENES { if tag[..]==s.key { for label,j in desk::MODES { if label==s.mode { return j; } } } } desk::LEVEL
+}
+fn choose(k int) {
+	SELECT=k; ALERT.clear(); HINT.clear(); MANUAL=false; NAME.clear(); if k<0 { return; }
+	if TAB==1 { pick_game(k); } if TAB<2 { NAME=projects::unique(title(k)[..]); }
+}
+fn filter() {
+	MATCH.clear(); let q=catalog::fold(trim(FILTER[..])); var found=false;
+	for k in if TAB==0 { gallery::SCENES.len } else if TAB==1 { kits::GAMES.len } else { projects::LIST.len } {
+		if TAB==3 && !projects::LIST[k].pinned { continue; }
+		if q.len>0 {
+			let extra=if TAB==0 { str(gallery::SCENES[k].mode," ",gallery::SCENES[k].about) } else if TAB==1 { str(kits::GAMES[k].about) } else { copy(projects::LIST[k].path) };
+			if !contains(catalog::fold(str(title(k)[..]," ",key(k)[..]," ",extra[..])[..])[..],q[..]) { continue; }
+		}
+		MATCH.push(k); found=found || k==SELECT;
+	}
+	if !found { choose(if MATCH.len>0 { MATCH[0] } else { -1 }); }
+}
+fn page(k int) { TAB=k; FILTER.clear(); SELECT= -1; filter(); }
+fn show(tab int,existing bool) {
+	projects::configure(); projects::refresh(); clear(); CHAIN.clear(); PATH.clear(); PROMPT.clear(); ALERT.clear(); HINT.clear(); OPEN=true; EXISTING=existing;
+	READY=false; CONFIRM=false; page(if tab<0 { if projects::LIST.len>0 { 2 } else { 0 } } else { tab });
+}
+fn browse(path const byte[:]) { PATH=lang::copied(path); MANUAL=true; ALERT.clear(); }
+fn request(play bool,restore bool,manual bool=false) {
+	if !manual && SELECT<0 { return; }
+	PLAY=play; RESTORE=restore; MANUAL=manual; ALERT.clear(); CONFIRM=forge::DIRTY; READY= !CONFIRM;
+}
+fn apply(sel int&) bool {
+	READY=false; CONFIRM=false; MODE=if DIRECT && !MANUAL { mode(SELECT) } else { desk::LEVEL };
+	var ok=false;
+	if MANUAL || TAB>=2 {
+		let target=if MANUAL { copy(PATH) } else { copy(projects::LIST[SELECT].path) };
+		ok=projects::open(target[..],sel,RESTORE);
+	} else {
+		var line byte[>..]=[]; if TAB==1 { if CHAIN.len>0 { line.append(CHAIN[..]); line.append(" | "); } line.append(game_line()); }
+		ok=projects::create(NAME[..],if TAB==0 { SELECT } else { -1 },line[..],sel);
+	}
+	if !ok { ALERT=copy(projects::ERROR); return false; }
+	close(); true
+}
+fn keys(busy bool) {
+	if gfx::key_pressed("Escape") { if CONFIRM { CONFIRM=false; } else if EXISTING { close(); } return; }
+	if busy || CONFIRM || MATCH.len<1 { return; }
+	if gfx::key_pressed("Left") || gfx::key_pressed("Right") {
+		for k,i in MATCH { if k==SELECT { choose(MATCH[(i+MATCH.len+(if gfx::key_pressed("Left") { -1 } else { 1 }))%MATCH.len]); break; } }
+	}
+}
+fn crop(c ui::Context,r ui::Rect,t gfx::Texture,k int,w int,h int,cols int,rows int) {
+	if t.id==0 || r.w<1.0 || r.h<1.0 || h==0 || w==0 { return; }
+	let sw=clamp((r.w/r.h*h as f32) as int,1,w); let sh=clamp((r.h/r.w*w as f32) as int,1,h);
+	let box=ui::rect(k%cols*w+(w-sw)/2,k/cols*h+(h-sh)/2,sw,sh); ui::draw_image(c,r,ui::subimage_id(t.id,(w*cols) as u16,(h*rows) as u16,box),studio::rgb(0xffffff));
+}
+fn cover(c ui::Context,r ui::Rect,k int) {
+	if TAB>=2 { let i=thumbnail(k); if i>=0 && CACHE[i].t.id>0 { let p=CACHE[i]; crop(c,r,p.t,0,p.w,p.h,1,1); return; } }
+	let tag=key(k); for item,j in gallery::SCENES { if tag[..]==item.key { crop(c,r,GALLERY,j,gallery::WIDTH,gallery::HEIGHT,gallery::COLS,gallery::rows()); return; } }
+	for game,j in kits::GAMES { if tag[..]==game.name { crop(c,r,STARTERS,j,420,189,3,(kits::GAMES.len+2)/3); return; } }
+	let a=studio::rgb(0x153f51); let b=studio::rgb(0x25345c); ui::fill_rect_multi_color(c,r,a,b,b,a);
+	for j in 13 { let x=r.x+r.w*(j as f32+1.0)/15.0; ui::stroke_line(c,x,r.y,x,r.y+r.h,1.0,studio::rgb(0x284960)); }
+	let x=r.x+r.w*0.5; let y=r.y+r.h*0.37; studio::icon(c,x,y,"cube",studio::TEAL);
+}
+fn accent(k int) int { if TAB==1 { studio::BLUE } else if TAB>=2 && projects::LIST[k].draft { studio::AMBER } else { desk::COLORS[mode(k)] } }
+fn badge(k int) byte[>..] {
+	if TAB==1 { return str("Game template"); } if TAB>=2 && projects::LIST[k].draft { return str("Recovery available"); }
+	if TAB>=2 && projects::LIST[k].key.len==0 { return str("Local project"); } str(desk::MODES[mode(k)])
+}
+var TRIGGER=false; var HEAD byte[>..]=[]; var HX=0.0 as f32; var HY=0.0 as f32; var HW=0.0 as f32; var HS=0.0 as f32;
+fn heading(t gfx::Texture,w int,h int) {
+	if HEAD.len==0 || HW<1.0 { return; } var vs TextVtx[>..]=[]; let size=min(HS,HS*HW/max(1.0 as f32,sdf_text_w(HEAD[..],HS)));
+	sdf_text(vs,HX,HY+1.0,size,HEAD[..],[255,255,255,255],0,false); sdf_draw(t,w,h,vs);
+}
+fn preview(sel int&) bool {
+	TRIGGER=false; if TAB>1 || SELECT<0 { return false; }
+	let plan=if TAB==1 { game_line() } else { str("") };
+	if !projects::try_game(if TAB==1 { -1 } else { SELECT },plan[..],sel) { ALERT=str("Cannot preview the current settings."); return false; }
+	OPEN=false; true
+}
+fn location(c ui::Context,p const byte[:]) {
+	let dir=edit::leaf(p); let s,r=ui::widget(c); if s==0 { return; }
+	studio::icon(c,r.x+13.0,r.y+r.h*0.5,"folder",studio::SOFT); let short_=str(".../",dir[..]);
+	studio::text(c,r,31.0,if ui::text_width(ui::font(c),p)>r.w-33.0 { short_[..] } else { p },studio::SOFT,14.0);
+}
+fn hero(c ui::Context,height int) {
+	ui::layout_row_dynamic(c,height as f32,1); let s,r=ui::widget(c); if s==0 { return; }
+	if SELECT<0 {
+		studio::solid(c,r,7.0,0x1b293a); studio::icon(c,r.x+31.0,r.y+39.0,"folder",studio::BLUE);
+		studio::text(c,r,25.0,if FILTER.len>0 { "No matching titles" } else if TAB==3 { "Pin a project to keep it here" } else { "Your first project starts here" },studio::TEXT,23.0); return;
+	}
+	cover(c,r,SELECT); let color=accent(SELECT); let base=r.y+r.h;
+	let dark=ui::Color { 5,11,23,251 }; let clear_=ui::Color { 7,15,27,0 }; ui::fill_rect_multi_color(c,studio::box(r.x,r.y+r.h*0.21,r.w,r.h*0.79),clear_,clear_,dark,dark);
+	let wide=r.w>573.0; let high=height>211; let tx=if wide { 29.0 as f32 } else { 17.0 as f32 };
+	let label=badge(SELECT); let chip=studio::box(r.x+tx,r.y+tx-3.0,ui::text_width(ui::font(c),label[..])+53.0,29.0);
+	ui::fill_rect(c,chip,5.0,ui::Color { 9,15,25,221 }); studio::icon(c,chip.x+17.0,chip.y+15.0,if TAB==1 { "grid" } else { desk::ICONS[mode(SELECT)] },color); studio::text(c,chip,33.0,label[..],studio::TEXT,14.0);
+	let y=base-(if high { 97.0 } else { 59.0 });
+	HEAD=title(SELECT); HX=r.x+tx; HY=y+3.0; HW=r.w-2.0*tx; HS=if wide { 25.0 } else { 19.0 };
+	if TAB<2 {
+		let button=studio::box(r.x+r.w-tx-149.0,chip.y,149.0,35.0); let hot=ui::input_is_mouse_hovering_rect(c,button);
+		ui::fill_rect(c,button,5.0,if hot { studio::rgb(studio::TEAL) } else { ui::Color { 7,17,29,231 } });
+		let ink=if hot { 0x0a2b2d } else { studio::TEAL }; studio::icon(c,button.x+21.0,button.y+17.0,"play",ink); studio::text(c,button,41.0,"Play preview",if hot { ink } else { studio::TEXT },15.0);
+		if hot && studio::pressed(c,s) { TRIGGER=true; }
+	}
+	if high {
+		let about=if TAB==0 { str(gallery::SCENES[SELECT].about) } else if TAB==1 { str(kits::GAMES[SELECT].about) } else { copy(projects::LIST[SELECT].path) };
+		studio::text(c,studio::box(r.x,base-47.0,r.w-17.0,27.0),tx,about[..],0xdce5f3,14.0);
+	}
+	studio::solid(c,studio::box(r.x,base-3.0,r.w,3.0),0.0,color);
+}
+fn grid(c ui::Context,w int,h int) {
+	let cols=clamp((w+37)/213,2,5); let big=clamp(min(h*47/100,w*43/100),143,477); hero(c,big);
+	let filled=FILTER.len>0; studio::layout(c,45.0,[0,if w>573 { 245 } else { 151 },if filled { 33 } else { -1 }]);
+	let s,r=ui::widget(c); if s>0 { studio::text(c,r,5.0,str(NAV[TAB],"   /   ",MATCH.len)[..],studio::TEXT,17.0); }
+	let was=vault::TYPING; if vault::search(c,FILTER,"Filter titles") { filter(); } vault::TYPING=was;
+	if filled && studio::tool(c,"","Clear") { FILTER.clear(); filter(); }
+	ui::layout_row_dynamic(c,max(99,h-big-55) as f32,1);
+	if ui::group_begin(c,str("Gallery",TAB)[..],0) {
+		if MATCH.len==0 {
+			ui::layout_row_dynamic(c,37.0,2); if studio::tool(c,"layers","See samples",true) { page(0); } if studio::tool(c,"plus","Start from a template") { page(1); }
+		} else {
+			ui::layout_row_dynamic(c,clamp(w/cols*47/100+55,117,205) as f32,cols);
+			for k in MATCH {
+				let state,tile=ui::widget(c); if state==0 { continue; }
+				let card=studio::box(tile.x+3.0,tile.y+3.0,tile.w-7.0,tile.h-7.0); let active=k==SELECT; let color=accent(k);
+				studio::solid(c,card,5.0,if active { 0x203b54 } else if state==1 { studio::HOT } else { studio::FILL });
+				let box=studio::box(card.x+3.0,card.y+3.0,card.w-7.0,card.h-51.0); cover(c,box,k);
+				let title_=studio::box(card.x,card.y+card.h-47.0,card.w-5.0,25.0); studio::text(c,title_,11.0,title(k)[..],studio::TEXT,15.0);
+				let tag=studio::box(card.x,title_.y+23.0,card.w-7.0,19.0); studio::disc(c,tag.x+15.0,tag.y+9.0,7.0,color);
+				studio::text(c,tag,25.0,badge(k)[..],if active { color } else { studio::SOFT },13.0);
+				if active || state==1 { ui::stroke_rect(c,card,5.0,2.0,studio::rgb(if active { studio::TEAL } else { studio::SOFT })); }
+				if TAB>=2 && projects::LIST[k].pinned { vault::star(c,card.x+card.w-19.0,card.y+19.0,true); }
+				if studio::pressed(c,state) { choose(k); }
+			}
+		}
+		ui::group_end(c);
+	}
+}
+fn primary(c ui::Context,t const byte[:],key_ const byte[:]) bool {
+	let s,r=ui::widget(c); if s==0 { return false; }
+	studio::solid(c,r,5.0,if s==1 { 0x87f3d7 } else { studio::TEAL }); let x=max(13.0 as f32,(r.w-ui::text_width(ui::font(c),t)-27.0)*0.5);
+	studio::icon(c,r.x+x+7.0,r.y+r.h*0.5,key_,0x09252c); studio::text(c,r,x+27.0,t,0x09252c,15.0); studio::pressed(c,s)
+}
+fn section(c ui::Context,label const byte[:],key_ const byte[:]) {
+	ui::layout_row_dynamic(c,43.0,1); let s,r=ui::widget(c); if s==0 { return; }
+	studio::solid(c,studio::box(r.x,r.y,r.w,1.0),0.0,studio::EDGE); studio::icon(c,r.x+13.0,r.y+23.0,key_,studio::TEAL); studio::text(c,r,31.0,label,studio::TEXT,17.0);
+}
+fn field(c ui::Context,buf byte[>..]&,hint const byte[:]) int {
+	let bounds=ui::widget_bounds(c); let flags=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,buf,ui::FILTER_DEFAULT as int);
+	if buf.len==0 && flags&1==0 { studio::text(c,bounds,11.0,hint,studio::SOFT,14.0); } flags
+}
+fn setup(c ui::Context) {
+	if SELECT>=0 {
+		section(c,if TAB<2 { "New project" } else { "Project" },if TAB<2 { "plus" } else { "folder" });
+		if TAB<2 {
+			ui::layout_row_dynamic(c,21.0,1); studio::label(c,"","Project name",studio::SOFT);
+			ui::layout_row_dynamic(c,37.0,1); let _field=field(c,NAME,"Project name");
+			ui::layout_row_dynamic(c,39.0,1); location(c,projects::HOME[..]);
+		} else {
+			let it=projects::LIST[SELECT]; ui::layout_row_dynamic(c,31.0,1); studio::label(c,"cube",it.title[..],studio::TEAL);
+			ui::layout_row_dynamic(c,57.0,1); ui::label_wrap(c,it.path[..]);
+			ui::layout_row_dynamic(c,33.0,1); if studio::tool(c,"spark",if it.pinned { "Unpin" } else { "Pin project" },it.pinned) { if projects::pin(SELECT) { filter(); return; } ALERT=copy(projects::ERROR); }
+			if it.draft { ui::layout_row_dynamic(c,37.0,1); if studio::tool(c,"undo","Recover unsaved changes",true) { request(false,true); } }
+		}
+		let mode_=mode(SELECT); if mode_!=desk::LEVEL { ui::layout_row_dynamic(c,35.0,2); if studio::tool(c,"cube","Level",!DIRECT) { DIRECT=false; } if studio::tool(c,desk::ICONS[mode_],desk::MODES[mode_],DIRECT) { DIRECT=true; } }
+		ui::layout_row_dynamic(c,43.0,1); if primary(c,if TAB>=2 { "Open project" } else if TAB==1 && CHAIN.len>0 { "Create all levels" } else { "Create project" },if TAB<2 { "plus" } else { "folder" }) { request(false,false); }
+		ui::layout_row_dynamic(c,37.0,1); if studio::tool(c,"right",if TAB<2 { "Create and play" } else { "Open and play" },true) { request(true,false); }
+	}
+	if ALERT.len>0 { ui::layout_row_dynamic(c,53.0,1); ui::label_wrap(c,ALERT[..]); }
+	if TAB==1 && SELECT>=0 {
+		section(c,"Template settings","sliders");
+		for k in KS.len { if KS[k].k[..] == "theme" { ui::layout_row_dynamic(c, 28.0, 2); studio::label(c,"","Theme",studio::SOFT); if ui::combo_begin_label(c,proper(kits::THEMES[LOOK_])[..],float2 { 191.0,277.0 }) { ui::layout_row_dynamic(c, 24.0, 1); for t, j in kits::THEMES { if ui::combo_item_label(c, proper(t)[..], ui::TEXT_LEFT as int) { LOOK_ = j; } } ui::combo_end(c); } ui::layout_row_dynamic(c, 28.0, 1); continue; } let v, ok = parse_flt(KS[k].v[..]); if !ok { continue; } var x = v as f32 + 0.0001; let x0 = x; let whole = v == floor(v); if ui::property_float(c, proper(KS[k].k[..])[..], 0.0, x, max(100.0, v * 10.0) as f32, if whole { 1.0 } else { 0.1 }, if whole { 0.2 } else { 0.02 }) || x != x0 { var t byte[>..] = []; edit::short(t, if whole { round(x as real) } else { x as real }); KS[k].v = t[..min(t.len, 120)]; } }
+		if CHAIN.len>0 { ui::layout_row_dynamic(c,49.0,1); ui::label_wrap(c,CHAIN[..min(CHAIN.len,173)]); }
+		let queued=CHAIN.len>0; studio::layout(c,33.0,[0,if queued { 73 } else { -1 }]);
+		if studio::tool(c,"plus","Add another level") { let next=game_line(); if CHAIN.len>0 { CHAIN.append(" | "); } CHAIN.append(next[..]); }
+		if queued && studio::tool(c,"","Clear") { CHAIN.clear(); }
+	}
+	section(c,"Local draft","spark");
+	ui::layout_row_dynamic(c,37.0,1); let flags=field(c,PROMPT,"Race in the snow for 5 laps");
+	ui::layout_row_dynamic(c,35.0,1); if studio::tool(c,"spark","Suggest project",true) || flags&ui::EDIT_COMMITTED as int>0 { suggest_game(); filter(); }
+	ui::layout_row_dynamic(c,41.0,1); ui::label_wrap(c,if HINT.len>0 { HINT[..] } else { "Describe a game or an editing task. Suggestions run offline on your CPU." });
+	section(c,"Open from disk","folder");
+	ui::layout_row_dynamic(c,37.0,1); let path=field(c,PATH,"Drop a .forge file or enter a path");
+	ui::layout_row_dynamic(c,33.0,1); if studio::tool(c,"folder","Open scene") || path&ui::EDIT_COMMITTED as int>0 { request(false,false,true); }
+	if TAB<2 && projects::LIST.len>0 {
+		section(c,"Recent projects","layers"); ui::layout_row_dynamic(c,33.0,1);
+		for j in min(5,projects::LIST.len) { let item=projects::LIST[j]; if studio::tool(c,if item.draft { "undo" } else { "cube" },item.title[..]) { page(2); choose(j); break; } }
+	}
+}
+fn confirm_changes(c ui::Context,w int,h int) {
+	let width=min(w-31,533); if ui::begin(c,"Unsaved scene",ui::rect((w-width)/2,(h-295)/2,width,295),ui::WINDOW_BORDER as int) {
+		section(c,"Save before switching projects?","save");
+		ui::layout_row_dynamic(c,43.0,1); ui::label_wrap(c,str(edit::leaf(forge::DOC[..])[..]," has unsaved edits. Keep a recovery copy to leave the saved file unchanged.")[..]);
+		ui::layout_row_dynamic(c,41.0,1);
+		if primary(c,"Save and continue","save") { let p=copy(forge::DOC); if forge::save_as(p[..]) { READY=true; } else { ALERT=str("Save failed. Your scene is still open."); } }
+		if studio::tool(c,"layers","Keep recovery copy and continue",true) { if forge::backup() { READY=true; } else { ALERT=str("Could not create a recovery copy."); } }
+		if studio::tool(c,"left","Cancel") { CONFIRM=false; ALERT.clear(); }
+		studio::label(c,"",ALERT[..],studio::AMBER);
+	} ui::end(c);
+}
+fn display(c ui::Context,w int,h int) {
+	HEAD.clear(); studio::LOCK=false; studio::TIP.clear(); BUDGET=2;
+	if CONFIRM { confirm_changes(c,w,h); return; }
+	if GALLERY.id==0 { GALLERY=atlas(embed_file("../../apps/editor/gallery.png"),gallery::WIDTH*gallery::COLS,gallery::HEIGHT*gallery::rows()); }
+	if STARTERS.id==0 { STARTERS=atlas(embed_file("../../apps/editor/starters.png"),420*3,189*((kits::GAMES.len+2)/3)); }
+	let large=w>1037; let flags=ui::WINDOW_NO_SCROLLBAR as int; let gap=if large { 17 } else { 7 }; let aside=clamp(w/4,271,391); let ww=w-aside-gap*3;
+	if ui::begin(c,"Project library",ui::rect(0,0,w,63),flags) {
+		studio::layout(c,49.0,[if large { 187 } else { 55 },119,127,111,95,0,if large { 201 } else { 95 },if EXISTING { 93 } else { -1 }]); let _logo=brand(c,large,false);
+		for name,i in NAV { let state,r=ui::widget(c); if state==0 { continue; } let active=TAB==i; let color=if active { studio::TEAL } else if state==1 { studio::TEXT } else { studio::SOFT };
+			if active || state==1 { studio::solid(c,r,5.0,if active { 0x1c343b } else { studio::FILL }); }
+			if active { studio::solid(c,studio::box(r.x+7.0,r.y+r.h-3.0,r.w-13.0,3.0),1.0,color); }
+			if i==3 { vault::star(c,r.x+17.0,r.y+25.0,active); } else { studio::icon(c,r.x+17.0,r.y+25.0,GLYPH[i],color); }
+			studio::text(c,r,35.0,name,color,15.0); if studio::pressed(c,state) { page(i); }
+		}
+		studio::label(c,"","",studio::TEXT); thanks::heading(c,large,true);
+		if EXISTING && studio::tool(c,"left","Editor") { close(); }
+	} ui::end(c);
+	if ui::begin(c,"Gallery",ui::rect(gap,75,ww,h-75-gap),flags) { grid(c,ww-17,h-87-gap); } ui::end(c);
+	if ui::begin(c,"Setup",ui::rect(gap*2+ww,75,aside,h-75-gap),ui::WINDOW_BORDER as int) { setup(c); } ui::end(c);
+}
+```
