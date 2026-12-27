@@ -15,6 +15,7 @@ import edit.acoustics;
 import edit.scene;
 import edit.takes;
 import edit.joints;
+import edit.motor;
 import edit.pins;
 import edit.view;
 import edit.lang;
@@ -175,14 +176,14 @@ fn start(cam edit::Cam, doc const byte[:]) {
 	if ON { return; } acoustics::close(); close_study(); edit::OMIT.clear(); NOW.clear(); KEEP.clear(); lang::BAG.clear(); lang::VARS.clear(); DOC.clear(); DOC.append(doc); edit::shelve(KEPT); CAM = cam; ON = true; begin();
 }
 fn begin() {
-	plumes::enter(false); plumes::clear(); joints::game(true); takes::start();
+	plumes::enter(false); plumes::clear(); joints::game(true); motor::game(true); takes::start();
 	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); PROGRAMS.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
 	open_world(); editview::STILL = false; editview::sync(); editview::STILL = true;
 	plant_shapes();
 	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && !takes::bookmark(e) && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } pulses();
 }
 fn wipe() { takes::release(CAM); takes::finish(); acoustics::close(); physics::destroy(W); ACTS.clear(); }
-fn stop() { if !ON { return; } wipe(); plumes::clear(); joints::game(false); ON = false; editview::STILL = false; HELD = false; edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
+fn stop() { if !ON { return; } wipe(); plumes::clear(); joints::game(false); motor::game(false); ON = false; editview::STILL = false; HELD = false; edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
 fn kept(all const lang::Var[:], name const byte[:]) bool { for v in all { if v.name[..] == name { return true; } } false }
 fn passing(n const byte[:]) bool { n == "time" || n == "win" || n == "lose" || n == "speed" }
 fn again(file const byte[:]) {
@@ -345,6 +346,7 @@ fn tick() {
 	for k in ACTS.len { if ACTS[k].dyn && ACTS[k].live { let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let t = physics::transform(ACTS[k].body); let s = edit::placed(edit::E[i], -1, edit::world(ACTS[k].id)).s; settle(i, linalg::compose(t.p, linalg::Quat { t.q.x, t.q.y, t.q.z, t.q.w }, s)); if t.p.y < -100.0 { edit::E[i].props = ""; kill(ACTS[k].id); } } }
 	for h in physics::contact_hit_events(W) { let a = physics::user_data(physics::body(h.shape_a)) as int; let b = physics::user_data(physics::body(h.shape_b)) as int; for s in 2 { let x = if s == 0 { a } else { b }; let y = if s == 0 { b } else { a }; let k = act(x); if k >= 0 && T >= ACTS[k].wait { let i = edit::idx(x); if i >= 0 && edit::has(props(i), "hit") { ACTS[k].wait = T + 0.2; fire(x, "hit", y); } } } }
 	if TICK % 7 == 1 { let g = edit::idx(ME); lang::SEES.clear(); lang::SEES.resize(edit::NEXT + 1, false); for a in ACTS { let i = edit::idx(a.id); if i >= 0 && g >= 0 && edit::has(props(i), "when") && find(props(i), "see") >= 0 { lang::SEES[a.id] = sight(i, g); } } }
+	motor::tick(dt,ME,lang::get("score")); for ev in motor::EVENTS { fire(ev.actor,ev.tag[..],-1); } motor::EVENTS.clear();
 	pulses(); touches(); events(); goals(); beside(); if LEVEL.len > 0 { var l byte[>..] = []; l.append(LEVEL[..]); LEVEL.clear(); again(l[..]); } adopt();
 }
 fn events() {
@@ -357,7 +359,7 @@ fn events() {
 		if edit::has(p, "every") { var v = edit::val(p, "every"); let c = find(v[..], ";"); let s = max(lang::eval(v[..if c < 0 { v.len } else { c }]), 0.05); if T - ACTS[k].next >= s { ACTS[k].next = T; if c >= 0 { signal(id,"every",-1,v[..],c+1); } } }
 		let i2 = edit::idx(id); if i2 >= 0 && edit::has(props(i2), "when") { var v = edit::val(props(i2), "when"); let c = find(v[..], ";"); lang::ME = id; let on = lang::holds(v[..if c < 0 { v.len } else { c }]); let k2 = act(id); if on && !ACTS[k2].was && c >= 0 { ACTS[k2].was = true; log(str(edit::E[i2].name[..], " when")[..]); signal(id,"when",-1,v[..],c+1); } else { ACTS[k2].was = on; } } }
 }
-fn press(n const byte[:]) { if OVER { if n == "Return" || n == "Enter" { LEVEL.clear(); LEVEL.append(if GOTO.len > 0 { GOTO[..] } else if WON { "!!" } else { "!" }); } return; } if TALK >= 0 { let d = if n.len == 1 { n[0] as int - 49 } else { -1 }; if d >= 0 && d < 9 { pick(d); } else if n == "E" || n == "Return" || n == "Enter" || n == "Click" || n == "Space" { pick(PICK); } return; } if n == "E" && edit::idx(NEXT_TO) >= 0 { let w = NEXT_TO; var b = edit::val(props(edit::idx(w)), "talk"); talk(b[..], w); return; } var key byte[>..] = []; key.append(str("key.", n)); var all int[>..] = []; for e in edit::E { if !edit::note(e.kind) && edit::has(e.props[..], key[..]) { all.push(e.id); } } for x in all { let i=edit::idx(x); if i>=0 && widgets::kind(edit::E[i])>=0 && widgets::lookup(widgets::layout(widgets::Canvas {}),x).id<0 { continue; } fire(x,key[..],-1); } }
+fn press(n const byte[:]) { if OVER { if n == "Return" || n == "Enter" { LEVEL.clear(); LEVEL.append(if GOTO.len > 0 { GOTO[..] } else if WON { "!!" } else { "!" }); } return; } if TALK >= 0 { let d = if n.len == 1 { n[0] as int - 49 } else { -1 }; if d >= 0 && d < 9 { pick(d); } else if n == "E" || n == "Return" || n == "Enter" || n == "Click" || n == "Space" { pick(PICK); } return; } if n == "E" && edit::idx(NEXT_TO) >= 0 { let w = NEXT_TO; var b = edit::val(props(edit::idx(w)), "talk"); talk(b[..], w); return; } motor::PRESS|=motor::key(n); var key byte[>..] = []; key.append(str("key.", n)); var all int[>..] = []; for e in edit::E { if !edit::note(e.kind) && edit::has(e.props[..], key[..]) { all.push(e.id); } } for x in all { let i=edit::idx(x); if i>=0 && widgets::kind(edit::E[i])>=0 && widgets::lookup(widgets::layout(widgets::Canvas {}),x).id<0 { continue; } fire(x,key[..],-1); } }
 fn click(px real, py real) {
 	if TALK>=0 || OVER { return; }
 	let list=widgets::layout(widgets::canvas(CAM.w,CAM.h,PAD)); let id=widgets::hit(list,px as f32,py as f32);
@@ -388,6 +390,7 @@ fn poll(w int=0,h int=0,origin float2=float2 { 0.0,0.0 }) {
 		if gfx::key_pressed("Return") || gfx::pad_pressed(0) { press("Return"); return; } if gfx::key_pressed("E") || gfx::key_pressed("Space") { press("Space"); return; } for d in 7 { if gfx::key_pressed(str(d + 1)[..]) { press(str(d + 1)[..]); return; } } let n = max(ROWS.len, 1); if gfx::key_pressed("Down") || gfx::key_pressed("S") || gfx::pad_pressed(12) { PICK = (PICK + 1) % n; } if gfx::key_pressed("Up") || gfx::key_pressed("W") || gfx::pad_pressed(11) { PICK = (PICK + n - 1) % n; }
 		if gfx::mouse_relative() { DRAG += md.y as real; if abs(DRAG) > 41.0 { PICK = clamp(PICK + (if DRAG > 0.0 { 1 } else { -1 }), 0, n - 1); DRAG = 0.0; } } else { let p = pointer; for h, k in HITS { if p.x > h.x && p.x < h.z && p.y > h.y && p.y < h.w && (md.x != 0.0 || md.y != 0.0 || gfx::mouse_pressed(1)) { PICK = k; } } } if MOUSE && inside && gfx::mouse_pressed(1) { press(if OVER { "Return" } else { "Click" }); } return;
 	}
+	if motor::LIVE.len>0 { for name in motor::KEYS { if gfx::key_pressed(name) { motor::PRESS|=motor::key(name); } } }
 	var names byte[..24][>..] = []; if edit::idx(NEXT_TO) >= 0 { var n byte[..24]; n = "E"; names.push(n); if gfx::pad_pressed(2) { press("E"); return; } } for e in edit::E { if edit::note(e.kind) { continue; } var at = 0; while at < e.props.len { let a, b = edit::token(e.props[..], at); if a == b { break; } at = b; if starts_with(e.props[a..b], "key.") { let c = find(e.props[a..b], ":"); if c > 4 { var n byte[..24]; n = e.props[a + 4..a + min(c, 28)]; var dup = false; for x in names { dup = dup || x[..] == n[..]; } if !dup { names.push(n); } } } } }
 	for n in names { if gfx::scancode(n[..]) != 0 && gfx::key_pressed(n[..]) { press(n[..]); } } if MOUSE && inside && gfx::mouse_pressed(1) { if gfx::mouse_relative() { click(CAM.w as real * 0.5, CAM.h as real * 0.5); } else { click(pointer.x as real,pointer.y as real); } }
 }

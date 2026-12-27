@@ -37,6 +37,7 @@ var MODEL=idea::Rank {};
 struct Options { frames int=75, mode int=0, weight int=100, rate int=100 }
 struct Key { actor int= -1, role int= -1, frame int=0, rot float3=float3 { 0.0,0.0,0.0 }, ease int=0, id int= -1, cue byte[..47]="" }
 struct Play { actor int, start real, mode int }
+var CONTROLLED int[>..]=[];
 var NOTICES Key[>..]=[]; var KEYS Key[>..]=[]; var VERSION= -1; var GAME=false; var CLOCK=0.0; var LIVE Play[>..]=[];
 var TARGET= -1; var TIME=0.0; var MUTED=false; var TEMP Key[>..]=[];
 fn suggest(t const byte[:]) int {
@@ -71,9 +72,9 @@ fn refresh() {
 fn locate(id int,role int,t int) int { refresh(); for k in KEYS { if k.actor==id && k.role==role && k.frame==t { return k.id; } } -1 }
 fn total(id int,role int= -1) int { refresh(); var n=0; for k in KEYS { if k.actor==id && (role<0 || role==k.role) { n+=1; } } n }
 fn span(id int) int { refresh(); var last=0; for k in KEYS { if k.actor==id { last=max(last,k.frame); } } last }
-fn bounds(id int,role int,t real) Key,Key {
-	var l=Key {}; var r=Key {}; refresh();
-	for k in KEYS {
+fn bounds(id int,role int,t real,keys const Key[:]) Key,Key {
+	var l=Key {}; var r=Key {};
+	for k in keys {
 		if k.actor!=id || k.role!=role { continue; }
 		if k.frame as real<=t && (l.role<0 || k.frame>l.frame) { l=k; }
 		if k.frame as real>=t && (r.role<0 || k.frame<r.frame) { r=k; }
@@ -81,7 +82,10 @@ fn bounds(id int,role int,t real) Key,Key {
 	if l.role<0 { l=r; } if r.role<0 { r=l; } return l,r;
 }
 fn sample(id int,role int,t real) Key {
-	let l,r=bounds(id,role,t); var k=Key { actor:id,role:role,frame:round(t) as int };
+	refresh(); track(id,role,t,KEYS[..])
+}
+fn track(id int,role int,t real,keys const Key[:]) Key {
+	let l,r=bounds(id,role,t,keys); var k=Key { actor:id,role:role,frame:round(t) as int };
 	if l.role<0 { return k; } k.ease=l.ease; k.rot=l.rot;
 	if l.frame==r.frame || l.ease==2 { if l.frame==k.frame { k.id=l.id; k.cue=l.cue; } return k; }
 	let a=(t-l.frame as real)/(r.frame-l.frame) as real; let u=if l.ease==0 { a*a*(3.0-2.0*a) } else { a };
@@ -118,7 +122,7 @@ fn control(id int,command const byte[:]) bool {
 	if mode< -1 || !model(id) { return false; }
 	let v=Play { id,CLOCK,mode }; for p,i in LIVE { if p.actor==id { LIVE[i]=v; return true; } } LIVE.push(v); true
 }
-fn game(on bool) { GAME=on; LIVE.clear(); CLOCK=0.0; TEMP.clear(); VERSION= -1; }
+fn game(on bool) { GAME=on; CONTROLLED.clear(); LIVE.clear(); CLOCK=0.0; TEMP.clear(); VERSION= -1; }
 fn state(id int,o Options) real,int {
 	if GAME { for p in LIVE { if p.actor==id { return p.start,p.mode; } } }
 	return 0.0,o.mode;
@@ -127,6 +131,7 @@ fn advance(now real) {
 	let before=CLOCK; CLOCK=now; if !GAME || now<=before { return; }
 	refresh(); let start=takes::PULSES.len;
 	for key in NOTICES {
+		var owned=false; for id in CONTROLLED { if id==key.actor { owned=true; break; } } if owned { continue; }
 		let i=edit::idx(key.id); let a=edit::idx(key.actor); if i<0 || a<0 || !edit::has(edit::E[a].props[..],"rig") { continue; }
 		let opt=options(key.actor); let origin,mode=state(key.actor,opt); if mode<0 || mode==2 || key.frame>opt.frames { continue; }
 		let rate=opt.rate as real*0.01*FPS as real; let head=(before-origin)*rate; let tail=(now-origin)*rate; let len=opt.frames as real;
@@ -156,12 +161,17 @@ fn basis(g const gait::Rig&,role int) linalg::Quat {
 fn draw(item int,id int,wall real) {
 	if !model(id) || !edit::has(edit::E[edit::idx(id)].props[..],"rig") && (GAME || TARGET!=id) { return; }
 	let opt=options(id); let t=cursor(id,opt,wall); if t<0.0 || opt.weight==0 { return; }
+	var rotations linalg::Quat[18];
+	for w in gait::ROLES {
+		var key=sample(id,w,t); if !GAME && id==TARGET { for a in TEMP { if a.actor==id && a.role==w { key=a; break; } } }
+		rotations[w]=linalg::qslerp(linalg::quat_identity(),edit::euler(key.rot),opt.weight as f32*0.01);
+	}
+	pose(item,rotations);
+}
+fn pose(item int,rotations const linalg::Quat[18]&) {
 	let j=gait::rig(s3d::items[item].asset); if j<0 { return; } let g=gait::RIGS[j]; s3d::pose(item);
 	for w in gait::ROLES {
-		let i=g.node[w]; if i<0 { continue; }
-		var key=sample(id,w,t); if !GAME && id==TARGET { for a in TEMP { if a.actor==id && a.role==w { key=a; break; } } }
-		if key.rot.x==0.0 && key.rot.y==0.0 && key.rot.z==0.0 { continue; }
-		let d=linalg::qslerp(linalg::quat_identity(),edit::euler(key.rot),opt.weight as f32*0.01); let b=basis(g,w);
+		let i=g.node[w]; let d=rotations[w]; if i<0 || d.x==0.0 && d.y==0.0 && d.z==0.0 { continue; } let b=basis(g,w);
 		let q=linalg::qmul(gait::conj(b),linalg::qmul(d,b)); s3d::set_node(item,i,motion::pose_t[i],linalg::qmul(q,motion::pose_r[i]),motion::pose_s[i]);
 	}
 }

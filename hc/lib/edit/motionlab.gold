@@ -1,0 +1,301 @@
+use std
+into motionlab.amni
+```amni
+namespace motionlab;
+import std;
+import math;
+import gfx;
+import gfx.sdf_font;
+import gfx.sdf_ttf;
+import ui;
+import edit.scene;
+import edit.studio;
+import edit.desk;
+import edit.foundry;
+import edit.joints;
+import edit.motor;
+let TITLES=["Signals","Patrol","Greeter"];
+let COLORS=[0x50dfc0,0xa99bff,0x57baff,0xff91c3,0xffbd71,0x71dcff,0xbe9efa];
+let CW=189.0 as f32; let CH=87.0 as f32;
+var NODE= -1; var LINK= -1; var DRAG= -1; var PORT= -1; var REV= -1;
+var START=float2 { 0.0,0.0 }; var GRAB=float2 { 0.0,0.0 }; var PAN=float2 { 0.0,0.0 }; var Z=1.0 as f32;
+var FIT=true; var RUN=true; var DRAFT=false; var TUNING=false; var BROKEN=false; var WRITING=false;
+var ASK byte[>..]=str("wave then bow"); var SOURCE byte[>..]=[]; var ROUTE=0; var TEMPLATE=0;
+fn tint(n motor::Node) int { COLORS[n.clip%COLORS.len] }
+fn tag(n motor::Node) byte[>..] { str(n.slot,"    ",motor::CLIPS[n.clip]) }
+fn label(e motor::Wire) byte[>..] { if e.gate>=6 && e.gate<=9 { str(motor::GATES[e.gate]," ",e.limit) } else { str(motor::GATES[e.gate]) } }
+struct Visit { node int,via int,frame int,cause byte[..47],name byte[..47] }
+var LOG Visit[>..]=[]; var VIEW=float2 { 0.0,0.0 };
+fn record(g const motor::Graph&,name const byte[:]) {
+	let p=motor::PREVIEW; if p.at<0 || p.at>=g.nodes.len { return; }
+	var v=Visit { p.at,p.via,round(motor::CLOCK*joints::FPS as real) as int,"","" }; v.name=tag(g.nodes[p.at])[..];
+	if p.via>=0 { let e=g.links[p.via]; v.cause=str(label(e)[..],"   /   ",e.fade,"f")[..]; } else { v.cause=name; }
+	if LOG.len<7 { LOG.push(v); } for j in 1..LOG.len { LOG[LOG.len-j]=LOG[LOG.len-j-1]; } LOG[0]=v;
+}
+fn history(c ui::Context) {
+	if LOG.len==0 { return; } desk::heading(c,"Preview history",studio::TEAL);
+	for visit,i in LOG {
+		desk::row(c,27.0,1); let s,b=ui::widget(c); if s==0 { continue; }
+		let hover=desk::inside(b,gfx::mouse_pos()); let col=if i==0 { studio::TEAL } else { studio::SOFT };
+		if hover || i==0 { studio::solid(c,b,3.0,if hover { studio::HOT } else { 0x193035 }); }
+		studio::disc(c,b.x+9.0,b.y+b.h*0.5,7.0,col); studio::text(c,b,19.0,str(visit.frame,"f")[..],col,13.0);
+		studio::text(c,studio::box(b.x+71.0,b.y,b.w*0.37,b.h),1.0,visit.name[..],studio::TEXT,13.0);
+		studio::text(c,b,75.0+b.w*0.37,visit.cause[..],col,13.0);
+		if hover && studio::pressed(c,s) { LINK=visit.via; NODE=if LINK>=0 { -1 } else { visit.node }; }
+	}
+}
+fn finish() { if TUNING { edit::drag_end(); TUNING=false; REV=edit::REVISION; } }
+fn leave() { finish(); motor::SHOW=false; DRAG= -1; PORT= -1; DRAFT=false; WRITING=false; REV= -1; }
+fn reset(g const motor::Graph&,choose bool) {
+	motor::CLOCK=0.0; motor::TEST=motor::Input {}; motor::PREVIEW=motor::Player { at:motor::entry(g) }; RUN=true; DRAG= -1; PORT= -1;
+	LOG.clear(); record(g,"Entry"); if choose { NODE=motor::PREVIEW.at; LINK= -1; FIT=true; }
+}
+fn reload(id int) {
+	leave(); BROKEN= !motor::read(id,motor::EDIT); if BROKEN { motor::EDIT=motor::Graph { owner:id }; }
+	REV=edit::REVISION; motor::SHOW=true; reset(motor::EDIT,true);
+}
+fn prepare(id int,changed bool) {
+	WRITING=false; if !gfx::mouse_down(1) { finish(); }
+	if changed || REV!=edit::REVISION || motor::EDIT.owner!=id || !motor::SHOW { reload(id); }
+}
+fn save(g motor::Graph&,restart bool=false,slider bool=false) bool {
+	if DRAFT { if !motor::valid(g) { return false; } if restart { reset(g,false); } return true; }
+	if slider && !TUNING && gfx::mouse_down(1) { edit::drag_begin(); TUNING=true; }
+	if REV!=edit::REVISION || !motor::write(g) { desk::tell("Could not save graph. Check the links and attached rules."); REV= -1; return false; }
+	desk::DIRTY=true; REV=edit::REVISION; if restart { reset(g,false); } true
+}
+fn propose(target motor::Graph&,local bool) {
+	let id=target.owner; var g=motor::Graph {};
+	if !(if local { motor::draft(id,ASK[..],g) } else { motor::preset(id,TEMPLATE,g) }) { desk::tell("Try wave then bow, or choose a preset"); return; }
+	target=copy(g); DRAFT=true; SOURCE=if local { copy(ASK) } else { str(TITLES[TEMPLATE]) }; reset(g,true);
+	if local || TEMPLATE==0 { motor::TEST.keys=motor::key("F"); } else if TEMPLATE==1 { motor::TEST.speed=2.0; } else { motor::TEST.distance=1.0; }
+}
+fn pulse(k int) { motor::TEST.keys|=motor::key(motor::KEYS[k]); RUN=true; }
+fn advance(dt real) {
+	if !RUN || !motor::SHOW { return; }
+	let prior=motor::PREVIEW.visits; motor::CLOCK+=dt; motor::advance(motor::EDIT,motor::PREVIEW,dt,motor::TEST); motor::TEST.keys=0; if prior!=motor::PREVIEW.visits { record(motor::EDIT,""); }
+}
+fn remove(g motor::Graph&) {
+	if NODE<0 && LINK<0 { return; } let edge=LINK>=0;
+	motor::drop(g,if edge { LINK } else { NODE },edge); NODE=motor::entry(g); LINK= -1;
+	let _ok=save(g,true);
+}
+fn pointer(busy bool,ctrl bool) bool {
+	if gfx::key_pressed("Escape") && (PORT>=0 || DRAG>=0 || DRAFT) {
+		if DRAG>=0 { motor::EDIT.nodes[DRAG].x=START.x as int; motor::EDIT.nodes[DRAG].y=START.y as int; }
+		if PORT<0 && DRAG<0 { reload(motor::EDIT.owner); } DRAG= -1; PORT= -1; return true;
+	}
+	if PORT>=0 || DRAG>=0 || TUNING { return true; }
+	if busy || ctrl || BROKEN { return false; }
+	if gfx::key_pressed("Space") { RUN= !RUN; return true; }
+	for name,k in motor::KEYS { if k<4 && gfx::key_pressed(name) { pulse(k); return true; } }
+	if gfx::key_pressed("Delete") || gfx::key_pressed("Backspace") { remove(motor::EDIT); return true; }
+	if gfx::key_pressed("Right") { RUN=true; advance(1.0/joints::FPS as real); RUN=false; return true; }
+	false
+}
+fn side(c ui::Context,g motor::Graph&) {
+	if BROKEN { desk::row(c,59.0,1); ui::label_wrap(c,"Check motion rules on this model. A state or transition is invalid."); return; }
+	desk::heading(c,"Preview inputs",studio::TEAL);
+	studio::layout(c,29.0,[0,0,0,0,71]);
+	for name,k in motor::KEYS { if studio::tool(c,"",name,motor::TEST.keys&motor::key(name)!=0,str("Send ",name," to this preview")[..]) { pulse(k); } }
+	desk::row(c,29.0,2);
+	let walk=motor::TEST.speed>0.0; if studio::tool(c,"","Moving",walk) { motor::TEST.speed=if walk { 0.0 } else { 2.0 }; RUN=true; }
+	let near=motor::TEST.distance<7.0; if studio::tool(c,"","Near player",near) { motor::TEST.distance=if near { 99.0 } else { 1.0 }; RUN=true; }
+	motor::TEST.score=foundry::number(c,"Score",motor::TEST.score as int,0,9999) as real;
+	desk::heading(c,if DRAFT { "Draft preview" } else { "Build a graph" },studio::VIOLET);
+	if DRAFT {
+		desk::row(c,41.0,1); ui::label_wrap(c,SOURCE[..]); desk::row(c,43.0,1); ui::label_wrap(c,"Apply replaces this actor's states and stored clips. Undo restores them.");
+		desk::row(c,31.0,2); if studio::tool(c,"check","Apply",true) { DRAFT=false; let _saved=save(g,true); }
+		if studio::tool(c,"","Discard") { REV= -1; } return;
+	}
+	desk::row(c,29.0,2); if studio::tool(c,"","Presets",ROUTE==0) { ROUTE=0; } if studio::tool(c,"spark","Local",ROUTE==1) { ROUTE=1; }
+	if ROUTE==0 {
+		desk::row(c,31.0,1); if ui::combo_begin_label(c,TITLES[TEMPLATE],float2 { 207.0,119.0 }) {
+			desk::row(c,29.0,1); for name,k in TITLES { if ui::combo_item_label(c,name,ui::TEXT_LEFT as int) { TEMPLATE=k; } } ui::combo_end(c);
+		}
+		desk::row(c,41.0,1); ui::label_wrap(c,if TEMPLATE==0 { "F waves and G cheers. Both lead to a bow." } else if TEMPLATE==1 { "Walk to patrol. Press R to point. Guard at rest." } else { "Wave when a player approaches and nod." });
+	} else {
+		desk::row(c,31.0,1); WRITING=ui::edit_string(c,ui::EDIT_FIELD as int,ASK,ui::FILTER_DEFAULT as int)&1>0;
+		desk::row(c,41.0,1); ui::label_wrap(c,"Link gestures with then. The model runs offline.");
+	}
+	desk::row(c,31.0,1); if studio::tool(c,"graph","Preview graph",true) { propose(g,ROUTE==1); }
+}
+fn menu(c ui::Context,title const byte[:],items const byte[:][:],selected int,count int) int {
+	var k=selected; studio::layout(c,31.0,[91,0]); studio::label(c,"",title,studio::SOFT);
+	if ui::combo_begin_label(c,items[selected],float2 { 209.0,291.0 }) {
+		desk::row(c,27.0,1); for j in count { if ui::combo_item_label(c,items[j],ui::TEXT_LEFT as int) { k=j; } } ui::combo_end(c);
+	} k
+}
+fn edge(c ui::Context,g motor::Graph&,i int) {
+	let e=g.links[i]; let a=motor::index(g,e.src); let b=motor::index(g,e.dst);
+	desk::heading(c,if DRAFT { "Draft transition" } else { "Transition" },studio::AMBER);
+	desk::row(c,31.0,2); for j in [a,b] { if studio::tool(c,if j==a { "left" } else { "right" },tag(g.nodes[j])[..]) { NODE=j; LINK= -1; return; } }
+	var next=e; next.gate=menu(c,"Condition",motor::GATES[..],e.gate,motor::GATES.len);
+	if next.gate>=6 && next.gate<=9 { next.limit=foundry::number(c,if next.gate==8 { "Minimum score" } else if next.gate==9 { "Frames in state" } else { "Distance" },e.limit,0,9999); }
+	next.fade=foundry::number(c,"Blend frames",e.fade,0,90);
+	if next.gate!=e.gate || next.limit!=e.limit || next.fade!=e.fade {
+		g.links[i]=next;
+		if !motor::valid(g) { g.links[i]=e; desk::tell("This state already uses that condition"); }
+		else { let _saved=save(g,false,next.gate==e.gate); }
+	}
+	desk::row(c,31.0,2); if studio::tool(c,"play","Test blend",true) { motor::jump(g,motor::PREVIEW,a,-1); motor::PREVIEW.age=27.0; motor::jump(g,motor::PREVIEW,b,i); record(g,"Blend"); RUN=true; }
+	if studio::tool(c,"minus","Unlink") { remove(g); return; }
+	desk::heading(c,"Redirect to",studio::BLUE);
+	for n,j in g.nodes { if j==a { continue; } desk::row(c,27.0,1); if studio::tool(c,"right",tag(n)[..],j==b) && j!=b { g.links[i].dst=n.slot; let _ok=save(g,true); return; } }
+}
+fn details(c ui::Context,g motor::Graph&) {
+	if LINK>=0 && LINK<g.links.len { edge(c,g,LINK); return; }
+	if NODE<0 || NODE>=g.nodes.len { desk::heading(c,"Animation states",studio::TEAL); desk::row(c,71.0,1); ui::label_wrap(c,"Add a state or preview a graph on the left. Drag from an output port to another card to create a transition."); return; }
+	let n=g.nodes[NODE]; var v=n; let active=motor::PREVIEW.at==NODE;
+	desk::heading(c,str(if DRAFT { "Draft   /   " } else { "State   /   " },tag(n)[..],if n.initial==1 { "     ENTRY" } else { "" })[..],tint(n));
+	v.clip=menu(c,"Animation",motor::CLIPS[..],n.clip,if joints::total(n.id)>0 { motor::CLIPS.len } else { motor::SAVED });
+	if v.clip!=0 { v.rate=foundry::number(c,"Speed %",v.rate,1,400); v.weight=foundry::number(c,"Pose weight %",v.weight); }
+	if v.clip!=1 { v.frames=foundry::number(c,if v.clip==0 { "Duration in frames" } else { "Clip end frame" },v.frames,1,max(301,v.frames)); }
+	desk::row(c,31.0,2); if studio::tool(c,"",if n.looping==1 { "Loop" } else { "Hold last" },n.looping==1) { v.looping=1-n.looping; }
+	if studio::tool(c,"play","Audition",active) { motor::jump(g,motor::PREVIEW,NODE,-1); record(g,"Audition"); RUN=true; }
+	if v.clip!=n.clip || v.rate!=n.rate || v.weight!=n.weight || v.looping!=n.looping || v.frames!=n.frames {
+		g.nodes[NODE]=v; let _ok=save(g,false,v.clip==n.clip && v.looping==n.looping);
+	}
+	desk::row(c,31.0,2); if studio::tool(c,"check",if n.initial==1 { "Entry state" } else { "Set entry" },n.initial==1) && n.initial==0 {
+		for j in g.nodes.len { g.nodes[j].initial=if j==NODE { 1 } else { 0 }; } let _ok=save(g,true);
+	}
+	if studio::tool(c,"minus","Remove") { remove(g); return; }
+	if !DRAFT {
+		desk::heading(c,"Rig and gameplay",studio::VIOLET);
+		desk::row(c,31.0,1); if studio::tool(c,"film",if joints::total(n.id)>0 { "Replace stored clip from Rig" } else { "Store a copy of the Rig clip" }) {
+			if motor::capture(g,NODE) { desk::DIRTY=true; REV=edit::REVISION; motor::jump(g,motor::PREVIEW,NODE,-1); record(g,"Audition"); RUN=true; }
+			else { desk::tell("Add keys in Bones or choose a gesture in Clips first"); }
+		}
+		let ev=str("on.state",n.slot); desk::row(c,31.0,1); if studio::tool(c,"graph",str("Open ",ev[..]," in Logic")[..]) { desk::PICK_CUE=g.owner; desk::QUEUED=ev[..]; desk::FROM_CUE= -1; }
+	}
+	desk::heading(c,"Outgoing transitions",studio::BLUE);
+	for e,i in g.links { if e.src!=n.slot { continue; } let to=g.nodes[motor::index(g,e.dst)]; desk::row(c,29.0,1); if studio::tool(c,"right",str(label(e)[..],"     /     ",tag(to)[..])[..]) { LINK=i; NODE= -1; return; } }
+	desk::row(c,45.0,1); ui::label_wrap(c,"Drag from the right port to another state. Select a condition to edit its blend.");
+}
+fn fit(r ui::Rect,g const motor::Graph&) {
+	FIT=false; var left=9999; var top=9999; var right= -9999; var bottom= -9999;
+	for n in g.nodes { left=min(left,n.x); top=min(top,n.y); right=max(right,n.x); bottom=max(bottom,n.y); }
+	if g.nodes.len==0 { Z=1.0; PAN=float2 { (r.w-CW)*0.5,(r.h-CH)*0.5 }; return; }
+	var margin=0.0 as f32; for e in g.links {
+		let a=g.nodes[motor::index(g,e.src)]; let b=g.nodes[motor::index(g,e.dst)];
+		if a.x>b.x && a.y==bottom && abs(a.y-b.y)<45 { margin=51.0; }
+	}
+	let width=(right-left) as f32+CW; let height=(bottom-top) as f32+CH+margin;
+	Z=clamp(min((r.w-77.0)/width,(r.h-33.0)/height),0.19 as f32,1.19 as f32);
+	PAN=float2 { (r.w-width*Z)*0.5-left as f32*Z,(r.h-height*Z)*0.5-top as f32*Z };
+}
+fn rect(r ui::Rect,n motor::Node) ui::Rect { studio::box(r.x+PAN.x+n.x as f32*Z,r.y+PAN.y+n.y as f32*Z,CW*Z,CH*Z) }
+fn port(r ui::Rect) float2 { float2 { r.x+r.w,r.y+r.h*0.5 } }
+fn card(c ui::Context,b ui::Rect,n motor::Node,i int,hot bool) {
+	let playing=i==motor::PREVIEW.at; let selected=i==NODE; let accent=tint(n); let on=hot || playing || selected;
+	desk::panel(c,b,if hot { studio::TEXT } else if selected { studio::BLUE } else { accent },on);
+	let title=studio::box(b.x+3.0,b.y+3.0,b.w-7.0,b.h*0.45);
+	studio::solid(c,title,5.0,if selected { 0x204267 } else if playing { 0x1c423f } else { 0x293648 });
+	let x=b.x+15.0*Z; let y=title.y+title.h*0.5; let size=clamp(15.0*Z,10.0 as f32,17.0 as f32);
+	studio::disc(c,x,y,if playing { 11.0 } else { 7.0 },accent);
+	studio::text(c,title,23.0*Z,motor::CLIPS[n.clip],studio::TEXT,size);
+	let foot=studio::box(b.x,b.y+b.h*0.47,b.w,b.h*0.43);
+	let stamp=str("S",n.slot,if n.initial==1 { "   ENTRY" } else if n.looping==1 { "   LOOP" } else { "   HOLD" });
+	studio::text(c,foot,13.0*Z,stamp[..],accent,max(9.0 as f32,size-2.0));
+	if Z>0.55 { let rate=str(n.rate,"%"); studio::text(c,foot,111.0*Z,if playing && RUN { "LIVE" } else { rate[..] },if playing { studio::TEAL } else { studio::SOFT },max(9.0 as f32,size-2.0)); }
+	let strip=studio::box(b.x+9.0*Z,b.y+b.h-9.0*Z,b.w-18.0*Z,3.0*Z);
+	studio::solid(c,strip,1.0,0x37475a);
+	if playing { let f=motor::position(motor::EDIT.owner,n,motor::PREVIEW.age)/motor::length(motor::EDIT.owner,n); studio::solid(c,studio::box(strip.x,strip.y,strip.w*f as f32,strip.h),1.0,accent); }
+	let p=port(b); desk::port(c,b.x,p.y,studio::SOFT,hot && PORT>=0); desk::port(c,p.x,p.y,accent,i==PORT);
+}
+fn link(c ui::Context,g const motor::Graph&,r ui::Rect,i int,press bool,m float2,badge bool) {
+	let e=g.links[i]; let a=motor::index(g,e.src); let b=motor::index(g,e.dst);
+	let l=rect(r,g.nodes[a]); let t=rect(r,g.nodes[b]); let reverse=l.x>t.x; let stacked=abs(l.x-t.x)<l.w;
+	var p=port(l); var q=float2 { t.x,t.y+t.h*0.5 }; let dy=if t.y>l.y { 1.0 as f32 } else { -1.0 as f32 };
+	let sign=if reverse { -1.0 as f32 } else { 1.0 as f32 };
+	if reverse { p.x=l.x; q.x=t.x+t.w; }
+	if stacked { let lane=if dy>0.0 { 0.73 as f32 } else { 0.27 as f32 }; p=float2 { l.x+l.w*lane,l.y+l.h*(0.5+dy*0.5) }; q=float2 { t.x+t.w*lane,t.y+t.h*(0.5-dy*0.5) }; }
+	var center=(p+q)*0.5; var pair=false; for other in g.links { if e.src==other.dst && e.dst==other.src { pair=true; break; } }
+	let bypass=reverse && abs(p.y-q.y)<CH*Z*0.51 && !stacked;
+	if bypass { var floor_y=max(l.y+l.h,t.y+t.h); var across=false;
+		for n in g.nodes { let frame=rect(r,n); if frame.x>t.x && frame.x<l.x && abs(frame.y-l.y)<frame.h { floor_y=max(floor_y,frame.y+frame.h); across=true; } }
+		if across || pair { p=float2 { l.x+l.w*0.5,l.y+l.h }; q=float2 { t.x+t.w*0.5,t.y+t.h }; center.y=floor_y+33.0*Z; }
+	}
+	let longway=bypass && center.y>l.y+l.h; let hot=LINK==i;
+	let fired=motor::PREVIEW.via==i && motor::PREVIEW.elapsed<25.0; let hue=if hot { studio::AMBER } else if fired { studio::TEAL } else if e.gate==0 { 0x90a2c7 } else { studio::BLUE };
+	if !badge {
+		if longway {
+			ui::stroke_curve(c,p.x,p.y,p.x,center.y,center.x+73.0*Z,center.y,center.x,center.y,2.3,studio::rgb(hue));
+			ui::stroke_curve(c,center.x,center.y,center.x-73.0*Z,center.y,q.x,center.y,q.x,q.y,2.3,studio::rgb(hue));
+		} else if (stacked && dy<0.0) || (!stacked && reverse) { desk::wire(c,q,p,hue,stacked); } else { desk::wire(c,p,q,hue,stacked); }
+		if stacked || longway {
+			let v=if longway { -1.0 as f32 } else { dy }; ui::fill_triangle(c,q.x,q.y,q.x-5.0,q.y-v*11.0,q.x+5.0,q.y-v*11.0,studio::rgb(hue));
+		} else { ui::fill_triangle(c,q.x-sign*7.0,q.y,q.x-sign*19.0,q.y-5.0,q.x-sign*19.0,q.y+5.0,studio::rgb(hue)); }
+		return;
+	}
+	if stacked { center.y-=dy*23.0*min(Z,1.0 as f32); }
+	var same=0; var order=0; for other,j in g.links { if e.src==other.src && e.dst==other.dst { same+=1; if j<i { order+=1; } } }
+	if same>1 { center.y+=(order as f32-(same-1) as f32*0.5)*27.0; }
+	let title=label(e); let font=clamp(13.0*Z,10.0 as f32,15.0 as f32); let w=sdf_text_w(title[..],font)+21.0;
+	let chip=studio::box(center.x-w*0.5,center.y-font*0.5-5.0,w,font+10.0);
+	let hover=desk::inside(chip,m); studio::solid(c,chip,9.0,if hot { 0x4b3827 } else if fired { 0x163f3b } else { 0x1b2637 });
+	ui::stroke_rect(c,chip,9.0,1.0,studio::rgb(if hover { studio::TEXT } else { hue })); studio::text(c,chip,10.0,title[..],if hover { studio::TEXT } else { hue },font);
+	if press && hover { LINK=i; NODE= -1; }
+}
+fn add(g motor::Graph&) {
+	var x=0; var y=0; for n in g.nodes { x=min(x,n.x); y=max(y,n.y+139); }
+	let i=motor::append_node(g,if g.nodes.len==0 { 0 } else { 2 },x,min(9999,y)); if i<0 { desk::tell("A graph can hold 12 states"); return; }
+	NODE=i; LINK= -1; FIT=true; let _ok=save(g,g.nodes.len==1);
+}
+fn connect(g motor::Graph&,a int,b int) {
+	if b<0 || a==b { return; }
+	for k in motor::GATES.len {
+		if motor::connect(g,a,b,k) { NODE= -1; LINK=g.links.len-1; let _ok=save(g); return; }
+	}
+	desk::tell("No free condition slots on that state");
+}
+fn shelf(c ui::Context,w int,h int,g motor::Graph&) {
+	let wide=w>737; let large=w>975;
+	studio::layout(c,29.0,[if wide { 159 } else { -1 },if wide { 87 } else { 35 },35,if wide { 87 } else { 35 },0,if large { 111 } else { -1 },if wide { 77 } else { 35 },if wide { 121 } else { 35 },if wide { 99 } else { 35 }]);
+	if wide { studio::label(c,"graph",if DRAFT { "Draft preview" } else { "State machine" },if DRAFT { studio::VIOLET } else { studio::TEAL }); }
+	if studio::tool(c,if RUN { "stop" } else { "play" },if !wide { "" } else if RUN { "Pause" } else { "Play" },RUN,"Space   /   Toggle preview") { RUN= !RUN; }
+	if studio::tool(c,"right","",false,"Advance one frame") { RUN=true; advance(1.0/joints::FPS as real); RUN=false; }
+	if studio::tool(c,"left",if wide { "Reset" } else { "" },false,"Restart from entry") { reset(g,false); }
+	let total=str(g.nodes.len," states    /    ",g.links.len," links"); studio::label(c,"",if PORT>=0 { "Drop on a state" } else { total[..] },studio::SOFT);
+	if large { studio::label(c,"",str(round(Z as real*100.0) as int,"%")[..],studio::SOFT); }
+	if studio::tool(c,"frame",if wide { "Fit" } else { "" }) { FIT=true; }
+	if studio::tool(c,"plus",if wide { "Add state" } else { "" }) && !BROKEN { add(g); }
+	if studio::tool(c,"minus",if wide { "Remove" } else { "" }) { remove(g); }
+	desk::row(c,max(77,h-43) as f32,1); let state,r=ui::widget(c); if state==0 { return; }
+	let m=gfx::mouse_pos(); let hover=state==1 && !studio::LOCK && desk::inside(r,m); let press=hover && studio::pressed(c,state);
+	if FIT || (VIEW.x!=r.w || VIEW.y!=r.h) && DRAG<0 && PORT<0 { VIEW=float2 { r.w,r.h }; fit(r,g); }
+	if hover && DRAG<0 && PORT<0 {
+		let wheel=gfx::mouse_wheel(); if wheel!=0.0 { let z=clamp(Z*(if wheel>0.0 { 1.11 as f32 } else { 0.9 as f32 }),0.19 as f32,2.0 as f32); let rel=m-float2 { r.x,r.y }; PAN=rel-(rel-PAN)*(z/Z); Z=z; }
+		if gfx::mouse_down(2) || gfx::mouse_down(3) { PAN=PAN+gfx::mouse_delta(); }
+	}
+	ui::push_scissor(c,r); desk::grid(c,r,PAN,Z);
+	if g.nodes.len==0 { studio::text(c,r,31.0,if BROKEN { "Choose a rigged character with valid motion rules" } else { "Add a state or preview a graph to start animating" },studio::SOFT,15.0); }
+	var hot= -1; var output=false;
+	for n,i in g.nodes {
+		let box=rect(r,n); let p=port(box); let tip=abs(p.x-m.x)<13.0 && abs(p.y-m.y)<13.0;
+		if hover && (tip || desk::inside(box,m)) { hot=i; output=tip; }
+	}
+	if press && hot>=0 {
+		NODE=hot; LINK= -1;
+		if output { PORT=hot; } else { DRAG=hot; GRAB=m; START=float2 { g.nodes[hot].x as f32,g.nodes[hot].y as f32 }; }
+	}
+	if DRAG>=0 {
+		let at=START+(m-GRAB)*(1.0/Z); g.nodes[DRAG].x=clamp(round(at.x as real) as int,-9999,9999); g.nodes[DRAG].y=clamp(round(at.y as real) as int,-9999,9999);
+		if !gfx::mouse_down(1) { let moved=g.nodes[DRAG].x!=START.x as int || g.nodes[DRAG].y!=START.y as int; DRAG= -1; if moved { let _ok=save(g); } }
+	}
+	if PORT>=0 && !gfx::mouse_down(1) { let source=PORT; PORT= -1; connect(g,source,hot); }
+	for pass in 2 { for i in g.links.len { link(c,g,r,i,press && hot<0,m,pass==1); } }
+	if PORT>=0 { desk::wire(c,port(rect(r,g.nodes[PORT])),m,studio::TEAL,false); }
+	for n,i in g.nodes { card(c,rect(r,n),n,i,i==hot); }
+	ui::push_scissor(c,ui::window_get_content_region(c));
+}
+fn overlay(target gfx::Texture,w int,h int) {
+	let i=motor::PREVIEW.at; if !motor::SHOW || i<0 || i>=motor::EDIT.nodes.len { return; }
+	let n=motor::EDIT.nodes[i]; let shade=studio::rgb(tint(n)); let p=motor::PREVIEW; let f=motor::position(motor::EDIT.owner,n,p.age); let end=motor::length(motor::EDIT.owner,n);
+	var vs TextVtx[>..]=[]; let title=str(if DRAFT { "DRAFT" } else if RUN { "LIVE" } else { "PAUSED" },"    /    ",motor::CLIPS[n.clip]); let width=max(195.0 as f32,sdf_text_w(title[..],13.0)+31.0);
+	sdf_rect(vs,17.0,17.0,width,55.0,[12,19,31,223]); sdf_rect(vs,17.0,17.0,3.0,55.0,[shade.r,shade.g,shade.b,255]);
+	sdf_text(vs,31.0,23.0,13.0,title[..],[shade.r,shade.g,shade.b,255],0,false);
+	let blend=str("Blend ",round(motor::alpha(p)*100.0) as int,"%"); let sub=str("Frame ",f as int," / ",end as int,"    ",if p.blending<p.blendtime { blend[..] } else if n.looping==1 { "Loop" } else { "Hold" });
+	sdf_text(vs,31.0,45.0,11.0,sub[..],[215,225,239,255],0,false); sdf_rect(vs,21.0,69.0,(width-4.0)*(f/end) as f32,3.0,[shade.r,shade.g,shade.b,255]); sdf_draw(target,w,h,vs);
+}
+```

@@ -1,0 +1,216 @@
+use std
+into motor.amni
+```amni
+namespace motor;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.joints;
+import edit.idea;
+let MAX=12; let LINKS=31; let SAVED=12;
+let CLIPS=["Base gait","Rig clip","Wave","Cheer","Bow","Point","Look around","Guard","Reach","Nod","Shake head","Stretch","Stored pose"];
+let GATES=["Finished","Key F","Key G","Key R","Moving","Stopped","Near player","Far away","Score at least","After frames","Key E","Space"];
+let GUIDE="motionidea wave then bow then cheer previews a local draft. motionset Actor <draft> installs it. F starts a chain. motionset Actor off removes the graph. Use on.state1 through on.state12 for entry actions.";
+struct Node { slot int=1,clip int=0,rate int=100,weight int=100,looping int=1,initial int=0,x int=0,y int=0,frames int=75,id int= -1 }
+struct Wire { src int=1,dst int=2,gate int=0,fade int=9,limit int=3,id int= -1 }
+struct Graph { owner int= -1,nodes Node[>..]=[],links Wire[>..]=[] }
+fn index(g const Graph&,slot int) int { for n,i in g.nodes { if n.slot==slot { return i; } } -1 }
+fn entry(g const Graph&) int { for n,i in g.nodes { if n.initial==1 { return i; } } -1 }
+fn contains_id(g const Graph&,id int) bool { for n in g.nodes { if n.id==id { return true; } } for e in g.links { if e.id==id { return true; } } false }
+fn available(g const Graph&) int { for k in MAX { if index(g,k+1)<0 { return k+1; } } -1 }
+fn sane(n Node) bool { n.slot>=1 && n.slot<=MAX && n.clip>=0 && n.clip<CLIPS.len && n.rate>=1 && n.rate<=400 && n.weight>=0 && n.weight<=100 && n.looping>=0 && n.looping<=1 && n.initial>=0 && n.initial<=1 && abs(n.x)<=9999 && abs(n.y)<=9999 && n.frames>0 && n.frames<=joints::LIMIT }
+fn acceptable(e Wire) bool { e.src>=1 && e.src<=MAX && e.dst>=1 && e.dst<=MAX && e.src!=e.dst && e.gate>=0 && e.gate<GATES.len && e.fade>=0 && e.fade<=90 && e.limit>=0 && e.limit<=9999 }
+fn valid(g const Graph&) bool {
+	if g.nodes.len>MAX || g.links.len>LINKS { return false; } var starts=0;
+	for n,i in g.nodes { if !sane(n) || index(g,n.slot)!=i { return false; } starts+=n.initial; }
+	if starts!=min(1,g.nodes.len) { return false; }
+	for e,i in g.links {
+		if !acceptable(e) || index(g,e.src)<0 || index(g,e.dst)<0 { return false; }
+		for j in i { let other=g.links[j]; if other.src==e.src && other.gate==e.gate { return false; } }
+	}
+	true
+}
+fn decode(token const byte[:],id int,n Node&,e Wire&) int {
+	let state=starts_with(token,"mstate:"); if !state && !starts_with(token,"mlink:") { return -1; }
+	let a=split(token[if state { 7 } else { "mlink:".len }..],44); if a.len!=(if state { 9 } else { 5 }) { return -1; }
+	var v=[0;9]; for cell,k in a { if cell.len>5 { return -1; } let x,ok=parse_int(cell); if !ok || x< -9999 || x>9999 { return -1; } v[k]=x; }
+	if state { n=Node { v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],id }; return if sane(n) { 1 } else { -1 }; }
+	e=Wire { v[0],v[1],v[2],v[3],v[4],id }; if acceptable(e) { 2 } else { -1 }
+}
+fn word(token const byte[:]) bool { var n=Node {}; var e=Wire {}; decode(token,-1,n,e)>0 }
+fn read(actor int,g Graph&) bool {
+	g.owner=actor; g.nodes.clear(); g.links.clear(); if !joints::model(actor) { return false; }
+	for a in edit::E {
+		if a.kind!=edit::RULE || a.parent!=actor { continue; }
+		let s=a.props[..]; if !edit::has(s,"mstate") && !edit::has(s,"mlink") { continue; }
+		var n=Node {}; var e=Wire {}; let k=decode(s,a.id,n,e);
+		if k==1 { g.nodes.push(n); } else if k==2 { g.links.push(e); } else { return false; }
+	}
+	valid(g)
+}
+fn rule(actor int,id int,state bool,token const byte[:]) int {
+	let i=edit::idx(id); var a=if i>=0 { edit::E[i] } else { edit::ent(edit::RULE,edit::unique(if state { "MotionState" } else { "MotionLink" })[..]) };
+	if i>=0 && token==a.props[..] { return id; }
+	a.parent=actor; a.props=token; if i<0 { return edit::add(a); } edit::set(a); id
+}
+fn safe_remove(id int) bool {
+	for a in edit::E { if a.parent==id { if joints::read(a).role<0 { return false; } for b in edit::E { if b.parent==a.id { return false; } } } } true
+}
+fn write(g Graph&) bool {
+	var old=Graph {}; if !valid(g) || !read(g.owner,old) { return false; }
+	for n in g.nodes { if n.id>=0 && (!contains_id(old,n.id) || !edit::has(edit::E[edit::idx(n.id)].props[..],"mstate")) { return false; } }
+	for e in g.links { if e.id>=0 && (!contains_id(old,e.id) || !edit::has(edit::E[edit::idx(e.id)].props[..],"mlink")) { return false; } }
+	for n in old.nodes { if !contains_id(g,n.id) && !safe_remove(n.id) { return false; } }
+	for e in old.links { if !contains_id(g,e.id) && !safe_remove(e.id) { return false; } }
+	edit::begin();
+	for e in old.links { if !contains_id(g,e.id) { edit::remove(e.id); } }
+	for n in old.nodes { if !contains_id(g,n.id) { edit::remove(n.id); } }
+	for n,i in g.nodes { g.nodes[i].id=rule(g.owner,n.id,true,str("mstate:",n.slot,",",n.clip,",",n.rate,",",n.weight,",",n.looping,",",n.initial,",",n.x,",",n.y,",",n.frames)[..]); }
+	for e,i in g.links { g.links[i].id=rule(g.owner,e.id,false,str("mlink:",e.src,",",e.dst,",",e.gate,",",e.fade,",",e.limit)[..]); }
+	edit::commit(); true
+}
+fn capture(g Graph&,at int) bool {
+	if at<0 || at>=g.nodes.len { return false; }
+	var keys joints::Key[>..]=[]; joints::collect(g.owner,keys); if keys.len==0 { return false; }
+	let old=g.nodes[at]; if old.id<0 || !safe_remove(old.id) { return false; }
+	let o=joints::options(g.owner); g.nodes[at].clip=SAVED; g.nodes[at].frames=max(o.frames,joints::span(g.owner)); g.nodes[at].weight=o.weight; g.nodes[at].rate=o.rate;
+	edit::begin(); if !write(g) { g.nodes[at]=old; edit::commit(); return false; }
+	let _gone=joints::clear(old.id); for k in keys {
+		var e=edit::ent(edit::RULE,edit::unique("StoredKey")[..]); e.parent=old.id; e.props=edit::E[edit::idx(k.id)].props[..]; let _id=edit::add(e);
+	}
+	edit::commit(); true
+}
+fn drop(g Graph&,at int,link bool) {
+	if link { if at>=0 && at<g.links.len { for i in at..g.links.len-1 { g.links[i]=g.links[i+1]; } g.links.pop(); } return; }
+	if at<0 || at>=g.nodes.len { return; } let n=g.nodes[at]; var j=g.links.len-1;
+	while j>=0 { if g.links[j].src==n.slot || g.links[j].dst==n.slot { drop(g,j,true); } j-=1; }
+	for i in at..g.nodes.len-1 { g.nodes[i]=g.nodes[i+1]; } g.nodes.pop(); if n.initial==1 && g.nodes.len>0 { g.nodes[0].initial=1; }
+}
+fn append_node(g Graph&,clip int,x int,y int) int {
+	let slot=available(g); if slot<0 { return -1; }
+	g.nodes.push(Node { slot:slot,clip:clip,x:x,y:y,initial:if g.nodes.len==0 { 1 } else { 0 } }); g.nodes.len-1
+}
+fn connect(g Graph&,from int,to int,gate int) bool {
+	if from<0 || to<0 || from>=g.nodes.len || to>=g.nodes.len { return false; }
+	g.links.push(Wire { src:g.nodes[from].slot,dst:g.nodes[to].slot,gate:gate }); if valid(g) { return true; } g.links.pop(); false
+}
+fn draft(actor int,t const byte[:],g Graph&) bool {
+	if t.len==0 || t.len>375 || contains(t,";") { return false; }
+	var clips int[>..]=[]; var phrase byte[>..]=[]; let words=idea::words(t);
+	for k in words.len+1 {
+		if k==words.len || words[k][..]=="then" { let key=joints::suggest(phrase[..]); if key<0 || clips.len>=MAX-1 { return false; } clips.push(key+2); phrase.clear(); }
+		else { if phrase.len>0 { phrase.push(32); } phrase.append(words[k][..]); }
+	}
+	g.owner=actor; g.nodes.clear(); g.links.clear();
+	let _start=append_node(g,0,0,0);
+	for clip,i in clips {
+		let j=i+1; let col=if j/3%2==0 { j%3 } else { 2-j%3 };
+		let _node=append_node(g,clip,col*307,(j/3)*177); let _edge=connect(g,i,j,if i==0 { 1 } else { 0 });
+	}
+	connect(g,clips.len,0,0)
+}
+fn preset(actor int,k int,g Graph&) bool {
+	g.owner=actor; g.nodes.clear(); g.links.clear();
+	if k==0 {
+		let _a=append_node(g,0,0,93); let _b=append_node(g,2,337,0); let _c=append_node(g,3,337,191); let _d=append_node(g,4,675,93);
+		return connect(g,0,1,1) && connect(g,0,2,2) && connect(g,1,3,0) && connect(g,2,3,0) && connect(g,3,0,0);
+	}
+	let _a=append_node(g,if k==1 { 7 } else { 6 },0,75); let _b=append_node(g,if k==1 { 0 } else { 2 },347,75); let _c=append_node(g,if k==1 { 5 } else { 9 },701,75);
+	let ok=connect(g,0,1,if k==1 { 4 } else { 6 }) && connect(g,1,0,if k==1 { 5 } else { 7 }) && connect(g,1,2,if k==1 { 3 } else { 0 }) && connect(g,2,0,0);
+	if k==2 { g.links[0].limit=5; g.links[1].limit=7; } ok
+}
+struct Input { keys int=0,speed real=0.0,distance real=1.0e9,score real=0.0 }
+struct Player { at int= -1,age real=0.0,elapsed real=0.0,via int= -1,blending real=0.0,blendtime real=0.0,prior linalg::Quat[18]=default<linalg::Quat[18]>(),visits int=0,origin float3=float3 { 0.0,0.0,0.0 },entered bool=true }
+struct Signal { actor int,tag byte[..64] }
+var EVENTS Signal[>..]=[]; var GRAPHS Graph[>..]=[]; var LIVE Player[>..]=[]; var PRESS=0;
+let KEYS=["F","G","R","E","Space"]; let BUTTON=[1,2,3,10,11];
+var SHOW=false; var EDIT=Graph {}; var PREVIEW=Player {}; var TEST=Input {}; var CLOCK=0.0;
+var LIB joints::Key[>..][>..]=[];
+fn warm() { if LIB.len>0 { return; } for k in joints::TITLES.len { var a joints::Key[>..]=[]; let _ok=joints::design(k,a); LIB.push(copy(a)); } }
+fn length(actor int,n Node) real { if n.clip==1 { joints::options(actor).frames as real } else { n.frames as real } }
+fn position(actor int,n Node,t real) real { let end=length(actor,n); if n.looping==1 { t-floor(t/end)*end } else { min(t,end) } }
+fn alpha(p const Player&) real { let t=if p.blendtime>0.0 { clamp(p.blending/p.blendtime,0.0,1.0) } else { 1.0 }; t*t*(3.0-2.0*t) }
+fn rotation(g const Graph&,p const Player&,role int) linalg::Quat {
+	if p.at<0 || p.at>=g.nodes.len { return linalg::quat_identity(); }
+	let n=g.nodes[p.at]; let f=position(g.owner,n,p.age); var q=linalg::quat_identity();
+	if n.clip!=0 && n.weight>0 {
+		var k=joints::Key {};
+		if n.clip==SAVED || n.clip==1 { k=joints::sample(if n.clip==1 { g.owner } else { n.id },role,f); }
+		else { warm(); k=joints::track(-1,role,f,LIB[n.clip-2][..]); }
+		q=linalg::qslerp(q,edit::euler(k.rot),n.weight as f32*0.01);
+	}
+	if p.blending<p.blendtime { linalg::qslerp(p.prior[role],q,alpha(p) as f32) } else { q }
+}
+fn active(id int) int { for g,i in GRAPHS { if g.owner==id { return i; } } -1 }
+fn showing(id int) bool { SHOW && !joints::GAME && EDIT.owner==id && PREVIEW.at>=0 && PREVIEW.at<EDIT.nodes.len }
+fn render(item int,id int,wall real) {
+	let i=if joints::GAME { active(id) } else { -1 };
+	if i<0 && !showing(id) { joints::draw(item,id,wall); return; }
+	var a linalg::Quat[18]; for k in a.len { a[k]=if i<0 { rotation(EDIT,PREVIEW,k) } else { rotation(GRAPHS[i],LIVE[i],k) }; }
+	joints::pose(item,a);
+}
+fn key(name const byte[:]) int { for t,i in KEYS { if t==name { return 1<<BUTTON[i]; } } 0 }
+fn triggered(e Wire,p const Player&,end real,input Input) bool {
+	let k=e.gate;
+	if k==0 { p.age+1.0e-7>=end } else if k==4 { input.speed>0.17 } else if k==5 { input.speed<=0.17 } else if k==6 { input.distance<=e.limit as real } else if k==7 { input.distance>e.limit as real } else if k==8 { input.score>=e.limit as real } else if k==9 { p.elapsed+1.0e-7>=e.limit as real } else { input.keys&(1<<k)!=0 }
+}
+fn jump(g const Graph&,p Player&,to int,via int) {
+	if to<0 || to>=g.nodes.len { return; }
+	let fade=if via>=0 { g.links[via].fade as real } else { 0.0 };
+	if fade>0.0 { for k in p.prior.len { p.prior[k]=rotation(g,p,k); } }
+	p.at=to; p.age=0.0; p.elapsed=0.0; p.via=via; p.blending=0.0; p.blendtime=fade; p.visits+=1; p.entered=true;
+}
+fn notify(g const Graph&,p Player&) {
+	if !p.entered { return; } p.entered=false; var s=Signal { g.owner,"" }; s.tag=str("on.state",g.nodes[p.at].slot)[..]; EVENTS.push(s);
+}
+fn cues(g const Graph&,n Node,start real,end real,fresh bool) {
+	if n.clip!=1 && n.clip!=SAVED { return; }
+	let actor=if n.clip==1 { g.owner } else { n.id }; let span=length(g.owner,n); joints::refresh();
+	for k in joints::NOTICES {
+		if k.actor!=actor || k.frame as real>span { continue; }
+		var hit=k.frame as real;
+		if hit<=start+1.0e-7 && !fresh { if n.looping==0 { continue; } hit+=(1.0+floor((start+1.0e-7-hit)/span))*span; }
+		if hit<=end+1.0e-7 { var s=Signal { g.owner,"" }; s.tag=str("on.",k.cue[..])[..]; EVENTS.push(s); }
+	}
+}
+fn advance(g const Graph&,p Player&,dt real,input Input,game bool=false) {
+	if p.at<0 || p.at>=g.nodes.len || dt<=0.0 { return; }
+	let n=g.nodes[p.at]; let start=p.age; let step=dt*joints::FPS as real; let fresh=p.entered || start==0.0;
+	p.age+=step*n.rate as real*0.01; p.elapsed+=step; p.blending=min(p.blending+step,p.blendtime);
+	if game { notify(g,p); cues(g,n,start,p.age,fresh); } else { p.entered=false; }
+	var choice= -1; let end=length(g.owner,n);
+	for e,j in g.links {
+		if e.src!=n.slot || !triggered(e,p,end,input) { continue; }
+		if choice<0 { choice=j; }
+		if input.keys&(1<<e.gate)!=0 { choice=j; break; }
+	}
+	if choice>=0 { jump(g,p,index(g,g.links[choice].dst),choice); if game { notify(g,p); } }
+}
+fn xyz(id int) float3 { let m=edit::world(id); float3 { m.c3.x,m.c3.y,m.c3.z } }
+fn game(on bool) {
+	EVENTS.clear(); GRAPHS.clear(); LIVE.clear(); PRESS=0; joints::CONTROLLED.clear(); if !on { return; }
+	for a in edit::E {
+		if a.kind!=edit::RULE || !edit::has(a.props[..],"mstate") || active(a.parent)>=0 { continue; }
+		var g=Graph {}; if read(a.parent,g) && g.nodes.len>0 { joints::CONTROLLED.push(g.owner); LIVE.push(Player { at:entry(g),origin:xyz(g.owner) }); GRAPHS.push(copy(g)); }
+	}
+}
+fn tick(dt real,me int,score real) {
+	if LIVE.len==0 { PRESS=0; return; }
+	let player=edit::idx(me)>=0; let eye=if player { xyz(me) } else { float3 { 0.0,0.0,0.0 } };
+	for i in GRAPHS.len {
+		let id=GRAPHS[i].owner; if !joints::model(id) { continue; }
+		let here=xyz(id); let d=here-LIVE[i].origin; LIVE[i].origin=here;
+		let v=sqrt((d.x*d.x+d.z*d.z) as real)/max(0.00001,dt);
+		let distance=if player { linalg::length3(here-eye) as real } else { 1.0e9 };
+		advance(GRAPHS[i],LIVE[i],dt,Input { PRESS,v,distance,score },true);
+	}
+	PRESS=0;
+}
+fn advice(t const byte[:]) byte[>..] {
+	var g=Graph {}; if !draft(-1,t,g) { return str(GUIDE,"\n"); } var out=str("F   ");
+	for i in 1..g.nodes.len { out.append(str(CLIPS[g.nodes[i].clip]," > ")); }
+	out.append(str("Base gait\nmotionset <model> ",t,"\n")); out
+}
+```

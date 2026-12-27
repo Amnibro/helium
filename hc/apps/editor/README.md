@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains fourteen playable scenes. Choose Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains fifteen playable scenes. Choose Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -198,6 +198,20 @@ Open [Beacon](Beacon.forge) and choose **Rig** or press **Shift+5**. Mira opens 
 5. **Local** ranks ten built-in gestures on the CPU. Type `wave hello` and inspect the tracks before choosing **Replace clip**. The equivalent commands are `poseidea wave`, `poseset Mira wave` and `poseset Mira off`. Replacing a clip replaces its cues too.
 
 The scene stores rotations on up to 18 recognized humanoid joints at 30 frames per second. Playback blends those rotations over the model animation. Dragging a hand or foot keys a pose at one frame. It does not pin the limb through subsequent frames. Unmapped joints stay in their original animation. Save the scene to keep the clip. The original model file stays intact.
+
+## Connect animation states
+
+Open [Encore](Encore.forge) and press **Shift+M** or choose **Rig → States**. Press **F** to wave. Mira bows automatically. When the monitor shows **Base gait** again, press **G** to cheer. **F5** starts the playable scene where the same sequence earns a standing ovation. **Escape** returns to the editor.
+
+- Use **Add state** to create a card. Drag its title to move it or drag the right port onto another card to create a transition. Select the condition between two states to edit the destination, trigger and blend duration. Use **Test blend** to preview the transition. Wheel zooms, right or middle drag pans and **Fit** frames all states.
+- Pick a card to audition its animation, change playback speed or weight and set the entry state. **Base gait** follows movement. **Rig clip** follows the current clip in Bones. **Store a copy** takes an independent snapshot of its keys and cues so the next state can use a different clip. **Open on.state… in Logic** connects a state entry to gameplay.
+- Try **Signals**, **Patrol** or **Greeter** on the left. Under **Local**, enter `wave then bow then cheer`. **Preview graph** runs the draft in the viewport. **Apply** replaces this character’s graph and stored clips in one undo step. **Discard** leaves the scene intact. The local gesture classifier runs on the CPU without provider calls.
+
+**Space** pauses or resumes the preview. **Right** steps one frame. Select an item in **Preview history** to inspect the condition that fired or the state you auditioned. Use the **Space** input button to send a Space condition. **Moving**, **Near player** and **Score** simulate game inputs. Preview keeps gameplay actions silent. In Play, the controller samples horizontal motion, player distance, score and key presses. An explicit key takes priority over automatic conditions. Otherwise the first matching outgoing link runs. **Finished** triggers at the first clip boundary. **After frames** uses elapsed time at 30 frames per second, independent of clip speed.
+
+Each graph supports 12 states and 31 transitions. Each state accepts one outgoing link per condition. The actor receives `on.state1` through `on.state12` on entry and named cues from its active clip. Transitions blend rotations over locomotion on the mapped humanoid joints. The graph is loaded at Play start. Save the scene to keep edits and card positions.
+
+Use `motionidea wave then bow` for a read-only suggestion, `motionset Mira wave then bow` to install the sequence or `motionset Mira off` to remove the graph. The preset names are `signals`, `patrol` and `greeter`.
 
 ## Build a particle effect
 

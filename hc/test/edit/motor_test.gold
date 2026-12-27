@@ -1,0 +1,69 @@
+use std
+into motor_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import gfx.motion;
+import edit.scene;
+import edit.gait;
+import edit.view;
+import edit.play;
+import edit.lang;
+import edit.agent;
+import edit.joints;
+import edit.takes;
+import edit.motor;
+var CAM=edit::Cam { eye:float3 { 0.0,1.7,3.51 },target:float3 { 0.0,1.41,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var FAILS=0;
+fn check(ok bool,desc const byte[:]) { if ok { print("PASS ",desc); } else { print("FAIL ",desc); FAILS+=1; } }
+fn local() {
+	var g=motor::Graph {};
+	for t in ["","wave;clear","no cheering","wave then nothing","bow then","then wave","cheer then bow then shake then wave then bow then wave then bow then wave then bow then wave then bow then wave"] { check(!motor::draft(-1,t,g),"reject malformed request"); }
+	check(motor::draft(-1,"wave then bow then cheer",g) && g.nodes.len==4 && g.nodes[1].clip==2 && g.nodes[2].clip==4 && g.nodes[3].clip==3 && g.links.len==4 && g.links[3].dst==1,"local gesture chain");
+	let begin=time_ns(); var n=0; for j in 10000 { n+=if motor::draft(-1,"wave then bow then cheer",g) { 1 } else { 0 }; }
+	let elapsed=time_ns()-begin; check(n==10000,"offline animation drafts"); print(n," local state graphs, ",elapsed/10000," ns per warm draft");
+	for t in ["mlink:1,1,0,0,0","mstate:1,2,3,4","mlink:1,3,12,0,1","mstate:1,7,100,100,1,0,0,0,0"] { check(!motor::word(t),"reject corrupt state data"); }
+	check(motor::preset(-1,1,g) && !motor::connect(g,0,2,4) && !motor::connect(g,0,0,1) && !motor::connect(g,0,5,1),"block ambiguous and missing links");
+	var p=motor::Player { at:0 }; motor::advance(g,p,0.1,motor::Input { speed:2.0 }); check(p.at==1 && motor::alpha(p)==0.0,"motion starts blend");
+	motor::advance(g,p,0.15,motor::Input { speed:2.0 }); check(abs(motor::alpha(p)-0.5)<0.0001,"smooth blend midpoint");
+	motor::advance(g,p,0.11,motor::Input { keys:motor::key("R") }); check(p.at==2,"input wins against simultaneous automatic transition");
+	check(motor::preset(-1,2,g),"greeter preset"); motor::jump(g,p,0,-1); motor::advance(g,p,0.1,motor::Input { distance:3.0 }); check(p.at==1,"proximity");
+	motor::advance(g,p,0.1,motor::Input { distance:7.0 }); check(p.at==1,"avoid jitter at border"); motor::advance(g,p,0.1,motor::Input {}); check(p.at==0,"out of range");
+	g.links[0].gate=8; motor::advance(g,p,0.1,motor::Input { score:5.0 }); check(p.at==1,"score gate");
+	g.links[1].gate=9; motor::advance(g,p,0.17,motor::Input {}); check(p.at==1,"timer waits"); motor::advance(g,p,0.1,motor::Input {}); check(p.at==0,"timer fires");
+	motor::drop(g,0,false); check(motor::valid(g) && motor::entry(g)==0 && g.links.len==1 && motor::available(g)==1,"delete incident edges and promote entry");
+}
+fn show(t gfx::Texture) { editview::tick(0.03); editview::camera(CAM); editview::sync(); s3d::render(t); gfx::finish(); }
+fn raised(actor int,t gfx::Texture) bool {
+	show(t); let item=editview::ROW[actor]; let r=gait::rig(editview::LIVE[item].asset); if r<0 { return false; }
+	s3d::pose(item); let g=gait::RIGS[r]; gait::at(g.node[14]).y>gait::at(g.node[10]).y
+}
+fn main() {
+	local(); var path byte[>..]=[]; arg(1,path); var scene byte[>..]=[]; arg(2,scene);
+	if !lang::load_file(scene[..]) { print(lang::ERR[..]); exit(1); }
+	let id=edit::E[edit::find_name("Mira")].id; let count=edit::E.len; var g=motor::Graph {}; var sel= -1;
+	check(motor::read(id,g) && g.nodes.len==4 && g.links.len==5,"stage graph loads");
+	forge::PAUSED=true; forge::run("motionidea wave then bow",-1,"",CAM,sel); forge::run("motionset Mira off",-1,"",CAM,sel);
+	check(forge::read_only("motionidea") && !forge::read_only("motionset") && edit::E.len==count,"paused agent blocks graph changes"); forge::PAUSED=false;
+	check(lang::exec("motionset Mira wave then bow",CAM,sel) && motor::read(id,g) && g.nodes.len==3 && g.links.len==3,"install custom chain");
+	check(edit::undo() && edit::E.len==count && edit::redo() && edit::E.len<count && edit::undo(),"atomic graph replacement");
+	check(lang::exec("poseset Mira wave",CAM,sel) && lang::exec("posecue Mira 12 39 gesture",CAM,sel) && motor::read(id,g) && motor::capture(g,1),"capture keyed clip and cue");
+	check(lang::exec("poseset Mira bow",CAM,sel) && joints::total(id)==12 && joints::total(g.nodes[1].id)==19,"snapshot independent of source");
+	g.nodes[1].x=379; g.links[0].fade=11; check(motor::write(g) && lang::save_file(path[..]) && lang::load_file(path[..]),"save and reopen");
+	let actor=edit::E[edit::find_name("Mira")].id; check(motor::read(actor,g) && g.nodes.len==4 && g.nodes[1].x==379 && g.links[0].fade==11 && joints::total(g.nodes[1].id)==19,"restore node positions and nested clips");
+	if FAILS>0 || !gfx::open_headless(77,77) { exit(1); }
+	play::SHUT=true; editview::sky(); editview::size(917,553); let t=gfx::render_target(917,553,gfx::RGBA8);
+	motor::SHOW=true; motor::EDIT=copy(g); joints::TARGET=actor; motor::jump(g,motor::PREVIEW,0,-1); check(!raised(actor,t),"resting preview");
+	motor::advance(g,motor::PREVIEW,0.1,motor::Input { keys:motor::key("F") }); motor::advance(g,motor::PREVIEW,0.9,motor::Input {}); check(raised(actor,t),"stored wave raises wrist in preview");
+	motor::SHOW=false; let before=edit::E.len; play::start(CAM,scene[..]); play::press("F"); var report byte[>..]=[]; play::sim(report,"0.91");
+	check(lang::get("score")==1.0 && raised(actor,t),"state event and same wave in Play"); play::sim(report,"4.3"); check(motor::LIVE.len==1 && motor::LIVE[0].at==0,"automatic bow and return");
+	play::press("G"); play::sim(report,"4.1"); check(lang::get("score")==2.0 && play::WON,"win the concert"); play::stop(); show(t);
+	check(!joints::GAME && motor::LIVE.len==0 && edit::E.len==before,"stop restores editor");
+	check(lang::exec("motionset Mira off",CAM,sel) && edit::E.len==count-9+12 && joints::total(actor)==12 && edit::undo() && edit::E.len==before,"remove graph with descendants and undo");
+	gfx::release(t); editview::reset(); gfx::close(); if FAILS>0 { exit(1); }
+}
+```
