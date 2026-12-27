@@ -1,0 +1,211 @@
+use std
+into routes.amni
+```amni
+namespace routes;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import nav.mesh;
+import nav.crowd;
+import edit.scene;
+import edit.routing;
+import edit.play;
+import edit.takes;
+import edit.view;
+import edit.idea;
+import edit.lighting;
+let LIMIT=17;
+let PROFILES=[routing::Profile { 0.21,0.9,0.25,51.0 },routing::DEFAULT,routing::Profile { 0.77,2.37,0.21,31.0 }];
+struct Tile { a float3,b float3,c float3,d float3,island int }
+struct Leg { start int,end int,length real,ok bool }
+var TILES Tile[>..]=[]; var STOPS float3[>..]=[]; var LINE float3[>..]=[]; var LEGS Leg[>..]=[];
+var AREA=0.0; var ISLANDS=0; var CELLS=0; var ISLAND= -1; var LENGTH=0.0; var BLOCKED=0;
+var REV= -1; var DOC= -1; var OWNER= -1; var REV_PATH= -1; var ERROR byte[>..]=[]; var DRAFT= -1;
+var RUN=false; var LIVE=false; var TICK=0; var ACC=0.0; var RATE=1.0;
+var SAVED edit::Ent[>..]=[]; var CURRENT edit::Ent[>..]=[]; var SPEED f32[>..]=[]; var BEFORE f32[>..]=[];
+fn fail(t const byte[:]) bool { ERROR=str(t); false }
+fn speed(id int) real { let i=edit::idx(id); if i>=0 { play::pace(i) } else { 0.0 } }
+fn swap(list const edit::Ent[:],vel const f32[:]) {
+	for e,j in list { let i=edit::idx(e.id); if i>=0 { edit::E[i]=e; play::speed_of(e.id,vel[j] as real); } }
+}
+fn bind() { if LIVE && DOC==edit::GENERATION && REV==edit::REVISION { swap(CURRENT[..],SPEED[..]); } }
+fn restore() { if LIVE && DOC==edit::GENERATION && REV==edit::REVISION { swap(SAVED[..],BEFORE[..]); } }
+fn reset() {
+	if LIVE && !play::ON { play::close_study(); crowd::clear(); }
+	SAVED.clear(); CURRENT.clear(); SPEED.clear(); BEFORE.clear(); LIVE=false; RUN=false; TICK=0; ACC=0.0;
+}
+fn leave() {
+	reset(); REV= -1; DOC= -1; OWNER= -1; REV_PATH= -1; DRAFT= -1; TILES.clear(); STOPS.clear(); LINE.clear(); LEGS.clear();
+	if !play::ON { nav::clear(); crowd::clear(); play::NAV=false; }
+}
+fn available() bool { !play::ON && DOC==edit::GENERATION && REV==edit::REVISION && play::NAV && nav::ready && TILES.len>0 }
+fn rebuild() bool {
+	if play::ON || edit::TX>0 { return false; }
+	reset(); TILES.clear(); ISLANDS=0; CELLS=0; AREA=0.0; REV_PATH= -1; DRAFT= -1; ERROR.clear(); DOC=edit::GENERATION; REV=edit::REVISION;
+	play::build_nav(true); if !play::NAV { return fail("No walkable floor. Check clearance and static colliders"); }
+	let n=nav::rect_count(); var group int[>..]=[]; group.resize(n,-1); var queue int[>..]=[];
+	for start in n {
+		if group[start]>=0 { continue; } queue.clear(); queue.push(start); group[start]=ISLANDS; var head=0;
+		while head<queue.len {
+			let k=queue[head]; head+=1; for j in nav::adj0[k]..nav::adj0[k+1] {
+				let p=nav::adj[j]; let r=if nav::p_a[p]==k { nav::p_b[p] } else { nav::p_a[p] }; if group[r]<0 { group[r]=ISLANDS; queue.push(r); }
+			}
+		}
+		ISLANDS+=1;
+	}
+	let s=nav::cs;
+	for k in n {
+		let x=nav::ox+nav::r_x0[k] as f32*s; let z=nav::oz+nav::r_z0[k] as f32*s; let u=nav::ox+(nav::r_x1[k]+1) as f32*s; let v=nav::oz+(nav::r_z1[k]+1) as f32*s;
+		TILES.push(Tile { float3 { x,0.0,z },float3 { u,0.0,z },float3 { u,0.0,v },float3 { x,0.0,v },group[k] });
+	}
+	for k,j in nav::c_rect {
+		if k<0 { continue; } CELLS+=1; let col=nav::c_col[j]; let x=col%nav::gw; let z=col/nav::gw; let y=nav::c_y[j];
+		if x==nav::r_x0[k] { if z==nav::r_z0[k] { TILES[k].a.y=y; } if z==nav::r_z1[k] { TILES[k].d.y=y; } }
+		if x==nav::r_x1[k] { if z==nav::r_z0[k] { TILES[k].b.y=y; } if z==nav::r_z1[k] { TILES[k].c.y=y; } }
+	}
+	AREA=CELLS as real*s as real*s as real; true
+}
+fn project(p float3) int,float3 {
+	if !available() { return -1,p; } let cell,q=nav::locate(p);
+	if cell<0 || routing::dist(p,q)>max(nav::cs as real*1.5,0.21) { return -1,p; }
+	return TILES[nav::c_rect[cell]].island,q;
+}
+fn measure() {
+	LEGS.clear(); LINE.clear(); LENGTH=0.0; BLOCKED=0; ISLAND= -1; if STOPS.len<1 { return; }
+	let area,_p=project(STOPS[0]); ISLAND=area; if STOPS.len<2 { return; }
+	var line float3[>..]=[];
+	for a,k in STOPS {
+		let b=STOPS[(k+1)%STOPS.len]; let start=LINE.len; var length=0.0;
+		let ok=available() && routing::corridor(a,b,line) && routing::dist(a,b)>=0.5;
+		if ok { for p,j in line { if j>0 { length+=play::mag(p-line[j-1]); } LINE.push(p); } }
+		else { BLOCKED+=1; LINE.push(a); LINE.push(b); }
+		LEGS.push(Leg { start,LINE.len,length,ok }); LENGTH+=length;
+	}
+}
+fn select(id int) {
+	OWNER=id; REV_PATH=edit::REVISION; DRAFT= -1; STOPS.clear(); let i=edit::idx(id);
+	if i>=0 && routing::agent(edit::E[i]) {
+		let a=routing::foot(i); let word=edit::val(edit::E[i].props[..],"patrol"); for k in routing::count(word[..]) { STOPS.push(routing::point(word[..],a,k)); }
+	}
+	measure();
+}
+fn sync(id int) {
+	if play::ON || edit::TX>0 { return; }
+	if REV!=edit::REVISION || DOC!=edit::GENERATION { let _ok=rebuild(); }
+	if REV_PATH!=REV || OWNER!=id { select(id); }
+}
+fn preview() bool {
+	if !available() || edit::TX>0 || LIVE || play::STUDY { return fail("Build a walkable mesh first"); }
+	if DRAFT>=0 { return fail("Apply or discard the suggested route first"); } if BLOCKED>0 || STOPS.len<2 { return fail("Select a patrol with a clear path between stops"); }
+	for e in edit::E {
+		if !routing::agent(e) { continue; } let v=if e.id<editview::SPEED.len { editview::SPEED[e.id] } else { 0.0 as f32 };
+		SAVED.push(e); CURRENT.push(e); SPEED.push(v); BEFORE.push(v);
+	}
+	crowd::clear(); if !play::open_study() { reset(); return false; } LIVE=true; true
+}
+fn step() {
+	if !available() || !LIVE || !play::STUDY { reset(); return; }
+	bind(); let old=play::TICK; TICK+=1; play::TICK=TICK; play::walkers(play::STEP,true); play::TICK=old;
+	for j in CURRENT.len { let id=CURRENT[j].id; CURRENT[j]=edit::E[edit::idx(id)]; SPEED[j]=editview::SPEED[id]; }
+	restore();
+}
+fn advance(dt real) {
+	if !RUN { return; } ACC+=min(dt,0.1)*RATE; while RUN && ACC>=play::STEP { ACC-=play::STEP; step(); }
+}
+fn apply(p routing::Profile) bool {
+	if play::ON { return false; } var e=lighting::world(); var tok=str("nav"); for x,k in [p.radius,p.height,p.step,p.slope] { tok.push(if k==0 { 58 } else { 44 }); edit::short(tok,x); }
+	if !edit::put(e,"nav",tok[..]) { return fail("World settings full"); } reset(); let _key=lighting::store(e); true
+}
+fn save(pace real) bool {
+	let i=edit::idx(OWNER); if play::ON || i<0 || !routing::agent(edit::E[i]) || STOPS.len==0 || STOPS.len>LIMIT+1 { return fail("Select a patrol with at most 17 stops"); }
+	var e=edit::E[i]; var tok=str("patrol:"); edit::short(tok,clamp(pace,0.1,27.0));
+	for p,k in STOPS { if k>0 { tok.push(44); edit::short(tok,p.x as real); tok.push(44); edit::short(tok,p.z as real); } }
+	if !edit::put(e,"patrol",tok[..]) { return fail("Patrol exceeds the property limit"); }
+	reset(); edit::set(e); REV=edit::REVISION; select(OWNER); true
+}
+fn place(p float3,k int) bool {
+	if DRAFT>=0 || STOPS.len<1 || k==0 || k>=STOPS.len { return fail("Select a patrol and a valid stop"); }
+	let area,q=project(float3 { p.x,STOPS[0].y,p.z });
+	if area<0 || area!=ISLAND { return fail("Choose a connected patch of walkable ground"); }
+	for v,j in STOPS { if j!=k && routing::dist(q,v)<0.5 { return fail("Stops must be at least 0.5 m apart"); } }
+	if k<0 { STOPS.push(q); } else { STOPS[k]=q; }
+	if save(speed(OWNER)) { return true; } select(OWNER); false
+}
+fn reorder(k int,d int) bool {
+	if DRAFT>=0 || k<=0 || k>=STOPS.len || k+d<=0 || k+d>=STOPS.len { return false; }
+	if d==0 { for j in k..STOPS.len-1 { STOPS[j]=STOPS[j+1]; } STOPS.pop(); }
+	else { let p=STOPS[k]; STOPS[k]=STOPS[k+d]; STOPS[k+d]=p; }
+	if save(speed(OWNER)) { return true; } select(OWNER); false
+}
+fn spawn(p float3) int {
+	let area,q=project(p); if area<0 { let _no=fail("Pick a walkable tile for the new scout"); return -1; }
+	let name=edit::unique("Scout"); var e=edit::ent(edit::CAPSULE,name[..]); e.props="patrol:3"; e.t=q+float3 { 0.0,0.75,0.0 }; e.s=float3 { 1.3,1.5,1.3 }; let _color=edit::color("ffb141",e.color);
+	reset(); let id=edit::add(e); REV=edit::REVISION; select(id); id
+}
+let NAMES=["Perimeter","Shuttle","Crossing","Short loop"];
+let TASKS=[
+	idea::Style { "perimeter","patrol guard perimeter outer edge circuit borders corners surround boundary" },
+	idea::Style { "shuttle","shuttle farthest there back forth straight delivery distant long return" },
+	idea::Style { "crossing","crossing crisscross cross zigzag sweep diagonal diagonals alternating" },
+	idea::Style { "local","local short tight circle close nearby small compact" }
+];
+var RANK=idea::Rank {};
+fn suggest(text const byte[:]) int { idea::choose(RANK,text,TASKS[..]) }
+fn corner(t const Tile&,x f32,z f32) float3 {
+	let u=clamp((x-t.a.x)/(t.b.x-t.a.x),0.0 as f32,1.0 as f32); let v=clamp((z-t.a.z)/(t.d.z-t.a.z),0.0 as f32,1.0 as f32);
+	linalg::mix3(linalg::mix3(t.a,t.b,u),linalg::mix3(t.d,t.c,u),v)
+}
+fn hit(cam edit::Cam,x real,y real) bool,float3 {
+	let a,d=edit::ray(cam,x,y); var best=1.0e30; var point=play::z3(); if abs(d.y)<0.00001 { return false,point; }
+	for tile in TILES {
+		let t=((tile.a.y+tile.c.y) as real*0.5-a.y)/d.y; let x0=(a.x+d.x*t) as f32; let z0=(a.z+d.z*t) as f32;
+		if t<0.0 || t>=best || x0<tile.a.x || x0>tile.c.x || z0<tile.a.z || z0>tile.c.z { continue; } best=t; point=corner(tile,x0,z0);
+	}
+	return best<1.0e29,point;
+}
+fn draft(k int) bool {
+	if k<0 || k>=NAMES.len || !available() || ISLAND<0 || STOPS.len==0 { return fail("Select a scout on a walkable tile"); }
+	reset(); let home=STOPS[0]; var lo=home; var hi=home; for t in TILES { if t.island==ISLAND { lo.x=min(lo.x,t.a.x); lo.z=min(lo.z,t.a.z); hi.x=max(hi.x,t.c.x); hi.z=max(hi.z,t.c.z); } }
+	let center=(lo+hi)*0.5 as f32; let rx=(hi.x-lo.x)*0.39 as f32; let rz=(hi.z-lo.z)*0.39 as f32;
+	var start=0; var closest=1.0e30; var goals float3[>..]=[];
+	for j in 4 {
+		let x=center.x+(if j==0 || j==3 { -rx } else { rx }); let z=center.z+(if j<2 { -rz } else { rz });
+		let target=if k==3 { home+float3 { (x-center.x)*0.39,0.0,(z-center.z)*0.39 } } else { float3 { x,home.y,z } };
+		goals.push(target); let distance=routing::dist(target,home); if distance<closest { start=j; closest=distance; }
+	}
+	STOPS.clear(); STOPS.push(home);
+	for j in 4 {
+		let slot=if k==2 { [2,3,1,0][j] } else { j+1 }; let target=goals[(start+slot)%4]; var best=1.0e30; var q=home;
+		for tile in TILES {
+			if tile.island!=ISLAND { continue; } let p=if k==1 { (tile.a+tile.c)*0.5 as f32 } else { corner(tile,target.x,target.z) };
+			let cost=if k==1 { -routing::dist(home,p) } else { routing::dist(p,target) }; if cost>=best { continue; }
+			var novel=true; for v in STOPS { if routing::dist(p,v)<1.0 { novel=false; break; } } if !novel { continue; }
+			best=cost; q=p;
+		}
+		if best<1.0e29 { let zone,v=project(float3 { q.x,home.y,q.z }); if zone==ISLAND { STOPS.push(v); } }
+		if k==1 || k!=3 && j==2 { break; }
+	}
+	measure(); if STOPS.len<2 || BLOCKED>0 { select(OWNER); return fail("No clear loop for this profile"); }
+	DRAFT=k; true
+}
+fn assign(id int,on bool) bool {
+	let i=edit::idx(id); if i<0 || play::ON || edit::TX>0 || DRAFT>=0 { return fail("Pick a root shape or character"); }
+	var e=edit::E[i]; let p=e.props[..];
+	if on {
+		if e.parent>=0 || !(edit::solid(e.kind) && e.kind!=edit::PLANE || e.kind==edit::MODEL) { return fail("Choose a root character or solid shape"); }
+		if play::moves(i) || edit::has(p,"hide") || edit::has(p,"touch") { return fail("Choose an actor without movement, collision events or a player"); }
+		for key in edit::E { if takes::target(key)==id { return fail("This object already has motion keys"); } }
+		for child in edit::E { if child.id!=id && edit::under(child.id,id) && play::blocks(edit::idx(child.id)) { return fail("Make decorative children ghosts before assigning a patrol"); } }
+	} else if !routing::agent(e) { return fail("Select an existing patrol"); }
+	if !edit::put(e,"patrol",if on { "patrol:3" } else { "" }) { return fail("Actor settings full"); }
+	reset(); edit::set(e); sync(if on { id } else { -1 }); true
+}
+fn pick(cam edit::Cam,x real,y real) int {
+	bind(); let hit=edit::pick(cam,x,y,true,true); restore(); var i=edit::idx(hit);
+	for j in edit::E.len {
+		if i<0 { break; } let e=edit::E[i]; if e.parent<0 { return e.id; } i=edit::idx(e.parent);
+	}
+	-1
+}
+```

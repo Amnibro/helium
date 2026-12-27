@@ -1,0 +1,184 @@
+import std;
+import math;
+import gfx;
+import ui;
+import nav.mesh;
+import edit.scene;
+import edit.studio;
+import edit.desk;
+import edit.lab;
+import edit.mixer;
+import edit.routing;
+import edit.routes;
+import edit.play;
+namespace guides;
+let GOLD=0xffc157; let MINT=0x45e5ae; let PINK=0xff817b; let INK=0x111821;
+var SHOW=true; var ISOLATE=false; var PATH=true; var DRAG=false; var WRITING=false; var STOP=0; var MODE=0; var LAST= -1; var DOC= -1;
+var ASK byte[>..]=[]; var GRAB= -1; var ORIGIN=float2 { 0.0,0.0 }; var MOVED=false;
+fn issue() { desk::tell(if routes::ERROR.len>0 { routes::ERROR[..] } else { "Choose a patrol and a stop" }); }
+fn settle(force bool=false) { if DRAG && (force || !gfx::mouse_down(1)) { edit::drag_end(); DRAG=false; } }
+fn leave() { GRAB= -1; settle(true); routes::leave(); STOP=0; LAST= -1; MODE=0; WRITING=false; }
+fn refresh(sel int&) {
+	settle(); WRITING=false;
+	if DOC!=edit::GENERATION { DOC=edit::GENERATION; LAST= -1; STOP=0; MODE=0; }
+	let i=edit::idx(sel);
+	if i<0 || !routing::agent(edit::E[i]) { sel= -1; for e in edit::E { if routing::agent(e) { sel=e.id; break; } } }
+	if sel!=LAST { GRAB= -1; STOP=0; LAST=sel; MODE=0; }
+	routes::sync(sel); STOP=clamp(STOP,0,max(0,routes::STOPS.len-1));
+}
+fn toggle() { settle(true); if !routes::LIVE && !routes::preview() { issue(); return; } routes::RUN= !routes::RUN; MODE=0; }
+fn step() { settle(true); if !routes::LIVE && !routes::preview() { issue(); return; } routes::RUN=false; routes::step(); }
+fn cancel() { GRAB= -1; if routes::DRAFT>=0 { routes::select(routes::OWNER); } routes::reset(); MODE=0; STOP=0; }
+fn commit(ok bool) { if ok { desk::DIRTY=true; } else { issue(); } }
+fn tool(k int) {
+	if routes::DRAFT>=0 { desk::tell("Apply or discard the proposed route first"); return; }
+	if k==2 && STOP==0 { desk::tell("Select a numbered stop first"); return; }
+	if k>0 { routes::reset(); } MODE=if MODE==k { 0 } else { k };
+}
+fn choose(k int) { STOP=k; if MODE!=1 { MODE=0; } }
+fn place(sel int&,p float3) {
+	if routes::DRAFT>=0 { return; }
+	if MODE==3 { let id=routes::spawn(p); if id<0 { issue(); return; } sel=id; LAST=id; STOP=0; MODE=1; desk::DIRTY=true; desk::tell("Scout placed. Click the map to add stops"); }
+	else if MODE==1 || MODE==2 { let ok=routes::place(p,if MODE==2 { STOP } else { -1 }); if ok { if MODE==1 { STOP=routes::STOPS.len-1; } else { MODE=0; } } commit(ok); }
+}
+fn reorder(d int) { if routes::DRAFT<0 && routes::reorder(STOP,d) { STOP=min(routes::STOPS.len-1,STOP+d); desk::DIRTY=true; MODE=0; } else { desk::tell("Select a movable stop first"); } }
+fn bar(c ui::Context,w int,focus bool&) {
+	studio::layout(c,31.0,[0,0,0,35]); let wide=w>=303;
+	if studio::tool(c,"mesh",if wide { "Mesh" } else { "" },SHOW,"Toggle navigation surface") { SHOW= !SHOW; }
+	if studio::tool(c,"route",if wide { "Route" } else { "" },PATH,"Toggle the patrol path") { PATH= !PATH; }
+	if studio::tool(c,"cube",if wide { "Island" } else { "" },ISOLATE,"Show just the selected island") { ISOLATE= !ISOLATE; }
+	if studio::tool(c,"wide","",focus) { focus= !focus; }
+}
+fn side(c ui::Context,sel int&,w int) {
+	let wide=w>207; var n=0; for e in edit::E { if routing::agent(e) { n+=1; } }
+	studio::layout(c,31.0,[0,if wide { 97 } else { 41 }]); studio::label(c,"route",str("Patrols    ",n)[..],MINT);
+	if studio::tool(c,"plus",if wide { "Scout" } else { "" },MODE==3,"Click a walkable tile to add a scout") { tool(3); }
+	for e in edit::E {
+		if !routing::agent(e) { continue; } desk::row(c,43.0,1); let s,r=ui::widget(c); if s==0 { continue; }
+		let active=e.id==sel; let col=if active { GOLD } else { studio::SOFT };
+		studio::solid(c,r,5.0,if active { 0x443728 } else if s==1 { studio::HOT } else { studio::FILL }); studio::icon(c,r.x+17.0,r.y+21.0,"person",col);
+		studio::text(c,studio::box(r.x,r.y+3.0,r.w,17.0),35.0,e.name[..],col,14.0);
+		let cnt=routing::count(edit::val(e.props[..],"patrol")[..])-1; let t=str(cnt,if cnt==1 { " stop    " } else { " stops    " },lab::number(routes::speed(e.id))[..]," m/s");
+		studio::text(c,studio::box(r.x,r.y+21.0,r.w,19.0),35.0,t[..],studio::SOFT,13.0);
+		if studio::pressed(c,s) { sel=e.id; refresh(sel); }
+	}
+	desk::row(c,29.0,2); if studio::tool(c,"",if wide { "Pick actor" } else { "Assign" },MODE==4,"Click a root character or shape to assign a patrol") { tool(4); } if studio::tool(c,"","Release",false,"Remove patrol behavior from the selected actor") { if sel>=0 && routes::assign(sel,false) { sel= -1; MODE=0; desk::DIRTY=true; } else { desk::tell("Choose an assigned patrol first"); } }
+	if sel<0 { desk::row(c,77.0,1); ui::label_wrap(c,"Use + Scout and click a walkable tile. Click again to set destinations."); return; }
+	desk::heading(c,if routes::DRAFT>=0 { "Suggested stops" } else { "Patrol order" },studio::TEXT);
+	desk::row(c,31.0,2);
+	if studio::tool(c,"plus",if wide { "Add stop" } else { "Add" },MODE==1,"Click the map or viewport to append stops") { tool(1); }
+	if studio::tool(c,"move","Move",MODE==2,"Select a stop, then click its new location") { tool(2); }
+	desk::row(c,29.0,3);
+	if studio::tool(c,"","Up",false,"Move earlier") { reorder(-1); }
+	if studio::tool(c,"","Down",false,"Move later") { reorder(1); }
+	if studio::tool(c,"","Delete",false,"Remove selected stop") { reorder(0); }
+	for p,j in routes::STOPS {
+		desk::row(c,33.0,1); let s,b=ui::widget(c); if s==0 { continue; }
+		let on=STOP==j; let good=j>=routes::LEGS.len || routes::LEGS[j].ok;
+		let color=if !good { PINK } else if j==0 { MINT } else { GOLD };
+		if on || s==1 { studio::solid(c,b,5.0,if on { studio::ACTIVE } else { studio::HOT }); }
+		let num=str(j); studio::disc(c,b.x+15.0,b.y+17.0,19.0,color); studio::text(c,b,if j<10 { 11.0 } else { 8.0 },if j==0 { "H" } else { num[..] },INK,13.0);
+		let name=str(if j==0 { "Home" } else { "Stop" },if wide { "         " } else { "    " },lab::number(p.x as real)[..]," , ",lab::number(p.z as real)[..]);
+		studio::text(c,b,35.0,name[..],if on { studio::TEXT } else { studio::SOFT },13.0);
+		if studio::pressed(c,s) { choose(j); }
+	}
+}
+fn start_drag() { if !DRAG && gfx::mouse_down(1) { edit::drag_begin(); DRAG=true; } }
+fn details(c ui::Context,sel int) {
+	desk::heading(c,"Agent clearance    /    Level",MINT); let p=routing::profile();
+	desk::row(c,31.0,3); for tag,j in ["Small","Human","Heavy"] { let v=routes::PROFILES[j]; let on=abs(p.radius-v.radius)+abs(p.height-v.height)+abs(p.step-v.step)+abs(p.slope-v.slope)<0.001;
+		if studio::tool(c,"",tag,on,"Apply to the whole navigation mesh") && !on { commit(routes::apply(v)); }
+	}
+	let radius=mixer::dial(c,"Radius",p.radius,0.1,3.0,0.01); let height=mixer::dial(c,"Height",p.height,0.3,7.0,0.05);
+	let rise=mixer::dial(c,"Step",p.step,0.0,2.0,0.01); let slope=mixer::dial(c,"Slope °",p.slope,1.0,85.0,1.0);
+	if radius!=p.radius || height!=p.height || rise!=p.step || slope!=p.slope { start_drag(); commit(routes::apply(routing::Profile { radius,height,rise,slope })); }
+	desk::row(c,29.0,1); studio::label(c,"",str(lab::number(p.height*3.280839895)[..]," ft tall     /     ",lab::number(p.height)[..], " m     /     ",lab::number(p.radius)[..]," m radius")[..],studio::SOFT);
+	desk::heading(c,"Navigation mesh",studio::TEXT); studio::layout(c,31.0,[0,105]);
+	studio::label(c,"mesh",str(routes::TILES.len," polygons")[..],studio::TEAL);
+	if studio::tool(c,"turn","Rebuild",false,"Recalculate from level geometry") { commit_mesh(sel); }
+	desk::row(c,25.0,1); let area=str(round(routes::AREA*10.76391) as int," ft²  /  ",round(routes::AREA) as int," m²      ",routes::ISLANDS," islands"); studio::label(c,"",area[..],studio::SOFT);
+	if sel<0 { return; }
+	desk::heading(c,str(lab::name(sel),"    /    Patrol")[..],GOLD);
+	if routes::DRAFT<0 { let v=routes::speed(sel); let u=mixer::dial(c,"Speed",v,0.1,max(v,17.0),0.1); if u!=v { start_drag(); commit(routes::save(u)); } }
+	let d=routes::LENGTH; let msg=str(lab::number(d*3.280839895)[..]," ft   /   ",lab::number(d)[..]," m      ",lab::number(d/max(routes::speed(sel),0.1))[..]," s at speed");
+	desk::row(c,27.0,1); studio::label(c,"route",if routes::BLOCKED>0 { "Unreachable stops" } else { msg[..] },if routes::BLOCKED>0 { PINK } else { studio::TEXT });
+	desk::heading(c,"Route assistant    /    Local",studio::VIOLET);
+	studio::layout(c,33.0,[0,105]); let r=ui::widget_bounds(c); let f=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,ASK,ui::FILTER_DEFAULT as int); WRITING=f&1>0;
+	if ASK.len==0 && !WRITING { studio::text(c,r,9.0,"Try patrol the perimeter",studio::SOFT,14.0); }
+	if studio::tool(c,"spark","Suggest",ASK.len>0,"Suggest a route on this computer") || f&16>0 { let k=routes::suggest(ASK[..]); if k<0 { desk::tell("Try perimeter, shuttle, crossing or local"); } else { propose(k); } }
+	for j in 2 { desk::row(c,31.0,2); for k in 2 { let t=j*2+k; if studio::tool(c,"route",routes::NAMES[t],routes::DRAFT==t,"Preview a path on this mesh") { propose(t); } } }
+	if routes::DRAFT>=0 {
+		desk::row(c,33.0,2); if studio::tool(c,"save","Apply route",true,"Replace patrol stops in one operation") { commit(routes::save(routes::speed(sel))); } if studio::tool(c,"","Discard") { cancel(); }
+	}
+}
+fn commit_mesh(sel int) { if routes::rebuild() { routes::select(sel); desk::tell("Navigation mesh rebuilt"); } else { issue(); } }
+fn propose(k int) { if !routes::draft(k) { issue(); } STOP=0; MODE=0; }
+fn mode_label() const byte[:] {
+	if MODE==4 { "Pick actor" } else if GRAB>0 && MOVED { "Move stop" } else if MODE==3 { "Place scout" } else if MODE==2 { "Move stop" } else if MODE==1 { "Add stop" } else if routes::DRAFT>=0 { "Suggested" } else if routes::RUN { "Rehearsing" } else if routes::LIVE { "Paused" } else if !routes::available() { "No surface" } else if routes::BLOCKED>0 { "Route blocked" } else { "Ready" }
+}
+fn leg_color(k int) int {
+	if !routes::LEGS[k].ok { return PINK; } if routes::DRAFT>=0 { return studio::VIOLET; }
+	if routes::LIVE { let a=play::act(routes::OWNER); if a>=0 && play::ACTS[a].leg==(k+1)%routes::STOPS.len { return MINT; } }
+	if STOP==k { GOLD } else { 0xe9a551 }
+}
+fn map(c ui::Context,r ui::Rect,sel int&,hot bool) {
+	studio::solid(c,r,5.0,INK);
+	if !routes::available() { studio::text(c,r,13.0,"Build on static ground",studio::SOFT,15.0); return; }
+	let scale=min((r.w-31.0)/(nav::gw as f32*nav::cs),(r.h-21.0)/(nav::gh as f32*nav::cs));
+	let x=r.x+r.w*0.5-(nav::ox+nav::gw as f32*nav::cs*0.5)*scale; let y=r.y+r.h*0.5-(nav::oz+nav::gh as f32*nav::cs*0.5)*scale;
+	for tile in routes::TILES {
+		let here=tile.island==routes::ISLAND || routes::ISLAND<0; if !here && ISOLATE { continue; }
+		studio::solid(c,studio::box(x+tile.a.x*scale,y+tile.a.z*scale,(tile.b.x-tile.a.x)*scale+0.5,(tile.d.z-tile.a.z)*scale+0.5),0.0,if here { 0x21544e } else { 0x364257 });
+	}
+	for l,k in routes::LEGS { for j in (l.start+1)..l.end {
+		let a=routes::LINE[j-1]; let b=routes::LINE[j]; ui::stroke_line(c,x+a.x*scale,y+a.z*scale,x+b.x*scale,y+b.z*scale,2.0,studio::rgb(leg_color(k)));
+	} }
+	let mp=gfx::mouse_pos(); var near= -1; for p,k in routes::STOPS {
+		let a=x+p.x*scale; let b=y+p.z*scale; if abs(a-mp.x)<9.0 && abs(b-mp.y)<9.0 { near=k; }
+		studio::disc(c,a,b,if k==STOP { 15.0 } else { 11.0 },INK); studio::disc(c,a,b,if k==STOP { 11.0 } else { 7.0 },if k==0 { MINT } else { GOLD });
+	}
+	for e in routes::CURRENT { let a=x+e.t.x*scale; let b=y+e.t.z*scale; studio::disc(c,a,b,13.0,INK); studio::disc(c,a,b,9.0,if e.id==sel { 0xffffff } else { studio::BLUE }); }
+	studio::text(c,studio::box(r.x+5.0,r.y+5.0,31.0,21.0),5.0,"N",studio::SOFT,13.0);
+	if hot { let level=if routes::STOPS.len>0 { routes::STOPS[0].y } else { 0.0 as f32 }; let pt=float3 { (mp.x-x)/scale,level,(mp.y-y)/scale };
+		if near>=0 && MODE==0 { choose(near); } else if MODE>0 && MODE!=4 { place(sel,pt); } else { desk::tell("Choose Add stop, Move or + Scout to edit on this map"); }
+	}
+}
+fn list(c ui::Context,r ui::Rect,hot bool) {
+	studio::solid(c,r,5.0,INK); let wide=r.w>=379.0;
+	let title=if routes::DRAFT>=0 { "PROPOSED ROUTE" } else { "PATROL LEGS" };
+	studio::text(c,studio::box(r.x,r.y,r.w,25.0),11.0,title,studio::SOFT,13.0);
+	if routes::LEGS.len==0 { studio::text(c,r,11.0,if routes::OWNER>=0 { "Add stops on the map" } else { "Choose a patrol" },studio::SOFT,14.0); return; }
+	let count=max(1,((r.h-31.0)/27.0) as int); let start=clamp(STOP-count/2,0,max(0,routes::LEGS.len-count));
+	let v=max(0.1,routes::speed(routes::OWNER)); let mp=gfx::mouse_pos(); var span=0.1; for l in routes::LEGS { span=max(span,l.length); }
+	for j in start..min(start+count,routes::LEGS.len) {
+		let a=routes::LEGS[j]; let ink=leg_color(j); let row=studio::box(r.x+5.0,r.y+27.0+(j-start) as f32*27.0,r.w-10.0,25.0);
+		let on=desk::inside(row,mp); if on || j==STOP { studio::solid(c,row,3.0,if on { studio::HOT } else { 0x233247 }); }
+		let first=if j==0 { str("H") } else { str(j) }; let last=if j+1==routes::STOPS.len { str("H") } else { str(j+1) };
+		studio::text(c,row,7.0,str(first[..], "   >   ",last[..])[..],studio::TEXT,14.0);
+		let width=row.w-(if wide { 229.0 as f32 } else { 151.0 as f32 });
+		if width>9.0 { studio::solid(c,studio::box(row.x+73.0,row.y+9.0,width,7.0),3.0,studio::EDGE); studio::solid(c,studio::box(row.x+73.0,row.y+9.0,width*(if a.ok { (a.length/span) as f32 } else { 1.0 as f32 }),7.0),3.0,ink); }
+		let m=str(lab::number(a.length)[..]," m"); studio::text(c,row,87.0+width,if a.ok { m[..] } else { "Blocked" },ink,14.0);
+		if wide && a.ok { studio::text(c,row,row.w-71.0,str(lab::number(a.length/v)[..]," s")[..],studio::SOFT,13.0); }
+		if on && hot { choose(j); }
+	}
+}
+fn shelf(c ui::Context,w int,h int,sel int&) {
+	let wide=w>=805; let on=routes::RUN; let live=routes::LIVE; let draft=routes::DRAFT>=0;
+	studio::layout(c,33.0,[if wide { 123 } else { 47 },35,35,if wide { 81 } else { 55 },0,if wide { 121 } else { 73 },if wide { 137 } else { 77 }]);
+	if studio::tool(c,if on { "stop" } else { "play" },if !wide { "" } else if on { "Pause" } else if live { "Resume" } else { "Rehearse" },false,"Space    /    Rehearse patrols without scripts") { toggle(); }
+	if studio::tool(c,"right","",false,"F10    /    Advance one frame") { step(); }
+	if studio::tool(c,"turn","",false,"Escape    /    Reset preview") { cancel(); }
+	if studio::tool(c,"",if routes::RATE==1.0 { "1x" } else if routes::RATE==0.5 { "0.5x" } else { "2x" },routes::RATE!=1.0,"Rehearsal speed") { routes::RATE=if routes::RATE==1.0 { 2.0 } else if routes::RATE==2.0 { 0.5 } else { 1.0 }; }
+	let time=lab::seconds(routes::TICK); let info=str(time[..],"      /      ",mode_label()); studio::label(c,"",if wide { info[..] } else { time[..] },MINT);
+	if draft {
+		if studio::tool(c,"","Discard") { cancel(); } if studio::tool(c,"",if wide { "Apply route" } else { "Apply" },true) { commit(routes::save(routes::speed(sel))); }
+	} else {
+		if studio::tool(c,if wide { "mesh" } else { "" },"Mesh",SHOW) { SHOW= !SHOW; }
+		if studio::tool(c,if wide { "plus" } else { "" },"Add stop",MODE==1) { tool(1); }
+	}
+	desk::row(c,max(101,h-53) as f32,2); let a,left=ui::widget(c); if a>0 { map(c,left,sel,studio::pressed(c,a)); }
+	let b,right=ui::widget(c); if b>0 { list(c,right,studio::pressed(c,b)); }
+}
+fn instruction(w int) const byte[:] {
+	if MODE==4 { "Pick a character or shape    /    Esc to cancel" } else if MODE>0 || GRAB>0 { "Choose walkable ground    /    Esc to cancel" } else if routes::DRAFT>=0 { "Review the route and click Apply or Discard" } else if w<1055 { "A  Add     /     Space  Run" } else { "Drag a stop    /    A  Add stop    /    Space  Rehearse    /    Esc  Reset" }
+}

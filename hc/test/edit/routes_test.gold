@@ -1,0 +1,83 @@
+use std
+into routes_test.amni
+```amni
+import std;
+import os;
+import proc;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.lang;
+import edit.view;
+import edit.takes;
+import edit.play;
+import nav.mesh;
+import nav.crowd;
+import edit.routing;
+import edit.routes;
+var CAM=edit::Cam { eye:float3 { 3.0,4.0,9.0 },target:float3 { 0.0,1.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.9,w:800.0,h:571.0 };
+fn check(ok bool,s const byte[:]) { if !ok { print("FAIL ",s); exit(1); } print("PASS ",s); }
+fn id(n const byte[:]) int { edit::E[edit::find_name(n)].id }
+fn snap() byte[>..] { var b byte[>..]=[]; edit::save(b); b }
+fn main() {
+	check(gfx::open_headless(64,64),"graphics device"); editview::sky(); editview::size(800,571); play::SHUT=true;
+	check(lang::load_text("+ world Day\n+ cube West @-4,-.25,0 *5,.5,5\n+ cube East @4,-.25,0 *5,.5,5\n+ cube Scout @-4,.5,0 patrol:3,4,0"),"separate islands");
+	play::start(CAM,""); check(play::NAV && nav::ready,"navigation built"); let actor=id("Scout"); let index=edit::idx(actor);
+	var points float3[>..]=[]; check(!nav::path(float3 { -4.0,0.0,0.0 },float3 { 4.0,0.0,0.0 },points),"no corridor across water");
+	for j in 178 { play::step(play::STEP,true); }
+	print("unreachable patrol x=",edit::E[index].t.x);
+	check(abs(edit::E[index].t.x+4.0)<0.01 && crowd::arrived(0),"no direct fallback for an unreachable goal"); play::stop();
+	routes::sync(actor); let isolated=snap(); check(routes::ISLANDS==2 && routes::BLOCKED==2 && !routes::preview(),"unreachable return route marked in both directions");
+	check(!routes::place(float3 { 4.0,0.0,1.0 },1) && snap()[..]==isolated[..],"separate island rejected without edits");
+	check(routes::place(float3 { -4.0,0.0,1.1 },1) && routes::BLOCKED==0 && routes::preview(),"repair a blocked patrol");
+	routes::step(); check(routes::LIVE && crowd::count()==1,"preview owns one agent"); routes::reset(); check(!play::STUDY && edit::undo() && snap()[..]==isolated[..],"reset releases preview and undo restores route");
+	check(lang::load_text("+ world Day\n+ cube Floor @0,-.25,0 *13,.5,9\n+ cube Bridge @0,1.41,0 *1,.5,9\n+ cube Scout @-4,.5,0 patrol:3,4,0"),"low passage");
+	routes::sync(id("Scout")); check(routes::BLOCKED==2,"standing agent lacks headroom");
+	check(routes::apply(routes::PROFILES[0]),"set scout dimensions"); routes::sync(id("Scout")); check(routes::BLOCKED==0 && nav::height<1.0,"short agent can pass underneath");
+	check(edit::undo(),"undo navigation settings"); routes::sync(id("Scout")); check(routes::BLOCKED==2,"undo rebuilds mesh"); routes::leave();
+	var file byte[>..]=[]; var sample byte[>..]=[]; arg(1,file); arg(2,sample);
+	check(file.len>0 && !file_exists(file[..]) && lang::load_file(sample[..]),"open Citadel"); editview::sync(); let src=snap(); let who=id("Scout"); routes::sync(who);
+	print("walkable ",routes::AREA," islands ",routes::ISLANDS," polygons ",routes::TILES.len," blocked ",routes::BLOCKED," path ",routes::LENGTH);
+	check(routes::available() && routes::ISLANDS>1 && routes::STOPS.len==4 && routes::BLOCKED==0 && routes::LENGTH>48.0,"closed circuit around cargo");
+	check(routes::LINE.len>8,"detours include solver corners");
+	var lens=CAM; lens.w=839.0; lens.h=625.0; check(takes::recall(lens),"recall Citadel framing"); let picked=routes::pick(lens,147.0,345.0); print("picked ",picked," expected ",who); check(picked==who,"component click resolves to patrol root");
+	let styles=["patrol the perimeter","farthest shuttle","diagonal sweep","short local loop"];
+	for phrase,k in styles {
+		check(routes::suggest(phrase)==k && routes::draft(k) && routes::DRAFT==k && routes::BLOCKED==0,phrase);
+		check(!routes::preview() && snap()[..]==src[..],"draft stays outside the document");
+		routes::select(who);
+	}
+	check(routes::suggest("unknown words")<0 && routes::suggest("no patrol")<0,"no match for unknown or negative requests");
+	let stamp=time_ns(); var hits=0; for j in 10000 { if routes::suggest(styles[j%4])==j%4 { hits+=1; } }
+	let elapsed=time_ns()-stamp; check(hits==10000,"10000 local route suggestions"); print(elapsed/10000," ns per warm suggestion");
+	check(routes::preview(),"start patrol rehearsal"); var visited float3[>..]=[];
+	for j in 377 { routes::step(); visited.push(routes::CURRENT[0].t); }
+	check(routes::TICK==377 && crowd::count()==3 && snap()[..]==src[..],"three agents rehearse without saving poses");
+	routes::bind(); let live=edit::E[edit::idx(who)].t; routes::restore(); check(routing::dist(live,routes::STOPS[0])>5.0 && snap()[..]==src[..],"draw and restore moving scouts"); routes::leave();
+	play::start(CAM,""); var worst=0.0; for v in visited { play::step(play::STEP,true); worst=max(worst,play::mag(edit::E[edit::idx(who)].t-v)); }
+	let focus=edit::E[edit::idx(id("Link"))].t; check(play::mag(play::CAM.target-focus)<0.01,"game camera frames the patrol"); print("maximum preview divergence ",worst); check(worst<0.003,"rehearsal matches gameplay on every tick"); play::stop();
+	check(snap()[..]==src[..],"play returns original scene"); routes::sync(who); let cursor=edit::CUR; check(routes::draft(2) && routes::save(4.7) && edit::CUR==cursor+1,"apply a suggestion in one operation");
+	check(edit::undo() && snap()[..]==src[..] && edit::redo(),"draft undo and redo"); routes::sync(who);
+	check(routes::reorder(1,1) && routes::reorder(1,0) && routes::STOPS.len==3,"reorder and delete stops");
+	check(routes::place(float3 { 1.0,0.0,-4.0 },-1) && routes::STOPS.len==4 && !routes::place(routes::STOPS[1],-1),"append unique stops");
+	let bot=routes::spawn(float3 { -3.0,0.0,4.0 }); check(bot>0 && routes::place(float3 { 3.0,0.0,4.0 },-1),"place new scout and destination");
+	check(routes::apply(routes::PROFILES[2]) && lang::save_file(file[..]) && lang::load_file(file[..]),"save and reload routes");
+	routes::sync(id("Scout")); check(abs(nav::radius-0.77)<0.001 && abs(routes::speed(id("Scout"))-4.7)<0.001 && routes::STOPS.len==4,"profile pace and stops persisted");
+	routes::leave();
+	check(lang::load_text("+ world Plaza\n+ plane Deck *151"),"large empty floor"); check(routes::rebuild() && routes::AREA>177.0,"build for an empty level before adding patrols"); routes::leave();
+	check(lang::load_text("+ world Plaza\n+ cube Base @0,-.25,0 *11,.5,7\n+ capsule Guide @-3,.5,1 patrol:2,3,1\n+ capsule Hidden @-3,.5,-1 hide patrol:2,3,-1"),"mixed actors");
+	routes::sync(id("Guide")); let mixed=snap(); check(routes::preview(),"rehearse visible patrol"); for t in 57 { routes::step(); }
+	check(snap()[..]==mixed[..] && crowd::count()==1,"rehearsal ignores hidden actors"); routes::leave();
+	check(lang::load_text("+ world Court\n+ cube Floor @0,-.25,0 *15,.5,9\n+ capsule Actor @-4,.5,-1 #eab ghost key.K:win\n+ cube Prop @0,.5,0 body:3\n+ sphere Lamp @1,1,1 ghost >Actor\n+ sphere Keyed @2,.5,1 ghost\n+ rule Key >Keyed pose:1"),"actor conversion scene");
+	let at=id("Actor"); let prior=snap(); routes::sync(-1);
+	check(!routes::assign(id("Keyed"),true) && !routes::assign(id("Prop"),true) && !routes::assign(id("Lamp"),true) && snap()[..]==prior[..],"protect keys rigid bodies and attachments");
+	check(routes::assign(at,true) && routes::STOPS.len==1 && routes::place(float3 { 4.0,0.0,-1.0 },-1) && routes::BLOCKED==0,"assign a route to an existing character");
+	check(routes::assign(at,false) && snap()[..]==prior[..],"release preserves material, child and events");
+	check(edit::undo(),"undo release"); routes::sync(at); check(routes::STOPS.len==2 && routes::preview(),"undo restores patrol"); routes::step();
+	let mark=routes::STOPS[1]; let u,v=edit::project(CAM,edit::r3(mark)); let hit,pos=routes::hit(CAM,u,v);
+	check(hit && routing::dist(mark,pos)<0.01,"viewport projection lands on the correct polygon");
+	let _extra=edit::add(edit::ent(edit::CUBE,"New")); routes::sync(at); check(!routes::LIVE && !play::STUDY,"scene change invalidates rehearsal");
+	routes::leave(); editview::reset(); gfx::close();
+}
+```

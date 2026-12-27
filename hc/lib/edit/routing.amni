@@ -1,0 +1,43 @@
+import std;
+import math;
+import nav.mesh;
+import nav.crowd;
+import edit.scene;
+namespace routing;
+struct Profile { radius real,height real,step real,slope real }
+let DEFAULT=Profile { 0.35,1.7,0.35,45.0 };
+fn world() int { for e,i in edit::E { if e.kind==edit::WORLD { return i; } } -1 }
+fn profile() Profile {
+	let i=world(); if i<0 { return DEFAULT; } let p=edit::E[i].props[..];
+	Profile { clamp(edit::of(p,"nav",0,DEFAULT.radius),0.1,3.0),clamp(edit::of(p,"nav",1,DEFAULT.height),0.3,7.0),clamp(edit::of(p,"nav",2,DEFAULT.step),0.0,2.0),clamp(edit::of(p,"nav",3,DEFAULT.slope),1.0,85.0) }
+}
+fn configure(span real) {
+	let p=profile(); nav::cs=max(span/400.0,0.1) as f32; nav::ch=max(nav::cs*0.5,0.05 as f32); nav::radius=p.radius as f32; nav::height=p.height as f32; nav::step=p.step as f32; nav::slope_deg=p.slope as f32;
+	let i=world(); if i<0 || !edit::has(edit::E[i].props[..],"nav") { nav::step=max(nav::step,nav::ch*2.0); }
+}
+fn dist(a float3,b float3) real { let d=b-a; sqrt((d.x*d.x+d.z*d.z) as real) }
+fn foot(i int) float3 {
+	let m=edit::world(edit::E[i].id); let lo,_hi=edit::box(i); float3 { m.c3.x,m.c3.y+lo.y*edit::E[i].s.y,m.c3.z }
+}
+fn count(word const byte[:]) int { var n=0; for c in word { if c==44 { n+=1; } } n/2+1 }
+fn point(word const byte[:],home float3,k int) float3 { if k==0 { home } else { float3 { edit::list(word,k*2-1,0.0) as f32,home.y,edit::list(word,k*2,0.0) as f32 } } }
+fn patrol(p const byte[:],home float3,at float3,leg int&) float3 {
+	let pv=edit::val(p,"patrol"); let n=count(pv[..]); let l=max(leg,0)%n; let g=point(pv[..],home,l);
+	if dist(g,at)<0.5 { leg=(l+1)%n; return point(pv[..],home,leg); } g
+}
+fn corridor(a float3,b float3,path float3[>..]&,strict bool=true) bool {
+	if !nav::ready || !nav::path(a,b,path) || path.len<1 || path.len>255 { path.clear(); return false; }
+	let snap=max(nav::cs as real*1.5,0.21);
+	if strict && (dist(path[0],a)>snap || dist(path[path.len-1],b)>snap) { path.clear(); return false; } true
+}
+fn steer(i int,g float3,strict bool) bool {
+	var path float3[>..]=[]; let ok=corridor(crowd::pos(i),g,path,strict);
+	crowd::CORNERS[i].clear(); crowd::AT[i]=0; crowd::GOAL[i]=g; crowd::MOVING[i]=ok;
+	if !ok { return false; }
+	let first=if path.len>1 && dist(path[0],crowd::pos(i))<=0.01 { 1 } else { 0 };
+	for k in first..path.len { crowd::CORNERS[i].push(path[k]); } true
+}
+fn agent(e const edit::Ent&) bool {
+	if e.parent>=0 || edit::note(e.kind) || !edit::has(e.props[..],"patrol") { return false; }
+	for key in ["chase","flee","body","car","player","path","follow","hide"] { if edit::has(e.props[..],key) { return false; } } true
+}

@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains twelve playable scenes. Choose Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains thirteen playable scenes. Choose Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -41,6 +41,24 @@ claude mcp add --transport http forge http://127.0.0.1:41770/mcp
 ```
 
 The agent gets one tool named `forge`. **Pause agents** in Output Log stops it at any time.
+
+## Navigation and patrols
+
+Open [Citadel](Citadel.forge). Choose **Routes** or press **Shift+0**. Press **Space** to rehearse the harbor patrol. Press **Space** again to pause, **F10** to step and **Escape** to reset. Rehearsal runs visible patrols through the gameplay pathfinder and crowd solver without firing game scripts. Press **F5** for the full game.
+
+- Choose a patrol in the list or click its actor. The mint overlay shows connected ground. Purple surfaces belong to other islands. Toggle **Mesh** to see the original level. The lower map faces north. The leg chart shows path distances and travel times at the selected speed. Stops, turns and nearby walkers can change actual arrival times.
+- Choose **+ Scout** and click a walkable surface. To use an existing character or shape, choose **Pick actor** and click a root object without conflicting movement. **Release** removes its patrol behavior. The actor and its other properties stay in the scene.
+- **A** toggles **Add stop**. Click the map or viewport to append destinations. The route returns to **H**, the actor’s starting position. Drag a numbered marker in the viewport or select a stop and use **Move**. **Up**, **Down** and **Delete** edit the order. **Ctrl+Z** undoes one change. To move the home position, move the actor in Level.
+- In the local route assistant, try `patrol the perimeter`, `farthest shuttle`, `diagonal sweep` or `short local loop`. Inspect the proposed path and choose **Apply route** or **Discard**. Save the level to keep your changes.
+- Agent clearance applies to the whole level. Set radius, height, maximum step and slope or choose **Small**, **Human** or **Heavy**. The mesh rebuilds from static collision geometry. Select Sentry and choose Heavy to see the route blocked when the bridge and side passages are too narrow. A red leg indicates an unreachable or invalid stop.
+
+The world stores `nav:radius,height,step,slope` in meters and degrees. Each patrol stores `patrol:speed,x,z,...` in meters per second and world coordinates. The editor supports 17 destinations per patrol within the actor’s property limit. Waypoints use the actor’s home elevation to pick a walkable surface. Stacked floors at the same horizontal coordinates can require separate patrols. The preview covers root patrol actors. Use Play for chase, flee, scripted behavior and player interaction.
+
+### Record a workspace walkthrough
+
+For headless UI captures set `EDIT_SHOT` to the final screenshot and `EDIT_RECORD` to an existing writable directory with an absolute path. Forge creates a new numbered take in its `Renders` folder. It saves one PNG per frame at a fixed 24 fps after ten warmup frames. The capture includes the editor panels and a pointer when a mouse script is present. It has no audio.
+
+For example, from the extracted Linux folder run `EDIT_SHOT="$PWD/patrol.png" EDIT_RECORD="$PWD" EDIT_SIZE=1478x974 EDIT_VIEW=routes EDIT_MOUSE="61,739,1 61,739,0" EDIT_FRAMES=131 ./Helium-Forge Citadel.forge`. The two mouse samples press and release **Rehearse**. The numbered frames start at `Editor-00001.png`. Use a copy of your project for scripts that perform edits or save files.
 
 ## Physics workspace
 
@@ -610,6 +628,8 @@ Build with `hc build hc/test/edit/catalog_test.amni -o catalog-test`. Run `./cat
 Run `hc hc/test/edit/widgets_test.amni /tmp/forge-widgets.forge hc/apps/editor/Wayfinder.forge` with a fresh scratch path. This checks parent layout, safe insets, portrait overrides, preview isolation, history, button ownership and the Wayfinder win. Use `offline` as the first argument for local widget classification with one warm prompt repeated 10,000 times.
 
 Run `hc hc/test/edit/soil_test.amni /tmp/forge-surface.forge hc/apps/editor/Cloudpass.forge` with a fresh scratch path. The second path enables the Cloudpass isolation and win tests. Use `offline` as the first argument to test just the local brush prompts. Timing covers 10,000 warm repetitions of one prompt and excludes rendering.
+
+Run `hc hc/test/edit/routes_test.amni fresh.forge hc/apps/editor/Citadel.forge` with an unused output path to check navigation, clearance, route planning, history and preview against Play.
 
 Run `hc hc/test/edit/layout_test.amni /tmp/layout-check.forge` with a fresh scratch path. This exercises selection, world transforms, grouping, animation, arrays, history, persistence and offline suggestions. Its timing covers 10,000 warm repetitions of the same grid prompt. To render an interactive preview from the Linux bundle use `EDIT_VIEW=array EDIT_DO="sel Spire" EDIT_IDEA="Ring of 13 radius 11" EDIT_SHOT=/tmp/array.png ./Helium-Forge Prism-Starter.forge`.
 

@@ -10,6 +10,7 @@ import physics;
 import physics.mover;
 import nav.mesh;
 import nav.crowd;
+import edit.routing;
 import audio;
 import codec_vorbis;
 import edit.scene;
@@ -179,13 +180,17 @@ fn trim_to(ps float3[>..]&, lo float3, hi float3) {
 	for side in 4 { var over = true; var far = true; for p in ps { let d = [p.x - lo.x, hi.x - p.x, p.z - lo.z, hi.z - p.z][side]; over = over && d >= 0.0; far = far && d < 0.0; } if over { continue; } if far { ps.clear(); return; }
 		var out float3[>..] = []; for p, k in ps { let q = ps[(k + 1) % ps.len]; let a = [p.x - lo.x, hi.x - p.x, p.z - lo.z, hi.z - p.z][side]; let b = [q.x - lo.x, hi.x - q.x, q.z - lo.z, hi.z - q.z][side]; if a >= 0.0 { out.push(p); } if (a >= 0.0) != (b >= 0.0) { out.push(p + (q - p) * (a / (a - b))); } } ps = copy(out); }
 }
-fn build_nav() {
-	NAV = false; var any = AUTO; for i in edit::E.len { let p = props(i); any = any || walks(p) || edit::note(edit::E[i].kind) && walks(p); } if !any { return; }
+fn build_nav(force bool=false) {
+	NAV = false; var any = force || AUTO; for i in edit::E.len { let p = props(i); any = any || walks(p) || edit::note(edit::E[i].kind) && walks(p); } if !any { return; }
 	nav::clear(); crowd::clear(); var lo = float3 { 1.0e30, 0.0, 1.0e30 }; var hi = float3 { -1.0e30, 0.0, -1.0e30 }; var n = 0;
 	for i in edit::E.len { let e = edit::E[i]; let wide = max(e.s.x, e.s.z) > 90.0; if edit::note(e.kind) || edit::lamp(e.kind) || e.kind == edit::WORLD || e.kind == edit::TERRAIN || e.kind == edit::WATER || e.kind == edit::SCATTER || wide { continue; } let m = edit::world(e.id); let a, b = edit::box(i); for k in 8 { let q = linalg::point(m, float3 { if k & 1 > 0 { b.x } else { a.x }, if k & 2 > 0 { b.y } else { a.y }, if k & 4 > 0 { b.z } else { a.z } }); lo.x = min(lo.x, q.x); lo.z = min(lo.z, q.z); hi.x = max(hi.x, q.x); hi.z = max(hi.z, q.z); } }
+	for e in edit::E { if !edit::has(e.props[..],"patrol") || edit::note(e.kind) { continue; } let word=edit::val(e.props[..],"patrol");
+		for k in routing::count(word[..]) { let q=routing::point(word[..],e.t,k); lo.x=min(lo.x,q.x); lo.z=min(lo.z,q.z); hi.x=max(hi.x,q.x); hi.z=max(hi.z,q.z); }
+	}
+	if lo.x>hi.x && force { for e,i in edit::E { if blocks(i) && !moves(i) { let m=edit::world(e.id); let r=clamp(max(e.s.x,e.s.z)*0.5,14.0 as f32,97.0 as f32); lo=float3 { m.c3.x-r,0.0,m.c3.z-r }; hi=float3 { m.c3.x+r,0.0,m.c3.z+r }; break; } } }
 	if lo.x > hi.x { return; } lo = lo - float3 { 14.0, 0.0, 14.0 }; hi = hi + float3 { 14.0, 0.0, 14.0 };
 	for i in edit::E.len { if !blocks(i) || moves(i) || carrier(i) >= 0 { continue; } var vs float3[>..] = []; var ix i32[>..] = []; let e = edit::E[i]; editview::tris(editview::asset(e), edit::world(e.id), vs, ix); for t in ix.len / 3 { var ps float3[>..] = []; for k in 3 { ps.push(vs[ix[t * 3 + k] as int]); } trim_to(ps, lo, hi); for k in 1..ps.len - 1 { nav::add(ps[0], ps[k], ps[k + 1]); n += 1; } } }
-	if n == 0 { return; } nav::cs = clamp(max(hi.x - lo.x, hi.z - lo.z) as real / 400.0, 0.1, 1.0) as f32; nav::ch = max(nav::cs * 0.5, 0.05 as f32); nav::radius = 0.35; nav::height = 1.7; nav::step = max(0.35 as f32, nav::ch * 2.0); NAV = nav::build();
+	if n==0 { return; } routing::configure(max(hi.x-lo.x,hi.z-lo.z) as real); NAV=nav::build() && nav::live_cells()>0;
 }
 fn open_world() { var d = physics::WorldDef {}; d.gravity = float3 { 0.0, gravity() as f32, 0.0 }; d.hit_event_threshold = if STUDY { 0.35 as f32 } else { 1.5 as f32 }; W = physics::create_world(d); }
 fn plant_shapes() { for m in editview::SPOTS { var b = physics::BodyDef {}; b.position = float3 { m.c3.x, m.c3.y, m.c3.z }; let s = mag(float3 { m.c1.x, m.c1.y, m.c1.z }) as f32; let _s = physics::create_capsule_shape(physics::create_body(W, b), physics::ShapeDef {}, physics::Capsule { center1: float3 { 0.0, 0.2, 0.0 }, center2: float3 { 0.0, s * 3.0, 0.0 }, radius: s * 0.17 }); } }
@@ -301,16 +306,16 @@ fn touches() {
 	var k = 0; while k < PAIRS.len { if PAIRS[k].seen != TICK { let p = PAIRS[k]; PAIRS[k] = PAIRS[PAIRS.len - 1]; PAIRS.pop(); fire(p.a, "leave", p.b); } else { k += 1; } }
 }
 fn floor_at(p float3) real, int { let h = physics::cast_ray_closest(W, p + float3 { 0.0, 1.2, 0.0 }, float3 { 0.0, -70.0, 0.0 }, physics::QueryFilter {}); if h.hit { return h.point.y as real, physics::user_data(physics::body(h.shape)) as int; } return -1.0e9, -1; }
-fn walkers(dt real) {
+fn walkers(dt real,preview bool=false) {
 	for k in ACTS.len {
-		let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let p = props(i); let ch = edit::has(p, "chase"); let pa = edit::has(p, "patrol"); let wa = edit::has(p, "wander"); let fl = edit::has(p, "flee"); if !walks(p) { continue; }
+		let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let p = props(i); let ch = edit::has(p, "chase"); let pa = edit::has(p, "patrol"); let wa = edit::has(p, "wander"); let fl = edit::has(p, "flee"); if !walks(p) || preview && !routing::agent(edit::E[i]) { continue; }
 		let m = edit::world(ACTS[k].id); let lo, _hi = edit::box(i); let foot = float3 { m.c3.x, m.c3.y + lo.y * edit::E[i].s.y, m.c3.z }; let speed = pace(i);
-		if NAV && ACTS[k].crowd < 0 { ACTS[k].crowd = crowd::add(foot, 0.35, speed as f32); ACTS[k].leg = -1; }
-		var goal = foot; var go = false; if TALK >= 0 || OVER { if ACTS[k].id == WITH && edit::idx(ME) >= 0 { let q = edit::world(ME); let e = edit::E[i]; settle(i, linalg::compose(float3 { m.c3.x, m.c3.y, m.c3.z }, linalg::qslerp(e.r, facing(i, atan2((q.c3.x - m.c3.x) as real, -(q.c3.z - m.c3.z) as real)), min(dt * 7.0, 1.0) as f32), e.s)); } if NAV { crowd::set_goal(ACTS[k].crowd, foot); } speed_of(ACTS[k].id, 0.0); continue; } if ch { var n = edit::val(p, "chase"); var o = part(n[..], 0); let g = if o.len == 0 { edit::idx(ME) } else { lang::who(o[..]) }; if g >= 0 { let q = edit::world(edit::E[g].id); let see = edit::of(p, "chase", 2, 1.0e9); let d = float3 { q.c3.x - foot.x, 0.0, q.c3.z - foot.z }; if mag(d) < see { goal = float3 { q.c3.x, q.c3.y, q.c3.z }; go = mag(d) > 0.7; } } }
+		if !NAV && pa && nav::tri_in.len>0 { continue; } let fresh=NAV && ACTS[k].crowd<0; if fresh { ACTS[k].crowd = crowd::add(foot,nav::radius,speed as f32); ACTS[k].leg = -1; }
+		var goal = foot; var go = false; if !preview && (TALK >= 0 || OVER) { if ACTS[k].id == WITH && edit::idx(ME) >= 0 { let q = edit::world(ME); let e = edit::E[i]; settle(i, linalg::compose(float3 { m.c3.x, m.c3.y, m.c3.z }, linalg::qslerp(e.r, facing(i, atan2((q.c3.x - m.c3.x) as real, -(q.c3.z - m.c3.z) as real)), min(dt * 7.0, 1.0) as f32), e.s)); } if NAV { crowd::set_goal(ACTS[k].crowd, foot); } speed_of(ACTS[k].id, 0.0); continue; } if ch { var n = edit::val(p, "chase"); var o = part(n[..], 0); let g = if o.len == 0 { edit::idx(ME) } else { lang::who(o[..]) }; if g >= 0 { let q = edit::world(edit::E[g].id); let see = edit::of(p, "chase", 2, 1.0e9); let d = float3 { q.c3.x - foot.x, 0.0, q.c3.z - foot.z }; if mag(d) < see { goal = float3 { q.c3.x, q.c3.y, q.c3.z }; go = mag(d) > 0.7; } } }
 		if !go && fl { var n = edit::val(p, "flee"); var o = part(n[..], 0); let g = if o.len == 0 { edit::idx(ME) } else { lang::who(o[..]) }; if g >= 0 { let q = edit::world(edit::E[g].id); let d = float3 { foot.x - q.c3.x, 0.0, foot.z - q.c3.z }; let l = max(mag(d), 0.1); if l < edit::of(p, "flee", 2, 7.0) { goal = foot + d * (4.0 / l) as f32; go = true; } } }
-		if !go && pa { var pv = edit::val(p, "patrol"); var n = 0; for c in pv { if c == 44 { n += 1; } } let legs = n / 2 + 1; let l = max(ACTS[k].leg, 0) % legs; let g = if l == 0 { ACTS[k].t0 } else { float3 { edit::list(pv[..], l * 2 - 1, 0.0) as f32, ACTS[k].t0.y, edit::list(pv[..], l * 2, 0.0) as f32 } }; goal = g; go = true; if mag(float3 { g.x - foot.x, 0.0, g.z - foot.z }) < 0.5 { ACTS[k].leg = (l + 1) % legs; } }
+		if !go && pa { let a=ACTS[k].t0; goal=routing::patrol(p,float3 { a.x,a.y+lo.y*edit::E[i].s.y,a.z },foot,ACTS[k].leg); go=true; }
 		if !go && wa { let r = edit::of(p, "wander", 1, 5.0); if T >= ACTS[k].wait { ACTS[k].wait = T + 2.0 + lang::rnd() * 3.0; ACTS[k].at = float3 { ACTS[k].t0.x + ((lang::rnd() * 2.0 - 1.0) * r) as f32, ACTS[k].t0.y, ACTS[k].t0.z + ((lang::rnd() * 2.0 - 1.0) * r) as f32 }; } goal = ACTS[k].at; go = mag(float3 { goal.x - foot.x, 0.0, goal.z - foot.z }) > 0.4; }
-		var v = z3(); if NAV { if TICK % 14 == k % 14 || ACTS[k].leg == -1 { crowd::set_goal(ACTS[k].crowd, if go { goal } else { foot }); ACTS[k].leg = max(ACTS[k].leg, 0); } v = crowd::vel(ACTS[k].crowd); } else if go { let d = float3 { goal.x - foot.x, 0.0, goal.z - foot.z }; v = d * (speed / max(mag(d), 0.001)) as f32; }
+		var v = z3(); if NAV { if fresh || TICK % 14 == k % 14 || ACTS[k].leg == -1 { let _ok=routing::steer(ACTS[k].crowd,if go { goal } else { foot },pa && !ch && !fl); ACTS[k].leg = max(ACTS[k].leg, 0); } v = crowd::vel(ACTS[k].crowd); } else if go { let d = float3 { goal.x - foot.x, 0.0, goal.z - foot.z }; v = d * (speed / max(mag(d), 0.001)) as f32; }
 		let np = if NAV { crowd::pos(ACTS[k].crowd) } else { foot + v * dt as f32 }; let fy, _id = floor_at(float3 { np.x, foot.y, np.z }); let y = if fy > -1.0e8 && fy as f32 - foot.y < 0.7 { max(fy, foot.y as real - 9.0 * dt) as f32 } else { foot.y }; let s = sqrt((v.x * v.x + v.z * v.z) as real); let q = if s > 0.2 { linalg::qslerp(edit::E[i].r, facing(i, atan2(v.x as real, -v.z as real)), min(dt * 9.0, 1.0) as f32) } else { edit::E[i].r }; settle(i, linalg::compose(float3 { np.x, y - lo.y * edit::E[i].s.y, np.z }, q, edit::E[i].s)); speed_of(ACTS[k].id, s);
 	}
 	if NAV { crowd::step(dt as f32); }
