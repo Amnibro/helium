@@ -1,0 +1,100 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import gfx.motion;
+import edit.scene;
+import edit.gait;
+import edit.view;
+import edit.play;
+import edit.lang;
+import edit.agent;
+import edit.joints;
+import edit.takes;
+import edit.rigging;
+var CAM=edit::Cam { eye:float3 { 0.0,1.7,3.51 },target:float3 { 0.0,1.41,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var FAILS=0;
+fn check(ok bool,desc const byte[:]) { if ok { print("PASS ",desc); } else { print("FAIL ",desc); FAILS+=1; } }
+fn local() {
+	for name,i in ["wave hello","cheer victory","polite bow","point forward","look around","guard stance","reach overhead","nod yes","shake head","stretch arms"] { check(joints::suggest(name)==i,name); }
+	for bad in ["","unknown","no cheering","wave;clear","without a bow"] { check(joints::suggest(bad)<0,"reject invalid draft"); }
+	let begin=time_ns(); var n=0; for j in 10000 { n+=if joints::suggest("wave hello")==0 { 1 } else { 0 }; }
+	let elapsed=time_ns()-begin; check(n==10000,"offline drafts"); print(n," local pose drafts, ",elapsed/10000," ns per warm draft");
+}
+fn show(t gfx::Texture) { editview::tick(0.03); editview::camera(CAM); editview::sync(); s3d::render(t); gfx::finish(); }
+fn edits(actor int,t gfx::Texture) {
+	let before=CAM; var sel=actor; rigging::enter(CAM,sel); rigging::prepare(sel); rigging::bind(CAM);
+	check(rigging::READY && rigging::BONE==12 && rigging::frame()==39 && rigging::pending().cue[..]=="gesture","open at animation event");
+	let id=joints::locate(actor,12,39); rigging::hit(id,12); rigging::moving(41);
+	check(joints::locate(actor,12,41)==id && joints::sample(actor,12,41.0).cue[..]=="gesture" && joints::locate(actor,12,39)<0,"retime key and cue");
+	rigging::hit(id,12); rigging::moving(0); check(joints::locate(actor,12,41)==id && rigging::frame()==41,"reject occupied frame");
+	check(edit::undo() && joints::locate(actor,12,39)==id,"undo retime");
+	rigging::step(false); check(rigging::frame()==39,"previous key"); rigging::step(true); check(rigging::frame()==50,"next key");
+	rigging::seek(31); rigging::key_all(); check(joints::total(actor)==37 && edit::undo() && joints::total(actor)==19,"one undo for all bones");
+	rigging::copy_clip(); let dest=edit::E[edit::find_name("Orion")].id; rigging::prepare(dest); rigging::MIRROR=true; rigging::paste();
+	let original=joints::sample(actor,12,39.0); let pasted=joints::sample(dest,11,39.0); check(pasted.cue[..]=="gesture" && pasted.rot.z== -original.rot.z && pasted.rot.x==original.rot.x && joints::total(dest)==19,"mirrored clip and event on second actor");
+	check(edit::undo() && joints::total(dest)==12 && joints::total(actor)==19,"undo mirrored paste"); rigging::prepare(actor);
+	rigging::seek(74); rigging::LOOP=false; rigging::play_pause(); rigging::advance(0.1); check(!rigging::RUN && rigging::frame()==75,"preview stops on last frame");
+	rigging::LOOP=true; rigging::play_pause(); rigging::advance(2.7); check(rigging::RUN && rigging::frame()==6 && takes::PULSES.len==0,"silent preview wraps");
+	rigging::single(original,false); rigging::exit_view(CAM); check(joints::TEMP.len==0 && joints::TARGET<0 && CAM.eye.z==before.eye.z,"discard preview and restore camera");
+	check(!lang::exec("posecue Mira 12 28 bad.name",CAM,sel) && !lang::exec("posecue Mira 12 37 cue",CAM,sel) && !lang::exec("poseset Deck nod",CAM,sel),"reject invalid event, frame and model");
+	check(lang::exec("posecue Mira 12 39 off",CAM,sel) && joints::sample(actor,12,39.0).cue.len==0 && edit::undo(),"remove cue and undo");
+	check(lang::exec("poseset Mira off",CAM,sel) && joints::total(actor)==0 && edit::undo() && joints::total(actor)==19,"clear clip and undo");
+	var a joints::Key[>..]=[]; joints::mark(a,17,0,0,170,0); joints::mark(a,17,20,0,-170,0);
+	check(joints::replace(actor,joints::Options {},a[..]) && abs(edit::euler(joints::sample(actor,17,10.0).rot).w)<0.007 && edit::undo(),"shortest arc across 180 degrees");
+	a[0].rot.y=0.0; a[1].rot.y=80.0;
+	for target,ease in [12.5,20.0,0.0] { a[0].ease=ease; check(joints::replace(actor,joints::Options {},a[..]) && abs(joints::sample(actor,17,5.0).rot.y as real-target)<0.05 && edit::undo(),joints::CURVES[ease]); }
+	a[1].frame=0; check(!joints::replace(actor,joints::Options {},a[..]) && joints::total(actor)==19,"reject duplicate keys atomically");
+	a[1].frame=20; a[0].rot.x=181.0; check(!joints::replace(actor,joints::Options {},a[..]) && joints::total(actor)==19,"reject invalid angles atomically");
+	joints::TARGET=actor; joints::TIME=37.0;
+	for title,i in joints::TITLES {
+		let ok=joints::apply(actor,i); show(t); let item=editview::ROW[actor]; let g=gait::RIGS[gait::rig(editview::LIVE[item].asset)]; s3d::pose(item);
+		let d=gait::mag(gait::at(g.node[14])-gait::at(g.node[12])); check(ok && d>0.1 && d<0.5 && edit::undo(),title);
+	}
+	joints::TARGET= -1; joints::game(true); joints::advance(3.0); check(takes::PULSES.len==0,"no events before trigger");
+	let repeat_ok=joints::control(actor,"loop"); joints::advance(9.5); check(repeat_ok && takes::PULSES.len==3 && takes::PULSES[0].name[..]=="on.gesture" && takes::PULSES[0].t<takes::PULSES[1].t,"deliver all loop crossings in order");
+	takes::PULSES.clear(); let hold=joints::control(actor,"hold"); joints::advance(11.0); joints::advance(19.0); check(hold && takes::PULSES.len==1 && joints::cursor(actor,joints::options(actor),0.0)==75.0,"hold fires once");
+	takes::PULSES.clear(); let stop=joints::control(actor,"stop"); joints::advance(31.0); check(stop && takes::PULSES.len==0 && joints::cursor(actor,joints::options(actor),0.0)<0.0,"stop suppresses cues"); joints::game(false);
+}
+fn main() {
+	local(); var path byte[>..]=[]; if arg_count()>1 { arg(1,path); } if path[..]=="offline" { if FAILS>0 { exit(1); } return; }
+	var scene byte[>..]=[]; if arg_count()>2 { arg(2,scene); }
+	if !lang::load_file(scene[..]) { print(lang::ERR[..]); exit(1); }
+	let id=edit::E[edit::find_name("Mira")].id; let count=edit::E.len;
+	check(joints::total(id)==19 && joints::span(id)==75 && joints::options(id).mode==2,"load gesture keys and playback options");
+	var sel= -1; forge::PAUSED=true; forge::run("poseidea bow",-1,"",CAM,sel); forge::run("poseset Mira bow",-1,"",CAM,sel);
+	check(joints::total(id)==19 && forge::read_only("poseidea") && !forge::read_only("poseset"),"paused agent preview"); forge::PAUSED=false;
+	var buf byte[>..]=[]; forge::tools(buf); check(buf.len<770,"bounded tool catalog"); print("tool bytes ",buf.len);
+	check(lang::exec("poseset Mira bow",CAM,sel) && sel==id && joints::total(id)==12,"apply local gesture");
+	check(edit::undo() && joints::total(id)==19 && edit::redo() && joints::total(id)==12 && edit::undo(),"one undo step for full replacement");
+	check(lang::save_file(path[..]) && lang::load_file(path[..]) && edit::E.len==count,"round trip scene");
+	let actor=edit::E[edit::find_name("Mira")].id; check(joints::total(actor)==19 && joints::options(actor).mode==2,"round trip clip");
+	if !gfx::open_headless(77,77) { exit(1); }
+	play::SHUT=true; editview::sky(); editview::size(917,553); let t=gfx::render_target(917,553,gfx::RGBA8);
+	joints::TARGET=actor; joints::TIME=0.0; show(t); let item=editview::ROW[actor]; let r=gait::rig(editview::LIVE[item].asset);
+	check(r>=0,"recognize humanoid"); if r<0 { exit(1); } let g=gait::RIGS[r];
+	for node,i in g.node { check(node>=0,joints::BONES[i]); }
+	for f in [0,17,28,39,51,75] {
+		joints::TIME=f as real; show(t); s3d::pose(item);
+		let a=gait::at(g.node[10]); let b=gait::at(g.node[12]); let c=gait::at(g.node[14]); let head=gait::at(g.node[17]);
+		print("frame ",f," upper ",a.x," ",a.y," ",a.z," elbow ",b.x," ",b.y," ",b.z," wrist ",c.x," ",c.y," ",c.z," head ",head.y);
+		check(if f==0 || f==75 { c.y<a.y } else { c.y>a.y },"wave wrist height");
+	}
+	joints::TIME=27.0; show(t);
+	for role in [5,6,13,14] {
+		let chain=joints::arm(item,actor,role,27);
+		let goal=chain.root+(chain.tip-chain.root)*0.87+float3 { 0.05,0.03,0.07 };
+		let solved=joints::solve(chain,goal,joints::TEMP); show(t); s3d::pose(item); let end=gait::at(g.node[role]); let error=gait::mag(end-goal);
+		print("IK error ",error); check(solved && joints::TEMP.len==2 && error<0.001,joints::BONES[role]); joints::TEMP.clear(); show(t);
+	}
+	edits(actor,t);
+	play::start(CAM,scene[..]); play::press("G"); check(lang::get("score")==0.0,"wrong cue is ignored");
+	check(joints::cursor(actor,joints::options(actor),0.0)<0.0,"wait for trigger"); play::press("F"); play::step(0.13); show(t);
+	check(lang::get("score")==1.0 && joints::cursor(actor,joints::options(actor),0.0)>1.0,"activate gesture in play");
+	var report byte[>..]=[]; play::sim(report,"1.1"); check(lang::get("signals")==0.0,"game cue waits for the hand to rise"); play::sim(report,"0.31"); check(lang::get("signals")==1.0,"wave fires one game action");
+	play::press("G"); play::press("R"); play::sim(report,"1.5"); print(report[..]);
+	check(lang::get("score")==3.0 && play::WON,"complete signal sequence"); play::stop(); show(t); check(!joints::GAME && edit::E.len==count && joints::total(actor)==19,"stop restores clip");
+	gfx::release(t); editview::reset(); gfx::close(); if FAILS>0 { exit(1); }
+}

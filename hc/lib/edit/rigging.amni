@@ -1,0 +1,298 @@
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import gfx.motion;
+import ui;
+import edit.scene;
+import edit.view;
+import edit.gait;
+import edit.people;
+import edit.joints;
+import edit.studio;
+import edit.desk;
+import edit.foundry;
+namespace rigging;
+let HUE=[studio::RED,studio::TEAL,studio::BLUE];
+let AXES=["X   Pitch","Y   Yaw","Z   Roll"];
+let DEPTH=[0,1,1,2,2,3,3,3,3,4,4,5,5,6,6,1,2,3];
+var ID= -1; var BONE=12; var GEN= -1; var OPT=joints::Options {}; var ORIG edit::Cam; var FOCUS=false;
+var POSE=false; var IK=true; var VISIBLE=true; var SOLO=false; var HOT= -1; var RUN=false; var LOOP=true; var CURVE=false; var SCROLL=0; var AXIS=2;
+var PANE=0; var TAB=0; var ASK byte[>..]=[]; var PREV byte[>..]=[]; var IDEA= -1; var WRITING=false; var CLIP joints::Key[>..]=[]; var CONFIG=joints::Options {}; var MIRROR=false;
+var JOINTS float3[18]; var PTS float2[18]; var HAVE bool[18]; var SHOWN bool[18]; var READY=false;
+var OLD edit::Ent; var DRAG= -1; var TUNING=false; var SLIDE= -1; var FROM=0; var AT=0; var SCRUB=false; var ORIGIN=float2 { 0.0,0.0 }; var SOURCE=joints::Key {}; var LIMB=default<joints::Arm>();
+fn color(w int) int { if w<=0 || w>14 { studio::VIOLET } else if w%2==1 { studio::TEAL } else { studio::AMBER } }
+fn candidate(sel int) int {
+	if joints::model(sel) { return sel; } var best= -1; var rank= -1;
+	for e in edit::E { if e.kind!=edit::MODEL || edit::has(e.props[..],"hide") { continue; }
+		let k=if edit::has(e.props[..],"rig") { 7 } else if people::is(e) { 5 } else { 1 }; if k>rank { best=e.id; rank=k; }
+	} best
+}
+fn stop() { if TUNING { edit::drag_end(); } DRAG= -1; SLIDE= -1; SCRUB=false; TUNING=false; HOT= -1; joints::TEMP.clear(); }
+fn enter(cam edit::Cam,sel int&) { ORIG=cam; sel=candidate(sel); GEN= -1; ID= -1; RUN=false; }
+fn exit_view(cam edit::Cam&) { stop(); cam=ORIG; joints::TARGET= -1; joints::MUTED=false; RUN=false; ID= -1; READY=false; }
+fn frame() int { clamp(round(joints::TIME) as int,0,OPT.frames) }
+fn seek(at int) { RUN=false; joints::TIME=clamp(at,0,OPT.frames) as real; }
+fn choose(role int) { BONE=role; HOT= -1; TAB=0; SCROLL=0; }
+fn prepare(sel int) {
+	WRITING=false; if !gfx::mouse_down(1) { if TUNING { edit::drag_end(); TUNING=false; } if DRAG<0 && joints::TEMP.len>0 && ID==sel { commit(); } } let changed=ID!=sel || GEN!=edit::GENERATION;
+	let draft_open=ID<0 && TAB==2 && ASK.len>0;
+	if changed { stop(); ID=sel; GEN=edit::GENERATION; joints::TARGET=sel; READY=false; FOCUS=true; RUN=false; joints::MUTED=false; choose(12); HAVE=[false;18]; SHOWN=[false;18]; }
+	OPT=joints::options(ID); OPT.frames=max(OPT.frames,joints::span(ID));
+	if changed { seek(if joints::total(ID)>0 { min(37,OPT.frames/2) } else { 0 }); if joints::total(ID)>0 && joints::total(ID,BONE)==0 { for k in joints::KEYS { if k.actor==ID { choose(k.role); break; } } } }
+	if changed { for k in joints::NOTICES { if k.actor==ID { choose(k.role); seek(k.frame); break; } } if draft_open { TAB=2; } }
+	joints::TIME=clamp(joints::TIME,0.0,OPT.frames as real);
+}
+fn advance(dt real) {
+	if !RUN { return; } joints::TIME+=dt*joints::FPS as real*OPT.rate as real*0.01;
+	let end=OPT.frames as real;
+	if joints::TIME>end { if LOOP { joints::TIME-=floor(joints::TIME/end)*end; } else { seek(OPT.frames); } }
+}
+fn item() int { if ID<0 || ID>=editview::ROW.len { return -1; } let i=editview::ROW[ID]; if i<0 || i>=editview::LIVE.len || editview::LIVE[i].id!=ID { -1 } else { i } }
+fn bind(cam edit::Cam&) {
+	let i=item(); READY=false; if i<0 { return; }
+	let j=gait::rig(editview::LIVE[i].asset); if j<0 { return; } let g=gait::RIGS[j]; s3d::pose(i); READY=true;
+	for node,w in g.node { HAVE[w]=node>=0; if node>=0 { JOINTS[w]=gait::at(node); } }
+	if FOCUS {
+		let m=edit::world(ID); let foot=(JOINTS[5]+JOINTS[6])*0.5; let up=linalg::unit3(linalg::direction(m,float3 { 0.0,1.0,0.0 }));
+		let head=if HAVE[17] { JOINTS[17] } else { JOINTS[0]+(JOINTS[0]-foot) }; let tall=max(0.1 as f32,linalg::length3(head-foot));
+		let center=(head+foot)*0.5+up*(tall*0.051); let dir=linalg::unit3(linalg::direction(m,float3 { 0.07,0.031,1.0 }));
+		cam.eye=center+dir*(tall*1.91*max(1.0 as f32,cam.h/cam.w)); cam.target=center; cam.up=up; cam.ortho=0.0; cam.fov_y=0.81; FOCUS=false;
+	}
+	let f,_s,_u=edit::basis(cam);
+	for w in gait::ROLES { SHOWN[w]=false; if !HAVE[w] { continue; } let p=edit::r3(JOINTS[w]);
+		if edit::rdot(edit::rsub(p,edit::r3(cam.eye)),f)<=0.01 { continue; }
+		let x,y=edit::project(cam,p); PTS[w]=float2 { x as f32,y as f32 }; SHOWN[w]=x>=0.0 && x<cam.w as real && y>=0.0 && y<cam.h as real;
+	}
+}
+fn commit() {
+	if joints::TEMP.len==0 { return; } let old=edit::steps();
+	edit::begin(); if !joints::configure(ID,OPT) { edit::commit(); joints::TEMP.clear(); desk::tell("No room on the character for animation settings"); return; }
+	for key in joints::TEMP { let _id=joints::store(key); } edit::commit(); joints::TEMP.clear(); if edit::steps()!=old { desk::DIRTY=true; }
+}
+fn pending() joints::Key {
+	for k in joints::TEMP { if k.role==BONE { return k; } }
+	joints::sample(ID,BONE,frame() as real)
+}
+fn single(k joints::Key,record bool=true) { seek(k.frame); joints::TEMP.clear(); joints::TEMP.push(k); if record { commit(); } }
+fn remove() { let id=joints::locate(ID,BONE,frame()); if id>=0 { edit::remove(id); desk::DIRTY=true; } }
+fn step(next bool) {
+	var t=if next { OPT.frames } else { 0 }; let now=frame(); joints::refresh();
+	for k in joints::KEYS { if k.actor==ID && k.role==BONE && (if next { k.frame>now && k.frame<t } else { k.frame<now && k.frame>t }) { t=k.frame; } } seek(t);
+}
+fn key_all() {
+	seek(frame()); joints::TEMP.clear(); for w in gait::ROLES { if HAVE[w] { joints::TEMP.push(joints::sample(ID,w,joints::TIME)); } } commit();
+}
+fn copy_clip() { joints::collect(ID,CLIP); CONFIG=OPT; desk::tell("Choose a character and paste the clip"); }
+fn paste() {
+	if CLIP.len==0 { desk::tell("Copy a clip first"); return; } var a=copy(CLIP);
+	for k,i in a { if MIRROR { a[i].role=joints::other(k.role); a[i].rot=joints::mirrored(k.rot); } }
+	if joints::replace(ID,CONFIG,a[..]) { OPT=CONFIG; desk::DIRTY=true; SCROLL=0; seek(OPT.frames/2); desk::tell("Copied clip   /   Ctrl + Z to undo"); } else { desk::tell("Could not apply to this actor"); }
+}
+fn play_pause() { if joints::TIME>=OPT.frames as real { seek(0); } RUN= !RUN; }
+fn pointer(cam edit::Cam,mx real,my real,over bool,busy bool,ctrl bool) bool {
+	HOT= -1; if !READY { return false; }
+	if gfx::key_pressed("Escape") && (DRAG>=0 || SLIDE>=0 || SCRUB || TUNING || joints::TEMP.len>0) { if TUNING { edit::set(OLD); } if SLIDE>=0 { seek(FROM); } stop(); return true; }
+	if TUNING || SLIDE>=0 || SCRUB { return true; }
+	if DRAG>=0 {
+		if !gfx::mouse_down(1) { commit(); stop(); return true; }
+		let dx=mx-ORIGIN.x as real; let dy=my-ORIGIN.y as real;
+		if abs(dx)+abs(dy)<2.0 { joints::TEMP.clear(); return true; }
+		if LIMB.role>=0 {
+			let f,_s,_u=edit::basis(cam); let shift=edit::drag_plane(cam,edit::r3(LIMB.tip),f,ORIGIN.x as real,ORIGIN.y as real,mx,my);
+			let _ok=joints::solve(LIMB,LIMB.tip+float3 { shift.x as f32,shift.y as f32,shift.z as f32 },joints::TEMP);
+		} else {
+			var v=SOURCE; let amount=if abs(dx)>abs(dy) { dx } else { -dy }; let inc=if ctrl { 5.0 } else { 1.0 }; let diff=(round(amount*0.7/inc)*inc) as f32;
+			if AXIS==0 { v.rot.x=clamp(v.rot.x+diff,-180.0,180.0); } else if AXIS==1 { v.rot.y=clamp(v.rot.y+diff,-180.0,180.0); } else { v.rot.z=clamp(v.rot.z+diff,-180.0,180.0); }
+			single(v,false);
+		} return true;
+	}
+	if busy { return false; }
+	if !ctrl && gfx::key_pressed("Space") { play_pause(); return true; }
+	if !ctrl && gfx::key_pressed("F") { FOCUS=true; return true; }
+	if !ctrl && (gfx::key_pressed("K") || gfx::key_pressed("S")) { single(pending()); return true; }
+	if gfx::key_pressed("Delete") { remove(); return true; }
+	if gfx::key_pressed("Left") || gfx::key_pressed("Right") { let next=gfx::key_pressed("Right"); if ctrl { step(next); } else { seek(frame()+(if next { 1 } else { -1 })); } return true; }
+	if !VISIBLE || over { return false; }
+	var best=169.0;
+	for pt,w in PTS { if SHOWN[w] { let dx=mx-pt.x as real; let dy=my-pt.y as real; let d=dx*dx+dy*dy; if d<best { best=d; HOT=w; } } }
+	if HOT>=0 && gfx::mouse_pressed(1) {
+		let w=HOT; choose(w); seek(frame()); ORIGIN=float2 { mx as f32,my as f32 }; DRAG=w; SOURCE=pending(); LIMB.role= -1;
+		if IK && joints::ik(w) {
+			if OPT.weight!=100 || joints::MUTED { DRAG= -1; desk::tell("Enable the clip and set weight to 100 for IK"); return true; }
+			LIMB=joints::arm(item(),ID,w,frame());
+		}
+		return true;
+	} false
+}
+fn bar(c ui::Context,w int,wide bool&) {
+	let large=w>471; let mid=w>311; studio::layout(c,31.0,[if large { 0 } else { -1 },if mid { 97 } else { 35 },if mid { 71 } else { 35 },if mid { 81 } else { 35 },if mid { 39 } else { 35 },35]);
+	if large { let i=edit::idx(ID); studio::label(c,"person",if i<0 { "Choose a model" } else { edit::E[i].name[..] },studio::AMBER); }
+	if studio::tool(c,"graph",if mid { "Controls" } else { "" },VISIBLE) { VISIBLE= !VISIBLE; }
+	if studio::tool(c,"eye",if mid { "Solo" } else { "" },SOLO) { SOLO= !SOLO; }
+	if studio::tool(c,"frame",if mid { "Focus" } else { "" }) { FOCUS=true; }
+	if studio::tool(c,"move","",IK) { IK= !IK; }
+	if studio::tool(c,"wide","",wide) { wide= !wide; }
+}
+fn side(c ui::Context,sel int&) {
+	let i=edit::idx(ID); desk::row(c,31.0,1);
+	if ui::combo_begin_label(c,if i>=0 { edit::E[i].name[..] } else { "Choose a model" },float2 { 217.0,291.0 }) {
+		desk::row(c,27.0,1); for e in edit::E { if e.kind==edit::MODEL && !edit::has(e.props[..],"hide") && ui::combo_item_label(c,e.name[..],ui::TEXT_LEFT as int) { sel=e.id; prepare(sel); } } ui::combo_end(c);
+	}
+	desk::row(c,29.0,2); if studio::tool(c,"","Skeleton",PANE==0) { PANE=0; } if studio::tool(c,"","Clips",PANE==1) { PANE=1; }
+	if !READY {
+		desk::row(c,71.0,1); ui::label_wrap(c,"Choose a rigged character or add a new one at the center of the scene.");
+		desk::row(c,31.0,1); if studio::tool(c,"plus","Add character",true) { var a=edit::shape(edit::MODEL,edit::unique("Dancer")[..]); a.asset=people::ASSET; a.props="cast:ingrid"; sel=edit::add(a); desk::DIRTY=true; prepare(sel); }
+		return;
+	}
+	if PANE==1 {
+		desk::heading(c,"Apply a gesture",studio::VIOLET);
+		for title,k in joints::TITLES { desk::row(c,29.0,1); if studio::tool(c,"person",title) { install(k); } }
+		desk::row(c,49.0,1); ui::label_wrap(c,"Replaces the selected clip. Undo restores its keys."); return;
+	}
+	desk::heading(c,"Bone hierarchy",studio::TEAL);
+	for w in joints::SEQUENCE {
+		if !HAVE[w] { continue; } desk::row(c,23.0,1); let s,b=ui::widget(c); if s==0 { continue; }
+		let x=11.0+DEPTH[w] as f32*7.0; let y=b.y+11.0; let on=w==BONE;
+		if on || s==1 || w==HOT { studio::solid(c,b,4.0,if on { studio::ACTIVE } else { studio::FILL }); }
+		for n in DEPTH[w] { let px=b.x+11.0+n as f32*7.0; ui::stroke_line(c,px,b.y-1.0,px,b.y+b.h+1.0,1.0,studio::rgb(if on { 0x295d84 } else { 0x2d3745 })); }
+		if joints::ik(w) { desk::diamond(c,b.x+x,y,4.7,color(w)); } else { studio::disc(c,b.x+x,y,7.0,color(w)); }
+		studio::text(c,b,x+11.0,joints::BONES[w],if on { studio::TEXT } else { 0xc9d4e1 },13.0);
+		if joints::total(ID,w)>0 { desk::diamond(c,b.x+b.w-13.0,y,4.7,if joints::locate(ID,w,frame())>=0 { studio::AMBER } else { studio::SOFT }); }
+		if studio::pressed(c,s) { choose(w); }
+	}
+}
+fn install(k int) {
+	if !READY || !joints::apply(ID,k) { desk::tell("Cannot attach a clip to this character"); return; }
+	OPT=joints::options(ID); joints::MUTED=false; choose(if k==0 { 12 } else if k==1 || k==6 || k==9 { 9 } else if k==3 || k==5 { 10 } else if k==2 { 16 } else { 17 });
+	seek(37); desk::DIRTY=true; desk::tell(str(joints::TITLES[k]," applied   /   Ctrl + Z to undo")[..]);
+}
+fn local() { PREV=copy(ASK); IDEA=joints::suggest(ASK[..]); TAB=2; if IDEA<0 { desk::tell("Try a gesture such as wave hello"); } }
+fn draft(c ui::Context) {
+	desk::heading(c,"Local pose draft",studio::VIOLET); desk::row(c,45.0,1); ui::label_wrap(c,"Choose one of ten gestures in your own words. Runs on your CPU.");
+	desk::row(c,31.0,1); WRITING=ui::edit_string(c,ui::EDIT_FIELD as int,ASK,ui::FILTER_DEFAULT as int)&1>0;
+	desk::row(c,31.0,1); if studio::tool(c,"spark","Suggest",true) { local(); }
+	desk::row(c,29.0,2); for title in ["Wave hello","Victory cheer","Look around","Reach high"] { if ui::button_label(c,title) { ASK=str(title); local(); } }
+	if IDEA<0 || PREV[..]!=ASK[..] { return; }
+	var a joints::Key[>..]=[]; let _ok=joints::design(IDEA,a);
+	desk::heading(c,str(joints::TITLES[IDEA],"    /    ",a.len," keys")[..],studio::TEAL);
+	for w in joints::SEQUENCE { var n=0; for key in a { if key.role==w { n+=1; } } if n==0 { continue; }
+		desk::row(c,29.0,1); let s,r=ui::widget(c); if s==0 { continue; } studio::text(c,r,5.0,joints::BONES[w],studio::TEXT,13.0);
+		let x=r.x+117.0; let y=r.y+15.0; let width=r.w-131.0; ui::stroke_line(c,x,y,x+width,y,1.0,studio::rgb(studio::EDGE));
+		for key in a { if key.role==w { desk::diamond(c,x+key.frame as f32*width/75.0,y,5.0,color(w)); } }
+	}
+	desk::row(c,31.0,1); if studio::tool(c,"check","Replace clip",true) { install(IDEA); }
+}
+fn settings(c ui::Context) {
+	var o=OPT; desk::heading(c,"Gameplay playback",studio::TEAL); desk::row(c,29.0,2);
+	for title,k in joints::MODES { if studio::tool(c,"",title,o.mode==k) { o.mode=k; } }
+	desk::row(c,47.0,1); ui::label_wrap(c,if o.mode==2 { "Waits for a Gesture action in Logic." } else if o.mode==0 { "Repeats the clip from game start." } else if o.mode==1 { "Plays once, then returns to regular movement." } else { "Plays once and keeps the final pose." });
+	o.frames=foundry::number(c,"Frames",o.frames,max(1,joints::span(ID)),max(301,o.frames));
+	o.rate=foundry::number(c,"Speed %",o.rate,1,400); o.weight=foundry::number(c,"Weight %",o.weight);
+	if o.frames!=OPT.frames || o.mode!=OPT.mode || o.weight!=OPT.weight || o.rate!=OPT.rate {
+		if !TUNING && gfx::mouse_down(1) { OLD=edit::E[edit::idx(ID)]; edit::drag_begin(); TUNING=true; }
+		if joints::configure(ID,o) { OPT=o; desk::DIRTY=true; } else { desk::tell("Insufficient space for animation settings"); }
+	}
+	desk::heading(c,"Transfer to another character",studio::BLUE);
+	desk::row(c,31.0,2); if ui::button_label(c,"Copy clip") { copy_clip(); } if ui::button_label(c,"Paste clip") { paste(); }
+	desk::row(c,29.0,1); if studio::tool(c,"","Mirror on paste",MIRROR) { MIRROR= !MIRROR; }
+	desk::row(c,43.0,1); ui::label_wrap(c,"Copy the clip, choose a character on the left and paste to replace its keys.");
+}
+fn controls(c ui::Context) {
+	var k=pending(); let keyed=joints::locate(ID,BONE,k.frame)>=0;
+	desk::heading(c,str(joints::BONES[BONE],"    /    Frame ",k.frame)[..],color(BONE));
+	desk::row(c,31.0,2); if studio::tool(c,"move","Hand / foot IK",IK) { IK= !IK; } if studio::tool(c,"eye","Preview",!joints::MUTED) { joints::MUTED= !joints::MUTED; }
+	desk::row(c,45.0,1); ui::label_wrap(c,if IK { "Drag a wrist or foot to bend the limb. Drag other joints to rotate." } else { "Select an axis and drag a joint to rotate. Hold Ctrl to snap." });
+	desk::heading(c,"Rotation in degrees",studio::BLUE);
+	var xyz=[k.rot.x,k.rot.y,k.rot.z]; var changed=false;
+	for title,j in AXES {
+		studio::layout(c,27.0,[0,107]); let s,r=ui::widget(c); if s>0 { if AXIS==j { studio::solid(c,r,4.0,studio::FILL); } studio::disc(c,r.x+13.0,r.y+13.0,9.0,HUE[j]); studio::text(c,r,27.0,title,studio::TEXT,14.0); if studio::pressed(c,s) { AXIS=j; } }
+		var v=round(xyz[j] as real); let typed=ui::property_double(c,str("##",title)[..],-180.0,v,180.0,1.0,0.5);
+		desk::row(c,17.0,1); var val=v as f32; let moved=ui::slider_float(c,-180.0,val,180.0,1.0);
+		if typed || moved { AXIS=j; xyz[j]=round(val as real) as f32; changed=true; }
+	}
+	if changed { k.rot=float3 { xyz[0],xyz[1],xyz[2] }; single(k,!gfx::mouse_down(1)); }
+	desk::row(c,31.0,2); if studio::tool(c,"plus",if keyed { "Update key" } else { "Add key" },true) { single(k); }
+	if ui::button_label(c,"Reset rotation") { k.rot=float3 { 0.0,0.0,0.0 }; single(k); }
+	desk::heading(c,"Interpolation to next key",studio::VIOLET); desk::row(c,29.0,3);
+	for title,j in joints::CURVES { if studio::tool(c,"",title,k.ease==j) { k.ease=j; single(k); } }
+	desk::row(c,31.0,2); if ui::button_label(c,"Key all bones") { key_all(); } if ui::button_label(c,"Delete key") { remove(); }
+	desk::row(c,31.0,1); if ui::button_label(c,"Mirror to opposite side") { k.role=joints::other(k.role); k.rot=joints::mirrored(k.rot); k.cue=joints::sample(ID,k.role,k.frame as real).cue; single(k); choose(k.role); }
+	desk::row(c,31.0,2); if studio::tool(c,"spark","Fire cue",k.cue.len>0) { k.cue=if k.cue.len>0 { "" } else { "gesture" }; single(k); }
+	if k.cue.len>0 { let ev=str("on.",k.cue[..]); if studio::tool(c,"graph","Edit logic",true) { desk::PICK_CUE=ID; desk::QUEUED=ev[..]; desk::FROM_CUE= -1; } desk::row(c,25.0,1); studio::label(c,"",ev[..],studio::TEAL); } else { studio::label(c,"","No event",studio::SOFT); }
+}
+fn details(c ui::Context) {
+	if !READY { desk::row(c,71.0,1); ui::label_wrap(c,"This workspace needs a humanoid skeleton with mapped hips, thighs, knees and feet."); return; }
+	desk::row(c,31.0,3); for title,j in ["Pose","Clip","Local"] { if studio::tool(c,if j==2 { "spark" } else { "" },title,TAB==j) { TAB=j; } }
+	if TAB==0 { controls(c); } else if TAB==1 { settings(c); } else { draft(c); }
+}
+fn at(x f32,width f32,t int) f32 { x+width*t as f32/OPT.frames as f32 }
+fn hit(k int,role int) { SLIDE=k; BONE=role; let q=joints::read(edit::E[edit::idx(k)]); FROM=q.frame; AT=FROM; seek(AT); }
+fn moving(f int) {
+	if SLIDE<0 && !SCRUB { return; } AT=f; seek(f); if gfx::mouse_down(1) { return; }
+	let i=edit::idx(SLIDE); if i>=0 && AT!=FROM {
+		var key=joints::read(edit::E[i]); key.frame=AT;
+		if joints::store(key,SLIDE)<0 { seek(FROM); desk::tell("That frame already has a key"); } else { desk::DIRTY=true; }
+	} SLIDE= -1; SCRUB=false;
+}
+fn curves(c ui::Context,r ui::Rect,x f32,width f32,press bool,m float2) {
+	let top=r.y+35.0; let h=r.h-43.0; let mid=top+h*0.5; studio::text(c,studio::box(r.x,top,x-r.x,25.0),9.0,joints::BONES[BONE],studio::TEXT,14.0);
+	ui::stroke_line(c,x,mid,x+width,mid,1.0,studio::rgb(0x515f73));
+	for title,j in AXES { let label=studio::box(r.x+5.0,top+27.0+j as f32*23.0,x-r.x-11.0,21.0); if AXIS==j { studio::solid(c,label,3.0,studio::FILL); } studio::text(c,label,7.0,title,HUE[j],13.0); if press && desk::inside(label,m) { AXIS=j; } }
+	var px=x; var py=[mid;3]; let steps=clamp(OPT.frames*2,77,351);
+	for j in steps+1 {
+		let f=j as real/steps as real; let xx=x+width*f as f32; let v=joints::sample(ID,BONE,f*OPT.frames as real).rot;
+		for value,a in [v.x,v.y,v.z] { let y=mid-value*h/377.0; if j>0 && abs(y-py[a])<h*0.7 { ui::stroke_line(c,px,py[a],xx,y,if AXIS==a { 2.7 } else { 1.3 },studio::rgb(HUE[a])); } py[a]=y; }
+		px=xx;
+	}
+	for k in joints::KEYS { if k.actor==ID && k.role==BONE {
+		let xx=at(x,width,if k.id==SLIDE { AT } else { k.frame }); let v=k.rot; let y=mid-[v.x,v.y,v.z][AXIS]*h/377.0;
+		desk::diamond(c,xx,y,7.0,if frame()==k.frame { 0xffffff } else { HUE[AXIS] }); if press && abs(m.x-xx)<9.0 && abs(m.y-y)<11.0 { hit(k.id,BONE); }
+	} }
+}
+fn shelf(c ui::Context,w int,h int) {
+	let wide=w>737; let full=w>981;
+	studio::layout(c,29.0,[if wide { 117 } else { -1 },35,if wide { 85 } else { 35 },35,if wide { 59 } else { -1 },0,if full { 107 } else { -1 },if wide { 99 } else { 75 },if wide { 87 } else { 75 },if wide { 101 } else { 35 },if wide { 71 } else { 35 }]);
+	if wide { studio::label(c,"film","Animation",studio::AMBER); }
+	if studio::tool(c,"left","") { step(false); } if studio::tool(c,if RUN { "stop" } else { "play" },if !wide { "" } else if RUN { "Pause" } else { "Play" },RUN) { play_pause(); }
+	if studio::tool(c,"right","") { step(true); } if wide && studio::tool(c,"","Loop",LOOP) { LOOP= !LOOP; }
+	studio::label(c,"",str(frame()," / ",OPT.frames,if wide { "     30 fps" } else { "" })[..],studio::SOFT);
+	if full { studio::label(c,"",str(joints::total(ID)," keys")[..],studio::TEAL); }
+	if studio::tool(c,"","Tracks",!CURVE) { CURVE=false; } if studio::tool(c,"","Curves",CURVE) { CURVE=true; }
+	if studio::tool(c,"plus",if wide { "Add key" } else { "" }) && READY { single(pending()); }
+	if studio::tool(c,"minus",if wide { "Key" } else { "" }) && READY { remove(); }
+	desk::row(c,max(97,h-43) as f32,1); let state,r=ui::widget(c); if state==0 { return; }
+	studio::solid(c,r,4.0,desk::GRAPH); if !READY { studio::text(c,r,21.0,"Select a character to animate",studio::SOFT,14.0); return; }
+	let m=gfx::mouse_pos(); let press=studio::pressed(c,state); let x=r.x+(if wide { 177.0 as f32 } else { 121.0 as f32 }); let width=r.x+r.w-x-23.0;
+	let f=round(clamp(((m.x-x)/width) as real,0.0,1.0)*OPT.frames as real) as int;
+	let top=r.y+29.0; let row=29.0 as f32; let rows=max(1,((r.h-29.0)/row) as int); let div=if width>579.0 { 10 } else { 5 };
+	ui::push_scissor(c,r);
+	studio::text(c,studio::box(r.x,r.y,x-r.x,29.0),11.0,if CURVE { "ROTATION" } else { "JOINT TRACKS" },studio::SOFT,13.0);
+	for j in div+1 { let key=j*OPT.frames/div; let px=at(x,width,key); let label=str(key); studio::text(c,studio::box(px-7.0,r.y,51.0,23.0),0.0,label[..],studio::SOFT,13.0);
+		ui::stroke_line(c,px,r.y+21.0,px,r.y+r.h,1.0,studio::rgb(0x2c3b4b));
+	}
+	if CURVE { curves(c,r,x,width,press,m); }
+	else {
+		var tracks int[>..]=[]; if joints::total(ID,BONE)==0 { tracks.push(BONE); }
+		for j in joints::SEQUENCE { if joints::total(ID,j)>0 { tracks.push(j); } }
+		if state==1 { SCROLL-=gfx::mouse_wheel() as int; } SCROLL=clamp(SCROLL,0,max(0,tracks.len-rows));
+		for j in min(rows,tracks.len) {
+			let w_=tracks[SCROLL+j]; let y=top+j as f32*row; let line=studio::box(r.x,y,r.w,row-1.0); let center=y+row*0.5;
+			if w_==BONE || desk::inside(line,m) { studio::solid(c,line,1.0,if w_==BONE { 0x1d3549 } else { studio::FILL }); }
+			studio::solid(c,studio::box(r.x+5.0,y+5.0,3.0,row-11.0),1.0,color(w_));
+			studio::text(c,line,17.0,joints::BONES[w_],if w_==BONE { studio::TEXT } else { studio::SOFT },14.0);
+			if press && desk::inside(line,m) { BONE=w_; TAB=0; }
+			ui::stroke_line(c,x,center,x+width,center,1.0,studio::rgb(0x384758));
+			var a=OPT.frames; var b=0; for key in joints::KEYS { if key.actor==ID && key.role==w_ { a=min(a,key.frame); b=max(b,key.frame); } }
+			if b>a { ui::stroke_line(c,at(x,width,a),center,at(x,width,b),center,2.0,studio::rgb(color(w_))); }
+			for key in joints::KEYS { if key.actor!=ID || key.role!=w_ { continue; }
+				let xx=at(x,width,if SLIDE==key.id { AT } else { key.frame }); let on=key.frame==frame() && w_==BONE; let hover=abs(m.x-xx)<9.0 && abs(m.y-center)<11.0;
+				desk::diamond(c,xx,center,8.0,desk::GRAPH); desk::diamond(c,xx,center,if hover || on { 7.0 } else { 5.0 },if on || hover { 0xffffff } else { color(w_) }); if key.cue.len>0 { studio::solid(c,studio::box(xx-3.5,center-13.0,7.0,4.0),1.0,studio::TEAL); } if press && hover { hit(key.id,w_); }
+			}
+		}
+	}
+	if press && SLIDE<0 && m.x>x-9.0 { SCRUB=true; } moving(f);
+	let px=x+width*(joints::TIME/OPT.frames as real) as f32; ui::stroke_line(c,px,r.y+21.0,px,r.y+r.h,1.7,studio::rgb(0xff7859)); ui::fill_triangle(c,px-7.0,r.y+19.0,px+7.0,r.y+19.0,px,r.y+29.0,studio::rgb(0xff7859));
+	ui::push_scissor(c,ui::window_get_content_region(c));
+}

@@ -46,6 +46,18 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Animate a character
+
+Open [Beacon](Beacon.forge) and choose **Rig** or press **Shift+5**. Mira opens with the wave paused at the right elbow cue. **F5** starts the game. Press **F** to wave, **G** to bow and **R** to cheer, in order. The first flash comes from an animation key. **Escape** returns to editing.
+
+1. Pick a character and a joint. Drag a diamond at the wrist or foot to bend two joints using inverse kinematics. Use full weight and enable Preview. Drag other joints to rotate around the selected axis. Hold Ctrl to snap to five degrees. **F** frames the character. **Solo** hides the rest of the scene.
+2. Use **Space** for playback, the arrows to step and Ctrl with an arrow to jump between keys on the selected joint. **S** or **K** adds a key. Drag a key to change its frame. An occupied frame rejects the move. The Curves view plots rotation. Smooth, Linear and Hold control the transition to the next key. **Ctrl+Z** reverses a completed drag or clip replacement.
+3. **Fire cue** adds a game event at the current joint and frame. A mint mark appears above the key. Choose **Edit logic** to connect actions. Mira fires `on.gesture` at frame 39. Scrubbing stays silent. Use `posecue Mira 12 39 gesture` in scene commands to assign a name or replace the name with `off` to remove it.
+4. **Clip** controls duration, speed, weight and gameplay playback. Loop repeats. Once returns to regular movement. Trigger waits for a Gesture action. Hold keeps the last pose. Use `gesture=play`, `gesture=loop`, `gesture=stop` or `gesture=hold` in Logic. Copy a clip, choose another character and paste. Mirror swaps left and right.
+5. **Local** ranks ten built-in gestures on the CPU. Type `wave hello` and inspect the tracks before choosing **Replace clip**. The equivalent commands are `poseidea wave`, `poseset Mira wave` and `poseset Mira off`. Replacing a clip replaces its cues too.
+
+The scene stores rotations on up to 18 recognized humanoid joints at 30 frames per second. Playback blends those rotations over the model animation. Dragging a hand or foot keys a pose at one frame. It does not pin the limb through subsequent frames. Unmapped joints stay in their original animation. Save the scene to keep the clip. The original model file stays intact.
+
 ## Build a particle effect
 
 Open `Aurora.forge` and click **VFX** or press **Shift+4**. **F5** plays the level. Walk across the bridge to collect three keys and press **F** to activate the relay.

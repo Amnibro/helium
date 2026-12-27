@@ -1,0 +1,227 @@
+import std;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.linalg;
+import gfx.motion;
+import gfx.scene3d;
+import edit.gait;
+import edit.scene;
+import edit.idea;
+import edit.takes;
+namespace joints;
+let FPS=30;
+let LIMIT=2700;
+let BONES=["Pelvis","Left thigh","Right thigh","Left knee","Right knee","Left foot","Right foot","Left shoulder","Right shoulder","Left arm","Right arm","Left elbow","Right elbow","Left wrist","Right wrist","Spine","Chest","Head"];
+let PARENT=[-1,0,0,1,2,3,4,16,16,7,8,9,10,11,12,0,15,16];
+let SEQUENCE=[0,15,16,17,7,9,11,13,8,10,12,14,1,3,5,2,4,6];
+let MODES=["Loop","Once","Trigger","Hold"];
+let CURVES=["Smooth","Linear","Hold"];
+let TITLES=["Wave","Cheer","Bow","Point","Look around","Guard","Reach","Nod","Shake head","Stretch"];
+let STYLES=[
+	idea::Style { "wave","waving hello greet greeting goodbye farewell hi hand" },
+	idea::Style { "cheer","celebrate celebration victory both hands up arms raise excited celebrating hooray" },
+	idea::Style { "bow","bend forward polite thank thanks formal respect waist" },
+	idea::Style { "point","pointing indicate direction show arm forward" },
+	idea::Style { "look","around scan watch left right search turn glance" },
+	idea::Style { "guard","block defend ready boxing stance fists defensive" },
+	idea::Style { "reach","high grab overhead one hand reaching touch lift" },
+	idea::Style { "nod","yes agree approval nodding head" },
+	idea::Style { "shake","head disagree refuse deny rejection" },
+	idea::Style { "stretch","open wide arms spread wings balance" }];
+let GUIDE="poseidea wave previews a local gesture. poseset Actor wave replaces the actor's pose keys. poseset Actor off clears them. Rig edits rotations at 30 fps. Actor.gesture=play|stop|loop|hold controls playback. posecue Actor 12 39 gesture fires on.gesture at joint 12 frame 39.";
+var MODEL=idea::Rank {};
+struct Options { frames int=75, mode int=0, weight int=100, rate int=100 }
+struct Key { actor int= -1, role int= -1, frame int=0, rot float3=float3 { 0.0,0.0,0.0 }, ease int=0, id int= -1, cue byte[..47]="" }
+struct Play { actor int, start real, mode int }
+var NOTICES Key[>..]=[]; var KEYS Key[>..]=[]; var VERSION= -1; var GAME=false; var CLOCK=0.0; var LIVE Play[>..]=[];
+var TARGET= -1; var TIME=0.0; var MUTED=false; var TEMP Key[>..]=[];
+fn suggest(t const byte[:]) int {
+	if t.len==0 || t.len>375 || contains(t,";") { return -1; }
+	let words=idea::words(t); for w in words { if w[..]=="no" || w[..]=="without" || w[..]=="not" { return -1; } }
+	let y=idea::scores(MODEL,false,words[..],STYLES[..]); idea::winner(y[..])
+}
+fn model(id int) bool { let i=edit::idx(id); i>=0 && edit::E[i].kind==edit::MODEL }
+fn other(role int) int { if role<1 || role>14 { role } else if role%2==1 { role+1 } else { role-1 } }
+fn mirrored(r float3) float3 { float3 { r.x,-r.y,-r.z } }
+fn ik(role int) bool { role==5 || role==6 || role==13 || role==14 }
+fn valid(k const Key&) bool { k.role>=0 && k.role<gait::ROLES && k.frame>=0 && k.frame<=LIMIT && k.ease>=0 && k.ease<CURVES.len && abs(k.rot.x)<=180.0 && abs(k.rot.y)<=180.0 && abs(k.rot.z)<=180.0 }
+fn options(id int) Options {
+	let i=edit::idx(id); if i<0 { return Options {}; } let p=edit::E[i].props[..]; if !edit::has(p,"rig") { return Options {}; }
+	Options { clamp(edit::of(p,"rig",0,75.0),1.0,LIMIT as real) as int,clamp(edit::of(p,"rig",1,0.0),0.0,3.0) as int,clamp(edit::of(p,"rig",2,100.0),0.0,100.0) as int,clamp(edit::of(p,"rig",3,100.0),1.0,400.0) as int }
+}
+fn configure(id int,o Options) bool {
+	if !model(id) || o.frames<1 || o.frames>LIMIT || o.mode<0 || o.mode>=MODES.len || o.weight<0 || o.weight>100 || o.rate<1 || o.rate>400 { return false; }
+	var e=edit::E[edit::idx(id)]; if !edit::put(e,"rig",str("rig:",o.frames,",",o.mode,",",o.weight,",",o.rate)[..]) { return false; }
+	if edit::E[edit::idx(id)].props[..]!=e.props[..] { edit::set(e); } true
+}
+fn read(e const edit::Ent&) Key {
+	if e.kind!=edit::RULE || e.parent<0 || !edit::has(e.props[..],"joint") { return Key {}; }
+	let t=edit::val(e.props[..],"joint"); let a=split(t[..],44); if a.len!=6 { return Key {}; }
+	var v=[0;6]; for s,i in a { let n,ok=parse_int(s); if !ok || n< -180 || n>LIMIT { return Key {}; } v[i]=n; }
+	var k=Key { e.parent,v[0],v[1],float3 { v[2] as f32,v[3] as f32,v[4] as f32 },v[5],e.id,"" }; if edit::has(e.props[..],"cue") { let cue=edit::val(e.props[..],"cue"); if cue.len<=47 { k.cue=if cue.len==0 { "cue" } else { cue[..] }; } } if valid(k) { k } else { Key {} }
+}
+fn refresh() {
+	if VERSION==edit::SURFACES { return; } VERSION=edit::SURFACES; KEYS.clear(); NOTICES.clear();
+	for e in edit::E { if e.kind!=edit::RULE { continue; } let k=read(e); if k.role>=0 { KEYS.push(k); if k.cue.len>0 { NOTICES.push(k); } } }
+}
+fn locate(id int,role int,t int) int { refresh(); for k in KEYS { if k.actor==id && k.role==role && k.frame==t { return k.id; } } -1 }
+fn total(id int,role int= -1) int { refresh(); var n=0; for k in KEYS { if k.actor==id && (role<0 || role==k.role) { n+=1; } } n }
+fn span(id int) int { refresh(); var last=0; for k in KEYS { if k.actor==id { last=max(last,k.frame); } } last }
+fn bounds(id int,role int,t real) Key,Key {
+	var l=Key {}; var r=Key {}; refresh();
+	for k in KEYS {
+		if k.actor!=id || k.role!=role { continue; }
+		if k.frame as real<=t && (l.role<0 || k.frame>l.frame) { l=k; }
+		if k.frame as real>=t && (r.role<0 || k.frame<r.frame) { r=k; }
+	}
+	if l.role<0 { l=r; } if r.role<0 { r=l; } return l,r;
+}
+fn sample(id int,role int,t real) Key {
+	let l,r=bounds(id,role,t); var k=Key { actor:id,role:role,frame:round(t) as int };
+	if l.role<0 { return k; } k.ease=l.ease; k.rot=l.rot;
+	if l.frame==r.frame || l.ease==2 { if l.frame==k.frame { k.id=l.id; k.cue=l.cue; } return k; }
+	let a=(t-l.frame as real)/(r.frame-l.frame) as real; let u=if l.ease==0 { a*a*(3.0-2.0*a) } else { a };
+	k.rot=edit::degrees(linalg::qslerp(edit::euler(l.rot),edit::euler(r.rot),u as f32)); k
+}
+fn word(k const Key&) byte[>..] { str("joint:",k.role,",",k.frame,",",round(k.rot.x as real) as int,",",round(k.rot.y as real) as int,",",round(k.rot.z as real) as int,",",k.ease) }
+fn store(k Key,replace int= -1) int {
+	if !model(k.actor) || !valid(k) { return -1; }
+	let existed=locate(k.actor,k.role,k.frame); if replace>=0 && existed>=0 && existed!=replace { return -1; }
+	let i=edit::idx(if replace>=0 { replace } else { existed }); if replace>=0 && (i<0 || read(edit::E[i]).role!=k.role || edit::E[i].parent!=k.actor) { return -1; }
+	var e=if i<0 { edit::ent(edit::RULE,edit::unique("JointKey")[..]) } else { edit::E[i] };
+	e.parent=k.actor; if !edit::put(e,"joint",word(k)[..]) { return -1; }
+	let cue=str("cue:",k.cue[..]); if !edit::put(e,"cue",if k.cue.len==0 { "" } else { cue[..] }) { return -1; }
+	if i<0 { return edit::add(e); }
+	if e.props[..]!=edit::E[i].props[..] { edit::set(e); VERSION= -1; } e.id
+}
+fn collect(id int,out Key[>..]&,role int= -1) {
+	out.clear(); refresh(); for k in KEYS { if k.actor==id && (role<0 || role==k.role) { out.push(k); } }
+}
+fn clear(id int,role int= -1) bool {
+	var keys Key[>..]=[]; collect(id,keys,role); if keys.len==0 { return false; }
+	edit::begin(); for k in keys { edit::remove(k.id); } edit::commit(); true
+}
+fn replace(id int,o Options,keys const Key[:]) bool {
+	if !model(id) { return false; }
+	for k,i in keys { if !valid(k) || k.frame>o.frames { return false; } for j in i { if k.role==keys[j].role && k.frame==keys[j].frame { return false; } } }
+	edit::begin(); if !configure(id,o) { edit::commit(); return false; }
+	let _gone=clear(id);
+	for k in keys { var v=k; v.actor=id; let _w=store(v); }
+	edit::commit(); true
+}
+fn control(id int,command const byte[:]) bool {
+	let mode=if command=="stop" { -1 } else if command=="loop" { 0 } else if command=="play" { 1 } else if command=="hold" { 3 } else { -2 };
+	if mode< -1 || !model(id) { return false; }
+	let v=Play { id,CLOCK,mode }; for p,i in LIVE { if p.actor==id { LIVE[i]=v; return true; } } LIVE.push(v); true
+}
+fn game(on bool) { GAME=on; LIVE.clear(); CLOCK=0.0; TEMP.clear(); VERSION= -1; }
+fn state(id int,o Options) real,int {
+	if GAME { for p in LIVE { if p.actor==id { return p.start,p.mode; } } }
+	return 0.0,o.mode;
+}
+fn advance(now real) {
+	let before=CLOCK; CLOCK=now; if !GAME || now<=before { return; }
+	refresh(); let start=takes::PULSES.len;
+	for key in NOTICES {
+		let i=edit::idx(key.id); let a=edit::idx(key.actor); if i<0 || a<0 || !edit::has(edit::E[a].props[..],"rig") { continue; }
+		let opt=options(key.actor); let origin,mode=state(key.actor,opt); if mode<0 || mode==2 || key.frame>opt.frames { continue; }
+		let rate=opt.rate as real*0.01*FPS as real; let head=(before-origin)*rate; let tail=(now-origin)*rate; let len=opt.frames as real;
+		var hit=key.frame as real;
+		if before>origin && hit<=head+1.0e-9 { if mode!=0 { continue; } hit+=(1.0+floor((head-hit+1.0e-9)/len))*len; }
+		while hit<=tail+1.0e-9 {
+			let t=origin+hit/rate; let frame=takes::Sample { t,0,float4 { 0.0,0.0,0.0,0.0 },edit::E[i] }; takes::queue(key.actor,frame,start);
+			if mode!=0 { break; } hit+=len;
+		}
+	}
+}
+fn named_cue(id int,role int,t int,tag const byte[:]) bool {
+	if tag.len>47 { return false; } for c in tag { if !isalpha(c) && (c<48 || c>57) && c!=95 { return false; } }
+	let i=edit::idx(locate(id,role,t)); if i<0 { return false; }
+	var k=read(edit::E[i]); k.cue=tag; store(k)>=0
+}
+fn cursor(id int,o Options,wall real) real {
+	if !GAME && id==TARGET { return if MUTED { -1.0 } else { TIME }; }
+	let start,mode=state(id,o); let t=if GAME { max(0.0,CLOCK-start) } else { wall };
+	if mode==2 || mode<0 { return -1.0; }
+	let frame=t*FPS as real*o.rate as real*0.01; let end=o.frames as real;
+	if mode==0 { frame-floor(frame/end)*end } else if mode==1 && frame>end { -1.0 } else { min(end,frame) }
+}
+fn basis(g const gait::Rig&,role int) linalg::Quat {
+	if role>=11 && role<=14 { linalg::qmul(g.drop[(role-11)%2],g.q[role]) } else { g.q[role] }
+}
+fn draw(item int,id int,wall real) {
+	if !model(id) || !edit::has(edit::E[edit::idx(id)].props[..],"rig") && (GAME || TARGET!=id) { return; }
+	let opt=options(id); let t=cursor(id,opt,wall); if t<0.0 || opt.weight==0 { return; }
+	let j=gait::rig(s3d::items[item].asset); if j<0 { return; } let g=gait::RIGS[j]; s3d::pose(item);
+	for w in gait::ROLES {
+		let i=g.node[w]; if i<0 { continue; }
+		var key=sample(id,w,t); if !GAME && id==TARGET { for a in TEMP { if a.actor==id && a.role==w { key=a; break; } } }
+		if key.rot.x==0.0 && key.rot.y==0.0 && key.rot.z==0.0 { continue; }
+		let d=linalg::qslerp(linalg::quat_identity(),edit::euler(key.rot),opt.weight as f32*0.01); let b=basis(g,w);
+		let q=linalg::qmul(gait::conj(b),linalg::qmul(d,b)); s3d::set_node(item,i,motion::pose_t[i],linalg::qmul(q,motion::pose_r[i]),motion::pose_s[i]);
+	}
+}
+fn mark(a Key[>..]&,role int,frame int,x int,y int,z int) { a.push(Key { role:role,frame:frame,rot:float3 { x as f32,y as f32,z as f32 } }); }
+fn beat(a Key[>..]&,role int,x int,y int,z int,at int=27) {
+	mark(a,role,0,0,0,0); mark(a,role,at,x,y,z); mark(a,role,51,x,y,z); mark(a,role,75,0,0,0);
+}
+fn design(k int,a Key[>..]&) bool {
+	a.clear(); if k<0 || k>=TITLES.len { return false; }
+	if k==0 {
+		beat(a,10,-17,0,-97,19); beat(a,17,0,-7,7);
+		mark(a,12,0,0,0,0); for j in 5 { mark(a,12,17+j*11,-7,0,if j%2==0 { -71 } else { -117 }); } mark(a,12,75,0,0,0);
+		beat(a,14,0,17,9);
+	} else if k==1 {
+		for s in 2 { let d=if s==0 { 1 } else { -1 }; beat(a,9+s,-9,0,d*137,19); beat(a,11+s,-7,0,d*11); }
+		beat(a,17,-15,0,0);
+	} else if k==2 { beat(a,15,17,0,0); beat(a,16,27,0,0); beat(a,17,11,0,0); }
+	else if k==3 { beat(a,10,-91,0,-7); beat(a,12,17,0,0); beat(a,16,0,-11,0); beat(a,17,0,11,0); }
+	else if k==4 { for w in [16,17] { let d=if w==17 { 37 } else { 9 }; mark(a,w,0,0,0,0); mark(a,w,19,0,d,0); mark(a,w,53,0,-d,0); mark(a,w,75,0,0,0); } }
+	else if k==5 { for s in 2 { let d=if s==0 { 1 } else { -1 }; beat(a,9+s,-39,0,d*7); beat(a,11+s,-93,-d*13,-d*7); } beat(a,16,9,-17,0); beat(a,17,7,17,0); }
+	else if k==6 { beat(a,9,-139,0,31); beat(a,11,-15,0,0); beat(a,16,-7,0,11); beat(a,17,-27,17,0); }
+	else if k==7 || k==8 {
+		mark(a,17,0,0,0,0); for j in 5 { mark(a,17,11+j*13,if k==7 { if j%2==0 { 21 } else { -5 } } else { 0 },if k==8 { if j%2==0 { 35 } else { -35 } } else { 0 },0); } mark(a,17,75,0,0,0);
+	} else { for s in 2 { let d=if s==0 { 1 } else { -1 }; beat(a,9+s,-3,0,d*91); beat(a,11+s,11,0,0); } beat(a,16,-7,0,0); }
+	true
+}
+fn apply(id int,k int) bool { var a Key[>..]=[]; design(k,a) && replace(id,Options {},a[..]) }
+fn rotation(m gfx::mat4) linalg::Quat { edit::placed(edit::ent(edit::MODEL,""),-1,m).r }
+fn arc(a float3,b float3) linalg::Quat {
+	let x=linalg::unit3(a); let y=linalg::unit3(b); if linalg::dot3(x,y)> -0.99999 { return gait::arc(x,y); }
+	let axis=if abs(x.y)<0.9 { float3 { 0.0,1.0,0.0 } } else { float3 { 1.0,0.0,0.0 } };
+	linalg::qaxis(linalg::unit3(linalg::cross3(x,axis)),3.14159265)
+}
+struct Arm { role int= -1, root float3, mid float3, tip float3, a linalg::Quat, b linalg::Quat, qa linalg::Quat, qb linalg::Quat, actor int, frame int }
+fn axis(g const gait::Rig&,role int,item int) linalg::Quat {
+	let p=gltf::nodes[g.node[role]].parent; let q=rotation(if p<0 { s3d::items[item].place } else { motion::world[p] });
+	linalg::qmul(q,gait::conj(basis(g,role)))
+}
+fn arm(item int,id int,w int,t int) Arm {
+	var out=default<Arm>(); out.role= -1;
+	if !ik(w) || item<0 || item>=s3d::items.len { return out; }
+	let i=gait::rig(s3d::items[item].asset); if i<0 { return out; } let g=gait::RIGS[i];
+	let a=w-4; let b=w-2; if g.node[a]<0 || g.node[b]<0 || g.node[w]<0 { return out; }
+	s3d::pose(item);
+	out.root=gait::at(g.node[a]); out.mid=gait::at(g.node[b]); out.tip=gait::at(g.node[w]);
+	out.role=w; out.actor=id; out.frame=t;
+	out.a=axis(g,a,item); out.b=axis(g,b,item); out.qa=edit::euler(sample(id,a,t as real).rot); out.qb=edit::euler(sample(id,b,t as real).rot); out
+}
+fn delta(p linalg::Quat,d linalg::Quat,q linalg::Quat) float3 {
+	let angles=edit::degrees(linalg::qmul(linalg::qmul(gait::conj(p),linalg::qmul(d,p)),q));
+	float3 { clamp(angles.x,-180.0,180.0),clamp(angles.y,-180.0,180.0),clamp(angles.z,-180.0,180.0) }
+}
+fn solve(s const Arm&,goal float3,out Key[>..]&) bool {
+	out.clear(); if !ik(s.role) { return false; }
+	let ab=s.mid-s.root; let bc=s.tip-s.mid; let ac=s.tip-s.root; let d=goal-s.root;
+	let a=linalg::length3(ab); let b=linalg::length3(bc); if min(a,b)<0.0001 || linalg::length3(d)<0.0001 { return false; }
+	let z=linalg::unit3(d); let len=clamp(linalg::length3(d),abs(a-b)+0.00001,a+b-0.00001); let x=(a*a-b*b+len*len)/(2.0*len); let y=sqrt(max(0.0,(a*a-x*x) as real)) as f32;
+	let u=linalg::unit3(ac); var pole=ab-u*linalg::dot3(ab,u);
+	if linalg::length3(pole)<0.0001 { pole=linalg::qrotate(s.a,float3 { 0.0,0.0,if s.role<7 { 1.0 } else { -1.0 } }); }
+	pole=linalg::qrotate(arc(u,z),pole); pole=pole-z*linalg::dot3(pole,z);
+	if linalg::length3(pole)<0.00001 { pole=linalg::cross3(z,if abs(z.x)<0.9 { float3 { 1.0,0.0,0.0 } } else { float3 { 0.0,1.0,0.0 } }); }
+	let elbow=z*x+linalg::unit3(pole)*y; let qa=arc(ab,elbow); let qb=arc(bc,linalg::qrotate(gait::conj(qa),z*len-elbow));
+	var m=sample(s.actor,s.role-4,s.frame as real); var n=sample(s.actor,s.role-2,s.frame as real);
+	m.rot=delta(s.a,qa,s.qa); n.rot=delta(s.b,qb,s.qb); if !valid(m) || !valid(n) { return false; }
+	out.push(m); out.push(n); true
+}
