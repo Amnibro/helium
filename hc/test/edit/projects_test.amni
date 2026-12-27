@@ -18,6 +18,12 @@ fn main() {
 	check(gallery::suggest("race in snow for 5 laps")== -1 && contains(gallery::advice("race in snow for 5 laps")[..],"racer"),"template fallback with options");
 	check(gallery::suggest("do not sculpt a valley")<0 && gallery::suggest("unknown words")<0 && gallery::suggest("material logic")<0,"abstain on negative, unknown and tied samples");
 	forge::PAUSED=true; let n=edit::CUR; forge::run("projectidea build a particle emitter",-1,"",CAM,SEL); check(edit::CUR==n && edit::E.len==0,"agent project suggestion is read only"); forge::PAUSED=false;
+	let requests=["plant both feet on the stairs","foot placement and ankle clearance","contacts for climbing steps","retarget a gltf skeleton","jump over a hurdle","sculpt a landscape with hills","no planting on stairs"];
+	let expected=["Ascent","Ascent","Ascent","Relay","Vault","Cloudpass",""];
+	for phrase,j in requests { let pick=gallery::suggest(phrase); let key=if pick<0 { "" } else { gallery::SCENES[pick].key }; check(key==expected[j],phrase); }
+	var matches=0; let start=time_ns();
+	for i in 14000 { let j=i%requests.len; let pick=gallery::suggest(requests[j]); let key=if pick<0 { "" } else { gallery::SCENES[pick].key }; if key==expected[j] { matches+=1; } }
+	let elapsed=time_ns()-start; print(matches," of 14000 local decisions on seven prompts, ",elapsed/14000," ns per decision"); check(matches==14000,"distinguish contact, retarget, vault and terrain requests and reject negation");
 	let t=time_ns(); var count=0; for i in 10000 { if gallery::suggest("sculpt a landscape with hills")==8 { count+=1; } }
 	check(count==10000,"offline project drafts"); print(count," local project suggestions, ",(time_ns()-t)/10000," ns per warm query");
 	var input byte[>..]=[]; arg(1,input); check(input.len>1 && !file_exists(input[..]) && make_dir(input[..]),"unused test root"); let root=proc::realpath(input[..]); if root.len<2 { exit(1); }

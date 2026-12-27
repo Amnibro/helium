@@ -159,7 +159,7 @@ fn side(c ui::Context) {
 	}
 }
 fn state(l const footing::Leg&) const byte[:] {
-	if l.goal.key<0 { "Free" } else if !l.goal.ok { "No floor" } else if l.goal.weight<0.999 { "Blending" } else if l.error>0.003 { "Out of reach" } else if l.goal.swing { "Swing" } else { "Planted" }
+	if RAW { "Original" } else if l.goal.key<0 { "Free" } else if !l.goal.ok { "No floor" } else if l.goal.weight<0.999 { "Blending" } else if l.error>0.003 { "Out of reach" } else if l.goal.swing { "Swing" } else { "Planted" }
 }
 fn details(c ui::Context) {
 	let f=footing::POSE;
@@ -188,11 +188,11 @@ fn details(c ui::Context) {
 	desk::heading(c,"Live contact monitor",studio::VIOLET);
 	for l,i in f.legs {
 		studio::layout(c,31.0,[59,0,77]); studio::label(c,"",LABEL[i],TONE[i]);
-		studio::label(c,"",state(l),if l.goal.key>=0 && (!l.goal.ok || l.error>0.003 && l.goal.weight>0.999) { studio::RED } else { studio::TEXT });
+		studio::label(c,"",state(l),if !RAW && l.goal.key>=0 && (!l.goal.ok || l.error>0.003 && l.goal.weight>0.999) { studio::RED } else { studio::TEXT });
 		let error=inches(l.error); studio::label(c,"",if l.goal.ok { error[..] } else { "--" },studio::SOFT);
 	}
 	desk::row(c,29.0,1); studio::label(c,"",str("Hip drop     ",inches(-f.hip as real)[..])[..],studio::SOFT);
-	desk::row(c,73.0,1); ui::label_wrap(c,"Error measures ankle distance from the goal. Swing sets lift between pins. Zero returns to the source clip.");
+	desk::row(c,73.0,1); ui::label_wrap(c,if RAW { "Distances show how far the source ankles are from the targets. Select Foot IK to apply the corrections." } else { "Error measures ankle distance from the goal. Swing sets lift between pins. Zero returns to the source clip." });
 }
 fn shelf(c ui::Context,w int,h int) {
 	let wide=w>903; let mid=w>713; let thin=w<553;
@@ -255,15 +255,15 @@ fn shelf(c ui::Context,w int,h int) {
 		let hue=TONE[j]; let color=studio::rgb(hue);
 		if prior[j]>=0 {
 			let old=KEYS[prior[j]]; let q=if footing::DRAG.id==old.id { footing::DRAG } else { old };
-			if q.lift>0 {
+			if q.lift>0 && p.weight>0 && q.weight>0 {
 				let start=x+unit*q.last as f32; let base=y+h0*0.77; let height=min(1.0 as f32,q.lift as f32/277.0)*h0*0.81;
 				var last=float2 { start,base }; for n in 1..22 { let t=n as f32/21.0; let pt=float2 { start+t*(a-start),base-height*t*(1.0-t)*4.0 }; ui::stroke_line(c,last.x,last.y,pt.x,pt.y,1.7,color); last=pt; }
 			}
 		}
 		prior[j]=i; let r=studio::box(a,y,length,h0);
-		studio::solid(c,r,3.0,if j==0 { 0x184c4b } else { 0x584029 });
+		studio::solid(c,r,3.0,if p.weight==0 { 0x252c37 } else if j==0 { 0x184c4b } else { 0x584029 });
 		studio::solid(c,studio::box(a,y,length,3.0),1.0,hue);
-		if length>29.0 { studio::text(c,r,9.0,(if length>73.0 { str(p.first,"  -  ",p.last) } else { str(p.first) })[..],studio::TEXT,12.0); }
+		if length>29.0 { studio::text(c,r,9.0,(if p.weight==0 { str("Off") } else if length>73.0 { str(p.first,"  -  ",p.last) } else { str(p.first) })[..],studio::TEXT,12.0); }
 		if length>17.0 { for u in [a+3.0,z-3.0] { ui::stroke_line(c,u,y+h0*0.31,u,y+h0*0.73,1.7,color); } }
 		if INDEX==i { ui::stroke_rect(c,r,3.0,1.7,studio::rgb(studio::TEXT)); }
 	}
