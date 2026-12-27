@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains thirteen playable scenes. Choose Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains fourteen playable scenes. Choose Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -41,6 +41,28 @@ claude mcp add --transport http forge http://127.0.0.1:41770/mcp
 ```
 
 The agent gets one tool named `forge`. **Pause agents** in Output Log stops it at any time.
+
+## Mix a spatial scene
+
+Open [Echo Lake](Echo.forge) and choose **Audio** or press **Shift+A**. Press **Space** to audition the camp. Select **Locator** and click **Solo** to hear its pulse. Clear Solo and orbit or pan the viewport. The camera is the listener. Press **Play** and guide the ranger to the pulsing beacon to finish the scene.
+
+- **Place a source.** Drop a WAV or Ogg Vorbis file into the editor. The left panel also places built-in sound effects at the camera target. Select a source in the scene, mixer or timeline. Drag its arrows to move it. Use **F** to focus and **Delete** to remove the source and its children. Quick Find supports **Shift+Enter** on sound actors.
+- **Edit timing.** Drag a waveform horizontally to move its start. Click or drag the ruler to seek. **Space** starts or pauses and **Escape** rewinds. **Repeat** loops the preview region. **Loop** repeats a single clip. Change **Pitch** to adjust playback speed. Each waveform shows that source's normalized peaks scaled by volume. The L and R meters show the mixed signal.
+- **Mix and position.** **M** mutes a source in the scene. **S** solos it for audition. Adjust Master, the four buses and individual source gains during audition. The transport keeps moving. **Spatial** follows the actor hierarchy during Play. The inner radius marks full volume. Attenuation levels off at the dashed outer radius. The curve shows the source gain at the listener before the bus and master. Use **Stereo** to pan without distance effects. Set the room's wet gain and the source's reverb send to hear reflections.
+- **Render a WAV.** Choose a duration of 3, 7, 15 or 30 seconds. **Export WAV** renders the full unmuted mix from the current camera to the next free `Mix-N.wav` beside the scene. Each file is 48 kHz, 24-bit stereo. Export ignores Solo and the playhead. It holds source positions still and excludes gameplay events. Cancel before completion to discard the render.
+- **Save.** Changes to scene sources and the mixer support undo. Save the scene to keep them. Solo, preview duration and the playhead are temporary. Mono and stereo clips decode in memory. Use smaller files for faster previews.
+
+### Local sound suggestions
+
+Press **Ctrl+K**, enter `rainy forest ambience` and review the Rain shower proposal in Audio. **Apply** creates one editable sound. **Discard** leaves the scene unchanged. The local classifier chooses among wind, rain, fire, beacon and thunder presets. It uses no key or provider.
+
+The existing agent tool accepts `audioidea crackling fire` while agent edits are paused. It returns a sound command for review. To author a spatial source in scene text, use a line such as the following.
+
+```text
++ sound Beacon @3,1,-5 synth:pulse bus:2 loop inner:3 range:21 atsec:.91 vol:.73 pitch:1.17 send:.57
+```
+
+Replace `synth:pulse` with a project clip such as `Content/Audio/Chime.wav`. Bus IDs 0 through 3 select Effects, Ambience, Voice and Score. The World actor's `mix` list stores master gain, the four bus gains, wet level, room size and damping in that order.
 
 ## Navigation and patrols
 
@@ -640,6 +662,8 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+Run `hc hc/test/edit/audio_test.amni fresh-output hc/apps/editor/Echo.forge hc/test/audio/fixtures/v_clicks.ogg` with a fresh directory name. Set `SDL_AUDIO_DRIVER=dummy` to include live stream checks on Linux. The suite checks source routing, stereo output samples, timeline edits, scene persistence, the playable beacon, local suggestions and WAV export.
 
 Run `hc hc/test/edit/layers_test.amni new-output hc/apps/editor/Span.forge` using a fresh output directory name. The checks cover membership, filtering, group transforms, history, templates, offline suggestions, GPU visibility and Play. The timing includes a warm CPU query and a separate measurement of bounding 1,750 actors.
 

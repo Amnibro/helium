@@ -15,8 +15,7 @@ import physics.mover;
 import nav.mesh;
 import nav.crowd;
 import edit.routing;
-import audio;
-import codec_vorbis;
+import edit.acoustics;
 import edit.scene;
 import edit.takes;
 import edit.joints;
@@ -71,11 +70,9 @@ fn signal(id int,key const byte[:],other int,script const byte[:],offset int) {
 	if WATCH==id && SIGNAL[..]==key && script.len<=480 { FIRED+=1; pass=FIRED; SCRIPT=script; EXECUTED.clear(); EXECUTED.resize(script.len+1,false); EXECUTED[0]=true; }
 	if script[offset..]=="@flow" { dispatch(id,key,other,pass); } else { run(script[offset..],id,other,pass); }
 }
-struct Clip { name byte[..240], s audio::Sound, ok bool }
-struct Hum { id int, v audio::Voice }
 struct Say { t byte[..120], until real }
 let STEP = 0.016666666666666666;
-var MOUSE = true; var ON = false; var HELD = false; var OVER = false; var SHUT = false; var T = 0.0; var ACC = 0.0; var RATE = 1.0; var TICK = 0; var W physics::World; var ACTS Act[>..] = []; var PAIRS Pair[>..] = []; var QUEUE Later[>..] = []; var LOG byte[..120][>..] = []; var SAYS Say[>..] = []; var CLIPS Clip[>..] = []; var HUMS Hum[>..] = []; var LOUD = false; var TRIED = false;
+var MOUSE = true; var ON = false; var HELD = false; var OVER = false; var SHUT = false; var T = 0.0; var ACC = 0.0; var RATE = 1.0; var TICK = 0; var W physics::World; var ACTS Act[>..] = []; var PAIRS Pair[>..] = []; var QUEUE Later[>..] = []; var LOG byte[..120][>..] = []; var SAYS Say[>..] = [];
 var STUDY=false; var PREVIEW=false; var KEPT edit::Shelf = edit::Shelf {}; var DOC byte[>..] = []; var LEVEL byte[>..] = [];
 var ME = -1; var MV mover::Mover; var YAW = 0.0; var PITCH = 0.3; var TURN = 0.0; var CAM_ID = -1; var CAM edit::Cam; var EYE float3; var AIM = -1; var STEER = 0.0; var HOME float3; var NAV = false; var SPAWNED = 0;
 var IN_X = 0.0; var IN_Z = 0.0; var IN_JUMP = false; var IN_RUN = false;
@@ -155,30 +152,7 @@ fn possess(i int) {
 }
 fn heading_from(i int) real { let keep = ME; ME = -1; let h = heading(i); ME = keep; h }
 fn gravity() real { for e in edit::E { if e.kind == edit::WORLD { return edit::of(e.props[..], "gravity", 0, -9.8); } } -9.8 }
-fn noise_(k int) real { let n = sin(k as real * 12.9898) * 43758.5453; (n - floor(n)) * 2.0 - 1.0 }
-fn tone(n const byte[:], out f32[>..]&) {
-	let r = 48000.0; let dur = if n == "win" { 0.9 } else if n == "lose" { 0.8 } else if n == "boom" { 1.1 } else if n == "coin" { 0.35 } else if n == "click" { 0.05 } else { 0.25 }; var ph = 0.0; var low = 0.0;
-	for k in (dur * r) as int { let t = k as real / r; let u = t / dur;
-		let f = if n == "coin" { if t < 0.07 { 988.0 } else { 1319.0 } } else if n == "jump" { 260.0 + 520.0 * u } else if n == "win" { [523.0, 659.0, 784.0, 1047.0][min((u * 4.0) as int, 3)] } else if n == "lose" { [392.0, 330.0, 277.0, 196.0][min((u * 4.0) as int, 3)] } else if n == "shoot" { 1100.0 * exp(-u * 4.0) + 90.0 } else if n == "click" { 1700.0 } else if n == "boom" { 90.0 * exp(-u * 2.0) + 30.0 } else { 170.0 * exp(-u * 3.0) + 60.0 };
-		ph += f / r * 6.283185307179586; low += (noise_(k) - low) * (if n == "boom" { 0.07 } else { 0.3 }); let body = sin(ph) * 0.7 + sin(ph * 2.0) * 0.2 + sin(ph * 3.0) * 0.1; let dirt = if n == "boom" { 1.7 } else if n == "hit" || n == "shoot" { 0.7 } else { 0.0 }; let env = min(t * 400.0, 1.0) * exp(-u * (if n == "win" || n == "lose" { 1.7 } else { 4.5 })) * min((1.0 - u) * 20.0, 1.0); out.push(((body * (1.0 - dirt * 0.4) + low * dirt) * env * 0.5) as f32); }
-}
-fn le(b const byte[:], at int, n int) int { var v = 0; for k in n { v += (b[at + k] as int) << (8 * k); } v }
-fn wav(b const byte[:], out f32[>..]&) int, int {
-	if b.len < 44 || b[..4] != "RIFF" { return 0, 0; } var at = 12; var ch = 1; var rate = 48000; var bits = 16; var kind = 1;
-	while at + 8 <= b.len { let n = le(b, at + 4, 4); let d = at + 8; if b[at..at + 4] == "fmt " { kind = le(b, d, 2); ch = le(b, d + 2, 2); rate = le(b, d + 4, 4); bits = le(b, d + 14, 2); } else if b[at..at + 4] == "data" { let w = max(bits / 8, 1); for k in min(n, b.len - d) / w { let v = le(b, d + k * w, w); out.push(if kind == 3 && w == 4 { bits_f32(v as u32) } else if w == 1 { (v - 128) as f32 / 128.0 } else { let top = 1 << (bits - 1); (if v >= top { v - top * 2 } else { v }) as f32 / top as f32 }); } } at = d + n + n % 2; }
-	return ch, rate;
-}
-fn bits_f32(v u32) f32 { let e = ((v >> 23) & 255) as int; let m = (v & 0x7fffff) as real / 8388608.0; let s = if v >> 31 > 0 { -1.0 } else { 1.0 }; if e == 0 { 0.0 } else { (s * (1.0 + m) * pow(2.0, (e - 127) as real)) as f32 } }
-fn clip(n const byte[:]) int {
-	if !TRIED { TRIED = true; LOUD = !SHUT && audio::open(); } if !LOUD { return -1; } for k in CLIPS.len { if CLIPS[k].name[..] == n { return if CLIPS[k].ok { k } else { -1 }; } }
-	var pcm f32[>..] = []; var ch = 1; var rate = 48000; if contains(n, ".") { var p = editview::full(n); var raw byte[>..] = []; if read_file(p[..], raw) { if codec_vorbis::is_vorbis(raw[..]) { let c, r, _o = codec_vorbis::decode(raw[..], pcm); ch = c; rate = r; } else { let c, r = wav(raw[..], pcm); ch = c; rate = r; } } } else { tone(n, pcm); }
-	var c = Clip { name: "", s: audio::Sound { 0 }, ok: pcm.len > 0 && ch > 0 }; c.name = n[..min(n.len, 240)]; if c.ok { c.s = audio::create_sound(pcm[..], rate, ch); } CLIPS.push(c); if c.ok { CLIPS.len - 1 } else { -1 }
-}
-fn sfx(n const byte[:], id int, vol real) { log(str("sfx ", n)[..]); let c = clip(n); if c < 0 { return; } if edit::idx(id) >= 0 { let m = edit::world(id); let _v = audio::play3d(CLIPS[c].s, m.c3.x as real, m.c3.y as real, m.c3.z as real, vol as f32, 1.0, false, 3.0, 100.0); } else { let _v = audio::play(CLIPS[c].s, vol as f32); } }
-fn hums() {
-	var k = 0; while k < HUMS.len { let i = edit::idx(HUMS[k].id); if i < 0 || edit::has(props(i), "hide") { audio::stop(HUMS[k].v); HUMS[k] = HUMS[HUMS.len - 1]; HUMS.pop(); } else { k += 1; } }
-	for i in edit::E.len { let e = edit::E[i]; if e.kind != edit::SOUND || edit::has(e.props[..], "hide") || e.asset.len == 0 { continue; } var on = false; for h in HUMS { on = on || h.id == e.id; } if on { continue; } let c = clip(e.asset[..]); if c < 0 { continue; } let vol = edit::of(e.props[..], "vol", 0, 1.0) as f32; let again = edit::has(e.props[..], "loop") || edit::has(e.props[..], "music"); let m = edit::world(e.id); HUMS.push(Hum { id: e.id, v: if edit::has(e.props[..], "music") { audio::play(CLIPS[c].s, vol, 0.0, 1.0, again) } else { audio::play3d(CLIPS[c].s, m.c3.x as real, m.c3.y as real, m.c3.z as real, vol, 1.0, again, 2.0, edit::of(e.props[..], "range", 0, 50.0)) } }); }
-}
+fn sfx(n const byte[:],id int,vol real) { log(str("sfx ",n)[..]); if SHUT || !acoustics::open() { return; } acoustics::listen(CAM); let _v=acoustics::trigger(n,id,acoustics::Channel { gain:clamp(vol,0.0,1.0),near:3.0,far:100.0,screen:edit::idx(id)<0 }); }
 fn trim_to(ps float3[>..]&, lo float3, hi float3) {
 	for side in 4 { var over = true; var far = true; for p in ps { let d = [p.x - lo.x, hi.x - p.x, p.z - lo.z, hi.z - p.z][side]; over = over && d >= 0.0; far = far && d < 0.0; } if over { continue; } if far { ps.clear(); return; }
 		var out float3[>..] = []; for p, k in ps { let q = ps[(k + 1) % ps.len]; let a = [p.x - lo.x, hi.x - p.x, p.z - lo.z, hi.z - p.z][side]; let b = [q.x - lo.x, hi.x - q.x, q.z - lo.z, hi.z - q.z][side]; if a >= 0.0 { out.push(p); } if (a >= 0.0) != (b >= 0.0) { out.push(p + (q - p) * (a / (a - b))); } } ps = copy(out); }
@@ -201,17 +175,17 @@ fn solve() { for k in ACTS.len { if ACTS[k].dyn { water(k); } } physics::step(W,
 fn close_study() { if STUDY { physics::destroy(W); ACTS.clear(); STUDY=false; } }
 fn open_study() bool { if ON { return false; } close_study(); STUDY=true; open_world(); plant_shapes(); adopt(); true }
 fn start(cam edit::Cam, doc const byte[:]) {
-	if ON { return; } close_study(); edit::OMIT.clear(); NOW.clear(); KEEP.clear(); lang::BAG.clear(); lang::VARS.clear(); DOC.clear(); DOC.append(doc); edit::shelve(KEPT); CAM = cam; ON = true; begin();
+	if ON { return; } acoustics::close(); close_study(); edit::OMIT.clear(); NOW.clear(); KEEP.clear(); lang::BAG.clear(); lang::VARS.clear(); DOC.clear(); DOC.append(doc); edit::shelve(KEPT); CAM = cam; ON = true; begin();
 }
 fn begin() {
 	plumes::enter(false); plumes::clear(); joints::game(true); takes::start();
 	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); PROGRAMS.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
 	open_world(); editview::STILL = false; editview::sync(); editview::STILL = true;
 	plant_shapes();
-	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && !takes::bookmark(e) && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0); takes::advance(CAM,T); pulses();
+	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && !takes::bookmark(e) && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } pulses();
 }
-fn wipe() { takes::release(CAM); takes::finish(); for h in HUMS { audio::stop(h.v); } HUMS.clear(); physics::destroy(W); ACTS.clear(); }
-fn stop() { if !ON { return; } wipe(); plumes::clear(); joints::game(false); ON = false; editview::STILL = false; HELD = false; if LOUD { audio::stop_all(); } edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
+fn wipe() { takes::release(CAM); takes::finish(); acoustics::close(); physics::destroy(W); ACTS.clear(); }
+fn stop() { if !ON { return; } wipe(); plumes::clear(); joints::game(false); ON = false; editview::STILL = false; HELD = false; edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
 fn kept(all const lang::Var[:], name const byte[:]) bool { for v in all { if v.name[..] == name { return true; } } false }
 fn passing(n const byte[:]) bool { n == "time" || n == "win" || n == "lose" || n == "speed" }
 fn again(file const byte[:]) {
@@ -406,7 +380,7 @@ fn camera(k real) {
 	if v == "follow" { var near = 1.0; for q in 2 * 3 { let side = (q % 3 - 1) as real * 0.31; let o = float3 { head.x + (cos(YAW) * side) as f32, head.y - (if q < 3 { 0.0 } else { tall * 0.7 }) as f32, head.z + (sin(YAW) * side) as f32 }; let dip = float3 { 0.0, (if q < 3 { 0.0 } else { max(0.0, min(0.45, (want.y - head.y) as real)) }) as f32, 0.0 }; let h = physics::cast_ray_closest(W, o, want - dip - o, physics::QueryFilter { mask_bits: 8 }); if h.hit { near = min(near, h.fraction as real * 0.92); } } want = head + (want - head) * max(near, 0.12) as f32; }
 	EYE = EYE + (want - EYE) * min(k, 1.0) as f32; CAM.eye = EYE; CAM.target = head;
 }
-fn step(dt real,single bool=false) { if single { tick(); } else { ACC += min(dt, 0.1) * RATE; while ACC >= STEP { ACC -= STEP; tick(); } } editview::tick(if single { STEP } else { dt * RATE }); camera((if single { STEP } else { dt }) * 12.0); takes::advance(CAM,T); if LOUD { let d = linalg::unit3(CAM.target - CAM.eye); audio::set_listener(CAM.eye.x as real, CAM.eye.y as real, CAM.eye.z as real, d.x as real, d.y as real, d.z as real, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0); audio::pump(); } hums(); }
+fn step(dt real,single bool=false) { if single { tick(); } else { ACC += min(dt, 0.1) * RATE; while ACC >= STEP { ACC -= STEP; tick(); } } editview::tick(if single { STEP } else { dt * RATE }); camera((if single { STEP } else { dt }) * 12.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } }
 fn poll(w int=0,h int=0,origin float2=float2 { 0.0,0.0 }) {
 	if w>0 && h>0 { CAM.w=w as f32; CAM.h=h as f32; }
 	let pointer=gfx::mouse_pos()-origin; let inside=gfx::mouse_relative() || pointer.x>=0.0 && pointer.y>=0.0 && pointer.x<CAM.w && pointer.y<CAM.h;

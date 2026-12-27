@@ -1,0 +1,270 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import ui;
+import audio;
+import edit.scene;
+import edit.play;
+import edit.soundideas;
+import edit.acoustics;
+import edit.studio;
+import edit.desk;
+import edit.mixer;
+import edit.lab;
+namespace soundstage;
+let COLORS=[0xffae55,0x43dfbe,0xb795ff,0x57abff]; let INK=0x10151f; let PALE=0xaabbd1; let RED=0xff737d;
+struct Trace { name byte[..240]="", length real=0.0, peaks f32[>..]=[], peak f32=0.0, rms real=0.0, channels int=0, rate int=0 }
+var CACHE Trace[>..]=[]; var ASK byte[>..]=[]; var DRAFT= -1; var WRITING=false;
+var TRACKS int[>..]=[]; var TAG= -1; var REV= -1; var FIRST=0; var LIMIT=4; var LAST= -1; var SOLO= -1; var DRAG=false; var SCRUB=false; var SLIDE= -1; var GRAB=0.0; var SNAP=0.0;
+var RUN=false; var NOW=0.0; var LENGTH=7.0; var REPEAT=true; var ZONES=true; var LABELS=true; var TAKE acoustics::Take; var EXPORT=false; var PATH byte[>..]=[]; var DEST byte[>..]=[]; var SCOPE f32[>..]=[];
+fn propose(t const byte[:]) { ASK=str(t); DRAFT=soundideas::suggest(t); if DRAFT<0 { desk::tell("Try campfire, breeze, thunder, rain or echo beacon"); } }
+fn trace(n const byte[:]) int {
+	for a,k in CACHE { if a.name[..]==n { return k; } }
+	var w=acoustics::Wave {}; var a=Trace {}; a.name=n[..min(240,n.len)];
+	if acoustics::decode(n,w,1701) { a.length=w.frames as real/w.rate as real; a.peak=w.peak; a.peaks=copy(w.peaks); a.rms=w.rms; a.channels=w.channels; a.rate=w.rate; }
+	CACHE.push(copy(a)); CACHE.len-1
+}
+fn pause() { if RUN || EXPORT { acoustics::close(); if EXPORT { desk::tell("Mix export canceled"); } } RUN=false; EXPORT=false; METER=[0.0;2]; }
+fn stop() { pause(); NOW=0.0; }
+fn settle(force bool=false) { if force || !gfx::mouse_down(1) { if DRAG { edit::drag_end(); if RUN { REV=edit::REVISION; } } DRAG=false; SCRUB=false; SLIDE= -1; } }
+fn leave() { settle(true); stop(); TAG= -1; FIRST=0; LAST= -1; SOLO= -1; DRAFT= -1; ASK.clear(); WRITING=false; CACHE.clear(); TRACKS.clear(); }
+fn number(id int) int { for j,k in TRACKS { if j==id { return k; } } -1 }
+fn refresh(sel int&) {
+	settle(); WRITING=false;
+	if TAG!=edit::GENERATION { leave(); TAG=edit::GENERATION; REV= -1; }
+	if REV!=edit::REVISION {
+		if REV>=0 { pause(); } REV=edit::REVISION; TRACKS.clear();
+		for e in edit::E { if e.kind==edit::SOUND { TRACKS.push(e.id); } }
+		if number(SOLO)<0 { SOLO= -1; }
+	}
+	if number(sel)<0 { sel=if TRACKS.len>0 { TRACKS[0] } else { -1 }; }
+	if sel!=LAST { let k=number(sel); FIRST=max(0,clamp(FIRST,k-LIMIT+1,k)); LAST=sel; }
+	FIRST=clamp(FIRST,0,max(0,TRACKS.len-LIMIT));
+}
+fn start(cam edit::Cam) {
+	pause(); if TRACKS.len<1 { desk::tell("Place a sound to start auditioning"); return; }
+	if NOW>=LENGTH { NOW=0.0; }
+	if !acoustics::open(play::SHUT) { desk::tell("No audio device available. WAV export still works"); acoustics::close(); return; }
+	acoustics::SOLO=SOLO; acoustics::sync(cam,NOW,play::SHUT,true); RUN=true;
+	if acoustics::ERRORS>0 { desk::tell("Some clips could not play. Check the source names and formats"); }
+}
+fn toggle(cam edit::Cam) { if RUN || EXPORT { pause(); } else { start(cam); } }
+fn solo(id int,cam edit::Cam) { if EXPORT { return; } SOLO=if SOLO==id { -1 } else { id }; if RUN { start(cam); } }
+fn bounce(cam edit::Cam) {
+	if EXPORT { stop(); return; } stop(); if TRACKS.len==0 { desk::tell("Place a sound before exporting"); return; }
+	DEST.clear(); for k in 9999 { let path=str(PATH[..],"/Mix-",k+1,".wav"); if file_mtime(path[..])<0 && !is_dir(path[..]) { DEST=copy(path); break; } }
+	if DEST.len==0 || !acoustics::begin_take(TAKE,cam,LENGTH) { desk::tell("Cannot start WAV export"); return; } EXPORT=true;
+}
+var METER=[0.0;2];
+fn measure(pcm const f32[:]) {
+	var peak=[0.0;2]; for v,i in pcm { let k=i%2; peak[k]=max(peak[k],abs(v as real)); }
+	for k in 2 { METER[k]=max(peak[k],METER[k]*0.85); }
+}
+fn advance(cam edit::Cam,dt real) {
+	if EXPORT {
+		if REV!=edit::REVISION || TAG!=edit::GENERATION { stop(); return; }
+		let i=TAKE.head; let ok=acoustics::render(TAKE,24000); if ok { measure(TAKE.data[i*2..TAKE.head*2]); } NOW=TAKE.head as real/acoustics::RATE as real;
+		if !ok || TAKE.head==TAKE.frames {
+			let saved=ok && acoustics::save(TAKE,DEST[..]); EXPORT=false; acoustics::close();
+			if saved { desk::tell(str("Saved ",edit::leaf(DEST[..])[..],"     /     48 kHz stereo     /     24-bit WAV")[..]); print("audio: saved ",edit::leaf(DEST[..])[..]); }
+			else { desk::tell(if ok { "Cannot write WAV file to this folder" } else { "Export stopped. Check the audio clips and available voices" }); }
+		} return;
+	}
+	if !RUN { return; } if TAG!=edit::GENERATION || REV!=edit::REVISION { stop(); return; }
+	if play::SHUT { SCOPE.resize(2*max(1,round(min(dt,0.1)*acoustics::RATE as real) as int),0.0); let _ok=audio::render(SCOPE[..]); measure(SCOPE[..]); } else { measure(audio::BUF[..]); }
+	NOW+=dt; if NOW>=LENGTH { if REPEAT { NOW=0.0; start(cam); } else { pause(); NOW=LENGTH; } } else { acoustics::sync(cam,NOW,play::SHUT,true); }
+}
+fn monitor(e const edit::Ent&) {
+	if e.kind!=edit::SOUND { return; } let v=acoustics::channel(e); let i=edit::idx(e.id); if i<0 { return; }
+	let old=acoustics::channel(edit::E[i]);
+	for voice,k in acoustics::LIVE {
+		if voice.id!=e.id { continue; }
+		let h=voice.v; let slot=audio::find_voice(h);
+		if v.mute || v.screen!=old.screen || v.delay!=old.delay || slot<0 && v.looped {
+			audio::stop(h); acoustics::LIVE[k]=acoustics::LIVE[acoustics::LIVE.len-1]; acoustics::LIVE.pop(); return;
+		}
+		if slot<0 { return; } acoustics::LIVE[k].send=v.send; acoustics::LIVE[k].bus=v.bus; acoustics::LIVE[k].occlusion=v.occlusion;
+		audio::VC[slot].mind=v.near; audio::VC[slot].maxd=v.far; audio::VC[slot].roll=v.roll; audio::VC[slot].lp=v.looped;
+		let _send=audio::set_send(h,v.send,v.bus); if !v.screen { acoustics::linked(acoustics::LIVE[k],acoustics::position(e.id)); }
+		let _gain=audio::set_voice(h,v.gain as f32,v.pan as f32,v.pitch as f32); return;
+	}
+}
+fn change(e const edit::Ent&,drag bool=false) {
+	if EXPORT { pause(); } if RUN { monitor(e); } if drag && !DRAG && gfx::mouse_down(1) { edit::drag_begin(); DRAG=true; } edit::set(e); desk::DIRTY=true;
+	if RUN { REV=edit::REVISION; if e.kind==edit::WORLD { acoustics::master(acoustics::settings()); } }
+}
+fn flag(e edit::Ent&,key const byte[:],on bool) { if edit::put(e,key,if on { key } else { "" }) { change(e); } else { desk::tell("Sound property list is full"); } }
+fn value(e edit::Ent&,key const byte[:],v real,base real,drag bool=true) { if edit::putn(e,key,v,base) { change(e,drag); } else { desk::tell("Sound property list is full"); } }
+fn mix(m const acoustics::Mix&) {
+	var t=str("mix:"); for v,j in m.levels { if j>0 { t.push(44); } edit::short(t,v); } for v in [m.wet,m.room,m.damp] { t.push(44); edit::short(t,v); }
+	for e in edit::E { if e.kind==edit::WORLD { var w=e; if edit::put(w,"mix",t[..]) { change(w,true); } else { desk::tell("World property list is full"); } return; } }
+	let name=edit::unique("World"); var w=edit::shape(edit::WORLD,name[..]); let _ok=edit::put(w,"mix",t[..]); let _id=edit::add(w); desk::DIRTY=true; if RUN { REV=edit::REVISION; acoustics::master(m); }
+}
+fn place(sel int&,cam edit::Cam,k int) {
+	if k<0 || k>=acoustics::VOICES.len { return; } pause(); let title=if k<soundideas::NAMES.len { soundideas::NAMES[k] } else { acoustics::VOICES[k] };
+	var label byte[>..]=[]; for ch in title { if ch!=32 { label.push(ch); } } let name=edit::unique(label[..]);
+	var e=edit::shape(edit::SOUND,name[..]); e.t=cam.target; let p=str("synth:",acoustics::VOICES[k]); e.props=if k<soundideas::SETTINGS.len { soundideas::SETTINGS[k] } else { p[..] }; sel=edit::add(e); desk::DIRTY=true; DRAFT= -1;
+}
+fn seek(t real) { pause(); NOW=clamp(t,0.0,LENGTH); }
+fn move(id int,t real) { let i=edit::idx(id); if i<0 || edit::E[i].kind!=edit::SOUND { return; } var e=edit::E[i]; let delay=round(clamp(t,0.0,LENGTH-0.01)*100.0)/100.0; if abs(delay-edit::of(e.props[..],"atsec",0,0.0))>0.001 { value(e,"atsec",delay,0.0); } }
+fn remove(id int) { let i=edit::idx(id); if i>=0 && edit::E[i].kind==edit::SOUND { pause(); edit::remove(id); desk::DIRTY=true; } }
+fn bar(c ui::Context,w int,focus bool&) {
+	let wide=w>=319; studio::layout(c,31.0,[0,0,0,35]);
+	if studio::tool(c,"sound",if wide { "Labels" } else { "" },LABELS,"Show sound sources") { LABELS= !LABELS; }
+	if studio::tool(c,"sun",if wide { "Range" } else { "" },ZONES,"Show full volume and falloff radii") { ZONES= !ZONES; }
+	if studio::tool(c,"turn",if wide { "Repeat" } else { "" },REPEAT,"Loop the preview region") { REPEAT= !REPEAT; }
+	if studio::tool(c,"wide","",focus,"Full viewport   /   F11") { focus= !focus; }
+}
+fn side(c ui::Context,sel int&,cam edit::Cam,w int) {
+	let wide=w>=225; let m=acoustics::settings(); desk::heading(c,"Mixer",studio::TEXT);
+	for name,k in ["Master","Effects","Ambience","Voice","Score"] {
+		let color=if k==0 { studio::TEXT } else { COLORS[k-1] }; let gain=m.levels[k]; let mute=gain<0.001;
+		studio::layout(c,29.0,[if wide { 85 } else { 71 },0,if wide { 35 } else { -1 }]);
+		let state,r=ui::widget(c); if state>0 { studio::solid(c,studio::box(r.x,r.y+5.0,3.0,19.0),1.0,color); studio::text(c,r,9.0,name,if mute { studio::SOFT } else { color },14.0); }
+		var v=gain as f32; if ui::slider_float(c,0.0,v,1.0,0.01) { var a=m; a.levels[k]=v as real; mix(a); }
+		if wide { studio::label(c,"",str(round(gain*100.0) as int)[..],if mute { RED } else { PALE }); }
+	}
+	desk::heading(c,str("Sound sources     /     ",TRACKS.len)[..],studio::TEXT);
+	for id in TRACKS {
+		let i=edit::idx(id); if i<0 { continue; } var e=edit::E[i]; let v=acoustics::channel(e); let color=COLORS[v.bus];
+		studio::layout(c,33.0,[0,29,29]); let state,r=ui::widget(c);
+		if studio::pressed(c,state) { sel=id; }
+		if state>0 {
+			if sel==id || state==1 { studio::solid(c,r,5.0,if sel==id { 0x294357 } else { studio::HOT }); }
+			studio::icon(c,r.x+15.0,r.y+r.h*0.5,"sound",if v.mute { studio::SOFT } else { color }); studio::text(c,r,33.0,e.name[..],if v.mute { studio::SOFT } else { studio::TEXT },14.0);
+		}
+		if studio::tool(c,"","M",v.mute,"Mute this sound in preview and Play") { flag(e,"mute",!v.mute); }
+		if studio::tool(c,"","S",id==SOLO,"Solo in preview only") { solo(id,cam); }
+	}
+	if TRACKS.len==0 { desk::row(c,45.0,1); ui::label_wrap(c,"Place a built-in sound or drop a WAV or Ogg file into the scene."); }
+	desk::heading(c,"Place at camera target",studio::TEAL);
+	for j in 2 { desk::row(c,29.0,2); for k in 2 { let ix=j*2+k; if studio::tool(c,"plus",["Wind","Rain","Fire","Pulse"][ix]) { place(sel,cam,ix); } } }
+	desk::row(c,29.0,2); if studio::tool(c,"plus","Boom") { place(sel,cam,4); } if studio::tool(c,"plus","Coin") { place(sel,cam,5); }
+	desk::heading(c,"Room reverb",studio::TEXT);
+	for tag,k in ["Wet","Size","Damping"] {
+		studio::layout(c,27.0,[71,0,if wide { 35 } else { -1 }]); studio::label(c,"",tag,PALE); var x=[m.wet,m.room,m.damp][k] as f32;
+		if ui::slider_float(c,0.0,x,if k==1 { 0.97 } else { 1.0 },0.01) { var a=m; if k==0 { a.wet=x as real; } else if k==1 { a.room=x as real; } else { a.damp=x as real; } mix(a); }
+		if wide { studio::label(c,"",str(round(x as real*100.0) as int)[..],PALE); }
+	}
+}
+fn dial(c ui::Context,e edit::Ent&,label const byte[:],key const byte[:],v real,base real,lo real,hi real,step real=0.01) { let x=mixer::dial(c,label,v,lo,hi,step); if abs(x-v)>0.00001 { value(e,key,x,base); } }
+fn wave(c ui::Context,r ui::Rect,j int,loops real,col int,gain real) {
+	let n=CACHE[j].peaks.len; if n<1 || r.w<2.0 || loops<=0.0 { return; } let mid=r.y+r.h*0.5; let stride=2; let scale=max(0.001,CACHE[j].peak as real);
+	for i in (r.w as int)/stride { let at=loops*(i*stride) as real/r.w as real; let p=min(n-1,((at-floor(at))*n as real) as int);
+		let height=max(1.0 as f32,(CACHE[j].peaks[p] as real*gain/scale) as f32*r.h);
+		studio::solid(c,studio::box(r.x+(i*stride) as f32,mid-height*0.5,1.3,height),0.0,col);
+	}
+}
+fn assistant(c ui::Context,sel int&,cam edit::Cam) {
+	desk::heading(c,"Sound assistant    /    Local",studio::VIOLET);
+	studio::layout(c,33.0,[0,99]); let r=ui::widget_bounds(c); let f=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,ASK,ui::FILTER_DEFAULT as int); WRITING=f&1>0;
+	if ASK.len==0 && !WRITING { studio::text(c,r,9.0,"Try rainy forest",studio::SOFT,14.0); }
+	if studio::tool(c,"spark","Suggest",ASK.len>0,"Match a sound preset on this computer") || f&16>0 { let text=copy(ASK); propose(text[..]); }
+	if DRAFT>=0 {
+		desk::row(c,25.0,1); studio::label(c,"sound",soundideas::NAMES[DRAFT],studio::TEAL);
+		desk::row(c,25.0,1); studio::label(c,"",soundideas::NOTES[DRAFT],PALE);
+		desk::row(c,33.0,2); if studio::tool(c,"plus","Apply",true) { place(sel,cam,DRAFT); } if studio::tool(c,"","Discard") { DRAFT= -1; }
+	}
+}
+fn details(c ui::Context,sel int&,cam edit::Cam) {
+	let i=edit::idx(sel);
+	if DRAFT>=0 || i<0 { assistant(c,sel,cam); }
+	if i<0 || edit::E[i].kind!=edit::SOUND { return; }
+	var e=edit::E[i]; let n=acoustics::source(e); let j=trace(n[..]); let v=acoustics::channel(e); let color=COLORS[v.bus];
+	studio::layout(c,29.0,[0,71,71]); studio::label(c,"sound",e.name[..],color);
+	if studio::tool(c,"","Mute",v.mute) { flag(e,"mute",!v.mute); }
+	if studio::tool(c,"","Solo",SOLO==sel,"Preview only") { solo(sel,cam); }
+	desk::row(c,77.0,1); let s,r=ui::widget(c);
+	if s>0 {
+		studio::solid(c,r,5.0,INK); let b=studio::box(r.x+7.0,r.y+5.0,r.w-14.0,45.0);
+		if CACHE[j].length>0.0 {
+			wave(c,b,j,1.0,color,0.97); let info=str(n[..],"    /    ",desk::timecode(CACHE[j].length)[..],"    /    ",CACHE[j].rate," Hz    ",if CACHE[j].channels==2 { "Stereo" } else { "Mono" });
+			studio::text(c,studio::box(r.x,r.y+51.0,r.w,21.0),7.0,info[..],PALE,13.0);
+		} else { studio::text(c,r,7.0,"Missing or unsupported audio",RED,14.0); }
+	}
+	desk::row(c,31.0,3);
+	let legacy=edit::has(e.props[..],"music");
+	if studio::tool(c,"","Spatial",!v.screen) && v.screen { if legacy { let _a=edit::put(e,"music",""); let _b=edit::put(e,"loop","loop"); let _d=edit::putn(e,"bus",v.bus as real,0.0); } flag(e,"stereo",false); }
+	if studio::tool(c,"","Stereo",v.screen) && !v.screen { flag(e,"stereo",true); }
+	if studio::tool(c,"turn","Loop",v.looped) { if legacy { let _a=edit::put(e,"music",""); let _b=edit::put(e,"stereo","stereo"); let _d=edit::putn(e,"bus",v.bus as real,0.0); } flag(e,"loop",!v.looped); }
+	desk::row(c,27.0,4);
+	for name,k in ["FX","Ambient","Voice","Score"] { if studio::tool(c,"",name,v.bus==k,acoustics::BUSES[k]) && v.bus!=k { value(e,"bus",k as real,if legacy { 3.0 } else { 0.0 },false); } }
+	dial(c,e,"Volume","vol",v.gain,1.0,0.0,1.0); dial(c,e,"Pitch","pitch",v.pitch,1.0,0.25,3.0); dial(c,e,"Start (s)","atsec",v.delay,0.0,0.0,max(LENGTH,v.delay));
+	dial(c,e,"Reverb","send",v.send,0.0,0.0,1.0);
+	if v.screen { dial(c,e,"Pan","pan",v.pan,0.0,-1.0,1.0); }
+	else {
+		desk::heading(c,"Distance attenuation",studio::TEXT);
+		let p=acoustics::position(sel); let delta=p-cam.eye; let distance=sqrt((delta.x*delta.x+delta.y*delta.y+delta.z*delta.z) as real);
+		desk::row(c,57.0,1); let state,b=ui::widget(c); if state>0 { curve(c,b,v,distance,color); }
+		desk::row(c,23.0,1); studio::label(c,"",str(lab::number(distance*3.280839895)[..]," ft   /   ",lab::number(distance)[..]," m     /     ",round(acoustics::level(v,distance)*100.0) as int,"% gain")[..],PALE);
+		dial(c,e,"Inner (m)","inner",v.near,2.0,0.1,min(99.0,v.far-0.1),0.1); dial(c,e,"Outer (m)","range",v.far,50.0,v.near+0.1,max(101.0,v.far),0.1);
+		dial(c,e,"Falloff","rolloff",v.roll,1.0,0.1,3.0); dial(c,e,"Occlusion","occlude",v.occlusion,0.0,0.0,1.0);
+	}
+	if DRAFT<0 { assistant(c,sel,cam); }
+	desk::heading(c,"Local position    /    m",studio::TEXT);
+	for axis,k in ["X","Y","Z"] { let v0=[e.t.x,e.t.y,e.t.z][k]; let v1=mixer::dial(c,axis,v0 as real,-1000.0,1000.0,0.1) as f32;
+		if abs(v0-v1)>0.0001 { if k==0 { e.t.x=v1; } else if k==1 { e.t.y=v1; } else { e.t.z=v1; } change(e,true); }
+	}
+}
+fn curve(c ui::Context,r ui::Rect,v const acoustics::Channel&,d real,col int) {
+	studio::solid(c,r,5.0,INK); let w=r.w-18.0; let h=r.h-17.0; let x=r.x+9.0; let y=r.y+r.h-9.0; let span=max(v.far*1.1,d);
+	for j in 5 { studio::solid(c,studio::box(x+w*0.25*j as f32,y-h,1.0,h),0.0,0x273347); }
+	var px=x; var py=y-h*acoustics::level(v,0.0) as f32;
+	for j in 1..104 { let f=j as real/103.0; let a=x+w*f as f32; let b=y-h*acoustics::level(v,f*span) as f32; ui::stroke_line(c,px,py,a,b,2.0,studio::rgb(col)); px=a; py=b; }
+	let at=x+w*(d/span) as f32; studio::solid(c,studio::box(at,y-h,1.0,h),0.0,PALE); studio::disc(c,at,y-h*acoustics::level(v,d) as f32,7.0,studio::TEXT);
+}
+fn timeline(c ui::Context,r ui::Rect,sel int&,hot bool) {
+	let wide=r.w>771.0; let channel=if wide { 181.0 as f32 } else { 113.0 as f32 }; let left=r.x+channel; let w=r.w-channel-9.0; let y=r.y+27.0; let h=r.h-27.0;
+	studio::solid(c,r,5.0,INK); if w<71.0 || h<25.0 { return; }
+	LIMIT=max(1,h as int/35); let size=min(57.0 as f32,h/min(LIMIT,max(1,TRACKS.len)) as f32); let mouse=gfx::mouse_pos();
+	if ui::input_is_mouse_hovering_rect(c,r) && !studio::LOCK && gfx::mouse_wheel()!=0.0 { FIRST=clamp(FIRST+(if gfx::mouse_wheel()>0.0 { -1 } else { 1 }),0,max(0,TRACKS.len-LIMIT)); }
+	let at=(mouse.x-left) as real/w as real*LENGTH;
+	if hot && mouse.x>=left && mouse.y<y { SCRUB=true; }
+	if SCRUB { seek(at); } else if SLIDE>=0 { move(SLIDE,SNAP+at-GRAB); }
+	let bands=if w>700.0 { 7 } else { 4 };
+	let header=if TRACKS.len>LIMIT { str(FIRST+1," - ",min(FIRST+LIMIT,TRACKS.len),"   /   ",TRACKS.len) } else { str("Tracks    ",TRACKS.len) };
+	studio::text(c,studio::box(r.x,r.y,channel,25.0),11.0,header[..],PALE,13.0);
+	for j in bands {
+		let x=left+w*j as f32/bands as f32; let label=str(lab::number(LENGTH*j as real/bands as real)[..]," s");
+		studio::text(c,studio::box(x,r.y,79.0,23.0),5.0,label[..],PALE,13.0);
+		for k in 5 { studio::solid(c,studio::box(x+w*k as f32/(5*bands) as f32,r.y+(if k==0 { 11.0 } else { 21.0 }),1.0,if k==0 { 15.0 } else { 5.0 }),0.0,0x485873); }
+	}
+	if TRACKS.len<1 { studio::text(c,studio::box(left,y,w,h),7.0,"Drop a WAV or Ogg file or place a sound from the mixer",PALE,15.0); }
+	for j in min(LIMIT,TRACKS.len-FIRST) {
+		let id=TRACKS[FIRST+j]; let i=edit::idx(id); if i<0 { continue; } let e=edit::E[i]; let v=acoustics::channel(e); let n=acoustics::source(e); let k=trace(n[..]);
+		let color=COLORS[v.bus]; let muted=v.mute || edit::has(e.props[..],"hide") || SOLO>=0 && SOLO!=id; let top=y+j as f32*size; let selected=sel==id;
+		let b=studio::box(r.x+3.0,top+1.0,channel-7.0,size-3.0); studio::solid(c,b,3.0,if selected { 0x293d53 } else { 0x1c2533 });
+		studio::solid(c,studio::box(b.x,b.y,3.0,b.h),1.0,color);
+		if wide { studio::icon(c,b.x+19.0,b.y+b.h*0.5,"sound",if muted { PALE } else { color }); }
+		studio::text(c,b,if wide { 37.0 } else { 9.0 },e.name[..],if muted { studio::SOFT } else { studio::TEXT },14.0);
+		if wide { studio::text(c,b,b.w-25.0,if muted { "M" } else if id==SOLO { "S" } else if v.looped { "L" } else { "" },color,15.0); }
+		let lane=studio::box(left,top+1.0,w,size-3.0); studio::solid(c,lane,3.0,if selected { 0x1a2c3b } else { 0x161f2c });
+		for t in bands { studio::solid(c,studio::box(left+w*t as f32/bands as f32,top,1.0,size),0.0,0x304055); }
+		let start=left+w*min(1.0,v.delay/LENGTH) as f32; let time=CACHE[k].length/v.pitch; let length=max(0.0,if v.looped || time<=0.0 { LENGTH-v.delay } else { min(time,LENGTH-v.delay) }); let span=min(left+w-start,max(3.0 as f32,w*(length/LENGTH) as f32));
+		if span>1.0 {
+			let region=studio::box(start,top+3.0,span,size-7.0); let tint=if muted { 0x293040 } else { [0x543e2d,0x154740,0x3b3259,0x203d5b][v.bus] };
+			studio::solid(c,region,3.0,tint);
+			if time>0.0 { wave(c,studio::box(start,region.y+2.0,span,region.h-4.0),k,length/time,if muted { 0x738197 } else { color },v.gain); }
+			else { studio::text(c,region,11.0,"Source unavailable",RED,13.0); }
+			if selected { ui::stroke_rect(c,region,3.0,1.0,studio::rgb(color)); }
+			studio::solid(c,studio::box(start,region.y,3.0,region.h),1.0,if muted { PALE } else { color });
+		}
+		if hot && mouse.y>=top && mouse.y<top+size { sel=id; if mouse.x>=start && mouse.x<start+span { SLIDE=id; GRAB=at; SNAP=v.delay; } else if mouse.x>=left { seek(at); } }
+	}
+	let x=left+w*(NOW/LENGTH) as f32;
+	studio::solid(c,studio::box(x-1.0,r.y+7.0,2.0,r.h-7.0),0.0,0xff717f); studio::solid(c,studio::box(x-5.0,r.y+3.0,11.0,9.0),2.0,0xff717f);
+}
+fn shelf(c ui::Context,w int,h int,sel int&,cam edit::Cam,root const byte[:]) {
+	let wide=w>=731; PATH=str(root);
+	studio::layout(c,33.0,[if wide { 117 } else { 41 },35,if wide { 129 } else { 73 },0,if wide { 129 } else { 87 },if wide { 137 } else { 85 }]);
+	if studio::tool(c,if RUN || EXPORT { "stop" } else { "play" },if !wide { "" } else if EXPORT { "Cancel" } else if RUN { "Pause" } else if NOW>0.0 && NOW<LENGTH { "Resume" } else { "Audition" },false,"Space    /    Preview from the current camera") { toggle(cam); }
+	if studio::tool(c,"turn","",false,"Escape    /    Rewind") { stop(); }
+	let text=if wide { str(desk::timecode(NOW)[..],"   /   ",LENGTH," s") } else { desk::timecode(NOW) };
+	studio::label(c,"",text[..],studio::TEAL);
+	studio::label(c,"",if EXPORT { "Rendering mix" } else if SOLO>=0 { "Solo preview" } else if w>933 { "Drag a clip to retime it    /    Scrub the ruler" } else if wide { "Drag to retime" } else { "" },PALE);
+	if studio::tool(c,"",str(if wide { "Duration   " } else { "" },LENGTH," s")[..],false,"Change audition and export duration") && !EXPORT { stop(); LENGTH=if LENGTH==7.0 { 15.0 } else if LENGTH==15.0 { 30.0 } else if LENGTH==30.0 { 3.0 } else { 7.0 }; }
+	if studio::tool(c,if wide { "save" } else { "" },if EXPORT { "Cancel" } else if wide { "Export WAV" } else { "WAV" },EXPORT,"Render every unmuted source from the current camera. Solo is ignored") { bounce(cam); }
+	desk::row(c,max(91,h-51) as f32,1); let state,r=ui::widget(c); if state>0 { timeline(c,r,sel,studio::pressed(c,state)); }
+}

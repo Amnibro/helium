@@ -1,0 +1,119 @@
+import std;
+import math;
+import os;
+import gfx;
+import audio;
+import codec.wav;
+import edit.scene;
+import edit.view;
+import edit.lang;
+import edit.play;
+import edit.takes;
+import edit.acoustics;
+import edit.soundstage;
+import edit.soundideas;
+import edit.agent;
+import edit.finder;
+import edit.desk;
+import edit.gallery;
+var CAM=edit::Cam { eye:float3 { 0.0,0.0,0.0 },target:float3 { 0.0,0.0,-1.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.95,w:800.0,h:571.0 };
+var FOLDER byte[>..]=[];
+fn check(ok bool,label const byte[:]) { if !ok { print("FAIL ",label); exit(1); } print("PASS ",label); }
+fn id(name const byte[:]) int { edit::E[edit::find_name(name)].id }
+fn snap() byte[>..] { var b byte[>..]=[]; edit::save(b); b }
+fn rms(t const f32[:],k int) real { var sum=0.0; for j in t.len/2 { let x=t[j*2+k] as real; sum+=x*x; } sqrt(sum/max(1,t.len/2) as real) }
+fn take(a acoustics::Take&,solo int= -1,seconds real=1.0) { check(acoustics::begin_take(a,CAM,seconds,solo),"offline output opened"); check(acoustics::render(a,a.frames) && a.head==a.frames,"complete stereo render"); acoustics::close(); }
+fn inputs() {
+	var w=acoustics::Wave {}; for key in acoustics::VOICES { check(acoustics::decode(key,w,317) && w.rate==48000 && w.channels==1 && w.peak>0.05 && w.peak<=1.0 && w.rms>0.01 && w.peaks.len==317,str("PCM and waveform ",key)[..]); }
+	if arg_count()>3 { var sample byte[>..]=[]; arg(3,sample); check(acoustics::decode(sample[..],w,211) && w.channels==2 && w.rate==48000 && w.frames==48000 && w.peak>0.0,"stereo Ogg Vorbis waveform"); }
+	check(!acoustics::decode("",w) && !acoustics::decode("absent.wav",w),"missing file stays silent");
+	editview::BASE=copy(FOLDER); let file=str(FOLDER[..],"/local.wav"); check(write_file(file[..],"RIFF"),"truncated fixture"); check(!acoustics::decode("local.wav",w),"truncated WAV rejected");
+	var a f32[>..]=[]; a.resize(20000,0.0); for k in 10000 { a[k*2]=0.5; a[k*2+1]= -0.25; }
+	let raw=codec::wav_encode_pcm16(a[..],20000,2); check(write_file(file[..],raw[..]) && acoustics::decode("local.wav",w,111) && w.channels==2 && w.rate==20000 && w.frames==10000 && w.peak==16383.0/32768.0,"stereo PCM source at a different rate");
+	check(lang::load_text("+ sound Line local.wav stereo atsec:.25 vol:.75"),"stereo sound actor");
+	var b acoustics::Take; take(b); check(rms(b.data[..24000],0)==0.0 && b.data[24000]==0.75*16383.0/32768.0 && b.data[24001]== -0.75*8191.0/32768.0 && rms(b.data[72004..],0)==0.0,"exact delayed onset, source stereo and one shot end");
+	let stereo=str(FOLDER[..],"/Stereo.wav"); check(acoustics::save(b,stereo[..]) && !acoustics::save(b,stereo[..]),"mix file cannot replace existing audio");
+	check(acoustics::decode("Stereo.wav",w) && w.frames==48000 && w.channels==2 && abs(w.samples[24000]-b.data[24000])<0.000001,"sample accurate stereo round trip");
+	var raw2 byte[>..]=[]; check(read_file(stereo[..],raw2) && raw2[34]==24 && raw2[35]==0,"24-bit output depth");
+	let alt=str(FOLDER[..],"/Second"); check(make_dir(alt[..]),"second project folder"); editview::BASE=copy(alt); let flipped=codec::wav_encode_f32([0.0 as f32,0.77,0.0,0.77],48000,2);
+	check(write_file(str(alt[..],"/local.wav")[..],flipped[..]),"second project file of the same name"); take(b);
+	check(b.data[24000]==0.0 && b.data[24001]>0.57,"clip handles cannot leak between projects"); editview::BASE.clear();
+}
+fn routing() {
+	check(lang::load_text("+ world Hall mix:.5,.37,.75,.53,.91,0,.7,.3\n+ group Anchor @-3,0,0\n+ sound Moving @0,0,-1 synth:wind loop inner:2 range:15 rolloff:1.5 send:.3 occlude:.13 bus:1 >Anchor\n+ sound Second synth:rain loop stereo pan:1 atsec:.3"),"spatial parent, bus mix and delayed pan");
+	let m=acoustics::settings(); check(abs(m.levels[2]-0.75)<0.0001 && m.levels[0]==0.5,"master and bus values decoded");
+	let src=id("Moving"); let other=id("Second"); let v=acoustics::channel(edit::E[edit::idx(src)]); check(v.looped && v.bus==1 && !v.screen && v.near==2.0 && v.far==15.0,"spatial controls decoded");
+	check(abs(acoustics::level(v,0.0)-0.935)<0.001 && acoustics::level(v,3.0)>acoustics::level(v,7.0) && acoustics::level(v,15.0)==acoustics::level(v,45.0),"inspector reflects mixer rolloff and outer radius");
+	var b acoustics::Take; take(b,src); check(rms(b.data[..],0)>rms(b.data[..],1)*3.0,"left source localization in actual mixed samples");
+	take(b,other); check(rms(b.data[..],0)==0.0 && rms(b.data[..],1)>0.01 && rms(b.data[..28800],1)==0.0,"solo, stereo pan and delay");
+	var f=m; f.levels[1]=0.0; soundstage::mix(f); take(b,other); check(b.peak==0.0 && edit::undo(),"mute bus and undo");
+	check(acoustics::open(true),"monitor opened"); acoustics::sync(CAM,0.0,true);
+	check(acoustics::LIVE.len==1 && audio::voice_count()==1,"no early second voice"); let handle=acoustics::LIVE[0].v; let j=audio::find_voice(handle);
+	check(j>=0 && audio::VC[j].px== -3.0 && audio::VC[j].bus==1 && abs(audio::VC[j].send-0.3)<0.001 && audio::BUSV[1]==0.375,"voice routes through the world mix");
+	var anchor=edit::E[edit::find_name("Anchor")]; anchor.t.x=7.0; edit::set(anchor); acoustics::sync(CAM,0.31,true);
+	check(audio::voice_count()==2 && audio::VC[j].px==7.0 && audio::VC[j].id==handle.id,"moving parent updates the playing source without restarting");
+	var muted=edit::E[edit::idx(src)]; soundstage::flag(muted,"mute",true); acoustics::sync(CAM,0.35,true); check(audio::voice_count()==1,"mute removes live voice");
+	check(edit::undo(),"undo mute"); acoustics::sync(CAM,0.41,true); check(audio::voice_count()==2,"unmute restores voice");
+	edit::remove(src); acoustics::sync(CAM,0.5,true); check(acoustics::LIVE.len==1 && audio::voice_count()==1,"deleted source releases its voice"); acoustics::close();
+	check(!audio::OPEN && audio::voice_count()==0 && audio::BUSV[1]==1.0,"close releases voices and resets gains");
+}
+fn scene(file const byte[:]) {
+	check(lang::load_file(file),"open Echo Lake"); var sel= -1; play::SHUT=true; soundstage::refresh(sel);
+	check(soundstage::TRACKS.len==4 && sel==id("Campfire"),"four source lanes and selected sound");
+	check(takes::recall(CAM),"recall listener camera");
+	check(gallery::suggest("spatial audio mixer")==gallery::SCENES.len-1 && finder::related(sel)==desk::AUDIO,"sample launcher and contextual jump");
+	check(finder::classify("rainy forest ambience")==desk::AUDIO && finder::classify("echo beacon")==desk::AUDIO,"audio search routes locally");
+	let before=snap(); let step=edit::CUR; let rev=edit::REVISION; let length=edit::E.len;
+	for q,k in ["mountain wind","rainy forest ambience","crackling campfire","echo beacon","thunder"] { soundstage::propose(q); check(soundstage::DRAFT==k,q); }
+	forge::PAUSED=true; forge::run("audioidea crackling fire",-1,"",CAM,sel); forge::PAUSED=false;
+	var description byte[>..]=[]; forge::tools(description); check(description.len<770 && contains(description[..],"audioidea"),"audio drafts use the same compact agent tool");
+	check(forge::read_only("audioidea") && contains(soundideas::advice("crackling fire")[..],"synth:fire"),"read-only agent suggestion produces an editable sound command");
+	check(edit::REVISION==rev && edit::CUR==step && snap()[..]==before[..],"assistant cannot mutate the scene");
+	check(soundideas::suggest("no rain")<0 && soundideas::suggest("unknown")<0 && soundideas::suggest("thunder campfire")<0,"abstain on negative, unknown and tied suggestions");
+	soundstage::place(sel,CAM,3); check(edit::E.len==length+1 && edit::CUR==step+1 && acoustics::channel(edit::E[edit::idx(sel)]).looped,"apply a spatial beacon in one undo step");
+	check(edit::undo() && edit::E.len==length && edit::redo() && edit::idx(sel)>=0 && edit::undo(),"draft undo and redo");
+	soundstage::refresh(sel); let saved=snap(); soundstage::move(sel,2.513); check(abs(acoustics::channel(edit::E[edit::idx(sel)]).delay-2.51)<0.001 && edit::undo() && snap()[..]==saved[..],"clip retiming and undo");
+	soundstage::refresh(sel); let slot=soundstage::trace("fire"); check(slot==soundstage::trace("fire") && soundstage::CACHE.len==1,"waveforms cached per project");
+	soundstage::solo(sel,CAM); soundstage::start(CAM); check(soundstage::RUN && acoustics::LIVE.len==1 && audio::OFFLINE,"isolated headless audition");
+	for k in 11 { soundstage::advance(CAM,0.1); } check(soundstage::NOW>1.0 && rms(soundstage::SCOPE[..],0)>0.001,"audition consumes stereo samples"); check(soundstage::METER[0]>0.001 && soundstage::METER[1]>0.001,"meter follows stereo peaks");
+	soundstage::pause(); check(!audio::OPEN && !soundstage::RUN,"pause releases audio");
+	soundstage::seek(2.51); soundstage::start(CAM); check(acoustics::LIVE.len==1 && audio::VC[0].pos>100000.0,"seek restores playback position");
+	soundstage::stop(); check(soundstage::NOW==0.0 && !audio::OPEN,"rewind closes mixer");
+	soundstage::PATH=str(FOLDER[..]); soundstage::bounce(CAM); soundstage::advance(CAM,0.1); let out=str(FOLDER[..],"/Mix-1.wav");
+	check(soundstage::EXPORT && !file_exists(out[..]) && acoustics::SOLO<0,"export ignores audition solo and hides partial files"); soundstage::stop();
+	check(!file_exists(out[..]) && !audio::OPEN,"cancel releases mixer without writing");
+	let then=time_ns(); soundstage::bounce(CAM); for k in 15 { soundstage::advance(CAM,0.1); }
+	let elapsed=time_ns()-then; check(!soundstage::EXPORT && file_exists(out[..]),"complete incremental export"); print("7 s mix render and write ns ",elapsed);
+	var wave=acoustics::Wave {}; check(acoustics::decode(out[..],wave,701) && wave.frames==7*48000 && wave.channels==2 && wave.peak>0.05 && wave.peak<=1.0,"bounded stereo output with exact frame count");
+	let left=rms(wave.samples[..],0); let right=rms(wave.samples[..],1); print("Echo Lake peak ",wave.peak," RMS left ",left," right ",right);
+	check(left>0.01 && right>0.01 && abs(right-left)>0.0001,"stereo scene has two distinct channels");
+	check(edit::CUR==step && snap()[..]==saved[..],"audition, scrub and bounce preserve undo and document");
+	soundstage::bounce(CAM); check(ends_with(soundstage::DEST[..],"Mix-2.wav"),"subsequent export chooses a fresh filename"); soundstage::leave();
+	check(soundstage::CACHE.len==0 && soundstage::SOLO<0 && !audio::OPEN,"leaving clears waveform, solo and mixer");
+	let path=str(FOLDER[..],"/reloaded.forge"); check(lang::save_file(path[..]) && lang::load_file(path[..]),"reopen scene with sounds");
+	let flame=id("Campfire"); let stream=id("Rapids"); check(acoustics::source(edit::E[edit::idx(flame)])[..]=="fire" && edit::E[edit::idx(flame)].parent==id("Hearth") && abs(acoustics::channel(edit::E[edit::idx(stream)]).delay-0.35)<0.001 && abs(acoustics::settings().wet-0.37)<0.001,"clip, parent, timing and room mix persist");
+	soundstage::refresh(sel); soundstage::start(CAM); soundstage::advance(CAM,0.1); let handle=acoustics::LIVE[0].v; let liveSlot=audio::find_voice(handle); let cursor=audio::VC[liveSlot].pos;
+	var fader=acoustics::settings(); fader.levels[1]=0.0; soundstage::mix(fader); soundstage::advance(CAM,0.1);
+	check(soundstage::RUN && audio::BUSV[0]==0.0 && audio::VC[liveSlot].pos>cursor && audio::VC[liveSlot].id==handle.id,"bus fader keeps the playing voice and transport");
+	var changed=edit::E[edit::idx(flame)]; soundstage::value(changed,"vol",0.35,1.0,false); soundstage::advance(CAM,0.1);
+	check(soundstage::RUN && audio::VC[liveSlot].id==handle.id && abs(audio::VC[liveSlot].vol-0.35)<0.001,"live source volume preserves playback"); soundstage::leave(); check(edit::undo() && edit::undo(),"undo live mixer changes");
+	let initial=snap(); play::start(CAM,file); check(acoustics::open(true),"offline device for actual game path"); play::SHUT=false;
+	for j in 77 { play::step(play::STEP,true); } check(acoustics::LIVE.len==4 && audio::voice_count()==4,"Play shares the four active sources after their delays");
+	play::AIM=id("Receiver"); play::IN_Z=1.0; for k in 351 { play::step(play::STEP,true); if play::OVER { break; } } check(play::WON,"walking to the beacon finishes Echo Lake");
+	play::stop(); play::SHUT=true; check(!audio::OPEN && snap()[..]==initial[..],"Play stop restores the scene and closes voices");
+	var device byte[>..]=[]; if env("SDL_AUDIO_DRIVER",device) && device[..]=="dummy" {
+		play::SHUT=false; soundstage::refresh(sel); soundstage::start(CAM); for j in 23 { soundstage::advance(CAM,0.05); }
+		check(audio::OPEN && !audio::OFFLINE && audio::voice_count()==4 && audio::STREAM>0,"live audition uses SDL playback"); soundstage::leave();
+		check(audio::STREAM==0,"audition closes the playback stream");
+		play::start(CAM,file); for j in 77 { play::step(play::STEP,true); }
+		check(audio::OPEN && !audio::OFFLINE && audio::voice_count()==4 && audio::STREAM>0,"game opens its own SDL output"); play::stop(); play::SHUT=true;
+		check(audio::STREAM==0,"Play releases the stream");
+	}
+	let tm=time_ns(); var count=0; for j in 10000 { if soundideas::suggest("crackling campfire")==2 { count+=1; } } let avg=(time_ns()-tm)/10000;
+	check(count==10000,"warm local inference requests"); print("warm audio preset ns per phrase ",avg);
+}
+fn main() {
+	var file byte[>..]=[]; arg(1,FOLDER); arg(2,file); check(FOLDER.len>1 && !file_exists(FOLDER[..]) && make_dir(FOLDER[..]),"create fresh export folder");
+	check(gfx::open_headless(64,64),"headless device"); editview::sky(); editview::size(800,571);
+	inputs(); routing(); scene(file[..]); editview::reset(); gfx::close();
+}
