@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains seventeen playable scenes. Choose Relay to transfer a robot's motion, Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains eighteen playable scenes. Choose Vault to edit a jump, Relay to transfer a robot's motion, Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -245,6 +245,30 @@ The receiver needs a skinned humanoid with recognizable hips, thighs, knees and 
 Use `retarget Mira Coda Greeting` to transfer a named glTF clip or `retarget Ada Mira keys` to transfer authored keys. Each command replaces the receiver's clip. Relay uses the first command when loaded.
 
 Build the fixture generator with `hc build hc/apps/editor/codapack.amni -o codapack`. Run `./codapack coda.glb` and compare the result against `hc/apps/editor/kit/coda.glb`. Build `hc/test/edit/retarget_test.amni` and pass an unused scene output path followed by `hc/apps/editor/Relay.forge` to test the workflow.
+
+## Author and extract root motion
+
+Open [Vault](Vault.forge) and press **Shift+R** or select **Rig → Root motion**. Drag the high point with **Lift** to change jump height. Press **Space** to preview the clip. Press **F5** and then **F** to vault the barrier. Three crystals and a landing trigger complete the course. Lowering the arc can cause a collision or a missed crystal.
+
+### Editing a path
+
+- **Path** shows the selected model's root keys. Choose **Move** to drag across the ground plane, **Lift** to adjust height or **Turn** to rotate the character. **Snap** uses 3-inch (7.62 cm) steps and five degrees. Press **F** to frame the path. **Ground** toggles the dashed projection. **In place** isolates the joint poses.
+- Scrub the graph or step with the arrow keys. **K** inserts a key on a free frame. Drag a diamond horizontally to retime it between its neighbors. **Delete** removes the selected key. **Esc** cancels a drag. The first key stays at the model origin. Keep at least one other key. **Clear root motion** leaves the pose keys in place.
+- Choose **Speed**, **Height** or **Yaw** to inspect curves. The highlighted key in the inspector has a frame, displacement in the actor's local axes and a heading. Set its outgoing interval to **Linear**, **Smooth**, **Hold** or **Spline**. Spline tangents follow neighboring keys. Check the arc between keys for overshoot.
+- To adjust a landing, select its key. Under **Motion warping**, choose the destination actor and the first frame to affect. Enable **Match heading** to adopt the destination's yaw. **Warp to destination** eases the correction across the interval. Keys after the interval move and rotate with the endpoint. The destination uses the actor pivot. This edit takes a snapshot and can be undone in one step.
+- **Presets** replaces the path while keeping existing poses. Choose Vault, Dash, Sidestep, Turn or Orbit. Applying a preset sets gameplay to **Hold**. The preview loop and speed controls affect the editor only.
+
+### Bringing in a moving clip
+
+Add the source GLB and a separate skinned humanoid to the scene. Select the receiving character. In **Import**, choose the source and animation. Use **Retarget** to fix the source pelvis assignment and **Save map** if needed. Trim the source using **In** and **Out**. **Neutral** uses the first trimmed pose as the reference. **Mirror** reflects movement and swaps limbs. **Import motion** replaces both the path and the joint keys in one undo step. The receiving actor can play the saved result independently of the source.
+
+The importer samples the mapped pelvis and its parent transforms in model space. The first sample becomes the origin. Heading is measured around the vertical axis and removed from the pose before playback. A stationary source can still supply poses through **Retarget**. The root path stores up to 257 keys at 30 fps and supports clips up to 2,700 frames. Position is stored in millimeters, heading in tenths of a degree. The editor uses feet for distance and mph for speed.
+
+### Playback and commands
+
+Root and joint keys share clip duration, rate and start time. **Loop** accumulates displacement and heading with every cycle. **Once** ends the pose after the last frame. **Hold** keeps it. **Trigger** waits for a Gesture action. The final world position persists. The player capsule sweeps against obstacles. Other characters use kinematic motion. Independent physics, follow, spin, patrol and path controllers can take ownership of a model. Avoid combining them with root motion. Preview displays the authored path. Play tests contacts.
+
+Use `rootclip Mira Coda Vault` to extract a moving animation. Use `rootset Mira Turn` for a preset or `rootset Mira off` to remove the movement. A model with `rig:72,2,100,100` can use `key.F:"gesture=hold"` to start playback and `on.rootend` to handle clip completion. The event reports that the animation reached its end even if an obstacle prevented arrival.
 
 ## Build a particle effect
 

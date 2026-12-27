@@ -19,6 +19,8 @@ import edit.motionlab;
 import edit.blends;
 import edit.blendpad;
 import edit.relay;
+import edit.stride;
+import edit.travel;
 import edit.retarget;
 import edit.studio;
 import edit.desk;
@@ -41,8 +43,8 @@ fn candidate(sel int) int {
 }
 fn stop() { if TUNING { edit::drag_end(); } DRAG= -1; SLIDE= -1; SCRUB=false; TUNING=false; HOT= -1; joints::TEMP.clear(); }
 fn can_transfer(sel int) bool { for e in edit::E { if e.kind==edit::MODEL && e.id!=sel && edit::has(e.props[..],"anim") && !edit::has(e.props[..],"hide") && !people::is(e) { return true; } } false }
-fn enter(cam edit::Cam,sel int&) { ORIG=cam; sel=candidate(sel); PANE=if NEXT>=0 { NEXT } else if has_graph(sel,"bspace") { 3 } else if has_graph(sel) { 2 } else if can_transfer(sel) { 4 } else if PANE>=2 { 0 } else { PANE }; NEXT= -1; GEN= -1; ID= -1; RUN=false; }
-fn exit_view(cam edit::Cam&) { stop(); motionlab::leave(); blendpad::leave(); relay::leave(); cam=ORIG; joints::TARGET= -1; joints::MUTED=false; RUN=false; ID= -1; READY=false; }
+fn enter(cam edit::Cam,sel int&) { ORIG=cam; sel=candidate(sel); PANE=if NEXT>=0 { NEXT } else if has_graph(sel,"travel") { 5 } else if has_graph(sel,"bspace") { 3 } else if has_graph(sel) { 2 } else if can_transfer(sel) { 4 } else if PANE>=2 { 0 } else { PANE }; NEXT= -1; GEN= -1; ID= -1; RUN=false; }
+fn exit_view(cam edit::Cam&) { stop(); motionlab::leave(); blendpad::leave(); relay::leave(); stride::leave(); cam=ORIG; joints::TARGET= -1; joints::MUTED=false; RUN=false; ID= -1; READY=false; }
 fn frame() int { clamp(round(joints::TIME) as int,0,OPT.frames) }
 fn seek(at int) { RUN=false; joints::TIME=clamp(at,0,OPT.frames) as real; }
 fn choose(role int) { BONE=role; HOT= -1; TAB=0; SCROLL=0; }
@@ -54,12 +56,13 @@ fn prepare(sel int) {
 	if changed { seek(if joints::total(ID)>0 { min(37,OPT.frames/2) } else { 0 }); if joints::total(ID)>0 && joints::total(ID,BONE)==0 { for k in joints::KEYS { if k.actor==ID { choose(k.role); break; } } } }
 	if changed { for k in joints::NOTICES { if k.actor==ID { choose(k.role); seek(k.frame); break; } } if draft_open { TAB=2; } }
 	joints::TIME=clamp(joints::TIME,0.0,OPT.frames as real);
+	if PANE==5 { stride::prepare(sel,changed); } else if travel::VISIBLE { stride::leave(); FOCUS=true; }
 	if PANE==4 { relay::prepare(sel,changed); } else if retarget::VISIBLE { relay::leave(); FOCUS=true; }
 	if PANE==2 { motionlab::prepare(sel,changed); } else if motor::SHOW { motionlab::leave(); }
 	if PANE==3 { blendpad::prepare(sel,changed); } else if blends::VISIBLE { blendpad::leave(); }
 }
 fn advance(dt real) {
-	if PANE==4 { relay::advance(dt); return; } if PANE==3 { blendpad::advance(dt); return; } if PANE==2 { motionlab::advance(dt); return; }
+	if PANE==5 { stride::advance(dt); return; } if PANE==4 { relay::advance(dt); return; } if PANE==3 { blendpad::advance(dt); return; } if PANE==2 { motionlab::advance(dt); return; }
 	if !RUN { return; } joints::TIME+=dt*joints::FPS as real*OPT.rate as real*0.01;
 	let end=OPT.frames as real;
 	if joints::TIME>end { if LOOP { joints::TIME-=floor(joints::TIME/end)*end; } else { seek(OPT.frames); } }
@@ -68,6 +71,7 @@ fn item() int { if ID<0 || ID>=editview::ROW.len { return -1; } let i=editview::
 fn bind(cam edit::Cam&) {
 	let i=item(); READY=false; if i<0 { return; }
 	let j=gait::rig(editview::LIVE[i].asset); if j<0 { return; } let g=gait::RIGS[j]; s3d::pose(i); READY=true;
+	if PANE==5 { stride::bind(cam,travel::EDIT,FOCUS); return; }
 	if PANE==4 { relay::bind(cam,retarget::EDIT,i,FOCUS,SOLO); return; }
 	for node,w in g.node { HAVE[w]=node>=0; if node>=0 { JOINTS[w]=gait::at(node); } }
 	if FOCUS {
@@ -108,7 +112,7 @@ fn paste() {
 }
 fn play_pause() { if joints::TIME>=OPT.frames as real { seek(0); } RUN= !RUN; }
 fn pointer(cam edit::Cam,mx real,my real,over bool,busy bool,ctrl bool) bool {
-	HOT= -1; if !READY { return false; } if PANE==4 { return relay::pointer(mx,my,over,busy,ctrl,VISIBLE); } if PANE==3 { return blendpad::pointer(busy,ctrl); } if PANE==2 { return motionlab::pointer(busy,ctrl); }
+	HOT= -1; if !READY { return false; } if PANE==5 { return stride::pointer(travel::EDIT,mx,my,over,busy,ctrl,VISIBLE); } if PANE==4 { return relay::pointer(mx,my,over,busy,ctrl,VISIBLE); } if PANE==3 { return blendpad::pointer(busy,ctrl); } if PANE==2 { return motionlab::pointer(busy,ctrl); }
 	if gfx::key_pressed("Escape") && (DRAG>=0 || SLIDE>=0 || SCRUB || TUNING || joints::TEMP.len>0) { if TUNING { edit::set(OLD); } if SLIDE>=0 { seek(FROM); } stop(); return true; }
 	if TUNING || SLIDE>=0 || SCRUB { return true; }
 	if DRAG>=0 {
@@ -148,7 +152,7 @@ fn bar(c ui::Context,w int,wide bool&) {
 	if studio::tool(c,"graph",if mid { if PANE>=2 { "Monitor" } else { "Controls" } } else { "" },VISIBLE) { VISIBLE= !VISIBLE; }
 	if studio::tool(c,"eye",if mid { "Solo" } else { "" },SOLO) { SOLO= !SOLO; }
 	if studio::tool(c,"frame",if mid { "Focus" } else { "" }) { FOCUS=true; }
-	if PANE==4 { if studio::tool(c,"film","",relay::RUN,"Toggle transfer preview") { relay::RUN= !relay::RUN; } } else if PANE==3 { if studio::tool(c,"film","",blendpad::RUN,"Toggle blend preview") { blendpad::RUN= !blendpad::RUN; } } else if PANE==2 { if studio::tool(c,"film","",motionlab::RUN,"Toggle state preview") { motionlab::RUN= !motionlab::RUN; } } else if studio::tool(c,"move","",IK) { IK= !IK; }
+	if PANE==5 { if studio::tool(c,"film","",stride::RUN,"Toggle root motion") { stride::toggle(); } } else if PANE==4 { if studio::tool(c,"film","",relay::RUN,"Toggle transfer preview") { relay::RUN= !relay::RUN; } } else if PANE==3 { if studio::tool(c,"film","",blendpad::RUN,"Toggle blend preview") { blendpad::RUN= !blendpad::RUN; } } else if PANE==2 { if studio::tool(c,"film","",motionlab::RUN,"Toggle state preview") { motionlab::RUN= !motionlab::RUN; } } else if studio::tool(c,"move","",IK) { IK= !IK; }
 	if studio::tool(c,"wide","",wide) { wide= !wide; }
 }
 fn side(c ui::Context,sel int&) {
@@ -157,12 +161,15 @@ fn side(c ui::Context,sel int&) {
 		desk::row(c,27.0,1); for e in edit::E { if e.kind==edit::MODEL && !edit::has(e.props[..],"hide") && ui::combo_item_label(c,e.name[..],ui::TEXT_LEFT as int) { sel=e.id; prepare(sel); } } ui::combo_end(c);
 	}
 	desk::row(c,29.0,if ui::window_get_content_region(c).w<209.0 { 2 } else { 4 }); for title,k in ["Bones","Clips","States","Blend"] { if studio::tool(c,"",title,PANE==k) && PANE!=k { stop(); PANE=k; RUN=false; prepare(ID); } }
-	desk::row(c,29.0,1); if studio::tool(c,"graph","Retarget",PANE==4,"Shift T   /   Transfer motion to this model") && PANE!=4 { stop(); PANE=4; RUN=false; prepare(ID); }
+	let large=ui::window_get_content_region(c).w>211.0; desk::row(c,29.0,2);
+	if studio::tool(c,if large { "graph" } else { "" },"Retarget",PANE==4,"Shift T   /   Transfer motion to this model") && PANE!=4 { stop(); PANE=4; RUN=false; prepare(ID); }
+	if studio::tool(c,if large { "move" } else { "" },if large { "Root motion" } else { "Root" },PANE==5,"Shift R   /   Edit root motion and warping") && PANE!=5 { stop(); PANE=5; RUN=false; prepare(ID); }
 	if !READY {
 		desk::row(c,71.0,1); ui::label_wrap(c,"Choose a rigged character or add a new one at the center of the scene.");
 		desk::row(c,31.0,1); if studio::tool(c,"plus","Add character",true) { var a=edit::shape(edit::MODEL,edit::unique("Dancer")[..]); a.asset=people::ASSET; a.props="cast:ingrid"; sel=edit::add(a); desk::DIRTY=true; prepare(sel); }
 		return;
 	}
+	if PANE==5 { stride::side(c,travel::EDIT); return; }
 	if PANE==4 { relay::side(c,retarget::EDIT); return; }
 	if PANE==3 { blendpad::side(c,blends::EDIT); WRITING=blendpad::WRITING; return; }
 	if PANE==2 { motionlab::side(c,motor::EDIT); WRITING=motionlab::WRITING; return; }
@@ -244,6 +251,7 @@ fn controls(c ui::Context) {
 }
 fn details(c ui::Context) {
 	if !READY { desk::row(c,71.0,1); ui::label_wrap(c,"This workspace needs a humanoid skeleton with mapped hips, thighs, knees and feet."); return; }
+	if PANE==5 { stride::details(c,travel::EDIT); return; }
 	if PANE==4 { relay::details(c,retarget::EDIT); return; }
 	if PANE==3 { blendpad::details(c,blends::EDIT); return; }
 	if PANE==2 { motionlab::details(c,motor::EDIT); motionlab::history(c); return; }
@@ -275,7 +283,7 @@ fn curves(c ui::Context,r ui::Rect,x f32,width f32,press bool,m float2) {
 	} }
 }
 fn shelf(c ui::Context,w int,h int) {
-	if PANE>=2 { if READY { if PANE==4 { relay::shelf(c,w,h,retarget::EDIT); } else if PANE==3 { blendpad::shelf(c,w,h,blends::EDIT); } else { motionlab::shelf(c,w,h,motor::EDIT); } } else { desk::row(c,37.0,1); studio::label(c,"person","Select a character to edit animation states",studio::SOFT); } return; }
+	if PANE>=2 { if READY { if PANE==5 { stride::shelf(c,w,h,travel::EDIT); } else if PANE==4 { relay::shelf(c,w,h,retarget::EDIT); } else if PANE==3 { blendpad::shelf(c,w,h,blends::EDIT); } else { motionlab::shelf(c,w,h,motor::EDIT); } } else { desk::row(c,37.0,1); studio::label(c,"person","Select a character to edit animation states",studio::SOFT); } return; }
 	let wide=w>737; let full=w>981;
 	studio::layout(c,29.0,[if wide { 117 } else { -1 },35,if wide { 85 } else { 35 },35,if wide { 59 } else { -1 },0,if full { 107 } else { -1 },if wide { 99 } else { 75 },if wide { 87 } else { 75 },if wide { 101 } else { 35 },if wide { 71 } else { 35 }]);
 	if wide { studio::label(c,"film","Animation",studio::AMBER); }

@@ -15,6 +15,7 @@ import edit.acoustics;
 import edit.scene;
 import edit.takes;
 import edit.joints;
+import edit.travel;
 import edit.motor;
 import edit.pins;
 import edit.view;
@@ -86,7 +87,7 @@ fn log(t const byte[:]) {
 	if LOG.len<200 { LOG.push(l); } else { LOG[DROPPED%LOG.len]=l; DROPPED+=1; }
 }
 fn say(t const byte[:]) { var s = Say { t: "", until: T + 3.0 }; s.t = t[..min(t.len, 120)]; SAYS.push(s); if SAYS.len > 3 { for i in SAYS.len - 1 { SAYS[i] = SAYS[i + 1]; } SAYS.pop(); } log(str("say ", t)[..]); }
-fn moves(i int) bool { if takes::family(edit::E[i].id)>=0 { return true; } for k in ["body", "spin", "bob", "path", "follow", "player", "chase", "patrol", "wander", "flee", "car", "face"] { if edit::has(props(i), k) { return true; } } false }
+fn moves(i int) bool { if travel::index(edit::E[i].id)>=0 || takes::family(edit::E[i].id)>=0 { return true; } for k in ["body", "spin", "bob", "path", "follow", "player", "chase", "patrol", "wander", "flee", "car", "face"] { if edit::has(props(i), k) { return true; } } false }
 fn walks(p const byte[:]) bool { edit::has(p, "chase") || edit::has(p, "patrol") || edit::has(p, "wander") || edit::has(p, "flee") }
 fn free() bool { ON && (TALK>=0 || OVER || widgets::cursor()) }
 fn carrier(i int) int { if takes::family(edit::E[i].id)>=0 { return -1; } var p = edit::idx(edit::E[i].parent); var n = 0; while p >= 0 && n < 32 { if moves(p) { return p; } p = edit::idx(edit::E[p].parent); n += 1; } -1 }
@@ -176,14 +177,14 @@ fn start(cam edit::Cam, doc const byte[:]) {
 	if ON { return; } acoustics::close(); close_study(); edit::OMIT.clear(); NOW.clear(); KEEP.clear(); lang::BAG.clear(); lang::VARS.clear(); DOC.clear(); DOC.append(doc); edit::shelve(KEPT); CAM = cam; ON = true; begin();
 }
 fn begin() {
-	plumes::enter(false); plumes::clear(); joints::game(true); motor::game(true); takes::start();
-	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); PROGRAMS.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
+	plumes::enter(false); plumes::clear(); joints::game(true); motor::game(true); takes::start(); travel::play(true);
+	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; WON=false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); PROGRAMS.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
 	open_world(); editview::STILL = false; editview::sync(); editview::STILL = true;
 	plant_shapes();
 	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && !takes::bookmark(e) && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } pulses();
 }
 fn wipe() { takes::release(CAM); takes::finish(); acoustics::close(); physics::destroy(W); ACTS.clear(); }
-fn stop() { if !ON { return; } wipe(); plumes::clear(); joints::game(false); motor::game(false); ON = false; editview::STILL = false; HELD = false; edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
+fn stop() { if !ON { return; } wipe(); plumes::clear(); joints::game(false); motor::game(false); travel::play(false); ON = false; editview::STILL = false; HELD = false; edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
 fn kept(all const lang::Var[:], name const byte[:]) bool { for v in all { if v.name[..] == name { return true; } } false }
 fn passing(n const byte[:]) bool { n == "time" || n == "win" || n == "lose" || n == "speed" }
 fn again(file const byte[:]) {
@@ -302,6 +303,28 @@ fn target_pose(k int,i int,snap bool) {
 	let q=edit::placed(edit::E[i],-1,edit::world(ACTS[k].id)); let xf=physics::Transform { p:q.t,q:physics::Quat { q.r.x,q.r.y,q.r.z,q.r.w } }; let b=ACTS[k].body;
 	if snap { physics::set_transform(b,xf.p,xf.q); physics::set_linear_velocity(b,z3()); physics::set_angular_velocity(b,z3()); } else { physics::set_target_transform(b,xf,STEP as f32,true); }
 }
+fn stride(dt real) bool {
+	var driven=false; var ended int[>..]=[];
+	for r,k in travel::LIVE {
+		let id=r.actor; let i=edit::idx(id); let a=act(id); if i<0 || a<0 || ACTS[a].dyn { continue; }
+		let d=travel::tick(k,dt);
+		if !d.active { if id!=ME && !travel::conflict(id) && takes::family(id)<0 { speed_of(id,0.0); if ACTS[a].live { target_pose(a,i,false); } } continue; }
+		let m=edit::world(id); let v=edit::placed(edit::E[i],-1,m);
+		let offset=linalg::qrotate(v.r,d.pos); let rot=linalg::qmul(v.r,edit::euler(float3 { 0.0,d.yaw as f32,0.0 }));
+		var pos=v.t+offset;
+		if id==ME {
+			driven=true; MV.vel=z3(); mover::slide(W,MV,offset,MV.grounded && offset.y<=0.0); let hit,dy,n=mover::probe(W,MV);
+			MV.grounded=hit && mover::walkable(n,MV.s) && abs(dy)<0.037 && offset.y<=0.0; if MV.grounded { MV.ground_normal=n; }
+			let lo,_hi=edit::box(i); pos=MV.pos; pos.y-=lo.y*v.s.y; editview::AIR=if MV.grounded { -1 } else { id };
+			TURN-=d.yaw*0.017453292519943295; if mode()=="first" { YAW=TURN; }
+		}
+		settle(i,linalg::compose(pos,rot,v.s));
+		let diff=pos-v.t; let speed=sqrt((diff.x*diff.x+diff.z*diff.z) as real)/dt; speed_of(id,speed);
+		if id==ME { lang::put("speed",speed*2.23694); } else if ACTS[a].live { target_pose(a,i,false); }
+		if d.ended { ended.push(id); }
+	}
+	for id in ended { fire(id,"on.rootend",-1); } driven
+}
 fn motions() {
 	takes::drive(T);
 	for k in ACTS.len { let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let p = props(i); if ACTS[k].dyn || takes::AUTO && takes::index(ACTS[k].id)>=0 || !(edit::has(p, "spin") || edit::has(p, "bob") || edit::has(p, "path") || edit::has(p, "follow") || edit::has(p, "face")) { continue; }
@@ -342,7 +365,7 @@ fn drive(k int, i int, dt real) {
 fn water(k int) { let t = physics::transform(ACTS[k].body).p; for e in edit::E { if e.kind == edit::WATER { let m = edit::world(e.id); if abs((t.x - m.c3.x) as real) < e.s.x as real * 0.5 && abs((t.z - m.c3.z) as real) < e.s.z as real * 0.5 && t.y < m.c3.y { let b = ACTS[k].body; let ms = physics::mass(b); let v = physics::linear_velocity(b); let d = clamp((m.c3.y - t.y) as real * 2.0, 0.0, 1.0) as f32; physics::apply_force_to_center(b, float3 { -v.x * ms * 1.0, (9.8 * 1.7 * d - v.y * 2.5) * ms, -v.z * ms * 1.0 }, true); } } } }
 fn tick() {
 	let dt = STEP; TICK += 1; T += dt; joints::advance(T); lang::put("time", T); for e in edit::E { if e.kind == edit::WORLD { let day = edit::of(e.props[..], "daylen", 0, 0.0); if day > 0.0 { editview::HOUR += dt * 24.0 / day; if editview::HOUR >= 24.0 { editview::HOUR -= 24.0; } } } }
-	motions(); hero(dt); walkers(dt); solve();
+	motions(); if !stride(dt) { hero(dt); } walkers(dt); solve();
 	for k in ACTS.len { if ACTS[k].dyn && ACTS[k].live { let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let t = physics::transform(ACTS[k].body); let s = edit::placed(edit::E[i], -1, edit::world(ACTS[k].id)).s; settle(i, linalg::compose(t.p, linalg::Quat { t.q.x, t.q.y, t.q.z, t.q.w }, s)); if t.p.y < -100.0 { edit::E[i].props = ""; kill(ACTS[k].id); } } }
 	for h in physics::contact_hit_events(W) { let a = physics::user_data(physics::body(h.shape_a)) as int; let b = physics::user_data(physics::body(h.shape_b)) as int; for s in 2 { let x = if s == 0 { a } else { b }; let y = if s == 0 { b } else { a }; let k = act(x); if k >= 0 && T >= ACTS[k].wait { let i = edit::idx(x); if i >= 0 && edit::has(props(i), "hit") { ACTS[k].wait = T + 0.2; fire(x, "hit", y); } } } }
 	if TICK % 7 == 1 { let g = edit::idx(ME); lang::SEES.clear(); lang::SEES.resize(edit::NEXT + 1, false); for a in ACTS { let i = edit::idx(a.id); if i >= 0 && g >= 0 && edit::has(props(i), "when") && find(props(i), "see") >= 0 { lang::SEES[a.id] = sight(i, g); } } }

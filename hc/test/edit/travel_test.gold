@@ -1,0 +1,83 @@
+use std
+into travel_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import gfx.motion;
+import edit.scene;
+import edit.gait;
+import edit.view;
+import edit.play;
+import edit.lang;
+import edit.agent;
+import edit.joints;
+import edit.takes;
+import edit.motor;
+import edit.retarget;
+import gfx.gltf;
+import edit.travel;
+var CAM=edit::Cam { eye:float3 { 0.0,8.1,3.51 },target:float3 { 0.0,7.97,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var FAILS=0;
+fn check(ok bool,desc const byte[:]) { if ok { print("PASS ",desc); } else { print("FAIL ",desc); FAILS+=1; } }
+fn near(a real,b real) bool { abs(a-b)<0.00001 }
+fn math_checks() {
+	var r=travel::Route {};
+	for name,i in travel::NAMES { check(travel::preset(3,i,75,r) && travel::span(r)==75,name); }
+	var p=travel::Knot {};
+	check(!travel::decode("0,1,0,0,0,1",p) && !travel::decode("2,0,-500001,0,0,1",p) && !travel::decode("1,0,0,0,0,4",p),"invalid origin, range and curve rejected");
+	check(!travel::good([travel::Knot {},travel::Knot {}]) && travel::insert(r,r.keys[0])<0,"duplicate frames rejected");
+	let b=travel::Knot { frame:30,pos:float3 { 0.0,0.0,3.0 },yaw:90.0 }; let a=[travel::Knot {},b];
+	let mid=travel::sample(a,15.0); check(near(mid.pos.z as real,1.5) && near(mid.yaw,45.0),"interpolate translation and heading");
+	let looped=travel::motion(a,30,0.0,75.0,true);
+	check(near(looped.pos.x as real,3.0) && near(looped.pos.z as real,1.5) && near(looped.yaw,225.0),"multi-cycle turning accumulates in local space");
+	let one=travel::motion(a,30,27.0,91.0,false);
+	check(one.ended && near(one.yaw,9.0) && near(gait::mag(one.pos),0.3) && !travel::motion(a,30,31.0,33.0,false).active,"one shot clamps at end");
+	for ease in travel::CURVES.len {
+		let test=[travel::Knot { ease:ease },b]; check(near(travel::sample(test,0.0).yaw,0.0) && near(travel::sample(test,30.0).yaw,90.0),"curve endpoints");
+	}
+	let _made=travel::preset(3,1,75,r); let goal=float3 { 1.7,0.3,2.1 }; let prior=r.keys[1]; let tail=travel::between(r.keys[4],r.keys[6]);
+	check(travel::warp(r,1,4,goal,-71.0) && gait::mag(r.keys[4].pos-goal)<0.0001 && near(r.keys[4].yaw,-71.0),"warp window reaches pose");
+	print("warp drift ",gait::mag(travel::between(r.keys[4],r.keys[6]).pos-tail.pos)); check(gait::mag(r.keys[1].pos-prior.pos)<0.0001 && gait::mag(travel::between(r.keys[4],r.keys[6]).pos-tail.pos)<0.00087,"window preserves prefix and local tail to millimeter precision");
+	check(!travel::warp(r,4,1,goal,5.0) && !travel::warp(r,0,4,float3 { 709.0,0.0,0.0 },5.0) && near(r.keys[4].yaw,-71.0),"invalid warp cannot mutate route");
+}
+fn main() {
+	math_checks(); var path byte[>..]=[]; arg(1,path); var file byte[>..]=[]; arg(2,file); var sel= -1;
+	if !lang::load_file(file[..]) { print(lang::ERR[..]); exit(1); }
+	let id=edit::E[edit::find_name("Mira")].id; let robot=edit::E[edit::find_name("Coda")].id; var r=travel::Route {};
+	check(travel::read(id,r) && r.keys.len==7 && travel::span(r)==72,"extract moving pelvis from glTF"); print("count ",r.keys.len);
+	let top=travel::sample(r.keys[..],36.0); let end=travel::sample(r.keys[..],72.0); let axis=travel::model_pose(edit::world(id),end);
+	check(near(top.pos.y as real,1.64) && near(end.pos.z as real,7.0) && near(end.yaw,-79.0),"rest offset removed and heading captured");
+	check(near(axis.c3.x as real,3.5) && abs(axis.c2.x-0.190809)<0.001,"preview in rotated actor basis");
+	check(joints::total(id,0)==0 && joints::total(id,1)>0,"no double application of pelvis rotation");
+	let time=joints::TIME; travel::VISIBLE=true; travel::EDIT=copy(r); joints::TIME=72.0;
+	check(lang::exec("+ group Trail @0,1,0 >Mira",CAM,sel) && near(travel::world(sel).c3.x as real,3.5) && near(travel::world(sel).c3.y as real,6.0) && near(edit::world(sel).c3.x as real,-3.5),"preview carries child attachment without mutating actor");
+	travel::INPLACE=true; check(near(travel::world(sel).c3.x as real,-3.5) && edit::undo(),"in-place isolation"); travel::VISIBLE=false; travel::INPLACE=false; joints::TIME=time;
+	let before=edit::steps(); check(!lang::exec("rootclip Mira Coda Greeting",CAM,sel) && edit::steps()==before,"stationary clip preserves scene"); lang::ERR.clear();
+	var p=editview::pair(robot,id); check(retarget::select_clip(p,editview::clip(p.asset,"Vault")),"select by name"); p.mirror=true; p.start=12; p.end=71;
+	var mirror=travel::Route {}; check(retarget::displacement(p,mirror) && travel::span(mirror)==59 && travel::sample(mirror.keys[..],24.0).pos.x<0.0 && mirror.keys[mirror.keys.len-1].yaw>70.0,"mirror trimmed trajectory");
+	check(retarget::capture(p) && edit::steps()==before+1 && travel::read(id,r) && travel::span(r)==59 && joints::span(id)==59 && edit::undo(),"one undo for mirrored motion and poses");
+	check(lang::exec("rootset Mira Turn",CAM,sel) && edit::steps()==before+1 && edit::undo() && edit::redo() && edit::undo(),"replace route in one transaction");
+	check(lang::exec("rootset Mira off",CAM,sel) && travel::read(id,r) && r.keys.len==0 && joints::total(id)>0 && edit::undo(),"remove only movement keys");
+	check(lang::save_file(path[..]) && lang::load_file(path[..]) && travel::read(edit::E[edit::find_name("Mira")].id,r) && r.keys.len==7,"round trip root curves");
+	if !gfx::open_headless(77,77) { exit(1); } play::SHUT=true; editview::sky(); editview::size(917,553); var report byte[>..]=[];
+	play::start(CAM,path[..]); play::sim(report,"0.3"); check(abs(play::MV.pos.x+3.5)<0.01,"trigger waits for gesture");
+	play::sim(report,"1.2 F"); print("apex ",play::MV.pos.x," ",play::MV.pos.y," ",play::MV.pos.z);
+	check(abs(play::MV.pos.x+0.09)<0.07 && abs(play::MV.pos.y-6.64)<0.07,"capsule follows preview and clears hurdle");
+	play::sim(report,"1.9"); print(report[..]); print("end ",play::MV.pos.x," ",play::MV.pos.y," ",play::MV.pos.z);
+	check(play::WON && lang::get("score")==3.0 && lang::get("finish")==1.0,"sweep pickups and emit root end once");
+	check(abs(play::MV.pos.x-3.5)<0.03 && abs(play::MV.pos.y-5.0)<0.03,"player lands on destination");
+	play::stop(); check(near(edit::E[edit::find_name("Mira")].t.x as real,-3.5) && travel::LIVE.len==0,"stop restores scene");
+	if !lang::load_file(path[..]) { exit(1); } check(lang::exec("+ cube Wall @-1.9,8,0 *.37,7,5",CAM,sel),"place blocking wall");
+	play::start(CAM,path[..]); check(!play::WON && !play::OVER,"new play session clears previous victory"); report.clear(); play::sim(report,"0.3,1 F"); print("blocked ",play::MV.pos.x," ",play::MV.pos.y," ",play::MV.pos.z); play::sim(report,"2"); print(report[..]); print("wall ",play::MV.pos.x," ",play::MV.pos.y," ",play::MV.pos.z);
+	check(play::MV.pos.x< -2.1 && !play::WON && lang::get("score")==0.0,"root drive cannot tunnel through a blocking wall"); play::stop();
+	if !lang::load_file(path[..]) { exit(1); }
+	let i=edit::find_name("Mira"); var e=edit::E[i]; let _no=edit::put(e,"player",""); edit::set(e);
+	play::start(CAM,path[..]); play::sim(report,"0.3,3 F"); let world=edit::world(e.id);
+	check(abs(world.c3.x-3.5)<0.03 && abs(world.c2.x-0.190809)<0.01,"kinematic nonplayer trajectory and exact end orientation");
+	play::stop(); editview::reset(); gfx::close(); if FAILS>0 { exit(1); }
+}
+```

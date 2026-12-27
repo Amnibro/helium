@@ -20,6 +20,7 @@ import edit.poly;
 import edit.wires;
 import edit.view;
 import edit.retarget;
+import edit.travel;
 import edit.kits;
 import edit.people;
 import edit.gen;
@@ -35,7 +36,7 @@ let WORDS = [
 	Word { "send","effects","send:room reverb level" },Word { "occlude","effects","occlude:spatial muffling" },Word { "atsec","effects","atsec:delay in seconds" },
 	Word { "poly","mesh","poly:sides,height,color on an editable model" },Word { "facet","mesh","facet:face,tool,height,scale,u,v,segments,color on a child rule" },
 	Word { "flow","flow","flow:event on a node rule" },Word { "card","flow","card:id,kind,x,y,next,else,a,b,u,v" },Word { "arg","flow","arg:expression or action" },
-	Word { "jointmap","motion","source bone indices for animation retargeting" },Word { "bspace","motion","blend space input, smoothing, speed and cycle" },Word { "bpoint","motion","blend sample under a model" },
+	Word { "travel","motion","root key frame, right, height, forward in mm, yaw in tenths of degrees, curve" },Word { "jointmap","motion","source bone indices for animation retargeting" },Word { "bspace","motion","blend space input, smoothing, speed and cycle" },Word { "bpoint","motion","blend sample under a model" },
 	Word { "mstate","motion","animation state under a model" },Word { "mlink","motion","transition between two states" },
 	Word { "rig","motion","rig:frames,mode,weight,rate" },Word { "joint","motion","joint:role,frame,x,y,z,easing on a model child rule" },
 	Word { "surface","look","surface:graph stored by the Material editor or matset" },
@@ -153,6 +154,7 @@ fn tokens(e edit::Ent&, t const byte[:], fresh bool) bool {
 		else if w=="poly" || starts_with(w,"poly:") { var sample=poly::Recipe {}; var mesh=edit::Mesh {}; if e.kind!=edit::MODEL || !edit::put(e,"poly",w) || !poly::read(e,sample) || !poly::base(sample,mesh) { ok=fail("invalid polygon base"); } }
 		else if w=="bspace" || w=="bpoint" || starts_with(w,"bspace:") || starts_with(w,"bpoint:") { if e.kind!=edit::RULE || !blends::word(w) || !edit::put(e,w[..find(w,":")],w) { ok=fail("invalid blend rule"); } }
 		else if w=="mstate" || w=="mlink" || starts_with(w,"mstate:") || starts_with(w,"mlink:") { if e.kind!=edit::RULE || !motor::word(w) || !edit::put(e,w[..find(w,":")],w) { ok=fail("invalid motion rule"); } }
+		else if starts_with(w,"travel:") { var p=travel::Knot {}; if e.kind!=edit::RULE || !travel::decode(w[7..],p) || !edit::put(e,"travel",w) { ok=fail("invalid root key"); } }
 		else if starts_with(w,"jointmap:") { var p=retarget::Plan {}; if e.kind!=edit::RULE || !retarget::decode(w[9..],p) || !edit::put(e,"jointmap",w) { ok=fail("invalid bone map"); } }
 		else if w=="joint" || starts_with(w,"joint:") { var test=e; test.parent=1; if !edit::put(test,"joint",w) || joints::read(test).role<0 { ok=fail("invalid joint key"); } else { e.props=test.props; } }
 		else if w=="surface" || starts_with(w,"surface:") { var g=default<surf::Graph>(); if w.len<=8 || !surf::decode(w[8..],g) || !surf::apply(e,g) { ok=fail("invalid material graph or insufficient property space"); } }
@@ -270,13 +272,22 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 		if !valid || !ok || !joints::named_cue(edit::E[i].id,bone,frame,if args[2]=="off" { "" } else { args[2] }) { return fail("Choose a keyed joint, frame and event name"); }
 		sel=edit::E[i].id; return true;
 	}
-	if v=="retarget" {
+	if v=="rootset" {
+		let i=named(w); if i<0 || edit::E[i].kind!=edit::MODEL { return fail("Choose a model for root motion"); }
+		let id=edit::E[i].id; let what=trim(more); var r=travel::Route { actor:id }; var opt=joints::options(id); var k= -1;
+		for title,j in travel::NAMES { if title==what { k=j; } }
+		if what!="off" { opt.mode=3; if travel::conflict(id) || !travel::preset(id,k,opt.frames,r) { return fail("Choose Vault, Dash, Sidestep, Turn or Orbit on an independent actor"); } }
+		if !travel::write(r,opt) { return fail("Invalid root motion"); } sel=id; return true;
+	}
+	if v=="retarget" || v=="rootclip" {
 		let args=split(trim(more),32); let dst=named(w); if dst<0 || args.len<2 { return fail("Try retarget Mira Coda Greeting or retarget Mira Iris keys"); }
 		let src=named(args[0]); if src<0 { return fail("Unknown source actor"); }
 		let id=edit::E[dst].id; var p=editview::pair(edit::E[src].id,id); if p.asset<0 || p.rig<0 { return fail("Choose a source model and a different rigged target"); }
 		let name=trim(more)[args[0].len+1..]; let clip=if name=="keys" { -1 } else { editview::clip(p.asset,name) };
 		var opt=joints::Options {}; var keys joints::Key[>..]=[];
-		if clip<0 && name!="keys" || !retarget::select_clip(p,clip) || !retarget::draft(p,opt,keys) || !retarget::bake(p,opt,keys[..]) { return fail("Choose a source clip with mapped rotations"); }
+		if clip<0 && name!="keys" || !retarget::select_clip(p,clip) { return fail("Missing source clip"); }
+		if v=="rootclip" { if !retarget::capture(p) { return fail("Choose a moving glTF clip with a mapped pelvis and a free receiver"); } }
+		else if !retarget::draft(p,opt,keys) || !retarget::bake(p,opt,keys[..]) { return fail("Choose a source clip with mapped rotations"); }
 		sel=id; return true;
 	}
 	if v=="blendset" {

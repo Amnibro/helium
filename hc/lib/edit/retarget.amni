@@ -8,10 +8,11 @@ import gfx.scene3d;
 import edit.scene;
 import edit.joints;
 import edit.gait;
+import edit.travel;
 namespace retarget;
 let MASKS=["Full body","Upper body","Lower body","Left arm","Right arm","Spine & head"];
 let MAX_KEYS=971;
-struct Plan { source int= -1, target int= -1, asset int= -1, rig int= -1, clip int= -1, nodes int[18]=[-1;18], links int[18]=[-1;18], axes linalg::Quat[18]=[linalg::quat_identity();18], ref linalg::Quat[18]=[linalg::quat_identity();18], start int=0, end int=0, span int=0, mask int=0, mirror bool=false, neutral bool=false, keep bool=false, strength int=100, step int=1 }
+struct Plan { source int= -1, target int= -1, asset int= -1, rig int= -1, clip int= -1, nodes int[18]=[-1;18], links int[18]=[-1;18], axes linalg::Quat[18]=[linalg::quat_identity();18], ref linalg::Quat[18]=[linalg::quat_identity();18], start int=0, end int=0, span int=0, mask int=0, mirror bool=false, neutral bool=false, keep bool=false, strength int=100, step int=1, extract bool=false, initial linalg::Quat=linalg::quat_identity() }
 var BEFORE=false; var EDIT=Plan {}; var DRAFT joints::Key[>..]=[]; var VISIBLE=false; var TIME=0.0; var OPT=joints::Options {};
 fn allowed(mask int,w int) bool { mask==0 || mask==1 && w>=7 || mask==2 && w<7 || mask==3 && w>=7 && w<=13 && w%2==1 || mask==4 && w>=8 && w<=14 && w%2==0 || mask==5 && w>=15 }
 fn slot(p const Plan&,w int) int { if p.mirror { joints::other(w) } else { w } }
@@ -101,6 +102,33 @@ fn simplify(samples const joints::Key[:],out joints::Key[>..]&) {
 	}
 	for k,i in samples { if use_key[i] { out.push(k); } }
 }
+fn heading(q linalg::Quat) real { if abs(q.w)+abs(q.y)<0.00001 { 0.0 } else { let angle=atan2(q.y as real,q.w as real)*114.59155902616465; angle-360.0*floor((angle+180.0)/360.0) } }
+fn displacement(p Plan&,r travel::Route&) bool {
+	if p.clip<0 || p.asset<0 || p.asset>=gltf::assets.len || p.start<0 || p.start>=p.end || p.end>joints::LIMIT || p.nodes[0]<0 || p.step<1 { return false; }
+	let a=gltf::assets[p.asset].animations; if p.clip<a.first || p.clip>=a.first+a.count || !calibrate(p) || p.links[0]>=0 { return false; }
+	var all travel::Knot[>..]=[]; var t=p.start; var first=travel::ZERO; var last=0.0; var moved=false;
+	while true {
+		motion::rest(p.asset); motion::apply(p.clip,t as f32/joints::FPS as f32,1.0); motion::update(p.asset,gfx::mat4_identity);
+		let pos=gait::at(p.nodes[0]); let rot=linalg::qmul(chain(p,0),p.ref[0]);
+		if t==p.start { first=pos; p.initial=gait::conj(rot); }
+		let turn=heading(linalg::qmul(rot,p.initial)); let yaw=turn-360.0*floor((turn-last+180.0)/360.0); last=yaw;
+		let sign=if p.mirror { -1.0 } else { 1.0 }; var motion_=pos-first; motion_.x*=sign as f32;
+		let key=travel::rounded(travel::Knot { frame:t-p.start,pos:motion_,yaw:sign*yaw });
+		if !travel::valid(key) { return false; } moved=moved || gait::mag(key.pos)>0.0 || abs(key.yaw)>0.0; all.push(key);
+		if t==p.end { break; } t=min(p.end,t+p.step);
+	}
+	if !moved { return false; } var stack int[>..]=[]; var keep bool[>..]=[]; keep.resize(all.len,false);
+	stack.push(0); stack.push(all.len-1); keep[0]=true; keep[all.len-1]=true; var count=2;
+	while stack.len>0 {
+		let j=stack[stack.len-1]; stack.pop(); let i=stack[stack.len-1]; stack.pop(); if j-i<2 { continue; }
+		let l=all[i]; let h=all[j]; var worst=0.003; var at= -1;
+		for k in i+1..j { let b=all[k]; let u=(b.frame-l.frame) as real/(h.frame-l.frame) as real;
+			let error=max(gait::mag((b.pos-l.pos)-(h.pos-l.pos)*u as f32),abs(b.yaw-l.yaw-(h.yaw-l.yaw)*u)*0.01); if error>worst { worst=error; at=k; }
+		}
+		if at>=0 { count+=1; if count>travel::MAX { return false; } keep[at]=true; stack.push(i); stack.push(at); stack.push(at); stack.push(j); }
+	}
+	r=travel::Route { actor:p.target }; for k,i in all { if keep[i] { r.keys.push(k); } } p.extract=true; true
+}
 fn imported(p Plan&,out joints::Key[>..]&) bool {
 	if !calibrate(p) { return false; }
 	var samples joints::Key[>..]=[]; var t=p.start;
@@ -108,7 +136,7 @@ fn imported(p Plan&,out joints::Key[>..]&) bool {
 		motion::rest(p.asset); motion::apply(p.clip,t as f32/joints::FPS as f32,1.0);
 		for w in 18 {
 			if !enabled(p,w) { continue; } let j=slot(p,w); let b=p.axes[j]; let q=linalg::qmul(chain(p,j),p.ref[j]);
-			let d=linalg::qmul(linalg::qmul(b,q),gait::conj(b)); let k=joints::Key { actor:p.target,role:w,frame:t-p.start,rot:orient(p,d),ease:1 };
+			var d=linalg::qmul(linalg::qmul(b,q),gait::conj(b)); if p.extract && w==0 { d=linalg::qmul(gait::spin(1,-heading(linalg::qmul(d,p.initial))),d); } let k=joints::Key { actor:p.target,role:w,frame:t-p.start,rot:orient(p,d),ease:1 };
 			if !joints::valid(k) { return false; } samples.push(k);
 		}
 		if t==p.end { break; } t=min(p.end,t+p.step);
@@ -127,7 +155,7 @@ fn draft(p Plan&,opt joints::Options&,out joints::Key[>..]&) bool {
 	if p.clip<0 { if p.start!=0 || p.end!=p.span { return false; } authored(p,out); } else {
 		let a=gltf::assets[p.asset].animations; if p.clip<a.first || p.clip>=a.first+a.count || !imported(p,out) { out.clear(); return false; }
 	}
-	if out.len==0 { return false; }
+	if out.len==0 && !p.extract { return false; }
 	if p.keep {
 		var used=[false;18]; for k in out { used[k.role]=true; }
 		var prior joints::Key[>..]=[]; joints::collect(p.target,prior); for k in prior { if !used[k.role] { opt.frames=max(opt.frames,k.frame); out.push(k); } }
@@ -137,6 +165,12 @@ fn draft(p Plan&,opt joints::Options&,out joints::Key[>..]&) bool {
 fn bake(p const Plan&,o joints::Options,keys const joints::Key[:]) bool {
 	if keys.len==0 || keys.len>MAX_KEYS || !joints::model(p.source) || p.target==p.source { return false; }
 	for k in keys { if k.actor!=p.target { return false; } } joints::replace(p.target,o,keys)
+}
+fn capture(p Plan&) bool {
+	if travel::conflict(p.target) || !joints::model(p.source) || p.source==p.target || p.rig<0 || p.mask!=0 { return false; }
+	var r=travel::Route {}; var opt=joints::Options {}; var keys joints::Key[>..]=[]; var q=p;
+	if !displacement(q,r) || !draft(q,opt,keys) { return false; }
+	opt.mode=3; edit::begin(); let ok=travel::write(r,opt) && joints::replace(q.target,opt,keys[..]); edit::commit(); ok
 }
 fn preview(item int,id int) bool {
 	if !VISIBLE || joints::GAME || DRAFT.len==0 || id!=EDIT.source && id!=EDIT.target { return false; }

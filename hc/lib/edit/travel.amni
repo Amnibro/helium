@@ -1,0 +1,137 @@
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.gait;
+import edit.joints;
+import edit.takes;
+namespace travel;
+let MAX=257;
+let CURVES=["Smooth","Linear","Hold","Spline"];
+let NAMES=["Vault","Dash","Sidestep","Turn","Orbit"];
+let ZERO=float3 { 0.0,0.0,0.0 };
+let UNIT=float3 { 1.0,1.0,1.0 };
+struct Knot { frame int=0, pos float3=ZERO, yaw real=0.0, ease int=1, id int= -1 }
+struct Route { actor int= -1, keys Knot[>..]=[] }
+struct Delta { active bool=false, pos float3=ZERO, yaw real=0.0, ended bool=false }
+var LIVE Route[>..]=[]; var EDIT=Route {}; var VISIBLE=false; var INPLACE=false;
+fn rounded(p Knot) Knot {
+	var v=p; v.pos=float3 { round(p.pos.x as real*1000.0) as f32*0.001,round(p.pos.y as real*1000.0) as f32*0.001,round(p.pos.z as real*1000.0) as f32*0.001 }; v.yaw=round(p.yaw*10.0)*0.1; v
+}
+fn valid(p const Knot&) bool {
+	p.frame>=0 && p.frame<=joints::LIMIT && p.ease>=0 && p.ease<CURVES.len && abs(p.pos.x)<=500.0 && abs(p.pos.y)<=500.0 && abs(p.pos.z)<=500.0 && abs(p.yaw)<=7200.0 && (p.frame>0 || gait::mag(p.pos)==0.0 && p.yaw==0.0)
+}
+fn decode(token const byte[:],p Knot&) bool {
+	let a=split(token,44); if a.len!=6 { return false; } var b=[0;6]; for s,k in a { let n,ok=parse_int(s); if !ok || n< -500000 || n>500000 { return false; } b[k]=n; }
+	p=Knot { frame:b[0],pos:float3 { b[1] as f32/1000.0,b[2] as f32/1000.0,b[3] as f32/1000.0 },yaw:b[4] as real*0.1,ease:b[5] }; valid(p)
+}
+fn word(p const Knot&) byte[>..] { str("travel:",p.frame,",",round(p.pos.x as real*1000.0) as int,",",round(p.pos.y as real*1000.0) as int,",",round(p.pos.z as real*1000.0) as int,",",round(p.yaw*10.0) as int,",",p.ease) }
+fn good(a const Knot[:]) bool {
+	if a.len==0 { return true; } if a.len<2 || a.len>MAX || a[0].frame!=0 { return false; }
+	for p,k in a { if !valid(p) || k>0 && p.frame<=a[k-1].frame { return false; } } true
+}
+fn insert(r Route&,p Knot) int {
+	if !valid(p) || r.keys.len>=MAX { return -1; } var i=0; while i<r.keys.len && r.keys[i].frame<p.frame { i+=1; }
+	if i<r.keys.len && r.keys[i].frame==p.frame { return -1; }
+	r.keys.push(p); var j=r.keys.len-1; while j>i { r.keys[j]=r.keys[j-1]; j-=1; } r.keys[i]=p; i
+}
+fn read(id int,r Route&) bool {
+	r=Route { actor:id };
+	for e in edit::E { if e.kind==edit::RULE && e.parent==id && edit::has(e.props[..],"travel") {
+		let tok=edit::val(e.props[..],"travel"); var p=Knot {}; if !decode(tok[..],p) { return false; } p.id=e.id;
+		if insert(r,p)<0 { return false; }
+	} } good(r.keys[..])
+}
+fn span(r const Route&) int { if r.keys.len>0 { r.keys[r.keys.len-1].frame } else { 0 } }
+fn write(r Route&,opt joints::Options) bool {
+	var old=Route {}; let id=r.actor;
+	if !joints::model(id) || !good(r.keys[..]) || opt.frames<span(r) || !read(id,old) { return false; }
+	for p in old.keys { for e in edit::E { if e.parent==p.id { return false; } } }
+	edit::begin(); if r.keys.len>0 && !joints::configure(id,opt) { edit::commit(); return false; }
+	for p,k in r.keys {
+		let key=if k<old.keys.len { old.keys[k].id } else { -1 }; let v=rounded(p);
+		r.keys[k]=v; r.keys[k].id=joints::subrule(id,key,"RootKey",word(v)[..]);
+	}
+	for i in r.keys.len..old.keys.len { edit::remove(old.keys[i].id); }
+	edit::commit(); true
+}
+fn conflict(id int) bool {
+	if !joints::model(id) { return true; } let props=edit::E[edit::idx(id)].props[..];
+	for key in ["body","car","chase","patrol","flee","wander","spin","face","follow","path","bob"] { if edit::has(props,key) { return true; } } false
+}
+fn sample(a const Knot[:],t real) Knot {
+	if a.len==0 { return Knot {}; } if t<=0.0 { return a[0]; } if t>=a[a.len-1].frame as real { return a[a.len-1]; }
+	var lo=0; var hi=a.len-1; while hi-lo>1 { let m=(lo+hi)/2; if t<a[m].frame as real { hi=m; } else { lo=m; } }
+	let x=a[lo]; let y=a[hi]; let dt=(y.frame-x.frame) as real; let f=clamp((t-x.frame as real)/dt,0.0,1.0);
+	let u=if x.ease==2 { 0.0 } else if x.ease==0 || x.ease==3 { f*f*(3.0-2.0*f) } else { f };
+	var p=Knot { frame:round(t) as int,pos:x.pos+(y.pos-x.pos)*u as f32,yaw:x.yaw+(y.yaw-x.yaw)*u,ease:x.ease };
+	if x.ease==3 {
+		let before=a[max(0,lo-1)]; let after=a[min(a.len-1,hi+1)];
+		let k=f*(1.0-f)*(1.0-f)*dt/(y.frame-before.frame) as real; let h=f*f*(f-1.0)*dt/(after.frame-x.frame) as real;
+		p.pos=p.pos+(y.pos-before.pos)*k as f32+(after.pos-x.pos)*h as f32; p.yaw+=(y.yaw-before.yaw)*k+(after.yaw-x.yaw)*h;
+	} p
+}
+fn spin(yaw real,v float3) float3 { linalg::qrotate(gait::spin(1,yaw),v) }
+fn between(a Knot,b Knot) Delta { Delta { active:true,pos:spin(-a.yaw,b.pos-a.pos),yaw:b.yaw-a.yaw } }
+fn motion(a const Knot[:],frames int,start real,end real,looping bool) Delta {
+	let duration=frames as real; if a.len<2 || frames<1 || end<=start || end<=0.0 || !looping && start>=duration { return Delta {}; }
+	var t=max(start,0.0); let last=if looping { end } else { min(end,duration) };
+	var d=Delta { active:true,ended:floor(last/duration)>floor(t/duration) };
+	while t<last {
+		let base=duration*floor(t/duration); let stop=min(last,base+duration); if stop<=t { break; }
+		let part=between(sample(a,t-base),sample(a,stop-base)); d.pos=d.pos+spin(d.yaw,part.pos); d.yaw+=part.yaw; t=stop;
+	} d
+}
+fn play(on bool) {
+	LIVE.clear(); if !on { return; }
+	for e in edit::E { if e.kind!=edit::MODEL || !edit::has(e.props[..],"rig") || conflict(e.id) { continue; }
+		var r=Route {}; if read(e.id,r) && r.keys.len>1 { LIVE.push(copy(r)); }
+	}
+}
+fn index(id int) int { for r,k in LIVE { if r.actor==id { return k; } } -1 }
+fn tick(k int,dt real) Delta {
+	let id=LIVE[k].actor; let opt=joints::options(id); let origin,mode=joints::state(id,opt);
+	if mode<0 || mode==2 || takes::AUTO && takes::index(id)>=0 || conflict(id) { return Delta {}; }
+	let rate=joints::FPS as real*opt.rate as real*0.01; let now=joints::CLOCK-origin;
+	motion(LIVE[k].keys[..],opt.frames,round((now-dt)*rate*1.0e8)/1.0e8,round(now*rate*1.0e8)/1.0e8,mode==0)
+}
+fn model_pose(base gfx::mat4,p Knot) gfx::mat4 {
+	let v=edit::placed(edit::ent(edit::MODEL,""),-1,base); linalg::compose(v.t+linalg::qrotate(v.r,p.pos),linalg::qmul(v.r,gait::spin(1,p.yaw)),v.s)
+}
+fn preview(id int) bool { VISIBLE && !joints::GAME && EDIT.actor==id && EDIT.keys.len>1 }
+fn world(id int) gfx::mat4 {
+	let m=edit::world(id); if !VISIBLE || joints::GAME || INPLACE || EDIT.keys.len<2 || !edit::under(id,EDIT.actor) { return m; }
+	let p=sample(EDIT.keys[..],joints::TIME); if id==EDIT.actor { return model_pose(m,p); }
+	let base=edit::world(EDIT.actor); gfx::mul(model_pose(base,p),gfx::mul(linalg::inverse(base),m))
+}
+fn length(a const Knot[:],end real) real {
+	if a.len<2 { return 0.0; } var sum=0.0; var prev=ZERO; for j in ceil(end) as int { let p=sample(a,min((j+1) as real,end)).pos; sum+=gait::mag(p-prev); prev=p; } sum
+}
+fn speed(a const Knot[:],frame real,rate int) real {
+	let t=max(0.0,frame-0.5); let u=min(a[a.len-1].frame as real,t+1.0);
+	if u<=t { return 0.0; } gait::mag(sample(a,u).pos-sample(a,t).pos)/(u-t)*joints::FPS as real*rate as real*0.01
+}
+fn warp(r Route&,lo int,hi int,target float3,degrees real) bool {
+	if lo<0 || hi>=r.keys.len || hi<=lo { return false; }
+	let start=r.keys[lo]; let end=r.keys[hi]; let angle=degrees-end.yaw; var changed=copy(r);
+	for k in lo+1..r.keys.len {
+		var v=r.keys[k]; let f=min(1.0,(v.frame-start.frame) as real/(end.frame-start.frame) as real); let u=f*f*(3.0-2.0*f);
+		v.pos=if k>=hi { target+spin(angle,v.pos-end.pos) } else { v.pos+(target-end.pos)*u as f32 }; v.yaw+=angle*u;
+		changed.keys[k]=rounded(v);
+	}
+	if !good(changed.keys[..]) { return false; } r=copy(changed); true
+}
+fn preset(id int,k int,frames int,r Route&) bool {
+	if frames<7 || frames>joints::LIMIT || k<0 || k>=NAMES.len { return false; }
+	r=Route { actor:id }; let n=if k==4 { 9 } else { 7 };
+	for i in n {
+		let t=i as real/(n-1) as real; let u=t*t*(3.0-2.0*t); let a=t*6.283185307179586; var v=Knot { frame:round(t*frames as real) as int,ease:3 };
+		if k==0 { v.pos=float3 { 0.0,(1.7*max(0.0,1.0-9.0*(t-0.5)*(t-0.5))) as f32,(5.7*u) as f32 }; }
+		if k==1 { v.pos.z=(4.7*u) as f32; }
+		if k==2 { v.pos=float3 { (-3.7*u) as f32,0.0,(sin(t*3.141592653589793)*1.1) as f32 }; }
+		if k==3 { v.pos=float3 { (3.0*(1.0-cos(a*0.25))) as f32,0.0,(3.0*sin(a*0.25)) as f32 }; v.yaw=90.0*t; }
+		if k==4 { v.pos=float3 { (2.0*(1.0-cos(a))) as f32,0.0,(2.0*sin(a)) as f32 }; v.yaw=360.0*t; }
+		r.keys.push(rounded(v));
+	} good(r.keys[..])
+}
