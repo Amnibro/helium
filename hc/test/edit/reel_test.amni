@@ -1,0 +1,43 @@
+import std;
+import os;
+import proc;
+import math;
+import gfx;
+import gfx.scene3d;
+import edit.view;
+import edit.desk;
+import edit.lang;
+import edit.scene;
+import edit.reel;
+import edit.takes;
+fn check(ok bool,t const byte[:]) { if !ok { print("FAIL ",t); exit(1); } print("PASS ",t); }
+fn main() {
+	var tmp byte[>..]=[]; arg(1,tmp); check(tmp.len>1 && !file_exists(tmp[..]) && make_dir(tmp[..]),"fresh output folder"); let root=proc::realpath(tmp[..]);
+	check(reel::frames(0.0,1.0,24)==24 && reel::frames(1.0,0.0,24)==0 && reel::frames(0.0,0.0,30)==0,"exclusive out point");
+	check(reel::frames(0.1,0.4,30)==9 && reel::frames(0.0,0.01,24)==1 && reel::frames(7.0,7.125,24)==3,"fractional frame boundaries");
+	for s in reel::WIDTHS.len { reel::SIZE=s; for g in 4 {
+		reel::GATE=g; let w,h=reel::dimensions(); let x,y=reel::fit(777,471); let a,b=reel::fit(279,503);
+		check(w%2==0 && h%2==0 && x<=777 && y<=471 && a<=279 && b<=503 && x*y*a*b>0 && abs((x*h-y*w) as real)<max(w,h) as real && abs((a*h-b*w) as real)<max(w,h) as real,"gate fits wide and tall monitors");
+		check(if g==0 { w*9==h*16 } else if g==1 { abs(w as real/h as real-2.39)<0.01 } else if g==2 { w==h } else { w*16==h*9 },"correct pixel aspect");
+	} }
+	check(lang::load_text("+ world Sky\n+ rule C @0,1,3 shot:2,0,1,0,.9\n+ rule A @0,1,7 shot:0,0,1,0,.9 cut\n+ rule B @0,1,5 shot:1,0,1,0,.9"),"unsorted camera keys");
+	check(!reel::crossed(0.0,0.99) && reel::crossed(0.99,1.0) && !reel::crossed(1.0,2.0) && reel::crossed(1.0,0.0),"held lens cuts once and resets on rewind");
+	check(reel::limit()==2.0 && reel::digits_of(7,5)[..]=="00007" && reel::digits_of(1071,3)[..]=="1071","match key duration and stable ordering");
+	reel::select_range(edit::find_name("B"),2.0); check(reel::FIRST==1.0 && reel::limit()==2.0 && desk::PREVIEW && !desk::RUN && desk::NOW==1.0,"choose a camera interval and scrub there");
+	desk::NOW=0.75; reel::FIRST=1.0; reel::start(root[..],false,0.5); check(!reel::BUSY && reel::FAULT && reel::DIR.len==0,"invalid range writes nothing");
+	reel::start(root[..],false,1.5); check(reel::BUSY && reel::TOTAL==12 && reel::now()==1.0,"fixed frame rate and start offset");
+	let take=copy(reel::DIR); let frame=reel::filename(0); check(ends_with(frame[..],"Frame-00001.png") && write_file(frame[..],"keep"),"numbered file");
+	reel::SAVED=5; check(abs(reel::now()-1.0-5.0/24.0)<1.0e-9,"no accumulated time error"); reel::stop("Canceled");
+	var t byte[>..]=[]; check(!reel::BUSY && desk::NOW==0.75 && read_file(str(take[..],"/take.txt")[..],t) && contains(t[..],"state Canceled") && contains(t[..],"saved 5"),"cancellation records count and restores playhead");
+	reel::start(root[..],true,0.0); check(reel::BUSY && reel::TOTAL==1 && reel::now()==desk::NOW && reel::DIR[..]!=take[..],"new take for still"); reel::stop("Failed");
+	var saved byte[>..]=[]; check(read_file(frame[..],saved) && saved[..]=="keep" && reel::FAULT,"previous take survives failure");
+	check(!reel::create("") && !reel::create(frame[..]),"reject nonexistent or invalid project roots");
+	check(gfx::open_headless(77,77),"open graphics device"); editview::sky(); editview::size(517,351); editview::prepare_frame();
+	let first=s3d::hdr.id; editview::size(777,471); s3d::temporal=1; s3d::ssr_on=true; s3d::gi_on=true; s3d::gi_half=true; editview::outdoor(); s3d::look.bloom=0.3;
+	s3d::ssr_have=true; s3d::ssgi_valid=true; s3d::expo_fresh=false; s3d::motion_fresh=false; s3d::temporal_reset=false; editview::prepare_frame(); gfx::finish();
+	check(first!=s3d::hdr.id && editview::TARGET_ID==s3d::hdr.id && s3d::temporal_reset && s3d::motion_fresh && s3d::expo_fresh && !s3d::ssr_have && !s3d::ssgi_valid,"resizing invalidates history");
+	check(s3d::history.len==2 && s3d::ssr_hit.id>0 && s3d::ssr_prev.id>0 && s3d::lin_depth.id>0 && s3d::motion_tex.id>0 && s3d::glow.len>0,"new frame surfaces are allocated");
+	check(s3d::gi_on && s3d::ssr_on && s3d::temporal==1 && (s3d::MSAA>1 || s3d::ssgi_hc.len==2),"keep indirect lighting, reflections and antialiasing");
+	let prior=s3d::history[0].id; s3d::temporal_reset=false; s3d::ssr_have=true; editview::prepare_frame(); check(!s3d::temporal_reset && s3d::ssr_have && s3d::history[0].id==prior,"ordinary frames keep their history");
+	editview::reset(); gfx::close();
+}

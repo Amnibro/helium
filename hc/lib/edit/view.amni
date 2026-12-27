@@ -414,6 +414,24 @@ fn wheels() {
 		for j in 4 { let side = if j % 2 == 0 { -1.0 } else { 1.0 }; let s = RIGS[k].row + j; let q = linalg::qmul(linalg::qmul(linalg::qaxis(float3 { 0.0, 1.0, 0.0 }, (if j < 2 { -RIGS[k].turn } else { 0.0 }) as f32), linalg::qaxis(float3 { 1.0, 0.0, 0.0 }, -RIGS[k].roll as f32)), linalg::qaxis(float3 { 0.0, 0.0, 1.0 }, (side * -1.5707963267948966) as f32)); var base = gfx::mat4_identity; base.c0 = float4 { x.x, x.y, x.z, 0.0 }; base.c1 = float4 { y.x, y.y, y.z, 0.0 }; base.c2 = float4 { z.x, z.y, z.z, 0.0 }; base.c3 = float4 { o.x, o.y, o.z, 1.0 }; s3d::place(s, gfx::mul(base, linalg::compose(float3 { (side * 0.84) as f32, lift, (if j < 2 { -1.24 } else { 1.24 }) as f32 }, q, float3 { 0.77, 0.27, 0.77 }))); s3d::items[s].visible = true; LIVE[s].seen = true; }
 	} for k in RIGS.len { if !RIGS[k].seen { RIGS[k].id = -1; for j in 4 { s3d::items[RIGS[k].row + j].visible = false; } } }
 }
+var TARGET_ID u32=0;
+fn camera_cut() { s3d::temporal_reset=true; s3d::motion_fresh=true; s3d::ssgi_valid=false; s3d::expo_fresh=true; s3d::ssr_have=false; }
+fn wash(t gfx::Texture) { if t.id>0 && gfx::begin_pass(gfx::PassDesc { color:[t,s3d::none(),s3d::none(),s3d::none()],.. }) { gfx::end_pass(); } }
+fn prepare_frame() {
+	if !s3d::ready || s3d::hdr.id==0 || TARGET_ID==s3d::hdr.id { return; }
+	let resized=TARGET_ID!=0; TARGET_ID=s3d::hdr.id; if !resized { return; }
+	camera_cut();
+	if s3d::temporal_on() { s3d::ensure_history(); for t in s3d::history { wash(t); } }
+	let depth=s3d::ssr_on || s3d::ssgi_live();
+	if depth { s3d::make_ssr(); wash(s3d::ssr_hit); wash(s3d::ssr_prev); if s3d::ssr_on { gfx::generate_mips(s3d::ssr_prev); } }
+	let indirect=s3d::ssgi_live() || s3d::gi_on && s3d::gi_half && s3d::gi_cascades>0 && s3d::MSAA==1;
+	if indirect { s3d::make_ssgi(); }
+	if s3d::look.bloom>0.0 { s3d::ensure_glow(); for t in s3d::glow { wash(t); } }
+	if indirect { for t in s3d::ssgi_hc { wash(t); } for t in s3d::ssgi_hz { wash(t); } wash(s3d::ssgi_new); }
+	if depth || indirect || s3d::temporal_on() { s3d::make_motion(); }
+	if depth || indirect { s3d::ensure_lin_depth(); }
+	wash(s3d::hdr); wash(s3d::nd); wash(s3d::motion_tex); wash(s3d::lin_depth);
+}
 fn sync(isolated int= -1,preview real= -1.0) { if takes::DISPLAY < 0.0 { sync_scene(isolated,preview); return; } takes::pose(takes::DISPLAY); sync_scene(); takes::restore(); }
 fn sync_scene(isolated int= -1,preview real= -1.0) {
 	OUTFIT = 0; if stale() { reset(); }
@@ -440,6 +458,6 @@ fn sync_scene(isolated int= -1,preview real= -1.0) {
 	if isolated>=0 {
 		for k in LIVE.len { if LIVE[k].id!=isolated { s3d::items[k].visible=false; } }
 		if FIELD!=0 || s3d::instances.len>0 { FIELD=0; BED=0; SET_BASE= -1; s3d::clear_instances(); SPOTS.clear(); s3d::gi_blockers.clear(); s3d::gi_soon=true; } s3d::clear_decals();
-	} else { scatter(); gardens(); plumes::sync(elapsed); } DT=0.0;
+	} else { scatter(); gardens(); plumes::sync(elapsed); } prepare_frame(); DT=0.0;
 }
 fn tick(dt real) { TIME += dt; DT += dt; }

@@ -354,6 +354,14 @@ Open [Crucible](Crucible.forge) and choose **Material**. The three spheres use C
 
 Graphs support up to 17 scalar nodes within each mesh's 480-byte property budget. Long scripts and other gameplay properties can leave less room. The editor and player bake 256-pixel maps on the CPU, share identical results and reuse texture storage. Changing card positions leaves the texture cache intact. The graph supports the listed operations and five output sockets. It does not compile custom shaders.
 
+### Render stills and sequences
+
+Open [Sunspire](Sunspire.forge), choose **Sequence** and click **Render** above Playback. Drag the ruler to preview the camera. Choose landscape, scope, square or portrait and check the edges with **Rule of thirds** and **Safe areas**. Guides, the game HUD and editor controls stay out of exported images. The displayed pixel dimensions include the chosen crop.
+
+**Save still at playhead** writes a PNG from the current shot. For a sequence, choose the frame rate, scrub to the start and click **Mark in**. Scrub to the end and click **Mark out**. **Render sequence** starts on In and stops before Out. The teal strip on the ruler marks the range. In **Camera keys**, click a name to visit that view or **Range** to mark its interval. **Reset** uses the last key as Out or the visible timeline length if there are no timed keys.
+
+The renderer samples camera and object tracks directly at each frame time. A take is a visual preview. Gameplay, event cues and audio stay off. Environmental effects use the preview simulation and can vary between captures. Press Escape or click **Cancel** to keep completed frames. Each export creates a new folder under `Renders` beside the project scene. Use **Copy output path** to locate the numbered PNGs and `take.txt` with dimensions, frame rate, start time and completion status. Import the images into a video editor at the recorded rate.
+
 ### Sequence
 
 Choose **Run** or drag across the ruler to preview. **Repeat** loops this preview. Scrubbing never fires gameplay events. Click a diamond to inspect a key. Drag it to change its time. The arrows beside Run step between keys. Use the zoom controls to change the visible time range. Scroll the track list when it overflows.

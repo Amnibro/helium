@@ -16,6 +16,7 @@ import edit.turntable;
 import edit.browser;
 import edit.studio;
 import edit.desk;
+import edit.reel;
 import edit.flow;
 import edit.poly;
 import edit.modeling;
@@ -871,7 +872,7 @@ fn game_input(over bool) {
 	let r=play_frame(); let p=gfx::mouse_pos(); play::MOUSE= !over && widgets::inside(r,p.x,p.y) || gfx::mouse_relative(); if gfx::mouse_pressed(1) && play::MOUSE || play::free()!=LOOSE { capture(true); } play::poll(r.w as int,r.h as int,float2 { r.x,r.y });
 }
 fn advance(dt real) {
-	if hub::OPEN { return; }
+	if hub::OPEN || reel::BUSY { return; }
 	if vault::OPEN && turntable::SPIN { turntable::PAN+=dt*0.87; turntable::DIRTY=true; }
 	if !play::ON { FROZEN=false; INSPECT=false; FLOATING=false; SPEED=0; editview::tick(dt); desk::advance(dt); if desk::PAGE==desk::LIGHTING { mixer::cycle(dt); } if desk::PAGE==desk::RIG { rigging::advance(dt); } }
 	else if !play::HELD && !FROZEN { play::step(if SPEED==1 { dt*0.5 } else if SPEED==2 { dt*0.25 } else { dt }); }
@@ -961,11 +962,11 @@ fn panels(c ui::Context) {
 	}
 	if RIGHT > 0 {
 		if dock(c,"Inspector",W-RIGHT,TOP,RIGHT,40,false) { studio::layout(c,28.0,[0,115]); studio::label(c,"sliders",if desk::PAGE==desk::LIGHTING { if SEL<0 { "Environment" } else { "Fixture" } } else if desk::PAGE==desk::MODEL { "Model inspector" } else if desk::PAGE==desk::RIG { "Rig inspector" } else if desk::PAGE==desk::VFX { "Emitter settings" } else if desk::PAGE==desk::HUD { "Widget details" } else if desk::PAGE==desk::GROVE { "Foliage settings" } else if desk::PAGE==desk::TERRAIN { "Brush settings" } else if ARRAYS { "Array preview" } else if MULTI { "Multi-edit" } else if desk::PAGE==desk::LOGIC { "Node editor" } else if desk::PAGE==desk::MATERIAL { "Surface" } else if desk::PAGE==desk::SEQUENCE { "Sequence" } else if edit::idx(SEL) < 0 { "World Settings" } else { "Details" },studio::BLUE); let i = edit::idx(SEL); if i >= 0 { let e = edit::E[i]; let icon,col = studio::kind(e); let type_=widgets::kind(e); if desk::PAGE==desk::MODEL && modeling::READY { studio::label(c,"mesh","Mesh",modeling::ICE); } else if desk::PAGE==desk::VFX { studio::label(c,"spark","GPU FX",effects::PINK); } else if desk::PAGE==desk::HUD && type_>=0 { studio::label(c,designer::ICONS[type_],widgets::TITLES[type_],designer::COLORS[type_]); } else { studio::label(c,icon,proper(edit::kind_name(e.kind))[..],col); } } else { studio::label(c,"sun","Scene",studio::AMBER); } } ui::end(c);
-		if dock(c,"Properties",W-RIGHT,TOP+40,RIGHT,H-TOP-40-29,true) { if VISITED != SEL || desk::PAGE==desk::MATERIAL && foundry::LASTTAB!=foundry::TAB { foundry::LASTTAB=foundry::TAB; ui::window_set_scroll(c,0,0); VISITED = SEL; TYPING = false; } if desk::PAGE==desk::LIGHTING { mixer::details(c,SEL); } else if desk::PAGE==desk::MODEL { modeling::details(c,forge::ROOT[..]); } else if desk::PAGE==desk::RIG { rigging::details(c); EDITING=rigging::WRITING; } else if desk::PAGE==desk::VFX { effects::details(c,SEL); } else if desk::PAGE==desk::HUD { designer::details(c,SEL); TYPING=designer::TYPING; if designer::GO { REQUEST=desk::LOGIC; } } else if desk::PAGE==desk::TERRAIN || desk::PAGE==desk::GROVE { brush_details(c); } else if level() && ARRAYS { array_details(c); } else if level() && MULTI { batch_details(c); } else if desk::PAGE==desk::MATERIAL && foundry::ACTIVE { foundry::details(c,SEL,ATLAS,forge::ROOT[..]); } else if desk::PAGE==desk::LOGIC { desk::logic_details(c,SEL); if flow::active(SEL) { flow::details(c,SEL); } TYPING=desk::TYPING; } else { if desk::PAGE==desk::MATERIAL { desk::copy_surface(c,SEL,ATLAS); } if desk::PAGE==desk::SEQUENCE { desk::sequence_controls(c,SEL,CAM); if !key_details(c) { details(c); } } else { details(c); } } } ui::end(c);
+		if dock(c,"Properties",W-RIGHT,TOP+40,RIGHT,H-TOP-40-29,true) { if VISITED != SEL || desk::PAGE==desk::MATERIAL && foundry::LASTTAB!=foundry::TAB { foundry::LASTTAB=foundry::TAB; ui::window_set_scroll(c,0,0); VISITED = SEL; TYPING = false; } if desk::PAGE==desk::LIGHTING { mixer::details(c,SEL); } else if desk::PAGE==desk::MODEL { modeling::details(c,forge::ROOT[..]); } else if desk::PAGE==desk::RIG { rigging::details(c); EDITING=rigging::WRITING; } else if desk::PAGE==desk::VFX { effects::details(c,SEL); } else if desk::PAGE==desk::HUD { designer::details(c,SEL); TYPING=designer::TYPING; if designer::GO { REQUEST=desk::LOGIC; } } else if desk::PAGE==desk::TERRAIN || desk::PAGE==desk::GROVE { brush_details(c); } else if level() && ARRAYS { array_details(c); } else if level() && MULTI { batch_details(c); } else if desk::PAGE==desk::MATERIAL && foundry::ACTIVE { foundry::details(c,SEL,ATLAS,forge::ROOT[..]); } else if desk::PAGE==desk::LOGIC { desk::logic_details(c,SEL); if flow::active(SEL) { flow::details(c,SEL); } TYPING=desk::TYPING; } else { if desk::PAGE==desk::MATERIAL { desk::copy_surface(c,SEL,ATLAS); } if desk::PAGE==desk::SEQUENCE { if reel::tabs(c) { reel::controls(c,forge::ROOT[..]); } else { desk::sequence_controls(c,SEL,CAM); if !key_details(c) { details(c); } } } else { details(c); } } } ui::end(c);
 	}
 	if PROP_DRAG && !gfx::mouse_down(1) { edit::drag_end(); PROP_DRAG = false; }
 	if desk::PAGE==desk::LOGIC { if dock(c,"LogicGraph",LEFT,TOP,W-LEFT-RIGHT,H-TOP-29,false) { if flow::active(SEL) { flow::canvas(c,SEL,H-TOP-29); } else { desk::logic(c,SEL,H-TOP-29); } } ui::end(c); }
-	if LOW > 29 { if dock(c,"Shelf",0,H-LOW,W-RIGHT,LOW-29,false) { if desk::PAGE==desk::LIGHTING { mixer::shelf(c,W-RIGHT,LOW-29); EDITING=mixer::WRITING; } else if desk::PAGE==desk::MODEL { modeling::shelf(c,W-RIGHT,LOW-29,SEL); EDITING=modeling::WRITING; } else if desk::PAGE==desk::RIG { rigging::shelf(c,W-RIGHT,LOW-29); } else if desk::PAGE==desk::VFX { effects::shelf(c,W-RIGHT,LOW-29,SEL); } else if desk::PAGE==desk::HUD { designer::shelf(c,W-RIGHT,LOW-29); } else if desk::PAGE==desk::GROVE { foliage::shelf(c,W-RIGHT,LOW-29,control()); } else if desk::PAGE==desk::TERRAIN { brush_shelf(c,W-RIGHT); } else if desk::PAGE==desk::MATERIAL { if foundry::ACTIVE { foundry::canvas(c,W-RIGHT,LOW-29); } else { desk::material(c,SEL,LOW-29,ATLAS); } } else if desk::PAGE==desk::SEQUENCE { desk::timeline(c,SEL,CAM,W-RIGHT,LOW-29); } else { shelf(c,W-RIGHT); } } ui::end(c); }
+	if LOW > 29 { if dock(c,"Shelf",0,H-LOW,W-RIGHT,LOW-29,false) { if desk::PAGE==desk::LIGHTING { mixer::shelf(c,W-RIGHT,LOW-29); EDITING=mixer::WRITING; } else if desk::PAGE==desk::MODEL { modeling::shelf(c,W-RIGHT,LOW-29,SEL); EDITING=modeling::WRITING; } else if desk::PAGE==desk::RIG { rigging::shelf(c,W-RIGHT,LOW-29); } else if desk::PAGE==desk::VFX { effects::shelf(c,W-RIGHT,LOW-29,SEL); } else if desk::PAGE==desk::HUD { designer::shelf(c,W-RIGHT,LOW-29); } else if desk::PAGE==desk::GROVE { foliage::shelf(c,W-RIGHT,LOW-29,control()); } else if desk::PAGE==desk::TERRAIN { brush_shelf(c,W-RIGHT); } else if desk::PAGE==desk::MATERIAL { if foundry::ACTIVE { foundry::canvas(c,W-RIGHT,LOW-29); } else { desk::material(c,SEL,LOW-29,ATLAS); } } else if desk::PAGE==desk::SEQUENCE { desk::timeline(c,SEL,CAM,W-RIGHT,LOW-29,if reel::OPEN { reel::FIRST } else { -1.0 },reel::limit()); } else { shelf(c,W-RIGHT); } } ui::end(c); }
 	if desk::PICK_CUE>=0 { SEL=desk::PICK_CUE; desk::PICK_CUE= -1; REQUEST=desk::LOGIC; }
 	if desk::DIRTY { forge::DIRTY=true; desk::DIRTY=false; } if desk::MESSAGE.len>0 { inform(desk::MESSAGE[..]); desk::MESSAGE.clear(); }
 	if dock(c,"Status",0,H-29,W,29,false) {
@@ -1455,6 +1456,7 @@ fn shortcuts() {
 	if level() && gfx::key_pressed("H") { layers::show(); return; }
 	if level() && gfx::key_pressed("A") { if organize::OPEN { layer_selection(layers::index(layers::ACTIVE[..]),false); } else { all_visible(); } } if level() && gfx::key_pressed("G") { if shift_key() { ungroup_selection(); } else { group_selection(); } } if gfx::key_pressed("0") { SIDE=0; DETAIL=0; for j in TRAY.len { TRAY[j]=0; } FOCUS=false; COLLAPSE=false; } if gfx::key_pressed("Z") { cmd("undo"); } if gfx::key_pressed("Y") { cmd("redo"); } if gfx::key_pressed("S") { cmd("save"); } if desk::PAGE!=desk::TERRAIN && desk::PAGE!=desk::GROVE && desk::PAGE!=desk::HUD && gfx::key_pressed("D") && edit::idx(SEL)>=0 { create_copies(false); } }
 fn input(c ui::Context) {
+	if reel::BUSY { return; }
 	if thanks::OPEN { if gfx::key_pressed("Escape") { thanks::OPEN=false; } return; }
 	if !level() || vault::OPEN || hub::OPEN || gfx::key_pressed("F5") { handle_input(c,0,0); return; }
 	ports::prepare(CAM); let pos=gfx::mouse_pos(); let index=ports::hit(pos.x as real-LEFT as real,pos.y as real-TOP as real,VW,VH);
@@ -1705,7 +1707,40 @@ fn viewports(c ui::Context,target gfx::Texture,live bool) {
 	CAM=home; s3d::quads.clear(); s3d::panes.clear(); while s3d::items.len>keep { s3d::items.pop(); }
 	for j in if ports::SPLIT { 4 } else { 1 } { let i=if ports::SPLIT { j } else { ports::ACTIVE }; viewport_tools(c,i,LEFT+ports::px(i,VW),TOP+ports::py(i,VH)); }
 }
+var PREV_SHOT= -1.0; var REEL_GEN= -1;
+fn stage(w int,h int,texture bool) {
+	if w != VW || h != VH { if STAGE.id > 0 { gfx::release(STAGE); STAGE = gfx::Texture { 0 }; } VW = w; VH = h; CAM.w = w as f32; CAM.h = h as f32; editview::size(w,h); }
+	if texture && STAGE.id == 0 { STAGE = gfx::render_target(w,h,gfx::RGBA8); }
+}
+fn sample_camera(cam edit::Cam&,t real) {
+	if PREV_SHOT<0.0 || abs(t-PREV_SHOT)>0.25 || reel::crossed(PREV_SHOT,t) { editview::camera_cut(); }
+	PREV_SHOT=t; takes::DISPLAY=t; let _lens=takes::lens(cam,t);
+}
+fn matte(target gfx::Texture,x int,y int,w int,h int,film bool) {
+	var vs TextVtx[>..]=[]; sdf_rect(vs,0.0,0.0,W as f32,H as f32,[9,13,19,255]); sdf_draw(target,W,H,vs);
+	composite(target,STAGE,x as f32,y as f32,w as f32,h as f32,-1);
+	if !film { reel::guides(target,W,H,x as f32,y as f32,w as f32,h as f32); }
+}
+fn film(c ui::Context,target gfx::Texture) {
+	reel::progress(c,W,H);
+	if reel::INTERRUPT { reel::stop("Canceled"); if STAGE.id>0 { let u,v=reel::fit(W-37,H-127); matte(target,(W-u)/2,(H-97-v)/2,u,v,true); } }
+	else {
+		let w,h=reel::dimensions(); stage(w,h,true);
+		if reel::SAVED==0 && reel::WARM==reel::PREP { PREV_SHOT= -1.0; plumes::clear(); }
+		if STAGE.id==0 { reel::stop("Failed"); }
+		else {
+			let t=reel::now(); var cam=CAM; sample_camera(cam,t);
+			let clock=editview::TIME; editview::TIME=t; editview::DT=if reel::WARM>0 { 0.0 } else { 1.0/reel::RATES[reel::SPEED] as real };
+			editview::camera(cam); editview::sync(); editview::TIME=clock; if reel::WARM>0 { s3d::expo_fresh=true; } s3d::render(STAGE);
+			let u,v=reel::fit(W-37,H-127); matte(target,(W-u)/2,(H-97-v)/2,u,v,true); reel::write_frame(STAGE);
+		}
+	}
+	if !reel::BUSY { PREV_SHOT= -1.0; takes::DISPLAY= -1.0; editview::camera_cut(); plumes::clear(); }
+	ui::render(c,target);
+}
 fn draw(c ui::Context, target gfx::Texture, live bool) {
+	if reel::BUSY { film(c,target); return; }
+	if REEL_GEN!=edit::GENERATION { REEL_GEN=edit::GENERATION; reel::OPEN=false; reel::FIRST=0.0; reel::LAST= -1.0; reel::NOTE.clear(); reel::DIR.clear(); reel::LABEL.clear(); }
 	if hub::OPEN && (hub::READY || hub::TRIGGER) || projects::TRIAL && !play::ON { library_change(); }
 	if REQUEST>=0 && !play::ON { let from=desk::PAGE; if from==desk::LIGHTING { mixer::leave(); } if from==desk::MODEL { modeling::leave(CAM); } if from==desk::RIG { rigging::exit_view(CAM); } if from==desk::MATERIAL { if foundry::SOLO { foundry::isolate(CAM,SEL); } foundry::settle(true); foundry::SEL= -1; } if from==desk::VFX { effects::settle(true); effects::SOLO=false; effects::MOVE=false; } if from==desk::TERRAIN || from==desk::GROVE { landscape::depart(); } if from==desk::HUD { designer::reset(); } let k=REQUEST; REQUEST= -1; desk::switch_to(k); if k==desk::LIGHTING { mixer::enter(SEL); MODE=MOVE; } if k==desk::LOGIC { flow::STAMP= -1; flow::FIT=true; } if k==desk::RIG { rigging::enter(CAM,SEL); } if k==desk::MODEL { modeling::enter(CAM,SEL); } if k==desk::VFX || from==desk::VFX { plumes::enter(k==desk::VFX); MODE=MOVE; } if k==desk::GROVE { catalog::refresh(forge::ROOT[..]); } STORY=k==desk::STORY; FOCUS=false; VISITED= -2; TYPING=false; if k==desk::LOGIC || k==desk::MATERIAL { SEL=desk::candidate(k,SEL); } if k==desk::LOGIC && desk::QUEUED.len>0 { desk::select(SEL); desk::EVENT=desk::QUEUED; desk::QUEUED=""; } else if k==desk::SEQUENCE { if SEL<0 { for e in edit::E { let id=takes::target(e); if id!=takes::NONE { SEL=id; break; } } } desk::activate(SEL); let i=edit::idx(desk::FROM_CUE); if from==desk::LOGIC && i>=0 && takes::target(edit::E[i])==SEL { desk::cue(desk::FROM_CUE); } desk::FROM_CUE= -1; } else { desk::FROM_CUE= -1; } if MODE==SHAPE { MODE=MOVE; } }
 	layers::prepare(level() && !hub::OPEN && !vault::OPEN,forge::DOC[..]); thanks::poll();
@@ -1718,13 +1753,13 @@ fn draw(c ui::Context, target gfx::Texture, live bool) {
 	}
 	if vault::OPEN { handle_browser(); if vault::OPEN { vault::display(c,W,H,ATLAS,forge::DIRTY); ui::render(c,target); return; } }
 	if !play::ON && desk::PAGE==desk::VFX && !plumes::PAGE { plumes::enter(true); } arrange(); panels(c); let playing = play::ON; if !playing && desk::PAGE==desk::LOGIC { ui::render(c,target); guide(target); return; } let designing= !playing && desk::PAGE==desk::HUD; let view=play_frame(); let framed=playing && (view.w as int!=W || view.h as int!=H); let w_=if playing { view.w as int } else if designing { designer::FRAME.area.w as int } else { max(1,W-LEFT-RIGHT) }; let h_=if playing { view.h as int } else if designing { designer::FRAME.area.h as int } else { max(1,H-TOP-LOW) };
-	let w,h=ports::dimensions(w_,h_,level());
-	if w != VW || h != VH { if STAGE.id > 0 { gfx::release(STAGE); STAGE = gfx::Texture { 0 }; } VW = w; VH = h; CAM.w = w as f32; CAM.h = h as f32; editview::size(w,h); }
-	if (!playing || framed) && STAGE.id == 0 { STAGE = gfx::render_target(w,h,gfx::RGBA8); }
-	if !playing && desk::PAGE==desk::LIGHTING { lighting::audition(true); } if !playing && desk::PAGE==desk::MODEL { modeling::bind(CAM); } var cam = forge::view_cam(CAM); if playing && INSPECT { SCOUT.w=cam.w; SCOUT.h=cam.h; cam=SCOUT; } if !playing { takes::DISPLAY=if desk::PAGE==desk::SEQUENCE && desk::PREVIEW { desk::NOW } else { -1.0 }; if takes::DISPLAY>=0.0 { let _lens=takes::lens(cam,desk::NOW); } } editview::camera(cam); let original=editview::SELF; if playing && INSPECT { editview::SELF= -1; } editview::sync(if !playing && desk::PAGE==desk::MODEL && modeling::SOLO { SEL } else if !playing && desk::PAGE==desk::RIG && rigging::SOLO { SEL } else if !playing && desk::PAGE==desk::TERRAIN && landscape::SOLO { landscape::TARGET } else if !playing && desk::PAGE==desk::MATERIAL && foundry::SOLO { SEL } else { -1 },if !playing && desk::PAGE==desk::LIGHTING { mixer::PREVIEW } else { -1.0 }); editview::SELF=original; if !playing && desk::PAGE==desk::LIGHTING { lighting::audition(false); } if !playing && desk::PAGE==desk::RIG { rigging::bind(CAM); cam=CAM; editview::camera(cam); } if shaping() && !playing { people::hold(editview::ROW[SEL],people::body_of(SEL),CAM.eye); }
+	let framing= !playing && desk::PAGE==desk::SEQUENCE && reel::OPEN; var w,h=ports::dimensions(w_,h_,level());
+	if framing { let a,b=reel::fit(w_,h_); w=a; h=b; desk::PREVIEW=true; }
+	stage(w,h,!playing || framed);
+	if !playing && desk::PAGE==desk::LIGHTING { lighting::audition(true); } if !playing && desk::PAGE==desk::MODEL { modeling::bind(CAM); } var cam = forge::view_cam(CAM); if playing && INSPECT { SCOUT.w=cam.w; SCOUT.h=cam.h; cam=SCOUT; } if !playing { takes::DISPLAY=if desk::PAGE==desk::SEQUENCE && desk::PREVIEW { desk::NOW } else { -1.0 }; if takes::DISPLAY>=0.0 { sample_camera(cam,desk::NOW); } else if PREV_SHOT>=0.0 { PREV_SHOT= -1.0; editview::camera_cut(); } } editview::camera(cam); let original=editview::SELF; if playing && INSPECT { editview::SELF= -1; } editview::sync(if !playing && desk::PAGE==desk::MODEL && modeling::SOLO { SEL } else if !playing && desk::PAGE==desk::RIG && rigging::SOLO { SEL } else if !playing && desk::PAGE==desk::TERRAIN && landscape::SOLO { landscape::TARGET } else if !playing && desk::PAGE==desk::MATERIAL && foundry::SOLO { SEL } else { -1 },if !playing && desk::PAGE==desk::LIGHTING { mixer::PREVIEW } else { -1.0 }); editview::SELF=original; if !playing && desk::PAGE==desk::LIGHTING { lighting::audition(false); } if !playing && desk::PAGE==desk::RIG { rigging::bind(CAM); cam=CAM; editview::camera(cam); } if shaping() && !playing { people::hold(editview::ROW[SEL],people::body_of(SEL),CAM.eye); }
 	if level() { viewports(c,target,live); } else {
 	let scene = if playing && !framed { target } else { STAGE }; let keep=s3d::items.len; duplicates(); s3d::render(scene); while s3d::items.len>keep { s3d::items.pop(); } if playing && INSPECT { var vs TextVtx[>..]=[]; mark(cam,vs,SUBJECT); if vs.len>0 { sdf_draw(scene,w,h,vs); } } else if playing || SHOW_HUD || designing { play::hud(scene,cam,designing,float2 { view.x,view.y }); }
-	if framed { screen_view(target,scene,cam); } else if !playing { if designing { screen_view(target,scene,cam); } else if STORY { story_map(target); } else { if takes::DISPLAY<0.0 && (desk::PAGE==desk::TERRAIN || desk::PAGE==desk::GROVE) { ground_overlay(scene); } else if desk::PAGE==desk::LIGHTING { studio_light(scene,live); } else if desk::PAGE==desk::MODEL { if modeling::LIVE { draw_model(scene,modeling::VIEW); } else { draw_model(scene,modeling::MESH); } } else if desk::PAGE==desk::RIG { draw_rig(scene); } else if takes::DISPLAY<0.0 && desk::PAGE!=desk::MATERIAL && desk::PAGE==desk::VFX && effects::MOVE { let mp=gfx::mouse_pos(); draw_gizmo(scene,hover_axis((mp.x-LEFT as f32) as real,(mp.y-TOP as f32) as real)); } else if takes::DISPLAY<0.0 && desk::PAGE!=desk::MATERIAL && desk::PAGE!=desk::VFX { adorn(scene,live,0,0); } composite(target,STAGE,LEFT as f32,TOP as f32,w as f32,h as f32,-1); } }
+	if framing { matte(target,screen_x(),screen_y(),w,h,false); } else if framed { screen_view(target,scene,cam); } else if !playing { if designing { screen_view(target,scene,cam); } else if STORY { story_map(target); } else { if takes::DISPLAY<0.0 && (desk::PAGE==desk::TERRAIN || desk::PAGE==desk::GROVE) { ground_overlay(scene); } else if desk::PAGE==desk::LIGHTING { studio_light(scene,live); } else if desk::PAGE==desk::MODEL { if modeling::LIVE { draw_model(scene,modeling::VIEW); } else { draw_model(scene,modeling::MESH); } } else if desk::PAGE==desk::RIG { draw_rig(scene); } else if takes::DISPLAY<0.0 && desk::PAGE!=desk::MATERIAL && desk::PAGE==desk::VFX && effects::MOVE { let mp=gfx::mouse_pos(); draw_gizmo(scene,hover_axis((mp.x-LEFT as f32) as real,(mp.y-TOP as f32) as real)); } else if takes::DISPLAY<0.0 && desk::PAGE!=desk::MATERIAL && desk::PAGE!=desk::VFX { adorn(scene,live,0,0); } composite(target,STAGE,LEFT as f32,TOP as f32,w as f32,h as f32,-1); } }
 	}
 	if !playing { record_save(); } ui::render(c,target); if !playing { guide(target); }
 	if CARRY >= 0 && CARRY<library::ITEMS.len && ATLAS.id > 0 && !playing { let p = gfx::mouse_pos(); if !ui::input_is_mouse_hovering_rect(c,TILE) { composite(target,ATLAS,min(p.x+15.0,(W-95) as f32),max(1.0 as f32,p.y-77.0),89.0,70.0,CARRY); } }
@@ -1744,9 +1779,9 @@ fn main() {
 	else {
 		if portn <= 0 { forge::configure(portn); } else if !forge::start(portn) { print("forge: agent port busy"); } var last = time_ns();
 		if server { while gfx::frame() && !forge::QUIT { forge::pump(CAM, SEL); sleep(0.004); } }
-		else { while gfx::frame() { let n = time_ns(); let dt = min((n - last) as real * 1.0e-9, 0.1); last = n; if gfx::SW != W || gfx::SH != H { W = gfx::SW; H = gfx::SH; } forge::pump(CAM, SEL); ui::input_from_gfx(c); drops(); input(c); advance(dt); draw(c, gfx::screen(), true); if HAVE_DOC && !projects::TRIAL { forge::autosave(); } } }
+		else { while gfx::frame() { let n = time_ns(); let dt = min((n - last) as real * 1.0e-9, 0.1); last = n; if gfx::SW != W || gfx::SH != H { W = gfx::SW; H = gfx::SH; } if !reel::BUSY { forge::pump(CAM, SEL); } ui::input_from_gfx(c); if !reel::BUSY { drops(); } input(c); advance(dt); draw(c, gfx::screen(), true); if HAVE_DOC && !projects::TRIAL { forge::autosave(); } } }
 	}
 	if projects::TRIAL { projects::restore(SEL); }
 	if !headless && !server && HAVE_DOC { if play::ON { play::stop(); } if forge::DIRTY && !forge::backup() { print("forge: recovery copy failed for ",forge::DOC[..]); } }
-	foliage::clear(); turntable::clear(); landscape::reset(); hub::done(); if STAGE.id > 0 { gfx::release(STAGE); } if ATLAS.id > 0 { gfx::release(ATLAS); } if play::ON { play::stop(); } editview::reset(); gfx::close();
+	if reel::BUSY { reel::stop("Canceled"); } foliage::clear(); turntable::clear(); landscape::reset(); hub::done(); if STAGE.id > 0 { gfx::release(STAGE); } if ATLAS.id > 0 { gfx::release(ATLAS); } if play::ON { play::stop(); } editview::reset(); gfx::close();
 }

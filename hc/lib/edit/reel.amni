@@ -1,0 +1,143 @@
+import std;
+import math;
+import os;
+import proc;
+import gfx;
+import gfx.sdf_font;
+import ui;
+import edit.scene;
+import edit.takes;
+import edit.studio;
+import edit.desk;
+namespace reel;
+let WIDTHS=[1280,1920,3840]; let HEIGHTS=[720,1080,2160]; let RATES=[24,25,30,60];
+var OPEN=false; var SIZE=1; var GATE=0; var SPEED=0; var GRID=true; var SAFE=false; var FIRST=0.0; var LAST= -1.0;
+let PREP=7;
+var BUSY=false; var SINGLE=true; var INTERRUPT=false; var START=0.0; var TOTAL=0; var SAVED=0; var WARM=0; var BEFORE=0.0;
+var DIR byte[>..]=[]; var LABEL byte[>..]=[]; var NOTE byte[>..]=[]; var FAULT=false;
+fn dimensions() int,int {
+	let w=WIDTHS[SIZE]; let h=HEIGHTS[SIZE];
+	if GATE==3 { return h,w; } if GATE==2 { return h,h; } return w,if GATE==1 { 2*round(w as real/4.78) as int } else { h };
+}
+fn fit(w int,h int) int,int {
+	let x,y=dimensions(); if w*y>h*x { return max(1,h*x/y),h; } return w,max(1,w*y/x);
+}
+fn frames(a real,b real,hz int) int { max(0,ceil((b-a)*hz as real-1.0e-7) as int) }
+fn now() real { START+SAVED as real/RATES[SPEED] as real }
+fn digits_of(n int,width int) byte[>..] { let v=str(n); var s byte[>..]=[]; for i in max(0,width-v.len) { s.push(48); } s.append(v[..]); s }
+fn filename(k int) byte[>..] { str(DIR[..],"/Frame-",digits_of(k+1,5)[..],".png") }
+fn record(state const byte[:]) bool {
+	let w,h=dimensions(); let info=str("state ",state,"\nsize ",w," ",h,"\nfps ",RATES[SPEED],"\nstart ",START,"\nframes ",TOTAL,"\nsaved ",SAVED,"\n");
+	write_file_atomic(str(DIR[..],"/take.txt")[..],info[..])
+}
+fn create(root const byte[:]) bool {
+	let path=str(root,"/Renders"); if root.len<2 || !make_dir(path[..]) || proc::realpath(path[..])[..]!=path[..] { return false; }
+	for i in 9999 {
+		let name=str("Take-",digits_of(i+1,3)[..]); let dir=str(path[..],"/",name[..]); if is_dir(dir[..]) || file_mtime(dir[..])>=0 { continue; }
+		let pid=proc::spawn(["mkdir","--",dir[..]],""); if pid<=0 { return false; } let status,done=proc::wait(pid,true);
+		if !done || status!=0 || proc::realpath(dir[..])[..]!=dir[..] { return false; }
+		DIR=copy(dir); LABEL=copy(name); return true;
+	} false
+}
+fn message(s const byte[:],error bool=false) { NOTE=str(s); FAULT=error; desk::tell(s); }
+fn start(root const byte[:],single bool,end real) {
+	if BUSY { return; } SINGLE=single; START=if single { desk::NOW } else { FIRST }; TOTAL=if single { 1 } else { frames(FIRST,end,RATES[SPEED]) };
+	if TOTAL<1 || START<0.0 || START>takes::LIMIT || !single && end>takes::LIMIT { message("Set a valid range first",true); return; }
+	SAVED=0; DIR.clear(); LABEL.clear();
+	if !create(root) || !record("rendering") { message("Cannot write to Renders",true); return; }
+	BEFORE=desk::NOW; desk::RUN=false; BUSY=true; INTERRUPT=false; WARM=PREP; NOTE.clear(); print("forge: rendering ",TOTAL," to ",DIR[..]);
+}
+fn stop(state const byte[:]) {
+	if !BUSY { return; } BUSY=false; desk::NOW=BEFORE;
+	if !record(state) { message("Could not save the take summary",true); return; }
+	let note=str(state,"   /   ",SAVED," of ",TOTAL," saved"); message(note[..],state=="Failed"); print("forge: ",note[..]);
+}
+fn write_frame(t gfx::Texture) {
+	if WARM>0 { WARM-=1; return; }
+	let dest=filename(SAVED); if file_mtime(dest[..])>=0 || !gfx::save_png(t,dest[..]) { stop("Failed"); return; }
+	SAVED+=1; if SAVED==TOTAL { stop("Complete"); }
+}
+fn crossed(a real,b real) bool {
+	if b<a { return true; }
+	for e in edit::E { if takes::target(e)!=takes::LENS { continue; } let t=takes::time(e); if t<=a || t>b { continue; } var prev= -1.0; var hold=false;
+		for key in edit::E { if takes::target(key)!=takes::LENS { continue; } let k=takes::time(key); if k<t && k>prev { prev=k; hold=takes::ease(key)==2; } } if hold { return true; }
+	} false
+}
+fn tabs(c ui::Context) bool {
+	desk::row(c,31.0,2);
+	if studio::tool(c,"film","Keyframes",!OPEN) && OPEN { OPEN=false; desk::PREVIEW=false; desk::RUN=false; }
+	if studio::tool(c,"frame","Render",OPEN,"Frame a still or export a PNG sequence") { if !OPEN { desk::RUN=false; } OPEN=true; }
+	if OPEN { desk::PREVIEW=true; } OPEN
+}
+fn limit() real { let span=takes::length(); if LAST>=0.0 { LAST } else { min(takes::LIMIT,if span>0.0 { span } else { desk::SPAN }) } }
+fn controls(c ui::Context,root const byte[:]) {
+	desk::heading(c,"Camera gate",studio::AMBER); desk::row(c,29.0,4);
+	for name,i in ["16:9","2.39:1","1:1","9:16"] { if studio::tool(c,"",name,GATE==i) { GATE=i; } }
+	desk::row(c,27.0,2); let _g=ui::checkbox_label(c,"Rule of thirds",GRID); let _s=ui::checkbox_label(c,"Safe areas",SAFE);
+	studio::layout(c,29.0,[87,0]); studio::label(c,"","Playhead",studio::SOFT); var t=desk::NOW;
+	if ui::property_double(c,"##scrub",0.0,t,desk::SPAN,1.0/RATES[SPEED] as real,0.01) { desk::NOW=t; desk::RUN=false; desk::MARK= -1; }
+	desk::heading(c,"PNG output",studio::TEAL); desk::row(c,29.0,3);
+	for name,i in ["HD","Full HD","4K UHD"] { if studio::tool(c,"",name,SIZE==i) { SIZE=i; } }
+	let w,h=dimensions(); desk::row(c,25.0,1); studio::label(c,"frame",str(w," x ",h," px     /     Clean frame")[..],studio::BLUE);
+	desk::row(c,31.0,1); if studio::tool(c,"frame","Save still at playhead",true,"Write a clean PNG to the project Renders folder") { start(root,true,0.0); }
+	desk::heading(c,"Frame range",studio::AMBER); desk::row(c,29.0,4);
+	for hz,i in RATES { if studio::tool(c,"",str(hz," fps")[..],SPEED==i) { SPEED=i; } }
+	let maxpos=min(desk::SPAN,takes::LIMIT); let step=1.0/RATES[SPEED] as real; let end=limit();
+	studio::layout(c,27.0,[79,0,77]); studio::label(c,"","In",studio::SOFT); let _a=ui::property_double(c,"##first",0.0,FIRST,maxpos,step,0.01);
+	if studio::tool(c,"","Mark in",false,"Use the playhead as the first frame") { FIRST=desk::NOW; }
+	studio::layout(c,27.0,[79,0,77]); studio::label(c,"","Out",studio::SOFT); var until=end; if ui::property_double(c,"##last",0.0,until,maxpos,step,0.01) { LAST=until; }
+	if studio::tool(c,"","Mark out",false,"Stop before this time") { LAST=desk::NOW; }
+	let n=frames(FIRST,limit(),RATES[SPEED]); studio::layout(c,25.0,[0,77]); let total=str(n," frames    /    ",desk::timecode(limit()-FIRST)[..]); studio::label(c,"",if n>0 { total[..] } else { "Out must follow In" },if n>0 { studio::TEAL } else { studio::RED });
+	if studio::tool(c,"turn","Reset",false,"Use the entire sequence") { FIRST=0.0; LAST= -1.0; }
+	desk::row(c,35.0,1); if studio::tool(c,"play","Render sequence",false,"Write numbered frames. Press Escape to cancel.") { start(root,false,limit()); }
+	desk::row(c,27.0,1); let path=str("Renders / ",LABEL[..]); studio::label(c,"folder",if LABEL.len>0 { path[..] } else { "Project / Renders" },studio::AMBER);
+	if NOTE.len>0 { desk::row(c,25.0,1); studio::label(c,"",NOTE[..],if FAULT { studio::RED } else { studio::TEAL }); }
+	if DIR.len>0 { desk::row(c,27.0,1); if studio::tool(c,"","Copy output path") { if gfx::set_clipboard(DIR[..]) { desk::tell("Output path copied"); } } }
+	shots(c);
+}
+fn guides(target gfx::Texture,w int,h int,x f32,y f32,a f32,b f32) {
+	var vs TextVtx[>..]=[];
+	if GRID { for i in 2 { let k=(i+1) as f32/3.0; sdf_rect(vs,x+a*k,y,1.0,b,[240,249,255,111]); sdf_rect(vs,x,y+b*k,a,1.0,[240,249,255,111]); } }
+	if SAFE { for i in 2 {
+		let k=(i+1) as f32*0.05; let u=x+k*a; let v=y+k*b; let p=a*(1.0-k*2.0); let q=b*(1.0-k*2.0);
+		for j in 2 { sdf_rect(vs,u,v+j as f32*q,p,1.0,[255,212,137,159]); sdf_rect(vs,u+j as f32*p,v,1.0,q,[255,212,137,159]); }
+	} }
+	if y>=127.0 && a>=377.0 {
+		let l,_r,_u=takes::bounds(takes::LENS,desk::NOW); let hz=RATES[SPEED]; let frame=round(desk::NOW*hz as real) as int;
+		let code=str(digits_of(frame/hz/60,2)[..],":",digits_of(frame/hz%60,2)[..],":",digits_of(frame%hz,2)[..],"    /    ",hz," FPS");
+		let shot=str("CAM    /    ",if l<0 { "Editor view" } else { edit::E[l].name[..] });
+		let sw=sdf_text_w(shot[..],11.0); let cw=sdf_text_w(code[..],11.0);
+		if sw+cw+47.0<a { sdf_text(vs,x+13.0,y-27.0,11.0,shot[..],[247,197,131,255],1,false); }
+		sdf_text(vs,x+a-cw-13.0,y-27.0,11.0,code[..],[185,215,235,255],1,false);
+	}
+	if vs.len>0 { sdf_draw(target,w,h,vs); }
+}
+fn progress(c ui::Context,w int,h int) {
+	let length=min(w-39,777); let state=if WARM>0 { str("Preparing camera    /    ",WARM) } else { str("Writing frame    ",SAVED+1," / ",TOTAL) };
+	if ui::begin(c,"Render progress",ui::rect((w-length)/2,h-91,length,77),ui::WINDOW_NO_SCROLLBAR as int) {
+		studio::LOCK=false; studio::layout(c,33.0,[0,113]); studio::label(c,"film",str(LABEL[..],"    /    ",state[..],"    /    ",desk::timecode(now())[..])[..],studio::AMBER);
+		if studio::tool(c,"stop","Cancel",false,"Escape keeps completed frames") || gfx::key_pressed("Escape") { INTERRUPT=true; }
+		desk::row(c,13.0,1); let s,r=ui::widget(c); if s>0 { studio::solid(c,r,3.0,studio::FILL); if SAVED>0 { studio::solid(c,studio::box(r.x,r.y,r.w*SAVED as f32/TOTAL as f32,r.h),3.0,studio::TEAL); } }
+	} ui::end(c);
+}
+fn select_range(k int,next real) {
+	desk::cue(edit::E[k].id); desk::RUN=false;
+	FIRST=desk::NOW; LAST=next;
+}
+fn shots(c ui::Context) {
+	var keys int[>..]=[];
+	for e,i in edit::E {
+		if takes::target(e)!=takes::LENS { continue; } let t=takes::time(e); var pos=keys.len; keys.push(i);
+		while pos>0 && takes::time(edit::E[keys[pos-1]])>t { keys[pos]=keys[pos-1]; pos-=1; } keys[pos]=i;
+	}
+	if keys.len==0 { return; }
+	desk::heading(c,"Camera keys",studio::AMBER);
+	for k,j in keys {
+		let e=edit::E[k]; let t=takes::time(e); let last=j+1==keys.len; let end=if last { max(t,takes::length()) } else { takes::time(edit::E[keys[j+1]]) };
+		let on=t<=desk::NOW && (last || desk::NOW<end);
+		studio::layout(c,29.0,[75,0,77]); studio::label(c,"",desk::timecode(t)[..],if on { studio::AMBER } else { studio::SOFT });
+		if studio::tool(c,"film",e.name[..],on,"Jump to camera key") { desk::cue(e.id); desk::RUN=false; }
+		if end<=t { studio::label(c,"","End",studio::SOFT); }
+		else if studio::tool(c,"","Range",FIRST==t && LAST==end,"Mark this interval for rendering") { select_range(k,end); }
+	}
+}

@@ -313,7 +313,7 @@ fn sequence_controls(c ui::Context,sel int,cam edit::Cam&) {
 	row(c,39.0,1); ui::label_wrap(c,if PREVIEW { "Preview is on. Use a pose to start editing it." } else if PATHS { "Drag a path point in the viewport to move a key." } else { "Position the camera or object, then record a key." });
 }
 fn diamond(c ui::Context,x f32,y f32,d f32,col int) { let ink=studio::rgb(col); ui::fill_triangle(c,x-d,y,x,y-d,x+d,y,ink); ui::fill_triangle(c,x-d,y,x,y+d,x+d,y,ink); }
-fn timeline(c ui::Context,sel int&,cam edit::Cam,w int,h int) {
+fn timeline(c ui::Context,sel int&,cam edit::Cam,w int,h int,mark_in real= -1.0,mark_out real= -1.0) {
 	let wide=w>=807; let length=takes::length(); SPAN=max(SPAN,ceil(length)); let mid=edit::idx(MARK);
 	if mid<0 || takes::target(edit::E[mid])==takes::NONE { MARK= -1; }
 	studio::layout(c,29.0,[if wide { 121 } else { -1 },35,if wide { 85 } else { 37 },if wide { 35 } else { -1 },95,0,if wide { 137 } else { 107 },if wide { 131 } else { 103 },35,35]);
@@ -333,6 +333,12 @@ fn timeline(c ui::Context,sel int&,cam edit::Cam,w int,h int) {
 	for e in edit::E { let id=takes::target(e); if id<0 || edit::idx(id)<0 { continue; } var seen=false; for g in tracks { if g==id { seen=true; break; } } if !seen { tracks.push(id); } }
 	if hover { SCROLL-=gfx::mouse_wheel() as int; } SCROLL=clamp(SCROLL,0,max(0,tracks.len-rows));
 	studio::solid(c,r,3.0,GRAPH); studio::text(c,studio::box(r.x,r.y,x-r.x,31.0),13.0,str("TRACKS    ",tracks.len)[..],studio::SOFT,13.0);
+	if mark_in>=0.0 && mark_out>mark_in {
+		let a=x+width*clamp((mark_in/SPAN) as f32,0.0,1.0); let b=x+width*clamp((mark_out/SPAN) as f32,0.0,1.0);
+		studio::solid(c,studio::box(a,top,b-a,r.h-31.0),0.0,0x10232a);
+		studio::solid(c,studio::box(a,r.y+17.0,b-a,3.0),1.0,studio::TEAL);
+		for p in [a,b] { studio::solid(c,studio::box(p-1.0,r.y+17.0,2.0,11.0),1.0,studio::TEAL); }
+	}
 	let divisions=if width>470.0 { 10 } else { 5 };
 	for beat in divisions*5+1 { let xx=x+width*beat as f32/(divisions*5) as f32; let major=beat%5==0; ui::stroke_line(c,xx,if major { r.y+21.0 } else { r.y+25.0 },xx,if major { r.y+r.h } else { top },1.0,studio::rgb(if major { 0x384559 } else { 0x354155 })); if major { var txt byte[>..]=[]; edit::short(txt,SPAN*beat as real/(divisions*5) as real); studio::text(c,studio::box(xx-13.0,r.y,49.0,21.0),1.0,txt[..],studio::SOFT,13.0); } }
 	var hit= -1;
