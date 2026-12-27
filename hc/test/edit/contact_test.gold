@@ -1,0 +1,112 @@
+use std
+into contact_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import gfx.motion;
+import edit.scene;
+import edit.gait;
+import edit.view;
+import edit.play;
+import edit.lang;
+import edit.agent;
+import edit.joints;
+import edit.takes;
+import edit.motor;
+import edit.retarget;
+import gfx.gltf;
+import edit.travel;
+import edit.footing;
+import edit.soil;
+import terrain.terrain;
+var CAM=edit::Cam { eye:float3 { 0.0,8.1,3.51 },target:float3 { 0.0,7.97,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var FAILS=0;
+fn check(ok bool,desc const byte[:]) { if ok { print("PASS ",desc); } else { print("FAIL ",desc); FAILS+=1; } }
+fn near(a real,b real) bool { abs(a-b)<0.00001 }
+fn show(t real) { joints::TIME=t; editview::tick(0.033); editview::camera(CAM); editview::sync(); }
+fn surfaces() {
+	let zero=travel::ZERO; let up=footing::UP; var land soil::Land[>..]=[];
+	var plate=edit::ent(edit::CUBE,"Base"); plate.t=up*(-0.5); plate.s=float3 { 5.0,1.0,5.0 }; let deck=edit::add(plate);
+	var ramp=edit::ent(edit::WEDGE,"Ramp"); ramp.s=float3 { 1.0,0.5,1.0 }; let slope=edit::add(ramp);
+	footing::FLOORS.clear(); for e in edit::E { footing::deck(e); }
+	let base=footing::probe(float3 { 1.0,0.0,0.0 },land[..],-1); check(base.ok && base.support==deck && near(base.pos.y as real,0.0),"top face of the deck");
+	let tilted=footing::probe(float3 { 0.0,0.0,-0.3 },land[..],-1); check(tilted.ok && tilted.support==slope && near(tilted.pos.y as real,0.15) && near(tilted.normal.z as real,0.44721359),"slope normal under nonuniform scale");
+	let void=footing::probe(float3 { 3.0,0.0,0.0 },land[..],-1); check(!void.ok,"no phantom support outside geometry");
+	check(!footing::probe(float3 { 1.0,0.0,0.0 },land[..],deck).ok,"ignore the actor subtree");
+	var disk=edit::ent(edit::CYLINDER,"Disc"); disk.t=up*(-0.5); let disk_id=edit::add(disk); footing::FLOORS.clear(); footing::deck(edit::E[edit::idx(disk_id)]);
+	check(footing::probe(zero,land[..],-1).ok && !footing::probe(float3 { 0.45,0.0,0.45 },land[..],-1).ok,"disc rejects bounding box corners");
+	disk.props="ghost"; footing::FLOORS.clear(); footing::deck(disk); check(footing::FLOORS.len==0,"skip decorative geometry");
+	var field=terrain::Field { w:3,h:3,cell:0.5,y:[] }; for n in 9 { field.y.push((n%3) as f32*0.1); }
+	land.push(soil::Land { f:copy(field) }); let ground=edit::add(edit::ent(edit::TERRAIN,"Field")); footing::deck(edit::E[edit::idx(ground)],0);
+	let hit=footing::probe(zero,land[..],-1); print("terrain ",hit.ok," ",hit.pos.y," ",hit.normal.x); check(hit.ok && near(hit.pos.y as real,0.1) && hit.normal.x< -0.19,"height field projects and tilts the ankle");
+	let outside=footing::probe(float3 { 0.75,0.0,0.0 },land[..],-1); check(!outside.ok,"terrain bounds");
+	var p=joints::Step {}; check(!joints::foot("0,0,5",p) && !joints::foot("2,0,5,0,0,0,0,0,1,100,7",p) && !joints::foot("0,3,1,0,0,0,0,0,1,100,0",p),"malformed or inverted intervals rejected");
+	check(!joints::foot("0,0,5,0,0,0,0,0,7,100,0",p) && !joints::foot("0,0,5,0,0,0,0,0,1,101,0",p),"invalid weight and projection rejected");
+	footing::FLOORS.clear(); edit::reset();
+}
+fn main() {
+	surfaces();
+	var path byte[>..]=[]; arg(1,path); var file byte[>..]=[]; arg(2,file);
+	if !lang::load_file(file[..]) { print(lang::ERR[..]); exit(1); }
+	let id=edit::E[edit::find_name("Mira")].id;
+	if !gfx::open_headless(77,77) { exit(1); } play::SHUT=true; editview::sky(); editview::size(917,553);
+	joints::TARGET=id; footing::WATCH=id; travel::VISIBLE=true;
+	check(travel::read(id,travel::EDIT),"read actor path");
+	var contacts joints::Step[>..]=[]; check(footing::read(id,contacts) && contacts.len==9,"read nine contacts");
+	if contacts.len!=9 { exit(1); }
+	let a=contacts[0]; let c=contacts[3]; var q=a; q.last=c.first;
+	check(!footing::allowed(q) && footing::store(q)<0 && near(edit::val(edit::E[edit::idx(a.id)].props[..],"foot").len as real,(footing::word(a).len-5) as real),"overlap rejected without modifying an interval");
+	q=a; q.last=97; check(!footing::allowed(q),"reject intervals past the clip end");
+	q=a; q.floor=false; q.pos.y=0.09; q.yaw=71.0; let history=edit::steps();
+	check(footing::store(q)==a.id && edit::steps()==history+1,"fixed pin in a single undo step");
+	show(1.0); let pinned=footing::POSE.legs[0]; let item=editview::ROW[id]; let rig=gait::RIGS[gait::rig(editview::LIVE[item].asset)];
+	s3d::pose(item); let orient=joints::rotation(motion::world[rig.node[5]]); let bind=linalg::qmul(rig.q[5],rig.r[5]); let look=linalg::qrotate(linalg::qmul(orient,gait::conj(bind)),footing::FRONT);
+	check(pinned.goal.support<0 && near(pinned.goal.pos.y as real,5.09) && pinned.error<0.001 && gait::mag(look-linalg::qrotate(pinned.goal.turn,footing::FRONT))<0.001,"fixed height and locked ankle orientation");
+	check(edit::undo() && edit::redo() && edit::undo(),"round trip pin history");
+	var test=copy(contacts); test[3].first=0; check(!footing::replace(id,test[..]),"bad generated track leaves authored pins intact");
+	check(footing::replace(id,[]) && edit::undo() && footing::read(id,contacts) && contacts.len==9,"replace and undo both feet together");
+	footing::ENABLED=false; show(9.0); let raw=footing::POSE.legs[0]; check(raw.error>0.01 && gait::mag(raw.before-raw.foot)<0.00001,"original preview bypasses the solver");
+	footing::ENABLED=true; show(9.0); check(footing::POSE.legs[0].error<0.001,"return to IK without stale overrides");
+	show(10.0); check(footing::POSE.legs[0].goal.swing,"interpolate a step through the air");
+	var times int[>..]=[]; var planned joints::Step[>..]=[];
+	check(footing::treads(travel::EDIT,footing::POSE,90,editview::LANDS[..],times) && times.len==7 && times[3]==45,"detect the seven stair treads from geometry");
+	check(footing::layout(travel::EDIT,times[..],1,0.127,0.173,planned) && planned.len==9 && planned[2].side==1 && planned[3].side==0,"generate alternating stances with a double start and finish");
+	check(footing::replace(id,planned[..]) && edit::undo(),"generated steps replace as a single operation");
+	check(!footing::layout(travel::EDIT,[0,3,90],0,0.1,0.1,planned) && planned.len==0,"reject crowded generated intervals");
+	var gap=copy(travel::EDIT); gap.keys[1].pos.z=13.0; check(!footing::treads(gap,footing::POSE,90,editview::LANDS[..],times) && times.len==0,"gaps abort automatic detection");
+	q=a; q.lift=0; q.fade=5; check(footing::store(q)==q.id,"fade after stance"); show(11.5);
+	let partial=footing::POSE.legs[0]; check(near(partial.goal.weight as real,0.5) && !partial.goal.swing,"edge weight at half of the fade"); check(edit::undo(),"undo fade");
+	q=a; q.floor=false; q.pos.z=3.1; check(footing::store(q)==q.id,"allow a distant target with reach warnings"); show(0.0);
+	let far=footing::POSE.legs[0]; let span=gait::mag(far.start-far.knee)+gait::mag(far.knee-far.foot);
+	check(far.error>2.0 && span<1.01 && span>0.71 && edit::undo(),"unreachable pin preserves limb lengths");
+	var peak=0.0; var drift=0.0; var hips=0.0; var air=0; var planted=0; var missed=0;
+	for t in 91 {
+		show(t as real); let f=footing::POSE; let k=editview::ROW[id]; let g=gait::RIGS[gait::rig(editview::LIVE[k].asset)]; s3d::pose(k);
+		for l,s in f.legs {
+			let goal=l.goal; let ankle=gait::at(g.node[5+s]); let err=gait::mag(ankle-footing::target(l)); peak=max(peak,err); hips=max(hips,-f.hip as real);
+			if !goal.ok || goal.weight<0.99 { missed+=1; } else if goal.swing { air+=1; } else { planted+=1;
+				for p in contacts { if p.side==s && t>=p.first && t<=p.last { let wish=float3 { -1.35+p.pos.z,5.0+p.pos.y+l.sole,-p.pos.x }; drift=max(drift,gait::mag(ankle-wish)); } }
+			}
+		}
+	}
+	print("peak ",peak," lock ",drift," hips ",hips," swing ",air," stance ",planted," miss ",missed);
+	check(peak<0.001 && drift<0.001,"ankles match contacts through complete climb");
+	check(missed==0 && air>70 && planted>70 && hips>0.07,"clearance and pelvis adjustment");
+	joints::TARGET= -1; footing::WATCH= -1; travel::VISIBLE=false;
+	check(lang::save_file(path[..]) && lang::load_file(path[..]),"save and reopen Ascent");
+	let who=edit::E[edit::find_name("Mira")].id; var again joints::Step[>..]=[]; var same=footing::read(who,again) && again.len==contacts.len;
+	if same { for p,j in again { if footing::word(p)[..]!=footing::word(contacts[j])[..] { same=false; } } }
+	check(same,"contact tracks round trip exactly");
+	var report byte[>..]=[]; play::start(CAM,path[..]); play::sim(report,"0.3");
+	check(lang::get("score")==0.0,"trigger mode waits before footsteps");
+	play::sim(report,"1.5 F"); show(0.0); let clock=joints::cursor(who,joints::options(who),0.0); let row=editview::ROW[who]; let active=gait::RIGS[gait::rig(editview::LIVE[row].asset)]; s3d::pose(row); let current=gait::at(active.node[6]);
+	print("runtime ",clock," ",current.x," ",current.y," ",current.z);
+	check(abs(current.x+0.037)<0.001 && abs(current.z-0.127)<0.001,"runtime root motion preserves stance in world space");
+	play::sim(report,"2"); check(play::WON && lang::get("score")==9.0 && lang::get("left")==4.0 && lang::get("right")==5.0,"contact events drive the summit win once per pin"); play::stop();
+	editview::reset(); gfx::close(); if FAILS>0 { exit(1); }
+}
+```

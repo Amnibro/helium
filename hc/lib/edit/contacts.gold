@@ -1,0 +1,276 @@
+use std
+into contacts.amni
+```amni
+namespace contacts;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import ui;
+import edit.scene;
+import edit.view;
+import edit.joints;
+import edit.gait;
+import edit.travel;
+import edit.footing;
+import edit.stride;
+import edit.studio;
+import edit.desk;
+import edit.foundry;
+let LABEL=["Left","Right"];
+let TONE=[studio::TEAL,studio::AMBER];
+let INCH=39.37007874015748;
+var KEYS joints::Step[>..]=[]; var MARKS footing::Anchor[>..]=[];
+var INDEX= -1; var HOT= -1; var SIDE=0; var GRAB=0; var OLD=joints::Step {}; var ORIGIN=float2 { 0.0,0.0 }; var START=0;
+var TIMES int[>..]=[]; var BY_STEP=false; var MODE=0; var ALL=true; var BONES=true; var RAW=false; var PLAN=false; var STEPS=7; var LEAD=1; var WIDTH=5.0; var LIFT=7.0; var FIT=true; var REV= -1; var BAD=false; var TUNING=false;
+fn inches(v real) byte[>..] { str(stride::decimal(v*INCH)[..]," in") }
+fn frame() int { round(joints::TIME) as int }
+fn chosen() bool { INDEX>=0 && INDEX<KEYS.len }
+fn pick(i int) { INDEX=i; if chosen() { SIDE=KEYS[i].side; } }
+fn nearest(t int,side int= -1) int {
+	var best= -1; var gap=joints::LIMIT+1;
+	for p,i in KEYS { if side>=0 && side!=p.side { continue; } let d=max(0,max(p.first-t,t-p.last)); if d<gap { best=i; gap=d; } } best
+}
+fn select(i int) { pick(i); if chosen() { stride::seek((KEYS[i].first+KEYS[i].last) as real*0.5); } }
+fn load(id int,keep int) {
+	BAD= !footing::read(id,KEYS); REV=edit::SURFACES; var slot= -1;
+	for p,i in KEYS { if p.id==keep { slot=i; break; } }
+	pick(if slot>=0 { slot } else { nearest(frame()) });
+}
+fn finish() { if TUNING { edit::drag_end(); TUNING=false; } }
+fn stop() { GRAB=0; HOT= -1; footing::DRAG=joints::Step {}; }
+fn leave() { finish(); stop(); footing::WATCH= -1; footing::ENABLED=true; footing::POSE=footing::Frame {}; REV= -1; }
+fn prepare(id int,changed bool) {
+	if !gfx::mouse_down(1) { finish(); }
+	if changed || footing::WATCH!=id {
+		leave(); footing::WATCH=id; FIT=true; MODE=0; PLAN=false; BY_STEP=false; TIMES.clear(); RAW=false; stride::seek(stride::OPT.frames as real*0.5);
+		load(id,-1); STEPS=clamp(round(stride::LENGTH/1.53*stride::FEET) as int,2,max(2,min(31,stride::OPT.frames/5)));
+		if chosen() { STEPS=clamp(KEYS.len-3,2,max(2,min(31,stride::OPT.frames/5))); let p=KEYS[INDEX]; if p.first<=frame() && frame()<=p.last { stride::seek(p.first as real*0.25+p.last as real*0.75); } }
+	} else if REV!=edit::SURFACES { stop(); load(id,if chosen() { KEYS[INDEX].id } else { -1 }); }
+}
+fn bind(cam edit::Cam&,focus bool&) {
+	let f=footing::POSE; if f.actor!=footing::WATCH { return; }
+	if focus || FIT {
+		let center=f.origin; var lo=center; var hi=center;
+		for k in travel::EDIT.keys { let q=footing::point(f,k.pos); lo=float3 { min(q.x,lo.x),min(q.y,lo.y),min(q.z,lo.z) }; hi=float3 { max(q.x,hi.x),max(q.y,hi.y),max(q.z,hi.z) }; }
+		let extent=linalg::length3(hi-lo); let scale=max(0.5 as f32,linalg::length3(linalg::direction(edit::world(f.actor),footing::UP)));
+		let depth=max((hi.y-lo.y+2.43*scale)*1.31,(extent+1.99*scale)*cam.h/cam.w*1.37);
+		let face=linalg::qrotate(f.facing,linalg::unit3(float3 { -1.0,0.31,0.37 }));
+		cam.target=(lo+hi)*0.5+footing::UP*(0.73*scale); cam.eye=cam.target+face*depth; cam.up=footing::UP; cam.fov_y=0.79; cam.ortho=0.0; FIT=false; focus=false;
+	}
+	stride::CAM=cam; MARKS.clear(); for key in KEYS { let p=if key.id==footing::DRAG.id { footing::DRAG } else { key }; MARKS.push(footing::anchor(p,f,editview::LANDS[..])); }
+}
+fn save(p joints::Step,tune bool=false) {
+	if BAD || REV!=edit::SURFACES || !footing::allowed(p) { desk::tell("Keep each foot on a separate interval within the clip"); return; }
+	if tune && !TUNING && gfx::mouse_down(1) { TUNING=true; edit::drag_begin(); }
+	let id=footing::store(p); if id<0 { desk::tell("Cannot save this contact"); return; }
+	load(p.actor,id); desk::DIRTY=true; stride::RUN=false;
+}
+fn bounds(key const joints::Step&) int,int {
+	var lo=0; var hi=stride::OPT.frames;
+	for q in KEYS { if q.id==key.id || q.side!=key.side { continue; }
+		if q.last<key.first { lo=max(lo,q.last+1); } else if q.first>key.last { hi=min(hi,q.first-1); }
+	} return lo,hi;
+}
+fn remove() {
+	if !chosen() || BAD || REV!=edit::SURFACES { return; } let p=KEYS[INDEX];
+	for e in edit::E { if e.parent==p.id { desk::tell("Detach child actors before removing the pin"); return; } }
+	edit::remove(p.id); load(p.actor,-1); desk::DIRTY=true; stride::RUN=false;
+}
+fn add() {
+	let f=footing::POSE; if f.actor<0 || f.actor!=footing::WATCH { return; }
+	let leg=f.legs[SIDE]; let t=frame(); var key=joints::Step { actor:f.actor,side:SIDE,first:t,last:t,pos:footing::local(f,leg.before-footing::UP*leg.sole) };
+	if travel::EDIT.keys.len>1 { key.yaw=travel::sample(travel::EDIT.keys[..],t as real).yaw; }
+	if !footing::allowed(key) { desk::tell("Scrub to a free frame on this foot"); return; }
+	let _lo,hi=bounds(key); key.last=min(t+11,hi); save(key);
+}
+fn plan(steps joints::Step[>..]&) bool {
+	let r=travel::EDIT; let end=stride::OPT.frames;
+	if BY_STEP { if !footing::treads(r,footing::POSE,end,editview::LANDS[..],TIMES) { return false; } }
+	else { if STEPS<2 || end<STEPS*5 { return false; } TIMES.clear(); for i in STEPS+1 { TIMES.push(round(end as real*i as real/STEPS as real) as int); } }
+	return footing::layout(r,TIMES[..],LEAD,WIDTH/INCH,LIFT/INCH,steps);
+}
+fn release() {
+	if footing::DRAG.id>=0 && footing::word(footing::DRAG)[..]!=footing::word(OLD)[..] { save(footing::DRAG); } stop();
+}
+fn pointer(x real,y real,over bool,busy bool,ctrl bool,visible bool) bool {
+	HOT= -1;
+	if GRAB>0 && gfx::key_pressed("Escape") { stride::seek(START as real); stop(); return true; }
+	if GRAB==1 {
+		let f=footing::POSE; let center=edit::r3(footing::point(f,OLD.pos)); let up=edit::r3(footing::UP); var p=OLD;
+		if MODE==0 {
+			let d=edit::drag_plane(stride::CAM,center,up,ORIGIN.x as real,ORIGIN.y as real,x,y);
+			p.pos=OLD.pos+linalg::qrotate(gait::conj(f.facing),float3 { d.x as f32,0.0,d.z as f32 });
+		} else if MODE==1 { p.floor=false; if OLD.floor { let a=footing::anchor(OLD,f,editview::LANDS[..]); if a.ok { p.pos=footing::local(f,a.pos); } } p.pos.y+=edit::drag_axis(stride::CAM,center,up,ORIGIN.x as real,ORIGIN.y as real,x,y) as f32; }
+		else { p.yaw+=(x-ORIGIN.x as real)*0.91; }
+		if x==ORIGIN.x as real && y==ORIGIN.y as real { p=OLD; }
+		if joints::fits(p) { footing::DRAG=p; }
+		if !gfx::mouse_down(1) { release(); } return true;
+	}
+	if GRAB>1 || TUNING { return true; } if busy || ctrl { return false; }
+	if gfx::key_pressed("Space") { stride::toggle(); return true; } if gfx::key_pressed("F") { FIT=true; return true; }
+	if gfx::key_pressed("Left") || gfx::key_pressed("Right") { stride::seek(joints::TIME+(if gfx::key_pressed("Left") { -1.0 } else { 1.0 })); return true; }
+	if gfx::key_pressed("K") { add(); return true; } if gfx::key_pressed("Delete") { remove(); return true; }
+	if !visible || over { return false; } var best=311.0;
+	for a,i in MARKS {
+		if i>=KEYS.len || !ALL && i!=INDEX { continue; }
+		let pt,ok=stride::project(a.pos); if !ok { continue; } let dx=x-pt.x as real; let dy=y-pt.y as real; let d=dx*dx+dy*dy;
+		if d<best || d==best && i==INDEX { best=d; HOT=i; }
+	}
+	if HOT>=0 && gfx::mouse_pressed(1) { select(HOT); OLD=KEYS[HOT]; footing::DRAG=OLD; START=frame(); GRAB=1; ORIGIN=float2 { x as f32,y as f32 }; return true; } false
+}
+fn planner(c ui::Context) {
+	desk::heading(c,"Generate footsteps",studio::TEAL);
+	if travel::EDIT.keys.len<2 || stride::OPT.frames<10 { desk::row(c,99.0,1); ui::label_wrap(c,"Add a path in Root motion first. Use at least ten frames for alternating steps."); return; }
+	desk::row(c,31.0,2);
+	if studio::tool(c,"","Even",!BY_STEP,"Space steps evenly over time") { BY_STEP=false; }
+	if studio::tool(c,"","Stairs",BY_STEP,"Detect individual steps beneath the path") {
+		BY_STEP=footing::treads(travel::EDIT,footing::POSE,stride::OPT.frames,editview::LANDS[..],TIMES);
+		if !BY_STEP { desk::tell("Use a path over at least three separate treads with no gaps"); }
+	}
+	if BY_STEP { desk::row(c,37.0,1); studio::label(c,"check",str(TIMES.len," surfaces detected")[..],studio::TEAL); }
+	else { STEPS=foundry::number(c,"Steps",STEPS,2,min(31,stride::OPT.frames/5)); }
+	desk::row(c,25.0,1); studio::label(c,"","Leading foot",studio::SOFT); desk::row(c,31.0,2);
+	for label,s in LABEL { if studio::tool(c,"",label,LEAD==s) { LEAD=s; } }
+	WIDTH=stride::value(c,"Width (in)",WIDTH,1.0,17.0,0.5); LIFT=stride::value(c,"Lift (in)",LIFT,1.0,29.0,0.5);
+	desk::row(c,81.0,1); ui::label_wrap(c,"Alternate feet along the path. Both feet start and finish together. Replaces this model's contacts.");
+	desk::row(c,35.0,1); if studio::tool(c,"check","Apply steps",true) {
+		var list joints::Step[>..]=[]; if plan(list) && footing::replace(footing::WATCH,list[..]) { load(footing::WATCH,-1); PLAN=false; desk::DIRTY=true; stride::RUN=false; FIT=true; desk::tell("Steps placed along the path"); } else { desk::tell("Cannot replace this contact track"); }
+	}
+}
+fn side(c ui::Context) {
+	let small=ui::window_get_content_region(c).w<207.0;
+	desk::row(c,29.0,2); if studio::tool(c,"","Pins",!PLAN) { PLAN=false; } if studio::tool(c,"","Generate",PLAN) { PLAN=true; }
+	if BAD { desk::row(c,71.0,1); ui::label_wrap(c,"Separate overlapping contact ranges on the same foot."); return; }
+	if PLAN { planner(c); return; }
+	desk::heading(c,"Viewport tools",studio::BLUE);
+	desk::row(c,29.0,3); for name,i in ["Move","Lift","Turn"] { if studio::tool(c,"",name,MODE==i) { MODE=i; } }
+	desk::row(c,29.0,2); if studio::tool(c,"","All pins",ALL) { ALL= !ALL; } if studio::tool(c,"","Bones",BONES) { BONES= !BONES; }
+	desk::heading(c,str("Foot contacts    /    ",KEYS.len)[..],studio::TEAL);
+	desk::row(c,29.0,2); for name,i in LABEL { if studio::tool(c,"",name,SIDE==i) { SIDE=i; pick(nearest(frame(),i)); } }
+	desk::row(c,29.0,2); if studio::tool(c,"plus","Pin",false,"K   /   Plant this foot on the current frame") { add(); }
+	if studio::tool(c,if small { "" } else { "minus" },"Delete") { remove(); }
+	if KEYS.len==0 { desk::row(c,95.0,1); ui::label_wrap(c,"Select a foot and press K to plant it here. Generate creates a sequence from a root path."); return; }
+	let m=gfx::mouse_pos();
+	for p,i in KEYS {
+		desk::row(c,25.0,1); let st,b=ui::widget(c); if st==0 { continue; } let hover=desk::inside(b,m);
+		if hover && studio::pressed(c,st) { select(i); }
+		if i==INDEX || hover || i%2==0 { studio::solid(c,b,3.0,if i==INDEX { studio::ACTIVE } else if hover { studio::HOT } else { 0x1c2430 }); }
+		studio::disc(c,b.x+11.0,b.y+12.0,7.0,TONE[p.side]); studio::text(c,b,23.0,LABEL[p.side],studio::TEXT,13.0);
+		studio::text(c,b,if small { 71.0 } else { 81.0 },str(p.first,"  -  ",p.last)[..],studio::SOFT,12.0);
+		if !small { studio::text(c,b,b.w-57.0,if p.floor { "Floor" } else { "Fixed" },TONE[p.side],12.0); }
+	}
+}
+fn state(l const footing::Leg&) const byte[:] {
+	if l.goal.key<0 { "Free" } else if !l.goal.ok { "No floor" } else if l.goal.weight<0.999 { "Blending" } else if l.error>0.003 { "Out of reach" } else if l.goal.swing { "Swing" } else { "Planted" }
+}
+fn details(c ui::Context) {
+	let f=footing::POSE;
+	if chosen() {
+		let p=if footing::DRAG.id==KEYS[INDEX].id { footing::DRAG } else { KEYS[INDEX] }; var v=p;
+		desk::heading(c,str(LABEL[p.side]," foot     /     Pin ",INDEX+1)[..],TONE[p.side]);
+		desk::row(c,29.0,2); if studio::tool(c,"","Floor",p.floor,"Project onto the surface below") { v.floor=true; }
+		if studio::tool(c,"","Fixed",!p.floor,"Place the sole at an exact height") { v.floor=false; if p.floor && INDEX<MARKS.len && MARKS[INDEX].ok { v.pos=footing::local(f,MARKS[INDEX].pos); } }
+		let lo,hi=bounds(p);
+		v.first=round(stride::value(c,"Start",p.first as real,lo as real,min(p.last,hi) as real,1.0)) as int;
+		v.last=round(stride::value(c,"End",p.last as real,v.first as real,hi as real,1.0)) as int;
+		v.fade=round(stride::value(c,"Fade frames",p.fade as real,0.0,271.0,1.0)) as int;
+		v.weight=round(stride::value(c,"Weight (%)",p.weight as real,0.0,100.0,5.0)) as int;
+		desk::heading(c,"Anchor in clip space",studio::BLUE);
+		v.pos.x=(stride::value(c,"Local X (ft)",v.pos.x as real*stride::FEET,-1700.0,1700.0,0.05)/stride::FEET) as f32;
+		v.pos.y=(stride::value(c,if v.floor { "Probe (ft)" } else { "Up (ft)" },v.pos.y as real*stride::FEET,-1700.0,1700.0,0.05)/stride::FEET) as f32;
+		v.pos.z=(stride::value(c,"Forward (ft)",v.pos.z as real*stride::FEET,-1700.0,1700.0,0.05)/stride::FEET) as f32;
+		v.yaw=stride::value(c,"Heading (deg)",p.yaw,-7200.0,7200.0,1.0);
+		v.lift=round(stride::value(c,"Swing (in)",p.lift as real*INCH*0.001,0.0,INCH,0.5)*1000.0/INCH) as int;
+		if GRAB==0 && footing::word(p)[..]!=footing::word(v)[..] { save(v,true); }
+		if INDEX>=0 && INDEX<MARKS.len {
+			let a=MARKS[INDEX]; let id=edit::idx(a.support); desk::row(c,31.0,1);
+			studio::label(c,"frame",if !p.floor { "Fixed anchor" } else if id<0 { "No floor in range" } else { edit::E[id].name[..] },if a.ok { studio::TEAL } else { studio::RED });
+		}
+	}
+	desk::heading(c,"Live contact monitor",studio::VIOLET);
+	for l,i in f.legs {
+		studio::layout(c,31.0,[59,0,77]); studio::label(c,"",LABEL[i],TONE[i]);
+		studio::label(c,"",state(l),if l.goal.key>=0 && (!l.goal.ok || l.error>0.003 && l.goal.weight>0.999) { studio::RED } else { studio::TEXT });
+		let error=inches(l.error); studio::label(c,"",if l.goal.ok { error[..] } else { "--" },studio::SOFT);
+	}
+	desk::row(c,29.0,1); studio::label(c,"",str("Hip drop     ",inches(-f.hip as real)[..])[..],studio::SOFT);
+	desk::row(c,73.0,1); ui::label_wrap(c,"Error measures ankle distance from the goal. Swing sets lift between pins. Zero returns to the source clip.");
+}
+fn shelf(c ui::Context,w int,h int) {
+	let wide=w>903; let mid=w>713; let thin=w<553;
+	studio::layout(c,31.0,[if wide { 143 } else { -1 },if mid { 83 } else { 35 },if thin { -1 } else { 57 },if mid { 71 } else { -1 },0,if mid { 93 } else { -1 },if thin { 35 } else { 99 },if thin { 35 } else { 113 },if thin { 35 } else { 81 }]);
+	if wide { studio::label(c,"graph","Foot contacts",studio::TEAL); }
+	if studio::tool(c,if stride::RUN { "stop" } else { "play" },if !mid { "" } else if stride::RUN { "Pause" } else { "Play" },stride::RUN,"Space   /   Preview") { stride::toggle(); }
+	if !thin && studio::tool(c,"",if stride::RATE==1 { "1x" } else if stride::RATE==2 { "0.5x" } else { "0.25x" },stride::RATE!=1) { stride::RATE=if stride::RATE==1 { 2 } else if stride::RATE==2 { 4 } else { 1 }; }
+	if mid && studio::tool(c,"","Loop",stride::LOOP) { stride::LOOP= !stride::LOOP; }
+	studio::label(c,"",str(frame(),"   /   ",stride::OPT.frames)[..],studio::TEXT);
+	if mid { studio::label(c,"",stride::time(joints::TIME)[..],studio::SOFT); }
+	if studio::tool(c,"plus",if thin { "" } else { "Add pin" },false,"Plant the selected foot") { add(); }
+	if studio::tool(c,"eye",if thin { "" } else { "Original" },RAW,"Compare the uncorrected animation") { RAW= !RAW; footing::ENABLED= !RAW; }
+	if studio::tool(c,"",if thin { "IK" } else { "Foot IK" },!RAW,"Apply the contact solver") { RAW=false; footing::ENABLED=true; }
+	desk::row(c,max(111,h-43) as f32,1); let st,b=ui::widget(c); if st==0 { return; }
+	let sidebar=if mid { 143.0 as f32 } else { 81.0 as f32 }; let x=b.x+sidebar+9.0; let width=max(51.0 as f32,b.w-sidebar-31.0);
+	let end=stride::OPT.frames as f32; let unit=width/end; let top=b.y+29.0; let row=(b.h-33.0)*0.5;
+	let m=gfx::mouse_pos(); let cur=clamp(round(((m.x-x)/unit) as real) as int,0,stride::OPT.frames);
+	if GRAB==0 && desk::inside(b,m) && studio::pressed(c,st) {
+		if m.y>=top {
+			SIDE=if m.y<top+row { 0 } else { 1 }; let i=nearest(cur,SIDE); pick(i);
+			if m.x<x { if chosen() { select(i); } return; }
+			if i>=0 {
+				let p=KEYS[i]; let a=x+unit*p.first as f32; let z=x+unit*p.last as f32;
+				if m.x>=a-3.0 && m.x<=z+3.0 {
+					let edge=clamp((z-a)*0.27,2.0,11.0); GRAB=if m.x<=a+edge { 3 } else if m.x>=z-edge { 4 } else { 5 };
+					footing::DRAG=p; OLD=p; START=cur;
+				}
+			}
+		}
+		if GRAB==0 { GRAB=2; START=frame(); }
+	}
+	if GRAB==2 { stride::seek(cur as real); if !gfx::mouse_down(1) { stop(); } }
+	if GRAB>=3 {
+		let lo,hi=bounds(OLD); var p=OLD;
+		if GRAB==3 { p.first=clamp(OLD.first+cur-START,lo,OLD.last); }
+		else if GRAB==4 { p.last=clamp(OLD.last+cur-START,OLD.first,hi); }
+		else { let shift=clamp(cur-START,lo-OLD.first,hi-OLD.last); p.first+=shift; p.last+=shift; }
+		footing::DRAG=p; stride::seek(clamp(cur,p.first,p.last) as real); if !gfx::mouse_down(1) { release(); }
+	}
+	ui::push_scissor(c,b); studio::solid(c,b,3.0,desk::GRAPH);
+	studio::text(c,studio::box(b.x,b.y,sidebar,25.0),9.0,if mid { "STANCE   /   SWING" } else { "FEET" },studio::SOFT,11.0);
+	for i in 2 {
+		let y=top+row*i as f32; let l=footing::POSE.legs[i]; let hue=TONE[i];
+		studio::solid(c,studio::box(b.x,y,sidebar-3.0,row-3.0),3.0,if SIDE==i { studio::ACTIVE } else { 0x1d2533 });
+		let name=str(LABEL[i],if mid { " foot" } else { "" }); studio::text(c,studio::box(b.x,y,sidebar,row*0.55),11.0,name[..],hue,14.0);
+		studio::text(c,studio::box(b.x,y+row*0.47,sidebar,row*0.45),11.0,state(l),studio::TEXT,12.0);
+		studio::solid(c,studio::box(x,y,width,row-3.0),3.0,0x171e2a);
+	}
+	let marks=clamp(width as int/73,3,min(13,max(3,stride::OPT.frames)));
+	var ticks=marks; for j in 3..marks+1 { if stride::OPT.frames%j==0 { ticks=j; } }
+	for k in ticks+1 {
+		let t=round(end as real*k as real/ticks as real) as int; let u=x+t as f32*unit;
+		studio::text(c,studio::box(u-7.0,b.y,43.0,25.0),0.0,str(t)[..],studio::SOFT,11.0);
+		ui::stroke_line(c,u,top-3.0,u,b.y+b.h,1.0,studio::rgb(0x334154));
+	}
+	var prior=[-1;2];
+	for key,i in KEYS {
+		let p=if footing::DRAG.id==key.id { footing::DRAG } else { key }; let j=p.side;
+		let y=top+j as f32*row+7.0; let h0=row-17.0; let a=x+unit*p.first as f32; let z=x+unit*p.last as f32; let length=max(5.0 as f32,z-a);
+		let hue=TONE[j]; let color=studio::rgb(hue);
+		if prior[j]>=0 {
+			let old=KEYS[prior[j]]; let q=if footing::DRAG.id==old.id { footing::DRAG } else { old };
+			if q.lift>0 {
+				let start=x+unit*q.last as f32; let base=y+h0*0.77; let height=min(1.0 as f32,q.lift as f32/277.0)*h0*0.81;
+				var last=float2 { start,base }; for n in 1..22 { let t=n as f32/21.0; let pt=float2 { start+t*(a-start),base-height*t*(1.0-t)*4.0 }; ui::stroke_line(c,last.x,last.y,pt.x,pt.y,1.7,color); last=pt; }
+			}
+		}
+		prior[j]=i; let r=studio::box(a,y,length,h0);
+		studio::solid(c,r,3.0,if j==0 { 0x184c4b } else { 0x584029 });
+		studio::solid(c,studio::box(a,y,length,3.0),1.0,hue);
+		if length>29.0 { studio::text(c,r,9.0,(if length>73.0 { str(p.first,"  -  ",p.last) } else { str(p.first) })[..],studio::TEXT,12.0); }
+		if length>17.0 { for u in [a+3.0,z-3.0] { ui::stroke_line(c,u,y+h0*0.31,u,y+h0*0.73,1.7,color); } }
+		if INDEX==i { ui::stroke_rect(c,r,3.0,1.7,studio::rgb(studio::TEXT)); }
+	}
+	let head=x+unit*joints::TIME as f32; ui::stroke_line(c,head,top-5.0,head,b.y+b.h,1.7,studio::rgb(studio::TEXT));
+	ui::fill_triangle(c,head-5.0,top-7.0,head+5.0,top-7.0,head,top+1.0,studio::rgb(studio::TEXT)); ui::push_scissor(c,ui::window_get_content_region(c));
+}
+```

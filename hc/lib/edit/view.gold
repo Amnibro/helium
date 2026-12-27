@@ -18,6 +18,7 @@ import edit.joints;
 import edit.motor;
 import edit.retarget;
 import edit.travel;
+import edit.footing;
 import edit.poly;
 import gfx.motion;
 import grow.grow;
@@ -455,6 +456,11 @@ fn sync_scene(isolated int= -1,preview real= -1.0) {
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }
 	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k,travel::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL && !retarget::preview(k,e.id) { motor::render(k,e.id,TIME); } }
 	for k in LIVE.len { if !LIVE[k].seen { LIVE[k].id = -1; s3d::items[k].visible = false; } }
+	joints::refresh(); footing::FLOORS.clear();
+	if joints::STEPS.len>0 || footing::WATCH>=0 {
+		for e in edit::E { if e.kind==edit::TERRAIN { footing::deck(e,MADE[made(e)].ground); } else { footing::deck(e); } }
+		for v,k in LIVE { if !v.seen || v.id<0 || !joints::model(v.id) || retarget::VISIBLE && !joints::GAME && v.id==retarget::EDIT.target { continue; } footing::render(k,v.id,TIME,LANDS[..]); }
+	}
 	wheels(); s3d::lights.clear(); s3d::clear_decals();
 	for i in edit::E.len {
 		let e = edit::E[i]; if !edit::lamp(e.kind) && e.kind != edit::DECAL || edit::obscured(e) { continue; }

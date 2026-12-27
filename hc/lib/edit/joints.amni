@@ -35,6 +35,16 @@ struct Options { frames int=75, mode int=0, weight int=100, rate int=100 }
 struct Key { actor int= -1, role int= -1, frame int=0, rot float3=float3 { 0.0,0.0,0.0 }, ease int=0, id int= -1, cue byte[..47]="" }
 struct Play { actor int, start real, mode int }
 var CONTROLLED int[>..]=[];
+struct Step { actor int= -1, side int=0, first int=0, last int=15, fade int=3, pos float3=float3 { 0.0,0.0,0.0 }, yaw real=0.0, floor bool=true, weight int=100, lift int=171, id int= -1 }
+var STEPS Step[>..]=[];
+fn fits(p const Step&) bool {
+	p.side>=0 && p.side<2 && p.first>=0 && p.first<=p.last && p.last<=LIMIT && p.fade>=0 && p.fade<=LIMIT && p.weight>=0 && p.weight<=100 && p.lift>=0 && p.lift<=1000 && abs(p.yaw)<=7200.0 && abs(p.pos.x)<=500.0 && abs(p.pos.y)<=500.0 && abs(p.pos.z)<=500.0
+}
+fn foot(t const byte[:],p Step&) bool {
+	let a=split(t,44); if a.len!=11 { return false; } var b=[0;11];
+	for s,i in a { let n,ok=parse_int(s); if !ok || n< -500000 || n>500000 { return false; } b[i]=n; }
+	p.side=b[0]; p.first=b[1]; p.last=b[2]; p.fade=b[3]; p.pos=float3 { b[4] as f32,b[5] as f32,b[6] as f32 }*0.001; p.yaw=b[7] as real*0.1; p.floor=b[8]==1; p.weight=b[9]; p.lift=b[10]; b[8]>=0 && b[8]<=1 && fits(p)
+}
 var NOTICES Key[>..]=[]; var KEYS Key[>..]=[]; var VERSION= -1; var GAME=false; var CLOCK=0.0; var LIVE Play[>..]=[];
 var TARGET= -1; var TIME=0.0; var MUTED=false; var TEMP Key[>..]=[];
 fn suggest(t const byte[:]) int {
@@ -63,8 +73,13 @@ fn read(e const edit::Ent&) Key {
 	var k=Key { e.parent,v[0],v[1],float3 { v[2] as f32,v[3] as f32,v[4] as f32 },v[5],e.id,"" }; if edit::has(e.props[..],"cue") { let cue=edit::val(e.props[..],"cue"); if cue.len<=47 { k.cue=if cue.len==0 { "cue" } else { cue[..] }; } } if valid(k) { k } else { Key {} }
 }
 fn refresh() {
-	if VERSION==edit::SURFACES { return; } VERSION=edit::SURFACES; KEYS.clear(); NOTICES.clear();
-	for e in edit::E { if e.kind!=edit::RULE { continue; } let k=read(e); if k.role>=0 { KEYS.push(k); if k.cue.len>0 { NOTICES.push(k); } } }
+	if VERSION==edit::SURFACES { return; } VERSION=edit::SURFACES; KEYS.clear(); NOTICES.clear(); STEPS.clear();
+	for e in edit::E {
+		if e.kind!=edit::RULE { continue; }
+		if e.parent>=0 && edit::has(e.props[..],"foot") {
+			var p=Step { actor:e.parent,id:e.id }; if foot(edit::val(e.props[..],"foot")[..],p) { STEPS.push(p); if p.weight>0 { NOTICES.push(Key { actor:e.parent,role:5+p.side,frame:p.first,id:e.id }); } }
+		} else { let k=read(e); if k.role>=0 { KEYS.push(k); if k.cue.len>0 { NOTICES.push(k); } } }
+	}
 }
 fn locate(id int,role int,t int) int { refresh(); for k in KEYS { if k.actor==id && k.role==role && k.frame==t { return k.id; } } -1 }
 fn total(id int,role int= -1) int { refresh(); var n=0; for k in KEYS { if k.actor==id && (role<0 || role==k.role) { n+=1; } } n }
@@ -135,7 +150,8 @@ fn advance(now real) {
 		var hit=key.frame as real;
 		if before>origin && hit<=head+1.0e-9 { if mode!=0 { continue; } hit+=(1.0+floor((head-hit+1.0e-9)/len))*len; }
 		while hit<=tail+1.0e-9 {
-			let t=origin+hit/rate; let frame=takes::Sample { t,0,float4 { 0.0,0.0,0.0,0.0 },edit::E[i] }; takes::queue(key.actor,frame,start);
+			let t=origin+hit/rate; var source=edit::E[i]; if edit::has(source.props[..],"foot") { source.props=if key.role==5 { "cue:leftstep" } else { "cue:rightstep" }; }
+			let frame=takes::Sample { t,0,float4 { 0.0,0.0,0.0,0.0 },source }; takes::queue(key.actor,frame,start);
 			if mode!=0 { break; } hit+=len;
 		}
 	}
@@ -221,16 +237,21 @@ fn delta(p linalg::Quat,d linalg::Quat,q linalg::Quat) float3 {
 	let angles=edit::degrees(linalg::qmul(linalg::qmul(gait::conj(p),linalg::qmul(d,p)),q));
 	float3 { clamp(angles.x,-180.0,180.0),clamp(angles.y,-180.0,180.0),clamp(angles.z,-180.0,180.0) }
 }
-fn solve(s const Arm&,goal float3,out Key[>..]&) bool {
-	out.clear(); if !ik(s.role) { return false; }
+fn bend(s const Arm&,goal float3,guide float3) linalg::Quat,linalg::Quat,bool {
+	let one=linalg::quat_identity();
 	let ab=s.mid-s.root; let bc=s.tip-s.mid; let ac=s.tip-s.root; let d=goal-s.root;
-	let a=linalg::length3(ab); let b=linalg::length3(bc); if min(a,b)<0.0001 || linalg::length3(d)<0.0001 { return false; }
+	let a=linalg::length3(ab); let b=linalg::length3(bc); if min(a,b)<0.0001 || linalg::length3(d)<0.0001 { return one,one,false; }
 	let z=linalg::unit3(d); let len=clamp(linalg::length3(d),abs(a-b)+0.00001,a+b-0.00001); let x=(a*a-b*b+len*len)/(2.0*len); let y=sqrt(max(0.0,(a*a-x*x) as real)) as f32;
-	let u=linalg::unit3(ac); var pole=ab-u*linalg::dot3(ab,u);
+	let u=if linalg::length3(ac)>0.0001 { linalg::unit3(ac) } else { z }; var pole=ab-u*linalg::dot3(ab,u);
 	if linalg::length3(pole)<0.0001 { pole=linalg::qrotate(s.a,float3 { 0.0,0.0,if s.role<7 { 1.0 } else { -1.0 } }); }
-	pole=linalg::qrotate(arc(u,z),pole); pole=pole-z*linalg::dot3(pole,z);
+	pole=if linalg::length3(guide)>0.0001 { guide } else { linalg::qrotate(arc(u,z),pole) }; pole=pole-z*linalg::dot3(pole,z);
 	if linalg::length3(pole)<0.00001 { pole=linalg::cross3(z,if abs(z.x)<0.9 { float3 { 1.0,0.0,0.0 } } else { float3 { 0.0,1.0,0.0 } }); }
 	let elbow=z*x+linalg::unit3(pole)*y; let qa=arc(ab,elbow); let qb=arc(bc,linalg::qrotate(gait::conj(qa),z*len-elbow));
+	return qa,qb,true;
+}
+fn solve(s const Arm&,goal float3,out Key[>..]&) bool {
+	out.clear(); if !ik(s.role) { return false; }
+	let qa,qb,ok=bend(s,goal,float3 { 0.0,0.0,0.0 }); if !ok { return false; }
 	var m=sample(s.actor,s.role-4,s.frame as real); var n=sample(s.actor,s.role-2,s.frame as real);
 	m.rot=delta(s.a,qa,s.qa); n.rot=delta(s.b,qb,s.qb); if !valid(m) || !valid(n) { return false; }
 	out.push(m); out.push(n); true

@@ -157,12 +157,16 @@ fn sample(f const terrain::Field&,x real,z real) real {
 	if a+b<=1.0 { f.y[i] as real*(1.0-a-b)+h*a+k*b } else { f.y[i+n+1] as real*(a+b-1.0)+h*(1.0-b)+k*(1.0-a) }
 }
 fn locate(f const terrain::Field&,m gfx::mat4,cam edit::Cam,x real,y real) float3,bool {
-	let eye,dir=edit::ray(cam,x,y); let inv=linalg::inverse(m); let o=edit::xform(inv,eye,1.0); let d=edit::xform(inv,dir,0.0); var a=0.0; var b=1.0e7;
+	let eye,dir=edit::ray(cam,x,y); ray_field(f,m,eye,dir)
+}
+fn ray_field(f const terrain::Field&,m gfx::mat4,eye edit::R3,dir edit::R3) float3,bool {
+	let inv=linalg::inverse(m); let o=edit::xform(inv,eye,1.0); let d=edit::xform(inv,dir,0.0); var a=0.0; var b=1.0e7;
 	for k in 2 { let u=if k==0 { o.x } else { o.z }; let v=if k==0 { d.x } else { d.z };
 		if abs(v)<1.0e-12 { if abs(u)>0.5 { return float3 { 0.0,0.0,0.0 },false; } continue; }
 		let l=(-0.5-u)/v; let h=(0.5-u)/v; a=max(a,min(l,h)); b=min(b,max(l,h));
 	}
 	if b<=a { return float3 { 0.0,0.0,0.0 },false; }
+	if abs(d.x)<1.0e-12 && abs(d.z)<1.0e-12 && d.y< -1.0e-12 { let height=sample(f,o.x,o.z); return float3 { o.x as f32,height as f32,o.z as f32 },o.y>=height && (height-o.y)/d.y<=b; }
 	var prev=o.y+d.y*a-sample(f,o.x+d.x*a,o.z+d.z*a); let stride=f.cell*0.4/max(1.0e-12,max(abs(d.x),abs(d.z)));
 	while a<b {
 		let t=min(b,a+stride); let h=o.y+d.y*t-sample(f,o.x+d.x*t,o.z+d.z*t);

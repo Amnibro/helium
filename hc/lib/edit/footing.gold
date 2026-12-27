@@ -1,0 +1,207 @@
+use std
+into footing.amni
+```amni
+namespace footing;
+import std;
+import math;
+import gfx;
+import gfx.motion;
+import gfx.gltf;
+import gfx.linalg;
+import gfx.scene3d;
+import edit.scene;
+import edit.soil;
+import edit.gait;
+import edit.joints;
+import edit.travel;
+let UP=float3 { 0.0,1.0,0.0 };
+let DOWN=float3 { 0.0,-1.0,0.0 };
+let FRONT=float3 { 0.0,0.0,1.0 };
+let LIMIT=257;
+struct Surface { id int,kind int,m gfx::mat4,inv gfx::mat4,normal gfx::mat4,field int }
+struct Anchor { pos float3=travel::ZERO, normal float3=UP, turn linalg::Quat=linalg::quat_identity(), support int= -1, ok bool=false, weight f32=0.0, swing bool=false, key int= -1 }
+struct Leg { start float3=travel::ZERO, knee float3=travel::ZERO, foot float3=travel::ZERO, before float3=travel::ZERO, sole f32=0.0, goal Anchor=Anchor {}, error real=0.0 }
+struct Frame { actor int= -1, origin float3=travel::ZERO, facing linalg::Quat=linalg::quat_identity(), hip f32=0.0, legs Leg[2]=[Leg {};2] }
+var FLOORS Surface[>..]=[];
+var WATCH= -1; var POSE=Frame {}; var ENABLED=true; var DRAG=joints::Step {};
+fn word(p const joints::Step&) byte[>..] {
+	str("foot:",p.side,",",p.first,",",p.last,",",p.fade,",",round(p.pos.x as real*1000.0) as int,",",round(p.pos.y as real*1000.0) as int,",",round(p.pos.z as real*1000.0) as int,",",round(p.yaw*10.0) as int,",",if p.floor { 1 } else { 0 },",",p.weight,",",p.lift)
+}
+fn overlap(a const joints::Step&,b const joints::Step&) bool { a.side==b.side && a.first<=b.last && b.first<=a.last }
+fn read(id int,out joints::Step[>..]&) bool {
+	out.clear(); joints::refresh();
+	for p in joints::STEPS { if p.actor!=id { continue; } if out.len>=LIMIT { return false; }
+		for q in out { if overlap(p,q) { return false; } }
+		var i=out.len; out.push(p); while i>0 && out[i-1].first>p.first { out[i]=out[i-1]; i-=1; } out[i]=p;
+	} true
+}
+fn allowed(p const joints::Step&) bool {
+	if !joints::fits(p) || !joints::model(p.actor) || p.last>joints::options(p.actor).frames { return false; }
+	joints::refresh(); var found=p.id<0; var n=0;
+	for q in joints::STEPS { if q.actor!=p.actor { continue; } if q.id==p.id { found=true; } else { if overlap(p,q) { return false; } n+=1; } }
+	found && n<LIMIT
+}
+fn store(p const joints::Step&) int {
+	if !allowed(p) { return -1; }
+	let i=edit::idx(p.id); var e=if i>=0 { edit::E[i] } else { edit::ent(edit::RULE,edit::unique("Foot")[..]) };
+	if !edit::put(e,"foot",word(p)[..]) { return -1; } e.parent=p.actor;
+	if i>=0 && e.props[..]==edit::E[i].props[..] { return e.id; }
+	edit::begin(); if !edit::has(edit::E[edit::idx(p.actor)].props[..],"rig") && !joints::configure(p.actor,joints::options(p.actor)) { edit::commit(); return -1; }
+	if i<0 { e.id=edit::add(e); } else { edit::set(e); } edit::commit(); e.id
+}
+fn replace(id int,steps const joints::Step[:]) bool {
+	let frames=joints::options(id).frames;
+	if !joints::model(id) || steps.len>LIMIT { return false; }
+	for p,i in steps { if p.actor!=id || p.last>frames || !joints::fits(p) { return false; } for j in i { if overlap(p,steps[j]) { return false; } } }
+	var old joints::Step[>..]=[]; if !read(id,old) { return false; }
+	for q in old { let e=edit::E[edit::idx(q.id)]; if e.props[..]!=word(q)[..] { return false; } for child in edit::E { if child.parent==q.id { return false; } } }
+	edit::begin(); if steps.len>0 && !edit::has(edit::E[edit::idx(id)].props[..],"rig") && !joints::configure(id,joints::options(id)) { edit::commit(); return false; }
+	for p,i in steps { let _k=joints::subrule(id,if i<old.len { old[i].id } else { -1 },"Foot",word(p)[..]); }
+	for i in steps.len..old.len { edit::remove(old[i].id); } edit::commit(); true
+}
+fn deck(e const edit::Ent&,field int= -1) {
+	if e.kind!=edit::CUBE && e.kind!=edit::PLANE && e.kind!=edit::WEDGE && e.kind!=edit::CYLINDER && e.kind!=edit::TERRAIN { return; }
+	if edit::has(e.props[..],"ghost") || edit::has(e.props[..],"hide") || e.kind==edit::TERRAIN && field<0 { return; }
+	let m=edit::world(e.id); FLOORS.push(Surface { e.id,e.kind,m,linalg::inverse(m),linalg::normal_matrix(m),field });
+}
+fn probe(at float3,land const soil::Land[:],id int) Anchor {
+	var a=Anchor { pos:at }; let eye=at+UP*0.57; var best=1.31 as f32;
+	for s in FLOORS {
+		let o=linalg::point(s.inv,eye); let d=linalg::direction(s.inv,DOWN); var n=UP; var t=0.0 as f32;
+		if s.field>=0 {
+			if s.field>=land.len { continue; }
+			let pt,ok=soil::ray_field(land[s.field].f,s.m,edit::r3(eye),edit::r3(DOWN)); if !ok { continue; }
+			t=eye.y-linalg::point(s.m,pt).y;
+			let h=land[s.field].f.cell*0.07; let x=pt.x as real; let z=pt.z as real;
+			let dx=soil::sample(land[s.field].f,x-h,z)-soil::sample(land[s.field].f,x+h,z);
+			let dz=soil::sample(land[s.field].f,x,z-h)-soil::sample(land[s.field].f,x,z+h);
+			n=float3 { dx as f32,(2.0*h) as f32,dz as f32 };
+		} else {
+			if s.kind==edit::WEDGE { n=UP+FRONT; }
+			let denom=linalg::dot3(n,d); if denom>= -0.000001 { continue; }
+			let level=if s.kind==edit::PLANE || s.kind==edit::WEDGE { 0.0 as f32 } else { 0.5 as f32 };
+			t=(level-linalg::dot3(o,n))/denom; let q=o+d*t;
+			if abs(q.x)>0.50001 || abs(q.z)>0.50001 || s.kind==edit::CYLINDER && q.x*q.x+q.z*q.z>0.25 { continue; }
+		}
+		if t<0.0 || t>=best || s.id==id || edit::under(s.id,id) { continue; } let up=linalg::unit3(linalg::direction(s.normal,n)); if up.y<0.55 { continue; }
+		best=t; a.pos=eye+DOWN*t; a.ok=true; a.support=s.id; a.normal=up;
+	} a
+}
+fn base(id int,m gfx::mat4,t real) Frame {
+	var pose=Frame { actor:id,origin:float3 { m.c3.x,m.c3.y,m.c3.z },facing:joints::rotation(m) }; var p=travel::Knot {};
+	if travel::preview(id) && !travel::INPLACE { p=travel::sample(travel::EDIT.keys[..],t); }
+	if joints::GAME { let i=travel::index(id); if i>=0 { p=travel::sample(travel::LIVE[i].keys[..],t); } }
+	pose.facing=linalg::qmul(pose.facing,gait::spin(1,-p.yaw)); pose.origin=pose.origin-linalg::qrotate(pose.facing,p.pos); pose
+}
+fn point(f const Frame&,loc float3) float3 { f.origin+linalg::qrotate(f.facing,loc) }
+fn local(f const Frame&,p float3) float3 { linalg::qrotate(gait::conj(f.facing),p-f.origin) }
+fn anchor(p const joints::Step&,f const Frame&,land const soil::Land[:]) Anchor {
+	let pos=point(f,p.pos); var a=if p.floor { probe(pos,land,p.actor) } else { Anchor { pos:pos,ok:true } };
+	a.key=p.id; a.turn=linalg::qmul(joints::arc(UP,a.normal),linalg::qmul(f.facing,gait::spin(1,p.yaw))); a.weight=if a.ok { p.weight as f32*0.01 } else { 0.0 as f32 }; a
+}
+fn smooth(x real) f32 { let u=clamp(x,0.0,1.0); (u*u*(3.0-2.0*u)) as f32 }
+fn arc(from float3,to float3,u real,lift int) float3 {
+	let t=smooth(u); from*(1.0-t)+to*t+UP*(lift as real*0.001*4.0*u*(1.0-u)) as f32
+}
+fn sample(side int,t real,f const Frame&,land const soil::Land[:]) Anchor {
+	var left=joints::Step {}; var right=joints::Step {}; let end=joints::options(f.actor).frames;
+	for key in joints::STEPS { if key.actor!=f.actor { continue; } let p=if DRAG.id==key.id && !joints::GAME { DRAG } else { key };
+		if p.side!=side || p.first>end || p.weight==0 { continue; }
+		if t>=p.first as real && t<=p.last as real { return anchor(p,f,land); }
+		if t>p.last as real && (left.id<0 || p.last>left.last) { left=p; }
+		if t<p.first as real && (right.id<0 || p.first<right.first) { right=p; }
+	}
+	if left.id>=0 && right.id>=0 && left.lift>0 {
+		let u=(t-left.last as real)/(right.first-left.last) as real; let b=smooth(u); let c=1.0 as f32-b;
+		var a=anchor(left,f,land); let next=anchor(right,f,land); a.swing=true;
+		if !a.ok || !next.ok { a.weight=0.0; a.ok=false; return a; }
+		a.pos=arc(a.pos,next.pos,u,left.lift);
+		a.weight=a.weight*c+next.weight*b; a.normal=linalg::unit3(a.normal*c+next.normal*b); a.turn=linalg::qslerp(a.turn,next.turn,b); return a;
+	}
+	var a=Anchor {};
+	if left.id>=0 && left.fade>0 && t<(left.last+left.fade) as real { a=anchor(left,f,land); a.weight*=smooth(1.0-(t-left.last as real)/left.fade as real); }
+	if right.id>=0 && right.fade>0 && t>(right.first-right.fade) as real {
+		var b=anchor(right,f,land); b.weight*=smooth(1.0-(right.first as real-t)/right.fade as real); if b.weight>a.weight { a=b; }
+	} a
+}
+fn target(l const Leg&) float3 { l.goal.pos+l.goal.normal*l.sole }
+fn parent(item int,node int) gfx::mat4 { let p=gltf::nodes[node].parent; if p<0 { s3d::items[item].place } else { motion::world[p] } }
+fn rotate(item int,node int,d linalg::Quat) {
+	let q=joints::rotation(parent(item,node)); let local_turn=linalg::qmul(gait::conj(q),linalg::qmul(d,q));
+	s3d::set_node(item,node,motion::pose_t[node],linalg::qnorm(linalg::qmul(local_turn,motion::pose_r[node])),motion::pose_s[node]);
+}
+fn leg(item int,g const gait::Rig&,side int,l const Leg&) {
+	let w=l.goal.weight; if w<=0.0 { return; }
+	let a=g.node[1+side]; let b=g.node[3+side]; let c=g.node[5+side];
+	let chain=joints::Arm { root:gait::at(a),mid:gait::at(b),tip:gait::at(c),.. };
+	let aim=chain.tip+(target(l)-chain.tip)*w;
+	let da,db,ok=joints::bend(chain,aim,linalg::qrotate(l.goal.turn,FRONT)); if !ok { return; }
+	let rest=linalg::qmul(g.q[5+side],g.r[5+side]); let original=joints::rotation(motion::world[c]);
+	let end=linalg::qslerp(original,linalg::qmul(l.goal.turn,rest),w);
+	let dc=linalg::qmul(gait::conj(linalg::qmul(da,db)),linalg::qmul(end,gait::conj(original)));
+	rotate(item,a,da); rotate(item,b,db); rotate(item,c,dc);
+}
+fn render(item int,id int,wall real,land const soil::Land[:]) {
+	let watch= !joints::GAME && WATCH==id; var active=false;
+	for p in joints::STEPS { if p.actor==id { active=true; break; } }
+	if !active && !watch { return; }
+	let r=gait::rig(s3d::items[item].asset); if r<0 { return; }
+	let g=gait::RIGS[r]; let m=s3d::items[item].place; let scale=linalg::length3(linalg::direction(m,UP));
+	let opt=joints::options(id); var t=joints::cursor(id,opt,wall);
+	if t<0.0 { let _start,mode=joints::state(id,opt); if mode!=2 { return; } t=0.0; }
+	var f=base(id,m,t); s3d::pose(item); let lo,_hi=edit::box(edit::idx(id)); let apply= !watch || ENABLED;
+	var down=0.0 as f32; var any=false;
+	for side in 2 {
+		let h=gait::at(g.node[1+side]); let k=gait::at(g.node[3+side]); let foot=gait::at(g.node[5+side]); let sole=clamp(g.sole[side]-lo.y,0.017,0.31)*scale;
+		let q=sample(side,t,f,land); let l=Leg { start:h,knee:k,foot:foot,before:foot,sole:sole,goal:q }; f.legs[side]=l;
+		if !apply || q.weight<=0.0 { continue; } any=true;
+		let d=target(l)-h; let span=linalg::length3(h-k)+linalg::length3(foot-k)-0.003*scale;
+		let reach=sqrt(max(0.0,(span*span-d.x*d.x-d.z*d.z) as real)) as f32;
+		down=min(down,min(0.0 as f32,d.y+reach)*q.weight);
+	}
+	if any {
+		f.hip=max(-0.29*scale,down);
+		if f.hip< -0.00001 {
+			let n=g.node[0]; let shift=linalg::direction(linalg::inverse(parent(item,n)),UP*f.hip);
+			s3d::set_node(item,n,motion::pose_t[n]+shift,motion::pose_r[n],motion::pose_s[n]); s3d::pose(item);
+		}
+		for side in 2 { leg(item,g,side,f.legs[side]); }
+		s3d::pose(item);
+	}
+	for side in 2 {
+		f.legs[side].start=gait::at(g.node[1+side]); f.legs[side].knee=gait::at(g.node[3+side]); f.legs[side].foot=gait::at(g.node[5+side]);
+		if f.legs[side].goal.ok { f.legs[side].error=gait::mag(target(f.legs[side])-f.legs[side].foot); }
+	}
+	if watch { POSE=f; }
+}
+fn treads(r const travel::Route&,f const Frame&,end int,land const soil::Land[:],times int[>..]&) bool {
+	times.clear(); if r.keys.len<2 || end<10 || f.actor!=r.actor { return false; }
+	var at= -1; var start=0;
+	for t in end+1 {
+		let a=probe(point(f,travel::sample(r.keys[..],t as real).pos),land,r.actor);
+		if !a.ok { times.clear(); return false; }
+		if a.support!=at {
+			if at>=0 { times.push(if start==0 { 0 } else { (start+t)/2 }); }
+			at=a.support; start=t;
+		}
+	}
+	times.push(end); if times.len<3 || times.len>32 { times.clear(); return false; }
+	for i in 1..times.len { if times[i]-times[i-1]<5 { times.clear(); return false; } } true
+}
+fn layout(r const travel::Route&,times const int[:],lead int,width real,lift real,steps joints::Step[>..]&) bool {
+	steps.clear(); let count=times.len-1; if r.keys.len<2 || count<2 || count>31 || times[0]!=0 { return false; }
+	for t,i in times {
+		if i>0 && t-times[i-1]<5 { steps.clear(); return false; }
+		let q=travel::sample(r.keys[..],t as real); let side=(i+1+lead)%2;
+		for s in 2 {
+			if s!=side && i>0 && i<count { continue; }
+			let start=if i==0 { 0 } else if s!=side { t-1 } else { t-round((t-times[i-1]) as real*0.2) as int };
+			let last=if i==count { t } else if i==0 && s!=side { 1 } else { t+round((times[i+1]-t) as real*0.57) as int };
+			let offset=float3 { (if s==0 { width } else { -width }) as f32,0.0,-0.037 };
+			let pos=q.pos+travel::spin(q.yaw,offset);
+			let p=joints::Step { actor:r.actor,side:s,first:start,last:last,pos:pos,yaw:q.yaw,lift:round(lift*1000.0) as int };
+			if !joints::fits(p) { steps.clear(); return false; } steps.push(p);
+		}
+	} true
+}
+```
