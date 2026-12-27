@@ -1,0 +1,106 @@
+import std;
+import math;
+import edit.scene;
+import edit.wires;
+namespace pins;
+let EVENT=0; let ACTION=1; let BRANCH=2; let DELAY=3; let ONCE=4; let WRITE=5; let BUMP=6; let PRINT=7; let READ=8; let NUMBER=9; let ADD=10; let SUB=11; let MUL=12; let DIV=13; let MINIMUM=14; let MAXIMUM=15; let CMP=16; let AND=17; let OR=18; let NOT=19;
+let LABEL=["Event","Action","Branch","Delay","Do once","Set variable","Increment","Print value","Read value","Number","Add","Subtract","Multiply","Divide","Minimum","Maximum","Compare","And","Or","Not"];
+let DEFAULT=["","say=Ready","score>=3","","","score","score","Score","score","","","","","","","",">=","","",""];
+let OPS=[">=","<=","==","!=",">","<"];
+let LIMIT=127; let EXEC=1; let VALUE=2; let FLAG=3;
+let GUIDE="flow <actor> <event> [add <kind> | link <from> <out> <to> <in> | drop <node> | arrange]";
+struct Node { kind int= -1, x int=0, y int=0, next int= -1, alt int= -1, a int= -1, b int= -1, u real=1.0, v real=1.0, arg byte[..321]="" }
+struct Graph { id int= -1, key byte[..64]="", prefix byte[..321]="", nodes Node[>..]=[] }
+fn output(k int) int { if k<READ { EXEC } else if k<CMP { VALUE } else { FLAG } }
+fn input(k int,slot int) int {
+	if slot==0 { return if k>EVENT && k<READ { EXEC } else { 0 }; }
+	if slot==1 && (k==BRANCH || k==DELAY || k==WRITE || k==BUMP || k==PRINT) { return if k==BRANCH { FLAG } else { VALUE }; }
+	if k>=ADD && (slot==1 || slot==2 && k!=NOT) { if k>CMP { FLAG } else { VALUE } } else { 0 }
+}
+fn make(k int) Node { var n=Node { kind:k }; if k>=0 && k<LABEL.len { n.arg=DEFAULT[k]; } if k==CMP { n.v=3.0; } n }
+fn ref(n const Node&,p int) int { if p==0 { n.next } else if p==1 { n.alt } else if p==2 { n.a } else { n.b } }
+fn assign(n Node&,p int,v int) { if p==0 { n.next=v; } else if p==1 { n.alt=v; } else if p==2 { n.a=v; } else { n.b=v; } }
+fn fits(g const Graph&,src int,out int,dst int,slot int) bool {
+	if src<0 || dst<1 || src==dst || src>=g.nodes.len || dst>=g.nodes.len || out<0 || out>1 || out==1 && g.nodes[src].kind!=BRANCH { return false; }
+	output(g.nodes[src].kind)==input(g.nodes[dst].kind,slot)
+}
+fn safe(t const byte[:]) bool { for c in t { if c<32 || c==34 { return false; } } true }
+fn prefix(t const byte[:]) bool { if !safe(t) || contains(t,";") { return false; } var depth=0; for c in t { if c==40 { depth+=1; } if c==41 { depth-=1; } if depth<0 { return false; } } depth==0 }
+fn variable(t const byte[:]) bool { if t.len<1 || t.len>32 { return false; } for c,i in t { if !(c>=65 && c<=90 || c>=97 && c<=122 || c==95 || i>0 && c>=48 && c<=57) { return false; } } true }
+fn valid(n const Node&) bool {
+	let k=n.kind; let s=n.arg[..]; if k<0 || k>=LABEL.len || abs(n.x as real)>1000000.0 || abs(n.y as real)>1000000.0 || !(abs(n.u)<=1000000.0 && abs(n.v)<=1000000.0) || !safe(s) { return false; }
+	if k==CMP { for op in OPS { if s==op { return true; } } return false; }
+	if k==WRITE || k==BUMP { return variable(s); }
+	if k==ACTION { return trim(s).len>0 && s!="else" && s!="once" && s!="@flow" && !starts_with(s,"?") && !starts_with(s,"wait=") && !contains(s,";"); }
+	(k!=BRANCH && k!=READ || trim(s).len>0) && !contains(s,";")
+}
+fn ranks(g const Graph&,rank int[>..]&) bool {
+	let count=g.nodes.len; if count<1 || count>LIMIT || !wires::trigger(g.key[..]) || !safe(g.key[..]) || contains(g.key[..]," ") || contains(g.key[..],":") || !prefix(g.prefix[..]) || contains(g.key[..],";") || (g.key[..]=="when" || g.key[..]=="every")!=(g.prefix.len>0) { return false; }
+	rank.clear(); rank.resize(count,0);
+	for n,i in g.nodes { if !valid(n) || (n.kind==EVENT)!=(i==0) { return false; } for p in 4 { let j=ref(n,p); if j== -1 { continue; } if !(if p<2 { fits(g,i,p,j,0) } else { fits(g,j,0,i,p-1) }) { return false; } } }
+	for pass in count { var changed=false; for n,i in g.nodes { for p in 4 { let j=ref(n,p); if j<0 { continue; } let src=if p<2 { i } else { j }; let dst=if p<2 { j } else { i }; if rank[dst]<=rank[src] { rank[dst]=rank[src]+1; changed=true; } } } if !changed { return true; } }
+	false
+}
+fn check(g const Graph&) bool { var levels int[>..]=[]; ranks(g,levels) }
+fn arrange(g Graph&) bool {
+	var r int[>..]=[]; if !ranks(g,r) { return false; } var rows int[>..]=[]; rows.resize(r.len,0);
+	for pass in 2 { for k,i in r { if (g.nodes[i].kind>=READ)!=(pass==1) { continue; } g.nodes[i].x=k*271; g.nodes[i].y=rows[k]*151; rows[k]+=1; } } true
+}
+fn link(g Graph&,src int,out int,dst int,slot int) bool {
+	if !fits(g,src,out,dst,slot) { return false; }
+	let i=if slot==0 { src } else { dst }; let p=if slot==0 { out } else { slot+1 }; let old=ref(g.nodes[i],p); assign(g.nodes[i],p,if slot==0 { dst } else { src });
+	if check(g) { return true; } assign(g.nodes[i],p,old); false
+}
+fn erase(g Graph&,at int) bool {
+	if at<=0 || at>=g.nodes.len { return false; }
+	for i in at..g.nodes.len-1 { g.nodes[i]=g.nodes[i+1]; } g.nodes.pop();
+	for i in g.nodes.len { for p in 4 { let j=ref(g.nodes[i],p); if j>=at { assign(g.nodes[i],p,if j==at { -1 } else { j-1 }); } } } true
+}
+fn expand(f const wires::Flow&,id int,g Graph&) bool {
+	if !wires::valid(f) || f.prefix.len>321 { return false; } g.nodes.clear(); g.id=id; g.key=f.event; g.prefix=f.prefix[..]; g.nodes.push(make(EVENT)); var tail=0; var split_at= -1;
+	for w in f.nodes {
+		let s=trim(w[..]); if s.len==0 { continue; } if s=="else" { split_at=g.nodes.len; tail= -1; continue; }
+		if s.len>321 || g.nodes.len>=LIMIT { return false; } var n=make(ACTION); n.arg=s;
+		if starts_with(s,"?") { n=make(BRANCH); n.arg=s[1..]; } else if s=="once" { n=make(ONCE); } else if starts_with(s,"wait=") { n=make(DELAY); let x,ok=parse_flt(s[5..]); if ok { n.u=x; } else { n.arg=s[5..]; } } else if starts_with(s,"score+") || starts_with(s,"score=") { let x,ok=parse_flt(s[6..]); if ok { n=make(if s[5]==43 { BUMP } else { WRITE }); n.u=x; } }
+		if tail>=0 { g.nodes[tail].next=g.nodes.len; } tail=g.nodes.len; g.nodes.push(n);
+	}
+	if split_at>0 && split_at<g.nodes.len { for i in split_at { if g.nodes[i].kind==BRANCH { g.nodes[i].alt=split_at; } } }
+	arrange(g)
+}
+fn expanded(e const edit::Ent&,key const byte[:]) bool { let s=edit::val(e.props[..],key); s[..]=="@flow" || (key=="when" || key=="every") && ends_with(s[..],";@flow") }
+fn mine(e const edit::Ent&,id int,key const byte[:]) bool { e.parent==id && e.kind==edit::RULE && edit::val(e.props[..],"flow")[..]==key }
+fn encode(n const Node&,i int,key const byte[:],position bool=true) byte[>..] {
+	var t=str("flow:",key," card:",i,",",n.kind,",",if position { n.x } else { 0 },",",if position { n.y } else { 0 },",",n.next,",",n.alt,",",n.a,",",n.b,","); edit::short(t,n.u); t.push(44); edit::short(t,n.v); if n.arg.len>0 { t.append(str(" arg:\"",n.arg[..],"\"")); } t
+}
+fn decode(e const edit::Ent&,n Node&) int {
+	let t=edit::val(e.props[..],"card"); let vals=split(t[..],44); if vals.len!=10 { return -1; } var a int[>..]=[];
+	for i in 8 { let x,ok=parse_int(vals[i]); if !ok { return -1; } a.push(x); }
+	let u,ok=parse_flt(vals[8]); let v,ok2=parse_flt(vals[9]); let arg=edit::val(e.props[..],"arg"); if !ok || !ok2 || arg.len>321 { return -1; }
+	n=Node { kind:a[1],x:a[2],y:a[3],next:a[4],alt:a[5],a:a[6],b:a[7],u:u,v:v }; n.arg=arg[..]; a[0]
+}
+fn read(id int,key const byte[:],g Graph&) bool {
+	let i=edit::idx(id); if i<0 || key.len>64 || !expanded(edit::E[i],key) { return false; }
+	var f=wires::Flow {}; wires::read(edit::E[i],key,f); if f.nodes.len!=1 || f.nodes[0][..]!="@flow" || f.prefix.len>321 { return false; }
+	g.id=id; g.key=key; g.prefix=f.prefix[..]; g.nodes.clear();
+	for e in edit::E { if !mine(e,id,key) { continue; } var n=Node {}; let j=decode(e,n); if j<0 || j>=LIMIT { return false; } if j>=g.nodes.len { g.nodes.resize(j+1,Node {}); } if g.nodes[j].kind>=0 { return false; } g.nodes[j]=n; }
+	check(g)
+}
+fn save(g const Graph&) bool {
+	let i=edit::idx(g.id); if i<0 || !check(g) { return false; } var e=edit::E[i]; let tk=str(g.key[..],":\"",g.prefix[..],if g.prefix.len>0 { ";" } else { "" },"@flow\""); let a,b=edit::span(e.props[..],g.key[..]); if a<0 { if !edit::put(e,g.key[..],tk[..]) { return false; } } else { let props=str(e.props[..a],tk[..],e.props[b..]); if props.len>480 { return false; } e.props=props[..]; }
+	var rows int[>..]=[]; for r in edit::E { if mine(r,g.id,g.key[..]) { rows.push(r.id); } }
+	var tokens byte[..480][>..]=[]; for n,j in g.nodes { let raw=encode(n,j,g.key[..]); if raw.len>480 { return false; } var token byte[..480]; token=raw[..]; tokens.push(token); }
+	edit::begin(); if e.props[..]!=edit::E[i].props[..] { edit::set(e); }
+	for t,k in tokens { if k<rows.len { var r=edit::E[edit::idx(rows[k])]; if r.props[..]!=t[..] { r.props=t; edit::set(r); } } else { let name=edit::unique("FlowNode"); var r=edit::shape(edit::RULE,name[..]); r.parent=g.id; r.props=t; let _id=edit::add(r); } }
+	if rows.len>tokens.len { for j in tokens.len..rows.len { edit::remove(rows[j]); } }
+	edit::commit(); true
+}
+fn prune(before const edit::Ent&,after const edit::Ent&) {
+	if !contains(before.props[..],"@flow") || before.props[..]==after.props[..] { return; }
+	var keys byte[..64][>..]=[]; wires::events(before,keys); var cut int[>..]=[];
+	for key in keys { if expanded(before,key[..]) && !expanded(after,key[..]) { for row in edit::E { if mine(row,before.id,key[..]) { cut.push(row.id); } } } }
+	for id in cut { edit::remove(id); }
+}
+fn clear(id int,key const byte[:]) bool {
+	let i=edit::idx(id); if i<0 { return false; } let before=edit::E[i]; var e=before; if !expanded(e,key) || !edit::put(e,key,"") { return false; } edit::begin(); edit::set(e); prune(before,e); edit::commit(); true
+}
+fn convert(id int,f const wires::Flow&) bool { var g=Graph {}; expand(f,id,g) && save(g) }

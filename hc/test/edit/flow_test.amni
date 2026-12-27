@@ -1,0 +1,92 @@
+import std;
+import os;
+import math;
+import gfx;
+import edit.scene;
+import edit.lang;
+import edit.wires;
+import edit.idea;
+import edit.pins;
+import edit.play;
+import edit.view;
+var CAM=edit::Cam { eye:float3 { 0.0,1.7,3.51 },target:float3 { 0.0,1.41,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var SEL= -1;
+fn check(ok bool,msg const byte[:]) { if !ok { print("FAIL ",msg," ",lang::ERR[..]); exit(1); } print("PASS ",msg); }
+fn local() {
+	var e=edit::shape(edit::CUBE,"Chip"); var g=pins::Graph {}; var f=wires::Flow {}; let begin=time_ns(); var n=0;
+	for j in 10000 { let t=idea::draft("Press F to win after 5 points","touch"); e.props=t[..]; wires::read(e,"key.F",f); if pins::expand(f,1,g) && g.nodes.len==6 && g.nodes[3].alt==5 { n+=1; } }
+	let elapsed=time_ns()-begin; check(n==10000,"local draft to graph"); print(n," offline draft conversions, ",elapsed/10000," ns per draft and layout");
+}
+fn compact() {
+	check(lang::load_text("+ cube Box key.F:\"score+1;?score>=2;wait=.1;once;wins+1;else;miss+1\" every:\".25;clock+1\" when:\"score>=2;ready+1\""),"load compact events");
+	let id=edit::E[0].id; let before=edit::E[0].props; var g=pins::Graph {};
+	check(lang::exec("flow Box key.F",CAM,SEL) && pins::read(id,"key.F",g),"expand compact event");
+	check(g.nodes.len==7 && g.nodes[2].alt==6 && g.nodes[5].next<0 && g.nodes[3].kind==pins::DELAY && g.nodes[4].kind==pins::ONCE,"preserve branch, delay and once");
+	check(edit::undo() && edit::E.len==1 && edit::E[0].props[..]==before[..],"undo complete conversion");
+	check(edit::redo() && pins::read(id,"key.F",g),"redo graph"); check(lang::exec("flow Box when",CAM,SEL) && lang::exec("flow Box every",CAM,SEL),"expand condition and interval");
+	check(pins::read(id,"when",g) && g.prefix[..]=="score>=2" && pins::read(id,"every",g) && g.prefix[..]==".25","event prefixes");
+	check(lang::exec("flow Box key.R add 6",CAM,SEL) && lang::exec("flow Box key.R link 0 0 1 0",CAM,SEL),"author new graph with commands");
+	check(!lang::exec("flow Box key.R link 0 0 1 1",CAM,SEL),"reject invalid command"); lang::ERR.clear();
+	play::watch(id,"key.F"); play::start(CAM,""); play::press("F"); check(lang::get("miss")==1.0 && lang::get("wins")==0.0,"false route");
+	play::press("F"); play::step(0.05); check(lang::get("ready")==1.0 && lang::get("wins")==0.0,"when edge while waiting");
+	play::step(0.09); check(lang::get("wins")==1.0 && play::TRACE.len==6 && play::TRACE[5].at>=0.1,"trace resumes after delay");
+	play::press("F"); play::step(0.09); play::step(0.07); check(lang::get("wins")==1.0 && lang::get("clock")==1.0 && play::TRACE[4].alt,"once and interval");
+	play::press("R"); check(lang::get("score")==4.0,"second event on same actor"); play::stop();
+	play::start(CAM,""); play::press("F"); play::press("F"); play::step(0.09); play::step(0.07); check(lang::get("wins")==1.0,"once resets on restart"); play::stop();
+	check(lang::exec("flow Box key.R drop 1",CAM,SEL) && pins::read(id,"key.R",g) && g.nodes.len==1,"drop node and clear incoming edges");
+}
+fn compute() {
+	check(lang::load_text("+ cube Box"),"empty actor"); let id=edit::E[0].id; var g=pins::Graph { id:id,key:"key.F" };
+	for k in [pins::EVENT,pins::WRITE,pins::BUMP,pins::READ,pins::NUMBER,pins::MUL,pins::ADD,pins::CMP,pins::NOT,pins::BRANCH,pins::PRINT] { g.nodes.push(pins::make(k)); }
+	g.nodes[1].u=3.0; g.nodes[4].u=2.0; g.nodes[7].v=11.0;
+	check(pins::link(g,0,0,1,0) && pins::link(g,1,0,2,0) && pins::link(g,2,0,9,0) && pins::link(g,9,0,10,0) && pins::link(g,9,1,10,0),"branches rejoin");
+	check(pins::link(g,3,0,5,1) && pins::link(g,4,0,5,2) && pins::link(g,5,0,6,1) && pins::link(g,4,0,6,2) && pins::link(g,6,0,2,1),"arithmetic with fan out");
+	check(pins::link(g,3,0,7,1) && pins::link(g,7,0,8,1) && pins::link(g,8,0,9,1) && pins::link(g,3,0,10,1),"typed branch");
+	check(!pins::link(g,6,0,5,1) && g.nodes[5].a==3,"reject data cycle and preserve connection");
+	check(!pins::link(g,9,1,1,0) && g.nodes[9].alt==10,"reject control cycle and preserve connection");
+	check(!pins::link(g,8,0,10,1) && !pins::link(g,1,1,2,0) && !pins::link(g,5,0,9,1),"reject mismatched types and missing ports");
+	check(pins::arrange(g) && g.nodes[5].x<g.nodes[6].x && pins::save(g),"layout math graph");
+	play::watch(id,"key.F"); play::start(CAM,""); play::press("F"); check(lang::get("score")==11.0,"evaluate increment"); var seen=0; var branch=false;
+	for visit in play::TRACE { if visit.node==3 { seen+=1; } if visit.node==9 { branch=visit.alt; } } check(seen==3 && branch,"recompute reads after writes");
+	check(play::TRACE[play::TRACE.len-1].value==11.0,"print current value"); play::stop();
+	check(pins::erase(g,4) && g.nodes[4].b<0 && g.nodes[5].b<0 && g.nodes[2].a==5 && pins::save(g),"remap and disconnect");
+	let keep=edit::CUR; g.nodes[0].next=500; check(!pins::save(g) && edit::CUR==keep && pins::read(id,"key.F",g),"invalid graph cannot touch document");
+	g.nodes[1].arg="invalid variable"; check(!pins::save(g),"reject invalid variable"); let cloned=lang::copy_tree(id,-1,"Copy");
+	check(pins::read(cloned,"key.F",g) && g.nodes.len==10,"cloned graph"); edit::remove(id); check(edit::E.len==11 && pins::read(cloned,"key.F",g),"independent actor ownership");
+}
+fn guardrails() {
+	check(lang::load_text("+ cube Box key.F:\"score+1;?score>1;?score<5;win=Power on;else;say=Hold\" key.R:\"score=0\""),"chained conditions"); let id=edit::E[0].id; var g=pins::Graph {};
+	check(lang::exec("flow Box key.F",CAM,SEL) && pins::read(id,"key.F",g) && g.nodes[2].alt==5 && g.nodes[3].alt==5,"both guards share fallback");
+	check(starts_with(edit::E[0].props[..],"key.F:") && g.nodes[4].arg[..]=="win=Power on","retain event order and spaces");
+	let before=edit::CUR; check(pins::save(g) && edit::CUR==before,"saving unchanged graph leaves undo history alone");
+	check(pins::clear(id,"key.F") && edit::E.len==1 && edit::has(edit::E[0].props[..],"key.R") && edit::undo() && pins::read(id,"key.F",g),"remove a graph and undo");
+	check(lang::exec("= Box key.F:\"score+3\"",CAM,SEL) && edit::E.len==1 && edit::undo() && pins::read(id,"key.F",g),"replacing a graph removes its children atomically");
+	let duplicate=edit::E[1]; let copy=lang::copy_tree(duplicate.id,id,"Clash"); check(!pins::read(id,"key.F",g),"duplicate node ids are invalid"); edit::remove(copy);
+	edit::remove(duplicate.id); check(!pins::read(id,"key.F",g) && edit::undo() && pins::read(id,"key.F",g),"missing nodes are invalid");
+	g.nodes[1].arg="broken\nline"; check(!pins::save(g),"reject embedded newline"); g.nodes[1]=pins::make(pins::BUMP); g.nodes[1].arg="score"; g.nodes[1].next=2;
+	g.nodes[1].x=2000001; check(!pins::save(g),"reject out-of-range positions"); g.nodes[1].x=0;
+	g.key="every"; g.prefix="max(2,1"; check(!pins::save(g),"reject broken interval"); g.prefix="2"; check(pins::save(g) && pins::read(id,"every",g),"assign another event");
+	var f=wires::Flow { event:"key.F" }; check(wires::insert(f,0,"score+1") && pins::convert(id,f) && pins::read(id,"key.F",g) && g.nodes.len==2 && edit::E.len==9,"replace graph with shorter draft");
+	check(edit::undo() && pins::read(id,"key.F",g) && g.nodes.len==6,"restore previous graph after shortening");
+}
+fn operators() {
+	check(lang::load_text("+ cube Box"),"math actor"); var g=pins::Graph { id:edit::E[0].id,key:"key.F" };
+	for k in [pins::EVENT,pins::WRITE,pins::SUB,pins::DIV,pins::MAXIMUM,pins::MINIMUM,pins::CMP,pins::CMP,pins::AND,pins::OR,pins::BRANCH,pins::ACTION] { g.nodes.push(pins::make(k)); }
+	g.nodes[2].u=17.0; g.nodes[2].v=3.0; g.nodes[3].v=2.0; g.nodes[4].v=5.0; g.nodes[5].v=11.0; g.nodes[6].v=7.0; g.nodes[7].arg="!="; g.nodes[7].v=0.0; g.nodes[9].v=0.0; g.nodes[11].arg="done+1";
+	for j in 2..5 { check(pins::link(g,j,0,j+1,1),"link arithmetic"); }
+	check(pins::link(g,5,0,1,1) && pins::link(g,5,0,6,1) && pins::link(g,5,0,7,1),"use one result three times");
+	check(pins::link(g,6,0,8,1) && pins::link(g,7,0,8,2) && pins::link(g,8,0,9,1) && pins::link(g,9,0,10,1),"nested boolean operators");
+	check(pins::link(g,0,0,1,0) && pins::link(g,1,0,10,0) && pins::link(g,10,0,11,0) && pins::save(g),"save composite graph");
+	play::watch(g.id,"key.F"); play::start(CAM,""); play::press("F"); check(lang::get("score")==7.0 && lang::get("done")==1.0,"arithmetic into branch"); var uses=0; for s in play::TRACE { if s.node==2 { uses+=1; } } check(uses==2,"cache shared input once per step"); play::stop();
+	g.nodes[3].v=0.0; check(pins::save(g) && play::SHAPE!=play::signature(g),"editing literals invalidates old trace"); play::start(CAM,""); play::press("F"); check(lang::get("score")==5.0 && lang::get("done")==0.0,"safe divide by zero"); play::stop();
+}
+fn main() {
+	local(); var path byte[>..]=[]; if arg_count()>1 { arg(1,path); } if path[..]=="offline" { return; } var scene byte[>..]=[]; if arg_count()>2 { arg(2,scene); }
+	check(gfx::open_headless(71,71),"headless device"); editview::sky(); editview::size(917,553); play::SHUT=true; compact(); compute(); guardrails(); operators();
+	check(lang::load_file(scene[..]),"Power scene"); var g=pins::Graph {}; let id=edit::E[edit::find_name("Core")].id; check(pins::read(id,"key.F",g) && g.nodes.len==8,"read reactor");
+	let tag=play::signature(g); g.nodes[0].x= -179; check(pins::save(g) && tag==play::signature(g),"layout preserves trace");
+	check(lang::save_file(path[..]) && lang::load_file(path[..]),"round trip forge"); let actor=edit::E[edit::find_name("Core")].id; check(pins::read(actor,"key.F",g) && g.nodes[0].x== -179 && play::signature(g)==tag,"round trip positions and topology");
+	play::watch(actor,"key.F"); play::start(CAM,scene[..]); play::press("F"); play::press("F"); play::press("F"); check(!play::WON && lang::get("score")==6.0 && play::TRACE[play::TRACE.len-1].node==4,"overshoot takes false path");
+	play::press("R"); play::press("R"); play::press("R"); play::press("F"); check(play::WON && play::POINTS==5.0 && play::TRACE[play::TRACE.len-1].node==3,"vent and charge to win"); play::stop();
+	check(play::TRACE.len==7 && play::SHAPE==tag && play::FIRED==4,"trace survives stop"); editview::reset(); gfx::close();
+}

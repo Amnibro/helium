@@ -9,6 +9,7 @@ import edit.spline;
 import edit.studio;
 import edit.library;
 import edit.wires;
+import edit.pins;
 import edit.takes;
 namespace desk;
 let LEVEL = 0; let LOGIC = 1; let MATERIAL = 2; let SEQUENCE = 3; let STORY = 4; let TERRAIN=5; let HUD=6; let GROVE=7; let VFX=8; let RIG=9;
@@ -60,7 +61,7 @@ fn mesh(e const edit::Ent&) bool { edit::solid(e.kind) || e.kind == edit::MODEL 
 fn candidate(mode int,sel int) int {
 	let k = edit::idx(sel); if k >= 0 && (mode==LOGIC && !edit::note(edit::E[k].kind) || mode==MATERIAL && mesh(edit::E[k])) { return sel; }
 	var best = -1; var score = -1;
-	for e in edit::E { if edit::note(e.kind) || takes::target(e)!=takes::NONE { continue; }
+	for e in edit::E { if edit::note(e.kind) || takes::target(e)!=takes::NONE || e.kind==edit::RULE && edit::has(e.props[..],"flow") { continue; }
 		var rank = -1;
 		if mode==LOGIC { var keys byte[..64][>..] = []; wires::events(e,keys); rank = if keys.len>0 { 10+keys.len+(if edit::has(e.props[..],"key.F") { 10 } else { 0 }) } else if mesh(e) { 1 } else { 0 }; }
 		if mode==MATERIAL && mesh(e) { rank = if edit::has(e.props[..],"surface") { 7 } else if edit::has(e.props[..],"tex") && e.kind!=edit::PLANE { 5 } else if edit::solid(e.kind) { 3 } else { 1 }; }
@@ -87,8 +88,9 @@ fn draft_bar(c ui::Context,id int,w int) bool {
 	if studio::tool(c,"layers",if wide { "Local draft" } else { "Draft" },PROPOSAL.len>0) || flags&16>0 { propose(id); }
 	flags&1>0
 }
-fn save_flow(f wires::Flow&, pos int) {
-	if !wires::publish(WHO,f) { tell("Check the branch order and available space on this object"); return; }
+fn save_flow(f wires::Flow&, pos int,expand bool=false) {
+	let owner=edit::idx(WHO); let graph=expand || owner>=0 && pins::expanded(edit::E[owner],f.event[..]);
+	if !(if graph { pins::convert(WHO,f) } else { wires::publish(WHO,f) }) { tell("Check the branch order and available space on this object"); return; }
 	DIRTY = true; PICK = clamp(pos,-1,f.nodes.len-1); LAST = -77; if OFF.len!=f.nodes.len+1 { OFF.clear(); } tell("Logic updated   /   Play to test");
 }
 fn event_menu(c ui::Context,e const edit::Ent&) {
@@ -126,12 +128,14 @@ fn logic_details(c ui::Context,id int) {
 	if PROPOSAL.len>0 {
 		heading(c,"Local draft",studio::TEAL); row(c,31.0,1); studio::label(c,"cube",e.name[..],studio::BLUE); row(c,31.0,1); studio::label(c,"graph",wires::title(TRIGGER[..]),studio::VIOLET);
 		let replace=edit::has(e.props[..],TRIGGER[..]); row(c,55.0,1); ui::label_wrap(c,if replace { "This draft replaces the existing event. Undo restores it." } else { "This adds an event to the selected object." });
-		row(c,33.0,2); if studio::tool(c,"check",if replace { "Replace" } else { "Apply" },true) { var source=e; source.props=PROPOSAL[..]; var graph=wires::Flow {}; wires::read(source,TRIGGER[..],graph); EVENT=TRIGGER; save_flow(graph,-1); if DIRTY { PROPOSAL.clear(); ASK.clear(); } }
+		let linked=pins::expanded(e,TRIGGER[..]); row(c,33.0,if linked { 2 } else { 3 }); let apply=studio::tool(c,"check",if replace { "Replace" } else { "Apply" },true); let expand= !linked && studio::tool(c,"graph","Graph"); if apply || expand { var source=e; source.props=PROPOSAL[..]; var graph=wires::Flow {}; wires::read(source,TRIGGER[..],graph); EVENT=TRIGGER; save_flow(graph,-1,expand); if DIRTY { PROPOSAL.clear(); ASK.clear(); } }
 		if ui::button_label(c,"Discard") { PROPOSAL.clear(); reset_graph(); }
 		row(c,25.0,1); studio::label(c,"","On device   /   No API calls",studio::TEAL); return;
 	}
 	heading(c,"Event source",0xf587a4); row(c,27.0,1); studio::label(c,"cube",e.name[..],studio::BLUE); row(c,31.0,1); event_menu(c,e);
+	if pins::expanded(e,EVENT[..]) { TYPING=false; return; }
 	var f = wires::Flow {}; wires::read(e,EVENT[..],f); if PICK >= f.nodes.len { PICK = -1; }
+	row(c,31.0,1); if studio::tool(c,"graph","Expand to node graph",true) { if pins::convert(id,f) { DIRTY=true; reset_graph(); tell("Graph created   /   Undo restores the action list"); } else { tell("Could not convert every action. Original event preserved"); } return; }
 	if PICK >= 0 || f.prefix.len > 0 {
 		let w = if PICK >= 0 { f.nodes[PICK][..] } else { f.prefix[..] };
 		let cut=if PICK>=0 && (starts_with(w,"say=") || starts_with(w,"win=") || starts_with(w,"lose=")) { find(w,"=")+1 } else { 0 };

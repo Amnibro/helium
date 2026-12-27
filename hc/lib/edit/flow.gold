@@ -1,0 +1,223 @@
+use std
+into flow.amni
+```amni
+namespace flow;
+import std;
+import math;
+import gfx;
+import ui;
+import edit.scene;
+import edit.wires;
+import edit.studio;
+import edit.desk;
+import edit.pins;
+import edit.play;
+let PINK=0xff81ab; let MINT=0x47e4be; let GOLD=0xffbd71; let WHITE=0xeaf3ff; let SKY=0x7dbaff; let PURPLE=0xc4a1ff;
+let W=207; let H=111;
+var G=pins::Graph {}; var STAMP= -1; var PROPS byte[..480]=""; var OK=false; var PICK=0; var TAB=0; var TEXT byte[>..]=[]; var FIT=true; var PAN=float2 { 0.0,0.0 }; var Z f32=1.0;
+var GRAB= -1; var ORIGIN=float2 { 0.0,0.0 }; var WIRE= -1; var SOCKET=0; var PENDING= -1; var DX=0; var DY=0;
+var MAP=false; var CENTER=false; var TRACK= -1; var ALL=true; var HASH uint=0; var LIVE bool[>..]=[]; var LOOSE=0; var LINKS=0;
+fn active(id int) bool { desk::select(id); let i=edit::idx(id); i>=0 && desk::PROPOSAL.len==0 && pins::expanded(edit::E[i],desk::EVENT[..]) }
+fn hue(k int) int { if k==pins::EVENT { PINK } else if k==pins::ACTION { SKY } else if k==pins::BRANCH || k==pins::DELAY || k==pins::ONCE { GOLD } else if k<pins::READ { PURPLE } else if k<pins::CMP { MINT } else { PINK } }
+fn title(n const pins::Node&) const byte[:] { if n.kind==0 { return wires::title(G.key[..]); } if n.kind==pins::ACTION { let i=wires::classify(n.arg[..]); if i>=0 { return wires::OPS[i].label; } } pins::LABEL[n.kind] }
+fn num(x real) byte[>..] { var t byte[>..]=[]; if abs(x)>10000000.0 { t.append(str(x)); } else { edit::short(t,x); } t }
+fn output(k int,p int) int { if k==pins::BRANCH { if p==0 { MINT } else { GOLD } } else if k<pins::READ { WHITE } else { hue(k) } }
+fn choose(i int) { PICK=clamp(i,0,G.nodes.len-1); TEXT.clear(); TEXT.append(if PICK==0 { G.prefix[..] } else { G.nodes[PICK].arg[..] }); }
+fn scan() {
+	HASH=play::signature(G); LIVE.clear(); LIVE.resize(G.nodes.len,false); LIVE[0]=true; LOOSE=0; LINKS=0;
+	for n in G.nodes { for p in 4 { if pins::ref(n,p)>=0 { LINKS+=1; } } }
+	for step in G.nodes.len { var more=false; for n,i in G.nodes { if LIVE[i] { for p in 4 { let j=pins::ref(n,p); if j>=0 && !LIVE[j] { LIVE[j]=true; more=true; } } } } if !more { break; } }
+	for on in LIVE { if !on { LOOSE+=1; } }
+}
+fn sync(id int) bool {
+	let i=edit::idx(id); if i<0 { return false; } let fresh=G.id!=id || G.key[..]!=desk::EVENT[..];
+	if fresh || STAMP!=edit::SURFACES || PROPS[..]!=edit::E[i].props[..] {
+		GRAB= -1; WIRE= -1; PENDING= -1; MAP=false; TRACK= -1; ALL=true; STAMP=edit::SURFACES; PROPS=edit::E[i].props; OK=pins::read(id,desk::EVENT[..],G);
+		if OK { FIT=FIT || fresh; choose(if fresh { 0 } else { PICK }); scan(); }
+	}
+	OK
+}
+fn store(i int,fit bool=false) {
+	GRAB= -1; WIRE= -1; PENDING= -1; if !pins::save(G) { STAMP= -1; let _ok=sync(G.id); desk::tell("Invalid node or event. Previous graph restored"); return; }
+	desk::DIRTY=true; FIT=FIT || fit; STAMP= -1; if sync(G.id) { choose(i); }
+}
+fn remove() { if pins::erase(G,PICK) { store(0); } else { desk::tell("The event is the graph entry point"); } }
+fn insert(k int,duplicate bool=false) {
+	if G.nodes.len>=pins::LIMIT { desk::tell("This graph is full"); return; }
+	let j=G.nodes.len; var n=if duplicate { G.nodes[PICK] } else { pins::make(k) }; let parent=if PENDING>=0 { PENDING } else { PICK }; let a=G.nodes[parent]; n.next= -1; n.alt= -1;
+	n.x=if PENDING>=0 { DX } else if duplicate { a.x+31 } else { a.x+271 }; n.y=if PENDING>=0 { DY } else if duplicate { a.y+139 } else { a.y };
+	for attempt in j { var overlap=false; for item in G.nodes { if abs(item.x-n.x)<W+17 && abs(item.y-n.y)<H+17 { overlap=true; break; } } if !overlap { break; } n.y+=145; }
+	G.nodes.push(n);
+	if PENDING>=0 { let slot=if pins::output(a.kind)==pins::EXEC { 0 } else { 1 }; if !pins::link(G,parent,SOCKET,j,slot) { G.nodes.pop(); desk::tell("Choose a node with a matching input"); return; } }
+	else if !duplicate && k<pins::READ && a.kind<pins::READ && a.next<0 { let _ok=pins::link(G,parent,0,j,0); }
+	store(j,true);
+}
+fn keys(ctrl bool) bool {
+	if gfx::key_pressed("Escape") { STAMP= -1; return true; }
+	if gfx::key_pressed("Delete") || gfx::key_pressed("Backspace") { if OK { remove(); } return true; }
+	if ctrl && gfx::key_pressed("D") { if OK && PICK>0 { insert(G.nodes[PICK].kind,true); } return true; }
+	if !ctrl && gfx::key_pressed("F") { FIT=true; return true; } false
+}
+fn traced() bool { play::WATCH==G.id && play::SIGNAL[..]==G.key[..] && play::TRACE.len>0 && play::SHAPE==HASH }
+fn selected(i int) int { if !traced() { return -1; } let count=if ALL { play::TRACE.len } else { min(TRACK+1,play::TRACE.len) }; for j in count { let at=count-1-j; if play::TRACE[at].node==i { return at; } } -1 }
+fn shown(i int) byte[>..] {
+	let v=play::TRACE[i]; let n=G.nodes[v.node]; let k=n.kind;
+	if k==pins::BRANCH || k>=pins::CMP { return str(if v.value!=0.0 { "True" } else { "False" }); }
+	if k==pins::ONCE { return str(if v.alt { "Blocked" } else { "Open" }); }
+	if k==pins::EVENT || k==pins::ACTION { return str("Ran"); } num(v.value)
+}
+fn replay(c ui::Context) {
+	if !traced() { return; } let count=play::TRACE.len; if TRACK<0 || TRACK>=count { TRACK=count-1; ALL=true; }
+	desk::heading(c,str("Last run    /    ",play::FIRED," triggers")[..],MINT); studio::layout(c,29.0,[39,0,39,71]);
+	var to=TRACK; if studio::tool(c,"left","") { to=if TRACK==0 { count-1 } else { TRACK-1 }; ALL=false; }
+	studio::label(c,"",str(TRACK+1," / ",count,"     ",num(play::TRACE[TRACK].at)[..]," s")[..],studio::TEXT);
+	if studio::tool(c,"right","") { to=(TRACK+1)%count; ALL=false; } if studio::tool(c,"","Full",ALL) { ALL=true; to=count-1; }
+	if to!=TRACK { TRACK=to; choose(play::TRACE[to].node); }
+	let v=play::TRACE[TRACK]; desk::row(c,25.0,1); studio::label(c,"",str(title(G.nodes[v.node]),"    /    ",shown(TRACK)[..])[..],MINT);
+}
+fn palette(c ui::Context) {
+	if PENDING>=0 { studio::layout(c,31.0,[0,77]); studio::label(c,"",str("Connect from #",PENDING)[..],MINT); if ui::button_label(c,"Cancel") { PENDING= -1; } }
+	else { desk::heading(c,"Add node",SKY); desk::row(c,29.0,3); for label,i in ["Actions","Math","Logic"] { if studio::tool(c,"",label,TAB==i) { TAB=i; } } }
+	desk::row(c,29.0,2);
+	for name,k in pins::LABEL { if k==0 { continue; } if PENDING>=0 { let kind=pins::output(G.nodes[PENDING].kind); if pins::input(k,if kind==pins::EXEC { 0 } else { 1 })!=kind { continue; } } else if (if k<pins::READ { 0 } else if k<pins::CMP { 1 } else { 2 })!=TAB { continue; }
+		let state,r=ui::widget(c); if state==0 { continue; } studio::solid(c,r,5.0,if state==1 { studio::HOT } else { studio::FILL }); studio::disc(c,r.x+13.0,r.y+r.h*0.5,7.0,hue(k)); studio::text(c,r,25.0,name,studio::TEXT,14.0); if studio::pressed(c,state) { insert(k); return; }
+	}
+}
+fn field(c ui::Context,label const byte[:]) {
+	studio::layout(c,29.0,[0,73]); let flags=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,TEXT,ui::FILTER_DEFAULT as int); desk::TYPING=flags&1>0;
+	if ui::button_label(c,label) || flags&16>0 { if TEXT.len>321 { desk::tell("Use up to 321 characters"); return; } if PICK==0 { G.prefix=TEXT[..]; } else { G.nodes[PICK].arg=TEXT[..]; } store(PICK); desk::TYPING=false; }
+}
+fn settings(c ui::Context) {
+	let n=G.nodes[PICK]; let k=n.kind; desk::heading(c,str("#",PICK,"    ",title(n),if LIVE[PICK] { "" } else { "    /    Unused" })[..],hue(k));
+	if k==pins::ACTION { desk::row(c,29.0,1); if ui::combo_begin_label(c,"Choose action",float2 { 245.0,317.0 }) { desk::row(c,27.0,1); for op in wires::OPS { if op.word=="else" || op.word=="once" || starts_with(op.word,"?") || starts_with(op.word,"wait=") { continue; } if ui::combo_item_label(c,op.label,ui::TEXT_LEFT as int) { G.nodes[PICK].arg=op.word; store(PICK); } } ui::combo_end(c); } }
+	if k==pins::CMP { desk::row(c,29.0,3); for op in pins::OPS { if studio::tool(c,"",op,n.arg[..]==op) { G.nodes[PICK].arg=op; store(PICK); } } }
+	else if k==0 && G.prefix.len>0 || k==pins::BRANCH && n.a<0 || k==pins::DELAY && n.a<0 && n.arg.len>0 || k==pins::ACTION || k==pins::WRITE || k==pins::BUMP || k==pins::READ || k==pins::PRINT { field(c,"Apply"); }
+	for j in 2 { let port=pins::input(k,j+1); if port==0 && !(j==0 && k==pins::NUMBER) { continue; } let idx=if j==0 { n.a } else { n.b }; let label=if k==pins::DELAY { "Seconds" } else if k==pins::BRANCH { "Condition" } else if k<pins::ADD { "Value" } else if j==0 { "A" } else { "B" };
+		if idx>=0 { studio::layout(c,27.0,[0,75]); studio::label(c,"",str(label,"    #",idx,"  ",title(G.nodes[idx]))[..],if port==pins::FLAG { PINK } else { MINT }); if ui::button_label(c,"Unlink") { pins::assign(G.nodes[PICK],j+2,-1); store(PICK); return; } }
+		else if k!=pins::BRANCH && !(k==pins::DELAY && n.arg.len>0) { studio::layout(c,29.0,[0,153]); studio::label(c,"",label,studio::SOFT); var x=if j==0 { n.u } else { n.v }; let flag=port==pins::FLAG;
+			let changed=if flag { ui::button_label(c,if x!=0.0 { "True" } else { "False" }) } else { ui::property_double(c,str("##",label)[..],-1000000.0,x,1000000.0,1.0,0.1) };
+			if changed { if flag { x=if x==0.0 { 1.0 } else { 0.0 }; } if j==0 { G.nodes[PICK].u=x; } else { G.nodes[PICK].v=x; } store(PICK); return; }
+		}
+	}
+	if k<pins::READ { for p in (if k==pins::BRANCH { 2 } else { 1 }) { let j=pins::ref(n,p); studio::layout(c,29.0,[0,75]); studio::label(c,"",str(if k!=pins::BRANCH { "Next" } else if p==0 { "True" } else { "False" },if j<0 { str("    End") } else { str("    #",j,"  ",title(G.nodes[j])) })[..],output(k,p)); if j>=0 { if ui::button_label(c,"Unlink") { pins::assign(G.nodes[PICK],p,-1); store(PICK); return; } } else { if ui::button_label(c,"Add") { PENDING=PICK; SOCKET=p; DX=n.x+271; DY=n.y; } } } }
+	if PICK==0 { desk::row(c,29.0,2); if ui::button_label(c,"Focus") { CENTER=true; } if ui::button_label(c,"Remove event") && pins::clear(G.id,G.key[..]) { STAMP= -1; desk::DIRTY=true; desk::PICK= -1; desk::reset_graph(); desk::tell("Event removed    /    Undo to restore"); return; } }
+	if PICK>0 { desk::row(c,29.0,3); if ui::button_label(c,"Focus") { CENTER=true; } if ui::button_label(c,"Duplicate") { insert(k,true); return; } if ui::button_label(c,"Delete") { remove(); return; } }
+}
+fn details(c ui::Context,id int) {
+	if !sync(id) { desk::heading(c,"Graph error",PINK); desk::row(c,57.0,1); ui::label_wrap(c,"Check for missing nodes, cycles and mismatched pins. Undo to restore a previous graph."); return; }
+	replay(c); if PENDING<0 { settings(c); } palette(c); desk::heading(c,"Connections",PURPLE); desk::row(c,25.0,3); studio::label(c,"","Run",WHITE); studio::label(c,"","Number",MINT); studio::label(c,"","Boolean",PINK); desk::row(c,53.0,1); ui::label_wrap(c,"Drag an output to an input. Drop on the grid to create a compatible node.");
+}
+fn frame(r ui::Rect) {
+	var lo=1000001; var hi= -1000001; var top=lo; var end=hi;
+	for n in G.nodes { lo=min(lo,n.x); hi=max(hi,n.x+W); top=min(top,n.y); end=max(end,n.y+H); }
+	Z=clamp(min((r.w-57.0)/(hi-lo) as f32,(r.h-99.0)/(end-top) as f32),0.17 as f32,1.21 as f32); PAN=float2 { (r.w-(lo+hi) as f32*Z)*0.5,(r.h-(top+end) as f32*Z)*0.5 }; FIT=false;
+}
+fn pin(r ui::Rect,n const pins::Node&,out bool,p int) float2 {
+	let y=if out { if n.kind==pins::BRANCH { 55+p*31 } else if n.kind>=pins::READ { 71 } else { 55 } } else if p==0 { 55 } else if n.kind<pins::READ { 87 } else { 55+(p-1)*31 };
+	float2 { r.x+PAN.x+(n.x+(if out { W } else { 0 })) as f32*Z,r.y+PAN.y+(n.y+y) as f32*Z }
+}
+fn box(r ui::Rect,n const pins::Node&) ui::Rect { studio::box(r.x+PAN.x+n.x as f32*Z,r.y+PAN.y+n.y as f32*Z,W as f32*Z,H as f32*Z) }
+fn near(a float2,b float2) bool { abs(a.x-b.x)<13.0 && abs(a.y-b.y)<13.0 }
+fn pick(r ui::Rect,m float2) int,int,int {
+	for idx in G.nodes.len { let i=G.nodes.len-1-idx; let n=G.nodes[i]; for j in 2 { if (j==0 || n.kind==pins::BRANCH) && near(m,pin(r,n,true,j)) { return i,j+3,-1; } }
+		for j in 3 { if pins::input(n.kind,j)>0 && near(m,pin(r,n,false,j)) { return i,-1,j; } }
+		if desk::inside(box(r,n),m) { return i,-1,-1; }
+	}
+	return -1,-1,-1;
+}
+fn target(i int,p int) int {
+	if WIRE<0 || i<0 || i==WIRE { return -1; }
+	if p>=0 { return if pins::fits(G,WIRE,SOCKET,i,p) { p } else { -1 }; }
+	var slot= -1; for j in 3 { if pins::fits(G,WIRE,SOCKET,i,j) { if j==0 || pins::ref(G.nodes[i],j+1)<0 { return j; } slot=j; } } slot
+}
+fn zoom(r ui::Rect,m float2,factor f32) {
+	let z=clamp(Z*factor,0.17 as f32,2.0 as f32); let rel=m-float2 { r.x,r.y }; PAN=rel-(rel-PAN)*(z/Z); Z=z;
+}
+fn navigator(c ui::Context,r ui::Rect,hover bool,paint bool=false) bool {
+	if r.w<411.0 || r.h<319.0 { return false; }
+	let m=gfx::mouse_pos(); var lo=0.0 as f32; var top=lo; var hi=r.w; var end=r.h;
+	for n in G.nodes { let b=box(r,n); lo=min(lo,b.x-r.x-19.0); top=min(top,b.y-r.y-19.0); hi=max(hi,b.x+b.w-r.x+19.0); end=max(end,b.y+b.h-r.y+19.0); }
+	let area=studio::box(r.x+r.w-197.0,r.y+r.h-127.0,183.0,113.0);
+	if lo>=0.0 && top>=0.0 && hi<=r.w && end<=r.h && !MAP { return false; }
+	let scale=min((area.w-17.0)/(hi-lo),(area.h-17.0)/(end-top)); let dx=area.x+(area.w-(hi+lo)*scale)*0.5; let dy=area.y+(area.h-(end+top)*scale)*0.5;
+	if paint { studio::solid(c,area,7.0,0x0b1019); ui::stroke_rect(c,area,7.0,1.0,studio::rgb(studio::EDGE));
+	let view=studio::box(dx,dy,r.w*scale,r.h*scale); studio::solid(c,view,1.0,0x1e2c3d);
+	for n,i in G.nodes { let b=box(r,n); let node=studio::box(dx+(b.x-r.x)*scale,dy+(b.y-r.y)*scale,max(3.0 as f32,b.w*scale),max(3.0 as f32,b.h*scale)); studio::solid(c,node,1.0,if i==PICK { WHITE } else { hue(n.kind) }); }
+	ui::stroke_rect(c,view,1.0,1.0,studio::rgb(SKY)); return false; } let on=hover && desk::inside(area,m);
+	if on && gfx::mouse_pressed(1) { MAP=true; }
+	if MAP && gfx::mouse_down(1) { let px=clamp(m.x,area.x,area.x+area.w); let py=clamp(m.y,area.y,area.y+area.h); PAN=PAN+float2 { r.w*0.5-(px-dx)/scale,r.h*0.5-(py-dy)/scale }; return true; }
+	MAP=false; on
+}
+fn hit(r ui::Rect,hover bool) int,int,int {
+	let m=gfx::mouse_pos();
+	if hover && GRAB<0 && WIRE<0 { let wheel=gfx::mouse_wheel(); if wheel!=0.0 { zoom(r,m,if wheel>0.0 { 1.11 } else { 0.9 }); } if gfx::mouse_down(2) || gfx::mouse_down(3) { PAN=PAN+gfx::mouse_delta(); } }
+	let i,p,slot=pick(r,m);
+	if hover && gfx::mouse_pressed(1) { PENDING= -1; if i>=0 { choose(i); if p>=3 { WIRE=i; SOCKET=p-3; } else if slot<0 { GRAB=i; let n=G.nodes[i]; ORIGIN=m-float2 { n.x as f32*Z,n.y as f32*Z }; } } }
+	if GRAB>=0 { if gfx::mouse_down(1) { let pos=m-ORIGIN; let snap=if gfx::key_down("Left Ctrl") || gfx::key_down("Right Ctrl") { 27 } else { 1 }; G.nodes[GRAB].x=round((pos.x/Z) as real/snap as real) as int*snap; G.nodes[GRAB].y=round((pos.y/Z) as real/snap as real) as int*snap; } else { let node=G.nodes[GRAB]; var prev=pins::Graph {}; if pins::read(G.id,G.key[..],prev) && (prev.nodes[GRAB].x!=node.x || prev.nodes[GRAB].y!=node.y) { store(GRAB); } GRAB= -1; } }
+	if WIRE>=0 && !gfx::mouse_down(1) {
+		if hover && i>=0 { let port=target(i,slot); if port>=0 && pins::link(G,WIRE,SOCKET,i,port) { store(i); desk::tell("Connected"); } else { desk::tell("Check the pin types and avoid cycles"); } }
+		else if hover { PENDING=WIRE; let pos=m-float2 { r.x,r.y }-PAN; DX=round((pos.x/Z) as real) as int; DY=round((pos.y/Z) as real) as int-55; desk::tell("Pick a matching node in the inspector"); }
+		WIRE= -1;
+	}
+	return i,p,slot;
+}
+fn socket(c ui::Context,a float2,run bool,h int,on bool,hot bool) {
+	let d=clamp(Z*8.0,5.0 as f32,11.0 as f32); let x=a.x; let y=a.y; if hot { studio::disc(c,x,y,d*3.1,WHITE); }
+	if run { ui::fill_triangle(c,x-d*0.73,y-d,x+d,y,x-d*0.73,y+d,studio::rgb(h)); if !on { ui::fill_triangle(c,x-d*0.43,y-d*0.53,x+d*0.53,y,x-d*0.43,y+d*0.53,studio::rgb(desk::CARD)); } }
+	else { studio::disc(c,x,y,d*2.0,h); if !on { studio::disc(c,x,y,d*1.27,desk::CARD); } }
+}
+fn line(c ui::Context,b ui::Rect,x int,y int,w int,t const byte[:],col int,h int=15) {
+	let r=studio::box(b.x+x as f32*Z,b.y+(y-13) as f32*Z,w as f32*Z,27.0*Z); studio::text(c,r,0.0,t,col,max(h as f32*Z,min((h-1) as f32,22.0*Z)));
+}
+fn caption(n const pins::Node&,p int) byte[>..] {
+	let k=n.kind; let j=if p==0 { n.a } else { n.b }; let v=if p==0 { n.u } else { n.v };
+	if k==pins::BRANCH { return str(if j>=0 { "Condition" } else { n.arg[..] }); }
+	if k==pins::DELAY && n.arg.len>0 && j<0 { return str(n.arg[..]," s"); }
+	let label=if k==pins::DELAY { "Seconds" } else if k==pins::BUMP { "By" } else if k<pins::ADD { "Value" } else if p==0 { "A" } else { "B" };
+	if j>=0 { return str(label,"   #",j); } if k>pins::CMP { return str(label,if v!=0.0 { "    True" } else { "    False" }); } str(label,"    ",num(v)[..])
+}
+fn card(c ui::Context,r ui::Rect,i int,hot int,p int,slot int,used bool,trace int) {
+	let n=G.nodes[i]; let k=n.kind; let b=box(r,n); if b.x>r.x+r.w+11.0 || b.y>r.y+r.h || b.x+b.w<r.x-11.0 || b.y+b.h<r.y { return; }
+	let col=hue(k); let ishot=i==hot; let targetslot=if ishot { target(i,slot) } else { -1 };
+	let edge=if targetslot>=0 || trace>=0 { MINT } else if i==PICK { GOLD } else { col }; desk::panel(c,b,edge,i==PICK || trace>=0 || ishot);
+	let bg=if col==PINK { 0x51263f } else if col==GOLD { 0x493523 } else if col==SKY { 0x213e61 } else if col==MINT { 0x153f3f } else { 0x382f57 };
+	studio::solid(c,studio::box(b.x+2.0,b.y+2.0,b.w-4.0,32.0*Z),5.0,bg); studio::solid(c,studio::box(b.x+2.0,b.y+23.0*Z,b.w-4.0,11.0*Z),0.0,bg);
+	if Z>0.37 {
+		if Z>0.71 { studio::icon(c,b.x+19.0*Z,b.y+17.0*Z,if k==0 { "spark" } else if k==pins::BRANCH { "graph" } else if k==pins::BUMP || k==pins::ADD { "plus" } else if k==pins::ACTION { "right" } else { "sliders" },col); }
+		line(c,b,if Z>0.71 { 37 } else { 11 },17,137,title(n),col,17); line(c,b,157,17,49,str("#",i)[..],if LIVE[i] { col } else { GOLD },13);
+		if k==pins::EVENT { line(c,b,17,55,179,edit::E[edit::idx(G.id)].name[..],WHITE); line(c,b,17,87,177,if G.prefix.len>0 { G.prefix[..] } else { G.key[..] },studio::SOFT); }
+		else if k==pins::ACTION { line(c,b,17,55,177,n.arg[..],WHITE); line(c,b,17,87,177,if n.next<0 { "End" } else { "Continue" },studio::SOFT); }
+		else if k==pins::BRANCH { line(c,b,149,55,51,"True",MINT); line(c,b,149,87,51,"False",GOLD); }
+		else if k==pins::NUMBER { line(c,b,17,71,151,num(n.u)[..],WHITE,19); }
+		else if k==pins::READ { line(c,b,17,71,173,n.arg[..],WHITE,17); }
+		else if k<pins::READ { line(c,b,17,55,177,if k==pins::ONCE { "Once per play" } else if k==pins::DELAY { "Resume after" } else { n.arg[..] },WHITE); }
+		else if k==pins::CMP { line(c,b,141,71,55,n.arg[..],PINK,21); }
+		for j in 2 { let port=pins::input(k,j+1); if port!=0 { line(c,b,17,if k<pins::READ { 87 } else { 55+j*31 },if k==pins::BRANCH || k==pins::CMP { 123 } else { 171 },caption(n,j)[..],if port==pins::VALUE { MINT } else { PINK }); } }
+		if !LIVE[i] || trace>=0 { let t=if !LIVE[i] { str("Unused") } else { str(trace+1,"   /   ",shown(trace)[..]) }; let tag=studio::box(b.x+9.0,b.y+b.h+3.0,min(b.w,ui::text_width(ui::font(c),t[..])+19.0),21.0); studio::solid(c,tag,5.0,if trace>=0 { 0x15483f } else { 0x473722 }); studio::text(c,tag,7.0,t[..],if trace>=0 { MINT } else { GOLD },13.0); }
+	}
+	for j in 3 { let port=pins::input(k,j); if port!=0 { socket(c,pin(r,n,false,j),port==pins::EXEC,if port==pins::EXEC { WHITE } else if port==pins::VALUE { MINT } else { PINK },if j==0 { used } else { pins::ref(n,j+1)>=0 },ishot && (targetslot==j || WIRE<0 && slot==j)); } }
+	for j in 2 { if j==0 || k==pins::BRANCH { socket(c,pin(r,n,true,j),k<pins::READ,output(k,j),if k>=pins::READ { used } else { pins::ref(n,j)>=0 },ishot && p==j+3 || WIRE==i && SOCKET==j); } }
+}
+fn canvas(c ui::Context,id int,h int) {
+	if !sync(id) { desk::row(c,37.0,1); studio::label(c,"","Invalid graph. Check the node settings.",PINK); return; }
+	let wide=ui::window_get_content_region(c).w>715.0;
+	let controls=ui::window_get_content_region(c).w>559.0; studio::layout(c,31.0,[0,if wide { 159 } else { -1 },if controls { 31 } else { -1 },57,if controls { 31 } else { -1 },93,85]);
+	studio::label(c,"graph",str(edit::E[edit::idx(id)].name[..],"    /    ",wires::title(G.key[..]))[..],PURPLE);
+	if wide { studio::label(c,"",(if LOOSE>0 { str(LOOSE," unused") } else { str(G.nodes.len," nodes    ",LINKS," links") })[..],if LOOSE>0 { GOLD } else { MINT }); }
+	let shrink=controls && studio::tool(c,"minus",""); studio::label(c,"",str(round(Z as real*100.0) as int,"%")[..],studio::SOFT); let grow=controls && studio::tool(c,"plus","");
+	if studio::tool(c,"grid","Arrange") && pins::arrange(G) { store(PICK,true); } if studio::tool(c,"frame","Frame") { FIT=true; }
+	desk::row(c,max(71,h-85) as f32,1); let state,r=ui::widget(c); if state==0 { return; } if FIT { frame(r); }
+	if CENTER { CENTER=false; Z=1.17; let n=G.nodes[PICK]; PAN=float2 { (r.w-W as f32*Z)*0.5-n.x as f32*Z,(r.h-H as f32*Z)*0.5-n.y as f32*Z }; } else if shrink || grow { zoom(r,float2 { r.x+r.w*0.5,r.y+r.h*0.5 },if grow { 1.25 } else { 0.8 }); }
+	let hover=state==1 && !studio::LOCK && ui::window_has_focus(c); ui::push_scissor(c,r); desk::grid(c,r,PAN,Z);
+	let mini=GRAB<0 && WIRE<0 && navigator(c,r,hover); let hot,p,slot=hit(r,hover && !mini);
+	var used bool[>..]=[]; used.resize(G.nodes.len,false);
+	for n,i in G.nodes { let at=selected(i); for q in 4 { let j=pins::ref(n,q); if j<0 { continue; } used[j]=true; let run=q<2; let src=if run { i } else { j }; let dst=if run { j } else { i }; let o=if run { q } else { 0 };
+		let live=at>=0 && selected(j)>=0 && (!run || n.kind!=pins::BRANCH || play::TRACE[at].alt==(q==1));
+		desk::wire(c,pin(r,G.nodes[src],true,o),pin(r,G.nodes[dst],false,if run { 0 } else { q-1 }),if live { MINT } else if traced() || !LIVE[i] { 0x46566c } else { output(G.nodes[src].kind,o) },false);
+	} }
+	for i in G.nodes.len { card(c,r,i,hot,p,slot,used[i],selected(i)); }
+	if GRAB<0 && WIRE<0 { let _map=navigator(c,r,false,true); }
+	if WIRE>=0 || PENDING>=0 { let j=if WIRE>=0 { WIRE } else { PENDING }; desk::wire(c,pin(r,G.nodes[j],true,SOCKET),if WIRE>=0 { gfx::mouse_pos() } else { float2 { r.x+PAN.x+DX as f32*Z,r.y+PAN.y+(DY+55) as f32*Z } },output(G.nodes[j].kind,SOCKET),false); }
+	ui::push_scissor(c,ui::window_get_content_region(c)); desk::row(c,25.0,1); studio::label(c,"",if PENDING>=0 { "Choose a compatible node in the inspector    /    Esc to cancel" } else if WIRE>=0 { "Drop on a matching input or release over the grid to add a node" } else if traced() { "Last run    /    Step through values in the inspector" } else { "F5  Play and trace      /      F  Frame      /      Wheel  Zoom      /      Right drag  Pan" },studio::SOFT);
+}
+```

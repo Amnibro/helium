@@ -46,6 +46,21 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Wire a playable event
+
+Open [Power](Power.forge) and choose **Logic**. Core starts with the **Press F** event. Play with **F5**. Press **F**, **F**, **R**, **F** to reach five and start the reactor. Each charge adds two. Each vent removes one. Overshooting the target keeps the game running. Press **Escape** to return to the graph.
+
+1. Select a node to edit its settings. The **Read value** node fetches the current score. **Compare** checks it against **Number**. Change the number to four and use **F5** to try the shorter route.
+2. Drag from a right output to a left input or release over empty space to pick a compatible node. White triangles carry execution. A branch has separate True and False outputs. Mint circles carry numbers and pink circles carry Boolean values. A data output can feed multiple inputs. Each data input accepts one source. Connect a replacement to switch sources or choose **Unlink** to restore a literal.
+3. Drag a card to move it. Hold Ctrl while dragging to snap to the grid. Right or middle drag pans. Scroll to zoom toward the pointer. Use **Focus** for one node, **F** for the whole graph or **Arrange** for automatic layout. A small overview appears when nodes extend past the canvas. Drag in it to navigate.
+4. Use **Ctrl+D** to duplicate a node and **Delete** to remove it. The event node has a separate **Remove event** command. Use **Ctrl+Z** to undo an edit, including conversion and removal. Saving the level keeps the links and positions with the actor. Copying an actor copies its graph.
+5. Start Play from Logic and trigger the selected event. On return the last run shows execution order, branch choices and values. Use the arrows in **Last run** to step through it. **Full** restores the complete path. Moving a node preserves the trace. Changing the graph's behavior hides the previous result.
+1. For an existing action list choose **Expand to node graph**. For a new draft try `Press F to win after 5 points` in **Local draft**. Review the preview and choose **Graph**. Replacing a linked event keeps it in graph form. Drafting uses the local action classifier.
+
+Graphs accept up to 127 nodes per event. Connections must be acyclic. Use **Repeat** for a timed event. **Delay** resumes an execution path and **Do once** gates it until the next play session. An unused node stays editable. A branch uses its text condition when its Boolean input is open. The graph checks connections and field limits. Raw action text still follows the runtime action language.
+
+Use `help flow` for the node IDs and pin numbers. The commands `flow Core key.E add 6` and `flow Core key.E link 0 0 1 0` create an increment node and connect an event to it. The command `flow Core key.E drop 1` removes it. The scene stores the event marker on the actor and the node records on child rules. Editor Play and Wayfinder share the same evaluator.
+
 ## Animate a character
 
 Open [Beacon](Beacon.forge) and choose **Rig** or press **Shift+5**. Mira opens with the wave paused at the right elbow cue. **F5** starts the game. Press **F** to wave, **G** to bow and **R** to cheer, in order. The first flash comes from an animation key. **Escape** returns to editing.

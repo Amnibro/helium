@@ -11,6 +11,8 @@ import edit.grove;
 import edit.plumes;
 import edit.surface;
 import edit.joints;
+import edit.pins;
+import edit.wires;
 import edit.view;
 import edit.kits;
 import edit.people;
@@ -21,6 +23,7 @@ struct Knob { k byte[..24], v byte[..120] }
 struct Var { name byte[..32], v real }
 struct Word { key const byte[:], use const byte[:], about const byte[:] }
 let WORDS = [
+	Word { "flow","flow","flow:event on a node rule" },Word { "card","flow","card:id,kind,x,y,next,else,a,b,u,v" },Word { "arg","flow","arg:expression or action" },
 	Word { "rig","motion","rig:frames,mode,weight,rate" },Word { "joint","motion","joint:role,frame,x,y,z,easing on a model child rule" },
 	Word { "surface","look","surface:graph stored by the Material editor or matset" },
 	Word { "tube","look","tube:torus cross section as a fraction of its diameter" },
@@ -225,6 +228,15 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if v == "+" { let id = add(rest); if id < 0 { return false; } sel = id; return ERR.len == 0; }
 	if v == "rep" { var nx = 0; var nz = 1; for k in w.len { if w[k] == 120 { nz = max(edit::num(w[k + 1..], 1.0) as int, 1); nx = edit::num(w[..k], 0.0) as int; } } if nx == 0 { nx = edit::num(w, 0.0) as int; } if nx == 0 && w[..1] == "0" { return true; } if nx <= 0 || nx * nz > 7000 { return fail("rep takes 0 to 7000"); } let mark = NOTE.len; for z in nz { for x in nx { COUNT = (nx * nz) as real; IX = x as real; IZ = z as real; var t = fill(more); if !exec(t[..], cam, sel) { COUNT = 0.0; return false; } } } while NOTE.len > mark { NOTE.pop(); } COUNT = 0.0; return true; }
 	if v == "var" || v == "keep" || v == "state" || v == "bag" { let e, f = edit::token(l, d); let x = eval(l[e..f]); if w.len == 0 { return fail("var name value"); } if v == "bag" { store(BAG, w, x); return true; } put(w, x); return v == "state" || hold(if v == "var" { "vars" } else { "keep" }, w, x); }
+	if v=="flow" {
+		let i=named(w); let args=split(trim(more),32); if i<0 || args.len<1 || !wires::trigger(args[0]) || args[0].len>64 { return fail(pins::GUIDE); }
+		let e=edit::E[i]; var g=pins::Graph {}; if pins::expanded(e,args[0]) { if !pins::read(e.id,args[0],g) { return fail("Invalid flow"); } } else { var f=wires::Flow {}; wires::read(e,args[0],f); if !pins::expand(f,e.id,g) { return fail("Cannot expand this event"); } }
+		if args.len==3 && args[1]=="add" { let k,ok=parse_int(args[2]); if !ok || k<=0 || k>=pins::LABEL.len || g.nodes.len>=pins::LIMIT { return fail(pins::GUIDE); } g.nodes.push(pins::make(k)); }
+		else if args.len==3 && args[1]=="drop" { let j,ok=parse_int(args[2]); if !ok || !pins::erase(g,j) { return fail(pins::GUIDE); } }
+		else if args.len==6 && args[1]=="link" { var a int[>..]=[]; for j in 2..6 { let x,ok=parse_int(args[j]); if !ok { return fail(pins::GUIDE); } a.push(x); } if !pins::link(g,a[0],a[1],a[2],a[3]) { return fail("Incompatible pins or circular connection"); } }
+		else if args.len!=1 && !(args.len==2 && args[1]=="arrange") { return fail(pins::GUIDE); }
+		if args.len>1 && !pins::arrange(g) || !pins::save(g) { return fail("Check the event and node settings"); } sel=e.id; return true;
+	}
 	if v=="posecue" {
 		let i=named(w); let args=split(trim(more),32);
 		if i<0 || args.len!=3 { return fail(joints::GUIDE); } let bone,valid=parse_int(args[0]); let frame,ok=parse_int(args[1]);
@@ -269,14 +281,14 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if v == "=" || v == "-" || v == "copy" || v == "sel" {
 		var ids = picks(w); if ids.len == 0 { return fail(str("no ", w, hint(w, 2)[..])[..]); }
 		if v == "sel" { sel = ids[0]; return true; }
-		if v == "copy" { let e, f = edit::token(l, d); let named = e < f && !special(l[e..f]); var nm byte[>..] = []; if named { nm.append(l[e..f]); } else { nm.append(edit::E[edit::idx(ids[0])].name[..]); } let made = copy_tree(ids[0], edit::E[edit::idx(ids[0])].parent, nm[..]); var x = edit::E[edit::idx(made)]; let ok = tokens(x, l[if named { f } else { d }..], false); edit::set(x); if !named { NOTE.append(x.name[..]); NOTE.push(32); } sel = made; return ok; }
-		for id, k in ids { let i = edit::idx(id); if i < 0 { continue; } if v == "-" { spline::cut(id); GONE += 1; } else { let was = ME; ME = id; let keep = COUNT; if keep == 0.0 { COUNT = ids.len as real; IX = k as real; } var words = each(more); COUNT = keep; ME = was; var e = edit::E[i]; if !tokens(e, words[..], false) { return false; } spline::change(e); CHANGED += 1; } }
+		if v == "copy" { let e, f = edit::token(l, d); let named = e < f && !special(l[e..f]); var nm byte[>..] = []; if named { nm.append(l[e..f]); } else { nm.append(edit::E[edit::idx(ids[0])].name[..]); } let made = copy_tree(ids[0], edit::E[edit::idx(ids[0])].parent, nm[..]); var x = edit::E[edit::idx(made)]; let prev=x; let ok = tokens(x, l[if named { f } else { d }..], false); edit::set(x); pins::prune(prev,x); if !named { NOTE.append(x.name[..]); NOTE.push(32); } sel = made; return ok; }
+		for id, k in ids { let i = edit::idx(id); if i < 0 { continue; } if v == "-" { spline::cut(id); GONE += 1; } else { let was = ME; ME = id; let keep = COUNT; if keep == 0.0 { COUNT = ids.len as real; IX = k as real; } var words = each(more); COUNT = keep; ME = was; var e = edit::E[i]; if !tokens(e, words[..], false) { return false; } let prev=edit::E[i]; edit::begin(); spline::change(e); pins::prune(prev,e); edit::commit(); CHANGED += 1; } }
 		if v == "=" { sel = ids[0]; } else if edit::idx(sel) < 0 { sel = -1; } return true;
 	}
 	if picks(v).len > 0 { return exec(str("= ", l)[..], cam, sel); }
 	fail(str("unknown command ", v, if edit::kind_of(v) >= 0 || kits::part(v).len > 0 { ", start with +" } else { "" })[..])
 }
-fn help(out byte[>..]&, topic const byte[:]) { if topic == "spline" { out.append(SPLINE); return; } if topic=="effects" || topic=="vfx" { out.append(plumes::GUIDE); out.push(10); } if topic=="foliage" { out.append(grove::HELP); return; } if topic=="terrain" { out.append(soil::HELP); out.append(grove::HELP); return; } if topic=="layout" { out.append(ARRANGE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
+fn help(out byte[>..]&, topic const byte[:]) { if topic=="flow" { out.append(str(pins::GUIDE,"\nOutput 0 runs or returns a value. Branch output 1 is false. Input 0 runs. Inputs 1 and 2 accept data.\n")); for name,i in pins::LABEL { out.append(str(i," ",name,"\n")); } return; } if topic == "spline" { out.append(SPLINE); return; } if topic=="effects" || topic=="vfx" { out.append(plumes::GUIDE); out.push(10); } if topic=="foliage" { out.append(grove::HELP); return; } if topic=="terrain" { out.append(soil::HELP); out.append(grove::HELP); return; } if topic=="layout" { out.append(ARRANGE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
 let ARRANGE="array Post 7 3,0,0 | array Post 9 ring 5 | align Post* x min|center|max|space | bundle Post*\nUse a name, prefix* or tag:name. Count includes the originals. A ring starts on the positive Z side.\n";
 fn replicate(ids const int[:],total int,step float3,radius f32,turn bool,cols int=1) int[>..] {
 	var made int[>..]=[]; if ids.len==0 || total<2 || total>99 || radius<0.0 || layout::copies(ids,total)>layout::MAX_NEW { return made; }

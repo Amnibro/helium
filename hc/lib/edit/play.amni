@@ -15,6 +15,7 @@ import codec_vorbis;
 import edit.scene;
 import edit.takes;
 import edit.joints;
+import edit.pins;
 import edit.view;
 import edit.lang;
 import edit.story;
@@ -23,13 +24,48 @@ namespace play;
 struct Base { id int, props byte[..480], color float3 }
 struct Act { id int, key uint, live bool, dyn bool, body physics::Body, t0 float3, r0 linalg::Quat, born real, next real, was bool, crowd int, leg int, wait real, at float3, shot real }
 struct Pair { a int, b int, seen int }
-struct Later { at real, me int, it int, t byte[..480], pass int, index int }
+struct Later { at real, me int, it int, t byte[..480], pass int, index int, program int= -1 }
+struct Program { g pins::Graph, used bool[>..]=[] }
+struct Visit { node int, at real, value real, alt bool }
+var PROGRAMS Program[>..]=[]; var TRACE Visit[>..]=[]; var SHAPE uint=0;
+fn signature(g const pins::Graph&) uint { var h=editview::mark(7,g.prefix[..]); for n,i in g.nodes { let line=pins::encode(n,i,g.key[..],false); h=editview::mark(h,line[..]); } h }
+fn visit(pass int,i int,x real,alt bool) { if pass>0 && pass==FIRED { TRACE.push(Visit { i,T,x,alt }); } }
+fn value(g const pins::Graph&,i int,pass int,seen bool[>..]&,vals real[>..]&) real {
+	if seen[i] { return vals[i]; } let n=g.nodes[i]; let k=n.kind; let a=if n.a<0 { n.u } else { value(g,n.a,pass,seen,vals) }; let b=if n.b<0 { n.v } else { value(g,n.b,pass,seen,vals) };
+	var x=a;
+	if k==pins::READ { x=lang::eval(n.arg[..]); } else if k==pins::ADD { x=a+b; } else if k==pins::SUB { x=a-b; } else if k==pins::MUL { x=a*b; } else if k==pins::DIV { x=if b!=0.0 { a/b } else { 0.0 }; } else if k==pins::MINIMUM { x=min(a,b); } else if k==pins::MAXIMUM { x=max(a,b); } else if k>=pins::CMP {
+		let s=n.arg[..]; let on=if k==pins::AND { a!=0.0 && b!=0.0 } else if k==pins::OR { a!=0.0 || b!=0.0 } else if k==pins::NOT { a==0.0 } else if s==">=" { a>=b } else if s=="<=" { a<=b } else if s=="==" { a==b } else if s=="!=" { a!=b } else if s==">" { a>b } else { a<b }; x=if on { 1.0 } else { 0.0 };
+	}
+	seen[i]=true; vals[i]=x; visit(pass,i,x,false); x
+}
+fn execute(program int,other int,pass int,start int) {
+	if DEPTH>32 { log("actions loop"); return; }
+	DEPTH+=1; let id=PROGRAMS[program].g.id; let count=PROGRAMS[program].g.nodes.len; var i=start; var seen bool[>..]=[]; var vals real[>..]=[];
+	while i>=0 {
+		let n=PROGRAMS[program].g.nodes[i]; let k=n.kind; var x=n.u; var next=n.next; var alt=false; lang::ME=id; lang::IT=other;
+		if n.a>=0 { seen.clear(); seen.resize(count,false); vals.resize(count,0.0); x=value(PROGRAMS[program].g,n.a,pass,seen,vals); }
+		if k==pins::BRANCH { alt=if n.a>=0 { x==0.0 } else { !lang::holds(n.arg[..]) }; if alt { next=n.alt; } x=if alt { 0.0 } else { 1.0 }; }
+		else if k==pins::ONCE { alt=PROGRAMS[program].used[i]; if alt { next= -1; } PROGRAMS[program].used[i]=true; }
+		else if k==pins::DELAY {
+			if n.a<0 && n.arg.len>0 { x=lang::eval(n.arg[..]); }
+			if next>=0 { QUEUE.push(Later { at:T+max(0.0,x),me:id,it:other,t:"",pass:pass,index:next,program:program }); } next= -1;
+		} else if k==pins::WRITE || k==pins::BUMP { if k==pins::BUMP { x+=lang::get(n.arg[..]); } lang::put(n.arg[..],x); }
+		else if k==pins::PRINT { var msg=str(n.arg[..],"  "); edit::short(msg,x); say(msg[..]); }
+		visit(pass,i,x,alt); if k==pins::ACTION { verb(n.arg[..],id,other); } i=next;
+	}
+	if pass>0 && pass==FIRED { POINTS=lang::get("score"); } DEPTH-=1;
+}
+fn dispatch(id int,key const byte[:],other int,pass int) {
+	var index= -1; for item,j in PROGRAMS { if item.g.id==id && item.g.key[..]==key { index=j; break; } }
+	if index<0 { var g=pins::Graph {}; if !pins::read(id,key,g) { log("Invalid flow graph"); return; } var p=Program { g:copy(g) }; p.used.resize(g.nodes.len,false); index=PROGRAMS.len; PROGRAMS.push(copy(p)); }
+	if pass>0 { TRACE.clear(); SHAPE=signature(PROGRAMS[index].g); } execute(index,other,pass,0);
+}
 var WATCH= -1; var SIGNAL byte[..64]=""; var SCRIPT byte[..480]=""; var EXECUTED bool[>..]=[]; var FIRED=0; var POINTS=0.0;
-fn watch(id int,key const byte[:]) { WATCH=id; SIGNAL=key[..min(64,key.len)]; EXECUTED.clear(); SCRIPT=""; FIRED=0; POINTS=0.0; }
+fn watch(id int,key const byte[:]) { TRACE.clear(); SHAPE=0; WATCH=id; SIGNAL=key[..min(64,key.len)]; EXECUTED.clear(); SCRIPT=""; FIRED=0; POINTS=0.0; }
 fn signal(id int,key const byte[:],other int,script const byte[:],offset int) {
 	var pass=0;
 	if WATCH==id && SIGNAL[..]==key && script.len<=480 { FIRED+=1; pass=FIRED; SCRIPT=script; EXECUTED.clear(); EXECUTED.resize(script.len+1,false); EXECUTED[0]=true; }
-	run(script[offset..],id,other,pass);
+	if script[offset..]=="@flow" { dispatch(id,key,other,pass); } else { run(script[offset..],id,other,pass); }
 }
 struct Clip { name byte[..240], s audio::Sound, ok bool }
 struct Hum { id int, v audio::Voice }
@@ -156,7 +192,7 @@ fn start(cam edit::Cam, doc const byte[:]) {
 }
 fn begin() {
 	plumes::enter(false); plumes::clear(); joints::game(true); takes::start();
-	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
+	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); PROGRAMS.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
 	var d = physics::WorldDef {}; d.gravity = float3 { 0.0, gravity() as f32, 0.0 }; d.hit_event_threshold = 1.5; W = physics::create_world(d); editview::STILL = false; editview::sync(); editview::STILL = true;
 	for m in editview::SPOTS { var b = physics::BodyDef {}; b.position = float3 { m.c3.x, m.c3.y, m.c3.z }; let s = mag(float3 { m.c1.x, m.c1.y, m.c1.z }) as f32; let _s = physics::create_capsule_shape(physics::create_body(W, b), physics::ShapeDef {}, physics::Capsule { center1: float3 { 0.0, 0.2, 0.0 }, center2: float3 { 0.0, s * 3.0, 0.0 }, radius: s * 0.17 }); }
 	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && !takes::bookmark(e) && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0); takes::advance(CAM,T); pulses();
@@ -327,7 +363,7 @@ fn tick() {
 	pulses(); touches(); events(); goals(); beside(); if LEVEL.len > 0 { var l byte[>..] = []; l.append(LEVEL[..]); LEVEL.clear(); again(l[..]); } adopt();
 }
 fn events() {
-	var q = 0; while q < QUEUE.len { if QUEUE[q].at <= T { let l = QUEUE[q]; QUEUE[q] = QUEUE[QUEUE.len - 1]; QUEUE.pop(); run(l.t[..], l.me, l.it,l.pass,l.index); } else { q += 1; } }
+	var q = 0; while q < QUEUE.len { if QUEUE[q].at <= T { let l = QUEUE[q]; QUEUE[q] = QUEUE[QUEUE.len - 1]; QUEUE.pop(); if l.program>=0 { execute(l.program,l.it,l.pass,l.index); } else { run(l.t[..], l.me, l.it,l.pass,l.index); } } else { q += 1; } }
 	var ids int[>..] = []; for a in ACTS { ids.push(a.id); }
 	for id in ids { let i = edit::idx(id); let k = act(id); if i < 0 || k < 0 { continue; } let p = props(i);
 		if edit::has(p, "life") && T - ACTS[k].born >= edit::of(p, "life", 0, 1.0) { if edit::has(p, "dead") { fire(id, "dead", -1); } kill(id); continue; }
