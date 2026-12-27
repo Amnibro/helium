@@ -92,9 +92,9 @@ fn track(id int,role int,t real,keys const Key[:]) Key {
 	k.rot=edit::degrees(linalg::qslerp(edit::euler(l.rot),edit::euler(r.rot),u as f32)); k
 }
 fn word(k const Key&) byte[>..] { str("joint:",k.role,",",k.frame,",",round(k.rot.x as real) as int,",",round(k.rot.y as real) as int,",",round(k.rot.z as real) as int,",",k.ease) }
-fn store(k Key,replace int= -1) int {
+fn store(k Key,replace int= -1,fresh bool=false) int {
 	if !model(k.actor) || !valid(k) { return -1; }
-	let existed=locate(k.actor,k.role,k.frame); if replace>=0 && existed>=0 && existed!=replace { return -1; }
+	let existed=if fresh { -1 } else { locate(k.actor,k.role,k.frame) }; if replace>=0 && existed>=0 && existed!=replace { return -1; }
 	let i=edit::idx(if replace>=0 { replace } else { existed }); if replace>=0 && (i<0 || read(edit::E[i]).role!=k.role || edit::E[i].parent!=k.actor) { return -1; }
 	var e=if i<0 { edit::ent(edit::RULE,edit::unique("JointKey")[..]) } else { edit::E[i] };
 	e.parent=k.actor; if !edit::put(e,"joint",word(k)[..]) { return -1; }
@@ -114,7 +114,7 @@ fn replace(id int,o Options,keys const Key[:]) bool {
 	for k,i in keys { if !valid(k) || k.frame>o.frames { return false; } for j in i { if k.role==keys[j].role && k.frame==keys[j].frame { return false; } } }
 	edit::begin(); if !configure(id,o) { edit::commit(); return false; }
 	let _gone=clear(id);
-	for k in keys { var v=k; v.actor=id; let _w=store(v); }
+	for k in keys { var v=k; v.actor=id; let _w=store(v,-1,true); }
 	edit::commit(); true
 }
 fn control(id int,command const byte[:]) bool {

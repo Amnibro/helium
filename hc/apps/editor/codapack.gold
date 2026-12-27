@@ -1,0 +1,76 @@
+use std
+into codapack.amni
+```amni
+import std;
+import os;
+import math;
+import gfx.linalg;
+var BIN byte[>..]=[]; var VIEWS byte[>..]=[]; var ACC byte[>..]=[]; var ID=0;
+var GEOM byte[>..]=[]; var MATS byte[>..]=[]; var ANIMS byte[>..]=[]; var CH byte[>..]=[]; var SAM byte[>..]=[]; var COUNT=0;
+struct Part { parent int, def byte[..357] }
+var PARTS Part[>..]=[];
+fn accessor(data const f32[:],width int,extra const byte[:]="") int {
+	if ID>0 { VIEWS.push(44); ACC.push(44); }
+	format(VIEWS,"{\"buffer\":0,\"byteOffset\":",BIN.len,",\"byteLength\":",data.len*4,"}"); BIN.append(bytes_of(data));
+	format(ACC,"{\"bufferView\":",ID,",\"componentType\":5126,\"type\":\"",if width==3 { "VEC3" } else if width==4 { "VEC4" } else { "SCALAR" },"\",\"count\":",data.len/width,extra,"}"); ID+=1; ID-1
+}
+fn geometry() {
+	var pos f32[>..]=[]; var nor f32[>..]=[]; let grid=[-0.5,-0.475,-0.395,0.395,0.475,0.5];
+	for axis in 3 { for side in [-1.0,1.0] { for y in grid.len-1 { for x in grid.len-1 { for i in [0,1,3,0,3,2] {
+		var p=[0.0;3]; p[axis]=side*0.5; p[(axis+1)%3]=grid[x+i%2]*side; p[(axis+2)%3]=grid[y+i/2];
+		var n=[0.0;3]; var len=0.0; for v,j in p { n[j]=v-clamp(v,-0.395,0.395); len+=n[j]*n[j]; }
+		for v,j in p { let u=n[j]/sqrt(len); pos.push((v-n[j]+0.105*u) as f32); nor.push(u as f32); }
+	} } } } }
+	let _p=accessor(pos[..],3,",\"min\":[-0.5,-0.5,-0.5],\"max\":[0.5,0.5,0.5]"); let _n=accessor(nor[..],3);
+	for rgb,i in ["0.033,0.073,0.117","0.81,0.87,0.91","0.97,0.215,0.017","0.005,0.017,0.031","0.07,0.97,1","0.15,0.23,0.29"] {
+		if i>0 { GEOM.push(44); MATS.push(44); }
+		format(GEOM,"{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"material\":",i,"}]}");
+		format(MATS,"{\"pbrMetallicRoughness\":{\"baseColorFactor\":[",rgb,",1],\"metallicFactor\":",if i==1 || i==4 { "0.1" } else { "0.51" },",\"roughnessFactor\":0.31}",if i==4 { ",\"emissiveFactor\":[0.07,0.97,1]" } else { "" },"}");
+	}
+}
+fn joint(parent int,name const byte[:],x real,y real,z real) int {
+	PARTS.push(Part { parent,str("{\"name\":\"",name,"\",\"translation\":[",x,",",y,",",z,"]")[..] }); PARTS.len-1
+}
+fn piece(parent int,m int,x real,y real,z real,w real,h real,d real) {
+	PARTS.push(Part { parent,str("{\"mesh\":",m,",\"translation\":[",x,",",y,",",z,"],\"scale\":[",w,",",h,",",d,"]")[..] });
+}
+var BONES=[-1;18];
+fn assemble() {
+	BONES[0]=joint(-1,"Hips",0.0,0.895,0.0); let hip=BONES[0]; piece(hip,0,0.0,0.0,0.0,0.371,0.187,0.237); piece(hip,2,0.0,0.047,0.0,0.387,0.071,0.251); piece(hip,3,0.0,0.047,0.13,0.137,0.081,0.03);
+	BONES[15]=joint(hip,"Spine",0.0,0.091,0.0); piece(BONES[15],5,0.0,0.071,0.0,0.293,0.179,0.193);
+	BONES[16]=joint(BONES[15],"Spine2",0.0,0.13,0.0); let top=BONES[16]; piece(top,1,0.0,0.135,0.0,0.449,0.313,0.29); piece(top,0,0.0,0.141,0.141,0.237,0.199,0.033); piece(top,2,0.0,0.141,0.157,0.151,0.151,0.035); piece(top,4,0.0,0.141,0.177,0.083,0.083,0.017); piece(top,0,0.0,0.301,0.0,0.18,0.125,0.175);
+	let neck=joint(top,"Pivot",0.0,0.317,0.0); BONES[17]=joint(neck,"Head",0.0,0.043,0.0); let head=BONES[17];
+	piece(head,1,0.0,0.157,0.0,0.455,0.353,0.379); piece(head,0,0.0,0.157,0.115,0.435,0.253,0.185); piece(head,3,0.0,0.157,0.175,0.401,0.211,0.091);
+	piece(head,0,0.147,0.379,0.0,0.023,0.113,0.023); piece(head,4,0.147,0.437,0.0,0.053,0.053,0.053);
+	for s in 2 {
+		let f=if s==0 { 1.0 } else { -1.0 }; let name=if s==0 { "Left" } else { "Right" };
+		piece(head,4,f*0.093,0.171,0.221,0.051,0.101,0.021); piece(head,2,f*0.235,0.151,0.0,0.075,0.179,0.191); piece(head,0,f*0.271,0.151,0.0,0.033,0.117,0.123);
+		BONES[7+s]=joint(top,str(name,"Shoulder")[..],f*0.151,0.221,0.0); BONES[9+s]=joint(BONES[7+s],str(name,"Arm")[..],f*0.151,0.0,0.0); let arm=BONES[9+s];
+		piece(arm,0,0.0,0.0,0.0,0.179,0.177,0.18); piece(arm,2,f*0.013,0.039,0.0,0.189,0.153,0.229); piece(arm,1,0.0,-0.157,0.0,0.129,0.211,0.149);
+		BONES[11+s]=joint(arm,str(name,"ForeArm")[..],0.0,-0.281,0.0); let elbow=BONES[11+s]; piece(elbow,5,0.0,0.0,0.0,0.131,0.131,0.131); piece(elbow,1,0.0,-0.153,0.0,0.149,0.211,0.179); piece(elbow,2,0.0,-0.231,0.0,0.153,0.041,0.181);
+		BONES[13+s]=joint(elbow,str(name,"Hand")[..],0.0,-0.27,0.0); piece(BONES[13+s],0,0.0,-0.077,0.0,0.125,0.167,0.151); piece(BONES[13+s],5,-f*0.071,-0.053,0.049,0.057,0.085,0.075);
+		BONES[1+s]=joint(hip,str(name,"UpLeg")[..],f*0.113,-0.051,0.0); let thigh=BONES[1+s]; piece(thigh,1,0.0,-0.195,0.0,0.171,0.285,0.197);
+		BONES[3+s]=joint(thigh,str(name,"Leg")[..],0.0,-0.375,0.0); let knee=BONES[3+s]; piece(knee,0,0.0,0.0,0.0,0.139,0.149,0.151); piece(knee,2,0.0,-0.01,0.075,0.133,0.113,0.071); piece(knee,1,0.0,-0.217,0.0,0.175,0.287,0.201);
+		BONES[5+s]=joint(knee,str(name,"Foot")[..],0.0,-0.375,0.0); let foot=BONES[5+s]; piece(foot,0,0.0,-0.025,0.039,0.187,0.139,0.311); piece(foot,2,0.0,-0.041,0.193,0.137,0.035,0.017);
+	}
+}
+fn curve(node int,axis int,keys const real[:]) {
+	var data f32[>..]=[];
+	for a in keys { let q=linalg::qaxis(float3 { if axis==0 { 1.0 } else { 0.0 },if axis==1 { 1.0 } else { 0.0 },if axis==2 { 1.0 } else { 0.0 } },(a*0.017453292519943295) as f32); data.append([q.x,q.y,q.z,q.w]); }
+	let k=accessor(data[..],4); if COUNT>0 { CH.push(44); SAM.push(44); }
+	format(CH,"{\"sampler\":",COUNT,",\"target\":{\"node\":",node,",\"path\":\"rotation\"}}"); format(SAM,"{\"input\":2,\"output\":",k,"}"); COUNT+=1;
+}
+fn clip(name const byte[:]) {
+	if ANIMS.len>0 { ANIMS.push(44); } format(ANIMS,"{\"name\":\"",name,"\",\"channels\":[",CH[..],"],\"samplers\":[",SAM[..],"]}"); CH.clear(); SAM.clear(); COUNT=0;
+}
+fn main() {
+	if arg_count()!=2 { print("codapack coda.glb"); exit(1); } var file byte[>..]=[]; arg(1,file); geometry(); assemble();
+	let _t=accessor([0.0,0.4,0.8,1.2,1.6,2.0,2.4],1,",\"min\":[0],\"max\":[2.4]");
+	curve(BONES[10],2,[0.0,-41.0,-111.0,-105.0,-111.0,-51.0,0.0]); curve(BONES[12],2,[0.0,-37.0,-77.0,-41.0,-77.0,-41.0,0.0]); curve(BONES[14],2,[0.0,0.0,-23.0,21.0,-23.0,0.0,0.0]); curve(BONES[9],2,[0.0,11.0,15.0,11.0,15.0,11.0,0.0]); curve(BONES[16],1,[0.0,7.0,17.0,11.0,17.0,7.0,0.0]); curve(PARTS[BONES[17]].parent,2,[0.0,-5.0,-11.0,-7.0,-11.0,-5.0,0.0]); curve(BONES[17],1,[0.0,-11.0,-27.0,-15.0,-27.0,-11.0,0.0]); clip("Greeting");
+	for s in 2 { let f=if s==0 { 1.0 } else { -1.0 }; curve(BONES[9+s],2,[0.0,37.0*f,141.0*f,89.0*f,141.0*f,71.0*f,0.0]); curve(BONES[11+s],2,[0.0,73.0*f,13.0*f,79.0*f,13.0*f,47.0*f,0.0]); }
+	curve(BONES[17],0,[0.0,11.0,-17.0,7.0,-17.0,3.0,0.0]); clip("Victory");
+	var nodes byte[>..]=[]; for part,i in PARTS { if i>0 { nodes.push(44); } nodes.append(part.def[..]); var first=true; for child,j in PARTS { if child.parent==i { format(nodes,if first { ",\"children\":[" } else { "," },j); first=false; } } nodes.append(if first { "}" } else { "]}" }); }
+	var js=str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Helium Forge\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[",nodes[..],"],\"animations\":[",ANIMS[..],"],\"meshes\":[",GEOM[..],"],\"materials\":[",MATS[..],"],\"buffers\":[{\"byteLength\":",BIN.len,"}],\"bufferViews\":[",VIEWS[..],"],\"accessors\":[",ACC[..],"]}");
+	while js.len%4!=0 { js.push(32); } var out byte[>..]=[]; let header=[0x46546C67 as u32,2,(28+js.len+BIN.len) as u32,js.len as u32,0x4E4F534A]; let chunk=[BIN.len as u32,0x004E4942]; out.append(bytes_of(header[..])); out.append(js[..]); out.append(bytes_of(chunk[..])); out.append(BIN[..]); if !write_file(file[..],out[..]) { exit(1); } print("Coda GLB ",out.len," bytes");
+}
+```

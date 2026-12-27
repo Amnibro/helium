@@ -1,0 +1,151 @@
+use std
+into retarget.amni
+```amni
+namespace retarget;
+import std;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.linalg;
+import gfx.motion;
+import gfx.scene3d;
+import edit.scene;
+import edit.joints;
+import edit.gait;
+let MASKS=["Full body","Upper body","Lower body","Left arm","Right arm","Spine & head"];
+let MAX_KEYS=971;
+struct Plan { source int= -1, target int= -1, asset int= -1, rig int= -1, clip int= -1, nodes int[18]=[-1;18], links int[18]=[-1;18], axes linalg::Quat[18]=[linalg::quat_identity();18], ref linalg::Quat[18]=[linalg::quat_identity();18], start int=0, end int=0, span int=0, mask int=0, mirror bool=false, neutral bool=false, keep bool=false, strength int=100, step int=1 }
+var BEFORE=false; var EDIT=Plan {}; var DRAFT joints::Key[>..]=[]; var VISIBLE=false; var TIME=0.0; var OPT=joints::Options {};
+fn allowed(mask int,w int) bool { mask==0 || mask==1 && w>=7 || mask==2 && w<7 || mask==3 && w>=7 && w<=13 && w%2==1 || mask==4 && w>=8 && w<=14 && w%2==0 || mask==5 && w>=15 }
+fn slot(p const Plan&,w int) int { if p.mirror { joints::other(w) } else { w } }
+fn mapped(p const Plan&,w int) int { p.nodes[slot(p,w)] }
+fn enabled(p const Plan&,w int) bool { p.rig>=0 && p.rig<gait::RIGS.len && gait::RIGS[p.rig].node[w]>=0 && mapped(p,w)>=0 && allowed(p.mask,w) }
+fn assign(p Plan&,w int,i int) bool {
+	if w<0 || w>=18 || p.clip<0 || p.asset<0 || p.asset>=gltf::assets.len { return false; }
+	let s=gltf::assets[p.asset].nodes; if i!= -1 && (i<s.first || i>=s.first+s.count) { return false; }
+	let k=slot(p,w); for n,j in p.nodes { if n==i && k!=j && i>=0 { p.nodes[j]=p.nodes[k]; } } p.nodes[k]=i; true
+}
+fn auto_map(p Plan&) {
+	p.nodes=[-1;18]; if p.asset<0 || p.asset>=gltf::assets.len { return; }
+	if p.clip<0 { for w in 18 { p.nodes[w]=w; } return; }
+	motion::rest(p.asset); motion::update(p.asset,gfx::mat4_identity); let a=gltf::assets[p.asset].nodes;
+	for k in a.count { let i=a.first+k; let name=gltf::text_of(gltf::nodes[i].name); let w=gait::role(name,motion::world[i].c3.x as real); if w>=0 && p.nodes[w]<0 { p.nodes[w]=i; } }
+}
+fn fingerprint(asset int) int {
+	let a=gltf::assets[asset].nodes; var v=a.count;
+	for k in a.count {
+		let n=gltf::nodes[a.first+k]; v=(v*257+(if n.parent<0 { 0 } else { n.parent-a.first+1 }))%700000003;
+		for c in gltf::text_of(n.name) { v=(v*257+c as int)%700000003; }
+	} v
+}
+fn mapping(actor int) int { for e in edit::E { if e.parent==actor && e.kind==edit::RULE && edit::has(e.props[..],"jointmap") { return e.id; } } -1 }
+fn save_map(p const Plan&) bool {
+	if !joints::model(p.source) || p.clip<0 || p.asset<0 || p.asset>=gltf::assets.len { return false; }
+	let a=gltf::assets[p.asset].nodes; var token=str("jointmap:",fingerprint(p.asset));
+	for i,w in p.nodes {
+		if i>=0 { if i<a.first || i>=a.first+a.count { return false; } for k in w { if i==p.nodes[k] { return false; } } }
+		format(token,",",if i<0 { -1 } else { i-a.first });
+	}
+	token.len<=479 && joints::subrule(p.source,mapping(p.source),"BoneMap",token[..])>=0
+}
+fn decode(token const byte[:],p Plan&) bool {
+	let fields=split(token,44); if fields.len!=19 { return false; }
+	let code,valid=parse_int(fields[0]); if !valid || code<0 || code>=700000003 || p.asset>=0 && code!=fingerprint(p.asset) { return false; }
+	let a=if p.asset>=0 { gltf::assets[p.asset].nodes } else { gltf::Span { 0,10000000 } }; var nodes=[-1;18];
+	for k in 18 {
+		let index,ok=parse_int(fields[k+1]); if !ok || index< -1 || index>=a.count { return false; }
+		if index>=0 { nodes[k]=a.first+index; for w in k { if nodes[w]==nodes[k] { return false; } } }
+	} p.nodes=nodes; true
+}
+fn load_map(p Plan&) bool {
+	let j=edit::idx(mapping(p.source)); if j<0 || p.clip<0 || p.asset<0 || p.asset>=gltf::assets.len { return false; }
+	let token=edit::val(edit::E[j].props[..],"jointmap"); decode(token[..],p)
+}
+fn select_clip(p Plan&,clip int) bool {
+	if p.asset<0 || p.asset>=gltf::assets.len { return false; } let a=gltf::assets[p.asset].animations;
+	if clip< -1 || clip>=0 && (clip<a.first || clip>=a.first+a.count) || clip<0 && joints::total(p.source)==0 { return false; }
+	let reset=p.span==0 || (p.clip<0)!=(clip<0); p.clip=clip; p.start=0;
+	p.span=if clip<0 { max(joints::options(p.source).frames,joints::span(p.source)) } else { clamp(ceil(gltf::animations[clip].duration as real*joints::FPS as real-0.0001),1.0,joints::LIMIT as real) as int };
+	p.end=p.span; if reset && !load_map(p) { auto_map(p); } true
+}
+fn chain(p const Plan&,w int) linalg::Quat {
+	var i=p.nodes[w]; var q=linalg::quat_identity(); var n=0;
+	while i>=0 && i!=p.links[w] && n<100 { q=linalg::qmul(motion::pose_r[i],q); i=gltf::nodes[i].parent; n+=1; } linalg::qnorm(q)
+}
+fn calibrate(p Plan&) bool {
+	let s=gltf::assets[p.asset].nodes; motion::rest(p.asset); if p.neutral { motion::apply(p.clip,p.start as f32/joints::FPS as f32,1.0); }
+	for i,w in p.nodes {
+		if i<0 { continue; } if i<s.first || i>=s.first+s.count { return false; } for k in w { if p.nodes[k]==i { return false; } }
+		var a=gltf::nodes[i].parent; var n=0;
+		while a>=0 && n<100 { var found=false; for j in p.nodes { if a==j { found=true; break; } } if found { break; } a=gltf::nodes[a].parent; n+=1; }
+		p.links[w]=a; p.ref[w]=gait::conj(chain(p,w)); var q=linalg::quat_identity();
+		while a>=0 && n<100 { q=linalg::qmul(motion::pose_r[a],q); a=gltf::nodes[a].parent; n+=1; } if n>=100 { return false; } p.axes[w]=linalg::qnorm(q);
+	} true
+}
+fn orient(p const Plan&,q linalg::Quat) float3 {
+	let r=linalg::qnorm(if p.strength==100 { q } else { linalg::qslerp(linalg::quat_identity(),q,p.strength as f32*0.01) });
+	let sy=2.0*(r.w*r.y-r.z*r.x) as real;
+	var d=if abs(sy)>0.999999 { float3 { 0.0,if sy>0.0 { 90.0 } else { -90.0 },(atan2((r.w*r.z-r.x*r.y) as real,(0.5-r.x*r.x-r.z*r.z) as real)*57.29577951308232) as f32 } } else { edit::degrees(r) }; if p.mirror { d=joints::mirrored(d); }
+	float3 { round(d.x as real) as f32,round(d.y as real) as f32,round(d.z as real) as f32 }
+}
+fn gap(a linalg::Quat,b linalg::Quat) real { 1.0-abs((a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w) as real) }
+fn simplify(samples const joints::Key[:],out joints::Key[>..]&) {
+	if samples.len==0 { return; }
+	var hi=0.0; for k in samples { hi=max(hi,gait::mag(k.rot)); } if hi==0.0 { return; }
+	var list int[>..]=[]; var use_key bool[>..]=[]; use_key.resize(samples.len,false); use_key[0]=true; use_key[samples.len-1]=true;
+	list.push(0); list.push(samples.len-1);
+	while list.len>0 {
+		let r=list[list.len-1]; list.pop(); let l=list[list.len-1]; list.pop(); if r-l<2 { continue; }
+		let a=edit::euler(samples[l].rot); let b=edit::euler(samples[r].rot); var high=0.000037; var mid= -1;
+		for j in r-l-1 { let i=l+j+1; let t=(samples[i].frame-samples[l].frame) as f32/(samples[r].frame-samples[l].frame) as f32;
+			let err=gap(linalg::qslerp(a,b,t),edit::euler(samples[i].rot)); if err>high { high=err; mid=i; }
+		}
+		if mid>0 { use_key[mid]=true; list.push(l); list.push(mid); list.push(mid); list.push(r); }
+	}
+	for k,i in samples { if use_key[i] { out.push(k); } }
+}
+fn imported(p Plan&,out joints::Key[>..]&) bool {
+	if !calibrate(p) { return false; }
+	var samples joints::Key[>..]=[]; var t=p.start;
+	while true {
+		motion::rest(p.asset); motion::apply(p.clip,t as f32/joints::FPS as f32,1.0);
+		for w in 18 {
+			if !enabled(p,w) { continue; } let j=slot(p,w); let b=p.axes[j]; let q=linalg::qmul(chain(p,j),p.ref[j]);
+			let d=linalg::qmul(linalg::qmul(b,q),gait::conj(b)); let k=joints::Key { actor:p.target,role:w,frame:t-p.start,rot:orient(p,d),ease:1 };
+			if !joints::valid(k) { return false; } samples.push(k);
+		}
+		if t==p.end { break; } t=min(p.end,t+p.step);
+	}
+	var row joints::Key[>..]=[]; for w in 18 { row.clear(); for k in samples { if k.role==w { row.push(k); } } simplify(row[..],out); if out.len>MAX_KEYS { return false; } } true
+}
+fn authored(p const Plan&,out joints::Key[>..]&) {
+	var src joints::Key[>..]=[]; joints::collect(p.source,src); for key in src {
+		let w=slot(p,key.role); if !enabled(p,w) { continue; } var k=key; k.actor=p.target; k.id= -1; k.role=w;
+		k.rot=if p.strength==100 { if p.mirror { joints::mirrored(k.rot) } else { k.rot } } else { orient(p,edit::euler(k.rot)) }; out.push(k);
+	}
+}
+fn draft(p Plan&,opt joints::Options&,out joints::Key[>..]&) bool {
+	out.clear(); if !joints::model(p.source) || !joints::model(p.target) || p.target==p.source || p.asset<0 || p.asset>=gltf::assets.len || p.rig<0 || p.rig>=gait::RIGS.len || p.span>joints::LIMIT || p.start<0 || p.end<=p.start || p.end>p.span || p.strength<=0 || p.strength>100 || p.step<1 { return false; }
+	opt=if p.clip<0 { joints::options(p.source) } else { joints::Options {} }; opt.frames=p.end-p.start;
+	if p.clip<0 { if p.start!=0 || p.end!=p.span { return false; } authored(p,out); } else {
+		let a=gltf::assets[p.asset].animations; if p.clip<a.first || p.clip>=a.first+a.count || !imported(p,out) { out.clear(); return false; }
+	}
+	if out.len==0 { return false; }
+	if p.keep {
+		var used=[false;18]; for k in out { used[k.role]=true; }
+		var prior joints::Key[>..]=[]; joints::collect(p.target,prior); for k in prior { if !used[k.role] { opt.frames=max(opt.frames,k.frame); out.push(k); } }
+	}
+	if out.len>MAX_KEYS { out.clear(); return false; } true
+}
+fn bake(p const Plan&,o joints::Options,keys const joints::Key[:]) bool {
+	if keys.len==0 || keys.len>MAX_KEYS || !joints::model(p.source) || p.target==p.source { return false; }
+	for k in keys { if k.actor!=p.target { return false; } } joints::replace(p.target,o,keys)
+}
+fn preview(item int,id int) bool {
+	if !VISIBLE || joints::GAME || DRAFT.len==0 || id!=EDIT.source && id!=EDIT.target { return false; }
+	if id==EDIT.source && EDIT.clip>=0 { if s3d::items[item].asset!=EDIT.asset { return false; } s3d::clear_pose(item); s3d::animate(item,EDIT.clip,(EDIT.start as real+min(TIME,(EDIT.end-EDIT.start) as real)) as f32/joints::FPS as f32); return true; }
+	let src=id==EDIT.source || BEFORE; let weight=if src { joints::options(id).weight } else { OPT.weight }; var layer linalg::Quat[18];
+	for w in 18 { let k=if src { joints::sample(id,w,TIME) } else { joints::track(id,w,TIME,DRAFT[..]) }; layer[w]=linalg::qslerp(linalg::quat_identity(),edit::euler(k.rot),weight as f32*0.01); }
+	joints::pose(item,layer); true
+}
+```

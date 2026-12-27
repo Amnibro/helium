@@ -1,0 +1,67 @@
+use std
+into retarget_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import gfx.motion;
+import edit.scene;
+import edit.gait;
+import edit.view;
+import edit.play;
+import edit.lang;
+import edit.agent;
+import edit.joints;
+import edit.takes;
+import edit.motor;
+import edit.retarget;
+import gfx.gltf;
+var CAM=edit::Cam { eye:float3 { 0.0,8.1,3.51 },target:float3 { 0.0,7.97,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:917.0,h:553.0 };
+var FAILS=0;
+fn check(ok bool,desc const byte[:]) { if ok { print("PASS ",desc); } else { print("FAIL ",desc); FAILS+=1; } }
+fn near(a real,b real) bool { abs(a-b)<0.00001 }
+fn main() {
+	var path byte[>..]=[]; arg(1,path); var file byte[>..]=[]; arg(2,file); var sel= -1;
+	if !lang::load_file(file[..]) { print(lang::ERR[..]); exit(1); }
+	let id=edit::E[edit::find_name("Mira")].id; let src=edit::E[edit::find_name("Coda")].id; var p=editview::pair(src,id);
+	check(p.asset>=0 && p.rig>=0 && joints::total(id)>0,"load an animated GLB and skinned receiver");
+	let a=gltf::assets[p.asset].animations; check(a.count==2 && retarget::select_clip(p,a.first) && p.span==72,"clip span at 30 fps");
+	check(gait::role("Armature|mixamorig:Spine",0.0)==15 && gait::role("Right_leg",0.09)==4 && gait::role("lower_arm.R",0.0)==12,"namespace and side aliases");
+	let vertical=edit::euler(float3 { 39.0,90.0,7.0 }); check(retarget::gap(vertical,edit::euler(retarget::orient(p,vertical)))<0.000001,"preserve combined rotation at vertical pitch");
+	var n=0; for i in 18 { if retarget::enabled(p,i) { n+=1; } } check(n==18,"map all joint roles");
+	var keys joints::Key[>..]=[]; var opt=joints::Options {}; let steps=edit::steps();
+	check(retarget::draft(p,opt,keys) && keys.len>=27 && keys.len<81 && edit::steps()==steps,"reduce keys without touching scene"); print("key count ",keys.len);
+	let arm=joints::track(id,10,24.0,keys[..]); let head=joints::track(id,17,24.0,keys[..]);
+	check(arm.rot.z== -111.0 && head.rot.z== -11.0 && head.rot.y== -27.0,"retain arm and intermediary neck rotations");
+	check(joints::total(id)==keys.len && joints::sample(id,10,24.0).rot.z==arm.rot.z,"script matches preview");
+	let shoulder=p.nodes[8]; let rest=gltf::nodes[shoulder].r; gltf::nodes[shoulder].r=gait::spin(0,90.0);
+	check(retarget::draft(p,opt,keys) && retarget::gap(edit::euler(joints::track(id,10,24.0,keys[..]).rot),gait::spin(1,111.0))<0.000001,"nonidentity bind axis");
+	gltf::nodes[shoulder].r=rest;
+	let pivot=gltf::nodes[p.nodes[17]].parent; check(retarget::assign(p,17,pivot) && retarget::draft(p,opt,keys) && joints::track(id,17,24.0,keys[..]).rot.y==0.0,"map custom helper");
+	check(retarget::assign(p,10,p.nodes[9]) && p.nodes[10]!=p.nodes[9] && !retarget::assign(p,10,999999),"swap mapping and reject external node"); retarget::auto_map(p);
+	p.mirror=true; p.keep=false; p.mask=3; p.strength=50; check(retarget::draft(p,opt,keys) && abs(joints::track(id,9,24.0,keys[..]).rot.z-55.5)<0.7,"mirror limb mask and attenuate");
+	for k in keys { if !retarget::allowed(3,k.role) { check(false,"mask leak"); break; } }
+	p.start=24; p.end=51; p.step=3; p.neutral=true; check(retarget::draft(p,opt,keys) && opt.frames==27 && gait::mag(joints::track(id,9,0.0,keys[..]).rot)<0.1,"trim and use first sample as reference");
+	p.start=51; check(!retarget::draft(p,opt,keys) && keys.len==0 && !retarget::bake(p,opt,keys[..]) && edit::steps()==steps,"invalid ranges never overwrite a clip");
+	p.mirror=false; p.neutral=false; p.mask=0; p.strength=100; p.keep=true;
+	check(retarget::select_clip(p,a.first+1) && retarget::draft(p,opt,keys) && retarget::bake(p,opt,keys[..]) && edit::steps()==steps+1,"single undo transaction");
+	check(joints::sample(id,9,24.0).rot.z==141.0 && joints::total(id,14)>0,"second clip keeps unaffected tracks");
+	check(edit::undo() && joints::sample(id,10,24.0).rot.z== -111.0 && edit::redo() && joints::sample(id,9,24.0).rot.z==141.0,"undo and redo");
+	check(!lang::exec("retarget Mira Coda missing",CAM,sel) && !lang::exec("retarget Mira Mira keys",CAM,sel),"invalid source and clip rejected");
+	lang::ERR.clear(); check(lang::exec("+ model Ada @3,0,0 person.glb cast:priya ghost",CAM,sel),"add second receiver"); check(lang::exec("posecue Mira 9 24 light",CAM,sel),"author cue"); check(lang::exec("retarget Ada Mira keys",CAM,sel),"transfer authored keys"); check(joints::total(sel)==joints::total(id) && joints::sample(sel,9,24.0).cue[..]=="light","copy authored keys with cues");
+	check(retarget::assign(p,17,pivot) && retarget::save_map(p),"save local bone indices on source");
+	check(lang::save_file(path[..]) && lang::load_file(path[..]) && joints::sample(edit::E[edit::find_name("Mira")].id,9,24.0).rot.z==141.0,"save and reopen baked rotations");
+	let robot=edit::E[edit::find_name("Coda")].id; var saved=editview::pair(robot,edit::E[edit::find_name("Mira")].id);
+	check(retarget::select_clip(saved,gltf::assets[saved.asset].animations.first) && gltf::text_of(gltf::nodes[saved.nodes[17]].name)=="Pivot","reopen and reuse custom mapping");
+	retarget::auto_map(saved); check(gltf::text_of(gltf::nodes[saved.nodes[17]].name)=="Head","restore automatic pairs");
+	let before=saved.nodes[17]; let _bad=joints::subrule(robot,retarget::mapping(robot),"BoneMap","jointmap:1,0");
+	check(!retarget::load_map(saved) && saved.nodes[17]==before,"reject corrupted map atomically");
+	if !gfx::open_headless(77,77) || !lang::load_file(file[..]) { exit(1); }
+	play::SHUT=true; editview::sky(); editview::size(917,553); var report byte[>..]=[];
+	play::start(CAM,file[..]); play::sim(report,"0.5 F,0.5 G,1.7"); check(play::WON && lang::get("score")==2.0,"Relay return signal"); play::stop();
+	editview::reset(); gfx::close(); if FAILS>0 { exit(1); }
+}
+```

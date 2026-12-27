@@ -12,6 +12,7 @@ import edit.plumes;
 import edit.surface;
 import edit.joints;
 import edit.motor;
+import edit.retarget;
 import edit.poly;
 import gfx.motion;
 import grow.grow;
@@ -390,6 +391,10 @@ fn scatter() {
 }
 fn reset() { poly::reset(); gait::RIGS.clear(); FINISHES.clear(); BAKES=0; people::reset(); build::HULLS.clear(); ROW.clear(); MADE.clear(); TEXS.clear(); LANDS.clear(); LIVE.clear(); RIGS.clear(); MESHES.clear(); s3d::gi_proxy.clear(); s3d::gi_blockers.clear(); edit::BOXES.clear(); edit::FITS.clear(); SET_BASE= -1; grove::PLANTS.clear(); FIELD = 0; SKY = 0; s3d::clear_scene(); gltf::reset(); s3d::forget(); s3d::day_bakes = 0; }
 fn camera(c edit::Cam) { let v = s3d::Camera { eye: c.eye, target: c.target, up: c.up, fov_y: c.fov_y, near: 0.1, far: 2100.0 }; s3d::view = if SHAKE > 0.0 { s3d::handheld(v, TIME as f32, SHAKE as f32) } else { v }; if RAIN >= 0 { fx::emitters[RAIN].pos = c.eye; fx::dirty = true; } if SNOW >= 0 { fx::emitters[SNOW].pos = c.eye; fx::dirty = true; } }
+fn pair(src int,dst int) retarget::Plan {
+	var p=retarget::Plan { source:src,target:dst }; if src==dst || !joints::model(src) || !joints::model(dst) { return p; }
+	let a=model(edit::E[edit::idx(dst)]); if a<0 { return p; } p.rig=gait::rig(a); p.asset=model(edit::E[edit::idx(src)]); p
+}
 fn clip(a int, w const byte[:]) int { let s = gltf::assets[a].animations; let n, ok = parse_int(w); if ok && n < s.count { return s.first + n; } for k in s.count { if gltf::text_of(gltf::animations[s.first + k].name) == w { return s.first + k; } } for k in s.count { var x byte[>..] = []; for c in gltf::text_of(gltf::animations[s.first + k].name) { x.push(lower(c)); } if contains(x[..], w) { return s.first + k; } } -1 }
 fn animate(k int, i int) {
 	let p = edit::E[i].props[..]; let a = LIVE[k].asset; let preview= !joints::GAME && joints::TARGET==edit::E[i].id; if gltf::assets[a].animations.count == 0 || !edit::has(p, "anim") && !edit::has(p, "run") {
@@ -444,7 +449,7 @@ fn sync_scene(isolated int= -1,preview real= -1.0) {
 	}
 	s3d::world_time = TIME as f32; let elapsed=plumes::clock(DT); s3d::fx_dt = elapsed as f32; s3d::wind.time = TIME as f32;
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }
-	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k, edit::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL { motor::render(k,e.id,TIME); } }
+	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k, edit::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL && !retarget::preview(k,e.id) { motor::render(k,e.id,TIME); } }
 	for k in LIVE.len { if !LIVE[k].seen { LIVE[k].id = -1; s3d::items[k].visible = false; } }
 	wheels(); s3d::lights.clear(); s3d::clear_decals();
 	for i in edit::E.len {

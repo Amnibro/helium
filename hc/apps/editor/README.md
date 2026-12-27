@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains sixteen playable scenes. Choose Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains seventeen playable scenes. Choose Relay to transfer a robot's motion, Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -227,6 +227,24 @@ Press **F5** to play the flight test. Hold **A** to bank left, **W** to dive, **
 Choose a preset or type four comma-separated gestures under **Local** in left, forward, right, back order. **Preview layout** tests the draft without changing the scene. **Apply** replaces the space and any stored sample clips in one undo step. **Discard** restores the previous layout. Try `blendidea wave,cheer,bow,point` for a read-only local suggestion. Use `blendset Mira glider`, `blendset Mira lookout`, `blendset Mira signals`, `blendset Mira wave,cheer,bow,point` or `blendset Mira off` to edit the scene directly.
 
 Each actor supports up to 17 samples. The renderer blends up to three poses in the enclosing triangle. Beyond the boundary it projects onto the nearest edge. Collinear points form a one-dimensional strip. A single point supplies the entire pose.
+
+## Transfer animation between characters
+
+Open [Relay](Relay.forge) and press **Shift+T** or choose **Rig → Retarget**. Coda waves on the left. Mira follows on the right. Select **Victory** in the clip menu under **Motion source**. Switch between **Original** and **Transferred** to see the change. Choose **Bake** and then **Bones** to edit the result. Press **F5** to play. Copy the signal with **F** and return it with **G**.
+
+1. Choose the receiving character in the first menu. Choose another model in **Motion source**. An animated GLB supplies its embedded clips. A model with authored joint keys also offers **Forge keys**. Both actors keep their scene transforms when you leave the preview.
+2. Use **Space** to play or pause, the arrows to step and **F** to frame the pair. Drag the timeline to scrub. Turn on **Bones** to inspect both rigs. Select a joint in the viewport, the track list or the inspector to see rotation curves. The inspector lists the target first and the matching source second.
+3. To fix a glTF pairing, select the source node above the list. Assigning a node already in use swaps the two assignments. **Unmapped** skips that role. **Save map** records the pairs on the source actor. Save the scene to reuse them. Forge checks the node names, order and parents before loading the map. **Auto map** resets the preview to name matching. Save again to replace the stored pairs.
+4. **Mirror** exchanges left and right. Choose **Full body** to replace the clip. A narrower mask enables **Keep tracks** by default. This preserves all target tracks without incoming keys, including their cues. The incoming clip supplies shared playback settings. The timeline extends to fit retained keys. **Strength** scales rotations.
+5. For glTF, set **In** and **Out** in source frames. Choose **First frame** when the trimmed start should become neutral. **Bind pose** uses the model's rest pose. Increase **Sample step** to trade timing detail for fewer samples. Forge samples at 30 fps with a maximum of 2,700 frames. It rounds rotations to degrees and removes redundant keys. The combined result must fit 971 keys. Authored clips retain their interpolation and named cues.
+
+**Bake** commits the preview to the target in one undo step. **Esc** resets preview choices. **Ctrl+Z** undoes a bake or a saved map. A saved clip uses ordinary joint keys and plays without the source model.
+
+The receiver needs a skinned humanoid with recognizable hips, thighs, knees and feet. Transfer covers rotations on 18 roles. It includes rotations from intermediate source joints. Root translation, scaling, fingers, face animation and contact correction are outside this workflow. Preview changes and baking run locally with no inference requests.
+
+Use `retarget Mira Coda Greeting` to transfer a named glTF clip or `retarget Ada Mira keys` to transfer authored keys. Each command replaces the receiver's clip. Relay uses the first command when loaded.
+
+Build the fixture generator with `hc build hc/apps/editor/codapack.amni -o codapack`. Run `./codapack coda.glb` and compare the result against `hc/apps/editor/kit/coda.glb`. Build `hc/test/edit/retarget_test.amni` and pass an unused scene output path followed by `hc/apps/editor/Relay.forge` to test the workflow.
 
 ## Build a particle effect
 
