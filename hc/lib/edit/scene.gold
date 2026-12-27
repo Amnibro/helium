@@ -40,7 +40,17 @@ fn tale(k int) bool { k == BEAT || k == QUEST }
 fn find_note(name const byte[:]) int { for i in E.len { if tale(E[i].kind) && E[i].name[..] == name { return i; } } -1 }
 fn find_name(name const byte[:]) int { for i in E.len { if E[i].name[..] == name && !tale(E[i].kind) { return i; } } find_note(name) }
 fn taken(name const byte[:]) bool { let i = find_name(name); i >= 0 && !tale(E[i].kind) }
-fn unique(name const byte[:]) byte[>..] { var out byte[>..] = []; for c in name { out.push(if c == 32 { 95 } else { c }); } if !taken(out[..]) { return out; } var stem = out.len; while stem > 1 && out[stem - 1] >= 48 && out[stem - 1] <= 57 { stem -= 1; } var n = 2; while true { var t byte[>..] = []; t.append(str(out[..min(stem, 57)], n)); if !taken(t[..]) { return t; } n += 1; } out }
+fn unique(name const byte[:]) byte[>..] {
+	var out byte[>..]=[]; for c in name { out.push(if c==32 { 95 } else { c }); } if !taken(out[..]) { return out; }
+	var stem=out.len; while stem>1 && out[stem-1]>=48 && out[stem-1]<=57 { stem-=1; } let prefix=out[..min(stem,57)];
+	var used bool[>..]=[]; used.resize(E.len+3,false);
+	for e in E {
+		if e.name.len<=prefix.len || e.name.len>prefix.len+7 || tale(e.kind) || !starts_with(e.name[..],prefix) || e.name[prefix.len]==48 { continue; }
+		var n=0; for c in e.name[prefix.len..] { if c<48 || c>57 { n=0; break; } n=n*10+c as int-48; }
+		if n<used.len { used[n]=true; }
+	}
+	var next=2; while used[next] { next+=1; } var t byte[>..]=[]; t.append(str(prefix,next)); t
+}
 fn shape(kind int, name const byte[:]) Ent { var e = ent(kind, name); e.t = float3 { 0.0, if lamp(kind) { 3.0 } else if solid(kind) && kind != PLANE { 0.5 } else { 0.0 }, 0.0 }; e.color = if lamp(kind) { float3 { 1.0, 0.9, 0.7 } } else if kind == TERRAIN { float3 { 0.29, 0.42, 0.196 } } else { float3 { 0.75, 0.75, 0.78 } }; e }
 fn linear(v real) f32 { (if v <= 0.04045 { v / 12.92 } else { pow((v + 0.055) / 1.055, 2.4) }) as f32 }
 fn hex(c byte) int { if c >= 48 && c <= 57 { c as int - 48 } else if c >= 97 && c <= 102 { c as int - 87 } else if c >= 65 && c <= 70 { c as int - 55 } else { -1 } }
@@ -55,7 +65,8 @@ var E Ent[>..] = [];
 var NEXT = 1; var SLOT int[>..] = []; struct Box { asset byte[..240], lo float3, hi float3 } var BOXES Box[>..] = []; struct Fit { id int, tall f32 } var FITS Fit[>..] = [];
 var OPS Op[>..] = []; var SA int[>..] = []; var SB int[>..] = []; var CUR = 0; var TX = 0; var DRAG = false;
 struct Shelf { e Ent[>..] = [], ops Op[>..] = [], a int[>..] = [], b int[>..] = [], cur int = 0, next int = 1 }
-fn reset() { E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
+var GENERATION=0;
+fn reset() { GENERATION+=1; E.clear(); NEXT = 1; OPS.clear(); SA.clear(); SB.clear(); CUR = 0; TX = 0; DRAG = false; }
 fn shelve(s Shelf&) { s.e.clear(); s.e.append(E[..]); s.ops.clear(); s.ops.append(OPS[..]); s.a.clear(); s.a.append(SA[..]); s.b.clear(); s.b.append(SB[..]); s.cur = CUR; s.next = NEXT; }
 fn unshelve(s const Shelf&) { reset(); E.append(s.e[..]); OPS.append(s.ops[..]); SA.append(s.a[..]); SB.append(s.b[..]); CUR = s.cur; NEXT = s.next; }
 fn idx(id int) int { if id < 0 { return -1; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { return SLOT[id]; } for i in E.len { while SLOT.len <= E[i].id { SLOT.push(0); } SLOT[E[i].id] = i; } if id < SLOT.len && SLOT[id] < E.len && E[SLOT[id]].id == id { SLOT[id] } else { -1 } }
@@ -88,7 +99,8 @@ fn remove(id int) {
 	if idx(id) < 0 { return; }
 	begin();
 	var i = E.len - 1;
-	while i >= 0 { if under(E[i].id, id) { rec(2, i, E[i], E[i]); del(i); } i -= 1; }
+	var cut int[>..]=[]; while i>=0 { if under(E[i].id,id) { cut.push(i); } i-=1; }
+	for k in cut { rec(2,k,E[k],E[k]); del(k); }
 	commit();
 }
 fn undo() bool {
@@ -191,6 +203,7 @@ fn project(c Cam, p R3) real, real {
 }
 fn xform(m gfx::mat4, p R3, w real) R3 { R3 { m.c0.x as real * p.x + m.c1.x as real * p.y + m.c2.x as real * p.z + m.c3.x as real * w, m.c0.y as real * p.x + m.c1.y as real * p.y + m.c2.y as real * p.z + m.c3.y as real * w, m.c0.z as real * p.x + m.c1.z as real * p.y + m.c2.z as real * p.z + m.c3.z as real * w } }
 fn hit(i int, o R3, d R3) real {
+	if E[i].kind==CAMERA && has(E[i].props[..],"bookmark") { return -1.0; }
 	let inv = linalg::inverse(world(E[i].id));
 	let lo = xform(inv, o, 1.0); let ld = xform(inv, d, 0.0);
 	let k = E[i].kind;

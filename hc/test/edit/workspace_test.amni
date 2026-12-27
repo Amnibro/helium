@@ -24,5 +24,11 @@ fn main() {
 	takes::pose(2.5); check(abs(edit::E[edit::idx(id)].t.x-5.0)<0.001,"pose playback"); takes::restore(); check(edit::E[edit::idx(id)].t.x==10.0,"base pose restored");
 	var path byte[>..] = []; arg(1,path); check(path.len>0 && lang::save_file(path[..]) && lang::load_file(path[..]),"scene round trip");
 	let hero = edit::E[edit::find_name("Beacon")].id; check(takes::enabled() && takes::key(hero,5.0)>0 && takes::length()==7.0,"animation persisted"); play::watch(hero,"key.F"); play::start(cam,path[..]); play::step(0.05); check(takes::DISPLAY>=0.0 && play::CAM.eye.x<1.0,"in-game camera"); play::press("F"); check(lang::get("score")==1.0 && !play::OVER,"false path"); check(play::FIRED==1 && play::EXECUTED[1] && play::EXECUTED[2] && !play::EXECUTED[3] && play::EXECUTED[4] && play::EXECUTED[5],"false path trace"); play::press("F"); check(play::WON && play::OVER,"true path"); play::stop(); check(play::FIRED==2 && play::POINTS==2.0 && play::EXECUTED[3] && !play::EXECUTED[4] && !play::EXECUTED[5],"inspect last execution after play"); check(takes::DISPLAY<0.0 && edit::E[edit::idx(hero)].t.x==10.0,"stop restores scene"); play::watch(-1,""); if arg_count()>2 { var file byte[>..]=[]; arg(2,file); check(lang::load_file(file[..]) && edit::find_name("Star")>=0,"open Sunspire"); let star=edit::E[edit::find_name("Star")].id; play::watch(star,"key.F"); play::start(cam,file[..]); for i in 3 { play::step(0.1); play::press("F"); check(play::OVER==(i==2) && play::POINTS==(i+1) as real,"charge Sunspire"); } check(play::WON && play::EXECUTED[4],"win Sunspire"); play::stop(); }
+if arg_count()>3 {
+		var prism byte[>..]=[]; arg(3,prism); check(lang::load_file(prism[..]) && edit::find_name("Spire13")>=0 && edit::find_name("Spire14")<0,"Prism builds thirteen towers");
+		let n=edit::E.len; check(lang::save_file(path[..]) && lang::load_file(path[..]) && edit::E.len==n,"Prism arrays round trip");
+		play::start(cam,path[..]); var report byte[>..]=[]; play::sim(report,"0.7 >Prism,1.5 >Prism2,1.5 >Prism3,1.5 >Prism4,1.5 >Prism5,1.5 >Prism6,1.5 >Prism7"); check(play::WON && lang::get("score")==7.0,"collect all seven shards after reload");
+		play::stop(); check(edit::E.len==n && edit::find_name("Prism7")>=0,"return from Play with shards intact");
+	}
 	editview::reset(); gfx::close();
 }

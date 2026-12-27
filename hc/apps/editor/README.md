@@ -45,6 +45,40 @@ The agent gets one tool named `forge`. **Pause agents** in Output Log stops it a
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Build a layout
+
+Open [Prism](Prism.forge) with `hc hc/apps/editor/editor.amni hc/apps/editor/Prism.forge`. Press F5 and steer the explorer through all seven gold shards. Escape returns to the level. The towers, markers, sockets and shards use the same array command available in the Output Log.
+
+In **Level**, Ctrl-click to toggle objects. Alt-click a part in the viewport to select its nearest group. Ctrl+Alt-click toggles a whole group. Shift-click adds in the viewport or extends a range in the Outliner. Drag right to select enclosed bounds or left to select overlapping bounds. Ctrl+A picks visible movable entries in the current Outliner list. Escape clears the selection.
+
+| Control | Action |
+| --- | --- |
+| W | Drag an axis, a colored square for its perpendicular plane or the white center for the camera plane |
+| E | Rotate around the shared pivot |
+| R | Scale on one axis. Drag the center or hold Shift for uniform scaling |
+| Snap | Snap position, rotation or scale. Wide windows show an increment menu beside the switch |
+| F | Frame the selection or the whole array preview |
+| Ctrl+G, Ctrl+Shift+G | Group selected roots or dissolve a plain group |
+| Ctrl+D, Delete | Duplicate or delete the selection with its children |
+| Ctrl+Z, Ctrl+Y | Undo or redo one operation |
+
+**Multi-edit** moves the pivot, aligns outer bounds or centers and distributes three or more roots with equal gaps. Click a material in **Content** to apply it throughout the selection. Children of selected parents follow once. Moving a root also moves its pose keys. Grouping rejects transforms that would require shear. Groups with events or animation stay intact when using Ungroup.
+
+Select an object or group and choose **Array**. Try **Suggest** with `row of 7 along Z every 2`, `grid 3 by 5 spacing 2`, `ring of 13 radius 11` or `stairs 9 rise 2 run 3`. A local classifier recognizes four layouts and reads whole numbers. Press Enter in the field to request a preview. Adjust details in the fields or drag a teal dot. The gold anchor stays fixed. A ring starts at its positive Z edge. Count includes the original placement. Forge allows up to 99 placements and 7,000 new objects per batch, including children.
+
+**Fit** frames the preview. The editor draws mesh copies before committing. Lights and gameplay objects take effect after **Create copies**. Check any references to named objects in event text because they keep their original targets. Escape cancels a drag or closes the preview. One Undo removes a committed batch.
+
+Run these commands on a blank level to create and group a row. For a ring, use `array Post 13 ring 11` in place of the row and alignment commands.
+
+```
++ cube Post @0,1,11 *1,2,1
+array Post 5 3,0,0
+align Post* x space
+bundle Post*
+```
+
+Use X, Y or Z in lowercase with `min`, `center`, `max` or `space` for alignment.
+
 ## Inspect a running game
 
 Use **F5** or **Play** to start. If the game captures your mouse, use **Shift+F1** to release or recapture the cursor. The playback bar shows elapsed time and the physics tick number. Cycle the speed control between full, half and quarter speed. **Restart** begins a fresh run from the editor scene.
@@ -291,11 +325,13 @@ All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 
 
 ## Checks
 
+Run `hc hc/test/edit/layout_test.amni /tmp/layout-check.forge` with a fresh scratch path. This exercises selection, world transforms, grouping, animation, arrays, history, persistence and offline suggestions. Its timing covers 10,000 warm repetitions of the same grid prompt. To render an interactive preview from the Linux bundle use `EDIT_VIEW=array EDIT_DO="sel Spire" EDIT_IDEA="Ring of 13 radius 11" EDIT_SHOT=/tmp/array.png ./Helium-Forge Prism-Starter.forge`.
+
 To check offline operation on Linux with Bubblewrap, build `hc build hc/test/edit/idea_test.amni -o idea-test`. Run `bwrap --unshare-net --die-with-parent --ro-bind "$PWD/idea-test" /ideas --chdir / /ideas` with the static compiler output. The test has access to the executable and an isolated network namespace. It checks supported and ambiguous prompts, then repeats one rule and one starter request 10,000 times each. The two warm timings measure local classification. They exclude startup, rendering, electricity and any external agent.
 
 Run `hc hc/test/edit/sequence_test.amni hc/apps/editor/Skyrail.forge` to test platform motion, collisions, timed events, curves, bookmarks and a full relay run.
 
-`hc/test/edit/workspace_test` takes a writable scratch file path and an optional path to Sunspire.forge. It exercises both paths of a conditional, execution tracing, material connections, undo, shot timing, animation, save and reload. The first path is overwritten. To render the editor locally set `EDIT_SHOT` to the output PNG and `EDIT_VIEW` to `logic`, `material`, `sequence` or `story`. In Logic, `EDIT_IDEA` supplies a draft to preview.
+`hc/test/edit/workspace_test` takes a writable scratch file path and optional paths to Sunspire.forge and Prism.forge. The Prism check reloads the expanded layout, wins the game and verifies that stopping restores all seven shards. It exercises both paths of a conditional, execution tracing, material connections, undo, shot timing, animation, save and reload. The first path is overwritten. To render the editor locally set `EDIT_SHOT` to the output PNG and `EDIT_VIEW` to `logic`, `material`, `sequence` or `story`. In Logic, `EDIT_IDEA` supplies a draft to preview.
 
 `hc/test/edit/library_test` checks catalog entries, preview coverage and visible-only picking. For a local interaction check use `EDIT_SHOT=/tmp/forge-place.png EDIT_DO="new blank" EDIT_MOUSE="52,679 52,679,1 533,400,1 533,400 undo" ./Helium-Forge`. The log should show the house added and undone. Set `EDIT_SIZE=1024x640` for a smaller test viewport.
 

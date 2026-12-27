@@ -23,7 +23,10 @@ let RULES=[
 	Pattern { "slow","slowdown bullet motion freeze","slow=0.3;wait=",3,";slow=1" },
 	Pattern { "restart","reset retry respawn","restart",0,"" }
 ];
-var STARTER=Rank {}; var ACTION=Rank {};
+var STARTER=Rank {}; var ACTION=Rank {}; var ARRAY=Rank {};
+struct Style { name const byte[:],examples const byte[:] }
+let STYLES=[Style { "line","row linear straight path lane fence strip" },Style { "grid","rows matrix rectangle square tiles checkerboard field tiled" },Style { "ring","round circular circle radial loop around radius" },Style { "stairs","stair stairway steps ramp staircase rising climb" }];
+struct Plan { style int= -1,total int=5,cols int=1,space int=3,rise int=1,axis int=0 }
 fn words(text const byte[:]) byte[..32][>..] {
 	var out byte[..32][>..] = []; var token byte[>..] = [];
 	for k in text.len + 1 { let c = if k < text.len { text[k] } else { 32 as byte };
@@ -32,23 +35,23 @@ fn words(text const byte[:]) byte[..32][>..] {
 	} out
 }
 fn column(m const Rank&,w const byte[:]) int { for v,i in m.vocab { if w==v[..] { return i; } } -1 }
-fn fit(m Rank&,rules bool) bool {
-	if m.w.len>0 { return true; } let data=embed_file("kits/ideas.txt"); let games=kits::GAMES.len; let rows=if rules { RULES.len } else { games+kits::THEMES.len };
+fn fit(m Rank&,rules bool,array bool=false) bool {
+	if m.w.len>0 { return true; } let data=embed_file("kits/ideas.txt"); let games=kits::GAMES.len; let rows=if array { STYLES.len } else if rules { RULES.len } else { games+kits::THEMES.len };
 	var corpus byte[>..]=[];
-	if rules { for op in RULES { corpus.append(str(op.name," ",op.examples," ")); } } else { corpus.append(data); for g in kits::GAMES { corpus.push(32); corpus.append(g.title); } }
+	if array { for s in STYLES { corpus.append(str(s.name," ",s.examples," ")); } } else if rules { for op in RULES { corpus.append(str(op.name," ",op.examples," ")); } } else { corpus.append(data); for g in kits::GAMES { corpus.push(32); corpus.append(g.title); } }
 	for w in words(corpus[..]) { if column(m,w[..])<0 { m.vocab.push(w); } }
 	let n=m.vocab.len; var wt f32[>..]=[]; wt.resize(n*rows,0.0); var df int[>..]=[]; df.resize(n,0);
 	for k in rows {
-		let label=if rules { RULES[k].name } else if k<games { kits::GAMES[k].name } else { kits::THEMES[k-games] }; let j=column(m,label); if j<0 { return false; }
-		let example=str(if rules { RULES[k].examples } else { kits::row(data,label,32) }," ",if !rules && k<games { kits::GAMES[k].title } else { "" });
+		let label=if array { STYLES[k].name } else if rules { RULES[k].name } else if k<games { kits::GAMES[k].name } else { kits::THEMES[k-games] }; let j=column(m,label); if j<0 { return false; }
+		let example=str(if array { STYLES[k].examples } else if rules { RULES[k].examples } else { kits::row(data,label,32) }," ",if !array && !rules && k<games { kits::GAMES[k].title } else { "" });
 		for w in words(example[..]) { let i=column(m,w[..]); if i<0 { return false; } if wt[k*n+i]==0.0 { df[i]+=1; } wt[k*n+i]+=1.0; }
 		wt[k*n+j]=2.0;
 	}
 	for k in rows { for i in n { wt[k*n+i]*=(1.0/max(1,df[i]) as real) as f32; } }
 	m.w.resize(wt.len,0 as i8); m.scale.resize(rows,0.0); m.bias.resize(rows,0.0); linear::quantize(wt[..],m.w[..],m.scale[..])
 }
-fn scores(m Rank&,rules bool,ts const byte[..32][:]) f32[>..] {
-	var y f32[>..]=[]; if !fit(m,rules) { return y; }
+fn scores(m Rank&,rules bool,ts const byte[..32][:],array bool=false) f32[>..] {
+	var y f32[>..]=[]; if !fit(m,rules,array) { return y; }
 	var x f32[>..]=[]; x.resize(m.vocab.len,0.0); y.resize(m.scale.len,0.0);
 	for t in ts { let j=column(m,t[..]); if j>=0 { x[j]=1.0; } }
 	if !linear::affine_i8(x[..],m.w[..],m.scale[..],m.bias[..],y[..]) { y.clear(); } y
@@ -89,3 +92,25 @@ fn infer(text const byte[:]) Guess {
 	g
 }
 fn suggest(text const byte[:]) byte[>..] { var g = infer(text); if g.game < 0 { str("Name one game type or goal.") } else { str("new ", kits::GAMES[g.game].name, g.options[..]) } }
+fn plan(text const byte[:]) Plan {
+	let empty=Plan {}; if text.len==0 || text.len>700 || contains(text,"-") || contains(text,";") { return empty; }
+	for c,i in text { if c==46 && i+1<text.len && text[i+1]>=48 && text[i+1]<=57 { return empty; } }
+	let ts=words(text); let y=scores(ARRAY,false,ts[..],true); let style=winner(y[..]); if style<0 { return empty; }
+	for v,j in y { if j!=style && v>=0.7 { return empty; } }
+	var p=Plan { style:style,.. }; var counted=false; var across=false; var spaced=false; var height=false;
+	for t,i in ts {
+		let w=t[..]; let prev=if i>0 { ts[i-1][..] } else { "" };
+		if w=="not" || w=="never" || w=="don" || w=="dont" || w=="delete" || w=="remove" { return empty; }
+		if w=="z" { p.axis=2; } if w=="y" && style==0 { p.axis=1; }
+		if w.len==0 || w[0]<48 || w[0]>57 { continue; }
+		let n,ok=parse_int(w); if !ok || n<1 || n>99 { return empty; }
+		if prev=="by" && style==1 && counted && !across { p.cols=p.total; p.total*=n; across=true; }
+		else if prev=="rise" && !height && style==3 { p.rise=n; height=true; }
+		else if (prev=="radius" || prev=="spacing" || prev=="every" || prev=="run" || counted) && !spaced { p.space=n; spaced=true; }
+		else if !counted { p.total=n; counted=true; }
+		else { return empty; }
+	}
+	if style==1 && !across { p.cols=if counted { min(3,p.total-1) } else { 3 }; if !counted { p.total=9; } }
+	if style==2 && !spaced { p.space=5; }
+	if p.total<2 || p.total>99 || style==2 && p.total<3 || style==1 && (p.cols<2 || p.cols>=p.total) { return empty; } p
+}

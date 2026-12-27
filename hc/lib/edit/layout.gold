@@ -1,0 +1,142 @@
+use std
+into layout.amni
+```amni
+namespace layout;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.spline;
+struct Bound { lo float3,hi float3 }
+struct Frame { e edit::Ent,p float3,inv gfx::mat4,owner int }
+struct Shift { center float3,offset float3,axis float3,angle f32,factor float3 }
+let ZERO=float3 { 0.0,0.0,0.0 }; let ONE=float3 { 1.0,1.0,1.0 }; let UP=float3 { 0.0,1.0,0.0 };
+fn in_set(ids const int[:],id int) bool { for n in ids { if n==id { return true; } } false }
+fn choose(ids int[>..]&,id int,flip bool=false) {
+	for v,k in ids { if v==id { if flip { for j in k+1..ids.len { ids[j-1]=ids[j]; } ids.pop(); } return; } }
+	if id>=0 { ids.push(id); }
+}
+fn usable(e const edit::Ent&) bool {
+	let k=e.kind; if edit::note(k) || k==edit::WORLD || k==edit::RULE || k==edit::TERRAIN || k==edit::WATER || k==edit::SCATTER || k==edit::TEXT && edit::has(e.props[..],"at") || k==edit::CAMERA && edit::has(e.props[..],"bookmark") { return false; }
+	let path=spline::root(e.id); path<0 || path==e.id
+}
+fn pickable(e const edit::Ent&) bool { usable(e) && !edit::has(e.props[..],"hide") && e.kind!=edit::GROUP }
+fn roots(ids const int[:]) int[>..] {
+	var out int[>..]=[]; if ids.len==0 { return out; }
+	var selected bool[>..]=[]; selected.resize(edit::NEXT,false);
+	for id in ids { let i=edit::idx(id); if i>=0 && usable(edit::E[i]) { selected[id]=true; } }
+	for id in ids { if id<0 || id>=selected.len || !selected[id] { continue; } var p=edit::E[edit::idx(id)].parent; var seen=false;
+		while p>=0 && p<selected.len { if selected[p] { seen=true; break; } let j=edit::idx(p); if j<0 { break; } p=edit::E[j].parent; }
+		if !seen { out.push(id); }
+	} out
+}
+let MAX_NEW=7000;
+fn members(ids const int[:]) bool[>..] {
+	var mask bool[>..]=[]; mask.resize(edit::NEXT,false);
+	for id in ids { if id>=0 && id<mask.len { mask[id]=true; } }
+	for e in edit::E {
+		var p=e.parent; while p>=0 && p<mask.len { if mask[p] { mask[e.id]=true; break; } let i=edit::idx(p); if i<0 { break; } p=edit::E[i].parent; }
+	} mask
+}
+fn copies(ids const int[:],total int) int {
+	let mask=members(ids); var n=0; for e in edit::E { if mask[e.id] { n+=1; } } n*(total-1)
+}
+fn pos(id int) float3 { let m=edit::world(id); float3 { m.c3.x,m.c3.y,m.c3.z } }
+fn middle(ids const int[:]) float3 { var c=ZERO; for id in ids { c=c+pos(id); } c*(1.0/max(1,ids.len) as real) as f32 }
+fn axis(k int) float3 { if k==0 { float3 { 1.0,0.0,0.0 } } else if k==1 { UP } else { float3 { 0.0,0.0,1.0 } } }
+fn part(p float3,k int) f32 { if k==0 { p.x } else if k==1 { p.y } else { p.z } }
+fn corner(b Bound,k int) float3 { float3 { if k&1==0 { b.lo.x } else { b.hi.x },if k&2==0 { b.lo.y } else { b.hi.y },if k&4==0 { b.lo.z } else { b.hi.z } } }
+fn include(b Bound&,p float3) { b.lo=float3 { min(p.x,b.lo.x),min(p.y,b.lo.y),min(p.z,b.lo.z) }; b.hi=float3 { max(p.x,b.hi.x),max(p.y,b.hi.y),max(p.z,b.hi.z) }; }
+fn measure(id int) Bound {
+	var out=Bound { ONE*1.0e20,ONE*(-1.0e20) };
+	for e,i in edit::E { if e.kind==edit::RULE || e.kind==edit::GROUP || !edit::under(e.id,id) { continue; } let lo,hi=edit::box(i); let b=Bound { lo,hi }; let m=edit::world(e.id); for k in 8 { include(out,linalg::point(m,corner(b,k))); } }
+	if out.lo.x>out.hi.x { let c=pos(id); return Bound { c,c }; } out
+}
+fn focus(cam edit::Cam&,ids const int[:]) {
+	if ids.len==0 { return; } var b=measure(ids[0]); for id in ids[1..] { let a=measure(id); include(b,a.lo); include(b,a.hi); }
+	fit(cam,b);
+}
+fn fit(cam edit::Cam&,b Bound) {
+	let d=linalg::unit3(cam.eye-cam.target); let h=tan(cam.fov_y as real*0.5); let a=min(1.0,(cam.w/cam.h) as real)*h;
+	cam.target=(b.lo+b.hi)*0.5; cam.eye=cam.target+d*max(1.5,linalg::length3(b.hi-b.lo) as real*0.55*sqrt(1.0+a*a)/a) as f32;
+}
+fn enclosed(cam edit::Cam,i int,x0 real,y0 real,x1 real,y1 real) bool {
+	let e=edit::E[i]; if !pickable(e) { return false; }
+	let m=edit::world(e.id); let lo,hi=edit::box(i); let b=Bound { lo,hi }; let f,_s,_u=edit::basis(cam);
+	var l=1.0e20; var t=l; var r= -l; var d=r;
+	for k in 8 { let p=edit::r3(linalg::point(m,corner(b,k))); if edit::rdot(edit::rsub(p,edit::r3(cam.eye)),f)<0.1 { return false; } let x,y=edit::project(cam,p); l=min(l,x); t=min(t,y); r=max(r,x); d=max(d,y); }
+	if x0<=x1 { l>=x0 && r<=x1 && t>=min(y0,y1) && d<=max(y0,y1) } else { r>=x1 && l<=x0 && d>=min(y0,y1) && t<=max(y0,y1) }
+}
+fn capture(ids const int[:],frames Frame[>..]&) {
+	frames.clear(); for id in ids {
+		let i=edit::idx(id); if i<0 { continue; } let e=edit::E[i]; let m=edit::world(e.parent); let inv=linalg::inverse(m);
+		frames.push(Frame { e,pos(id),inv,id });
+		for a in edit::E { if a.parent==id && a.kind==edit::RULE && edit::has(a.props[..],"pose") { frames.push(Frame { a,linalg::point(m,a.t),inv,id }); } }
+	}
+}
+fn shift(offset float3) Shift { Shift { ZERO,offset,UP,0.0,ONE } }
+fn moved(p float3,s Shift) float3 {
+	let v=p-s.center; let f=s.factor; let q=float3 { v.x*f.x,v.y*f.y,v.z*f.z };
+	s.center+s.offset+(if s.angle==0.0 { q } else { linalg::qrotate(linalg::qaxis(s.axis,s.angle),q) })
+}
+fn apply(frames const Frame[:],s Shift,only int= -1) {
+	edit::begin(); for a in frames { if only>=0 && a.owner!=only || edit::idx(a.e.id)<0 { continue; } var e=a.e; e.t=linalg::point(a.inv,moved(a.p,s));
+		if s.angle!=0.0 { let local=linalg::unit3(linalg::direction(a.inv,s.axis)); e.r=linalg::qnorm(linalg::qmul(linalg::qaxis(local,s.angle),e.r)); }
+		e.s=float3 { max(0.001 as f32,e.s.x*s.factor.x),max(0.001 as f32,e.s.y*s.factor.y),max(0.001 as f32,e.s.z*s.factor.z) }; edit::set(e);
+	} edit::commit();
+}
+fn link(ids const int[:],np int) bool {
+	if ids.len==0 || np>=0 && edit::idx(np)<0 { return false; }
+	var edits edit::Ent[>..]=[];
+	for id in ids { let i=edit::idx(id); if i<0 || edit::under(np,id) { return false; } let e=edit::E[i]; if e.parent==np { continue; }
+		let old=edit::world(e.parent);
+		for a,j in edit::E { if a.id!=id && !(a.parent==id && a.kind==edit::RULE && edit::has(a.props[..],"pose")) { continue; }
+			let w=gfx::mul(old,edit::local(j)); var x=edit::placed(a,np,w); let m=gfx::mul(edit::world(np),linalg::compose(x.t,x.r,x.s));
+			for k in [float3 { 1.0,0.0,0.0 },UP,float3 { 0.0,0.0,1.0 }] { if linalg::length3(linalg::direction(m,k)-linalg::direction(w,k))>0.001 { return false; } }
+			if a.id!=id { x.parent=id; } edits.push(x);
+		}
+	}
+	if edits.len==0 { return false; } edit::begin(); for e in edits { edit::set(e); } edit::commit(); true
+}
+fn group(ids const int[:]) int {
+	if ids.len<2 { return -1; } let n=edit::unique("Group"); var e=edit::ent(edit::GROUP,n[..]); e.parent=edit::E[edit::idx(ids[0])].parent;
+	for id in ids { if edit::E[edit::idx(id)].parent!=e.parent { e.parent= -1; break; } } e.t=linalg::point(linalg::inverse(edit::world(e.parent)),middle(ids));
+	edit::begin(); let id=edit::add(e); let ok=link(ids,id); if !ok { edit::remove(id); } edit::commit(); if ok { id } else { -1 }
+}
+fn ungroup(id int) int[>..] {
+	var out int[>..]=[]; let i=edit::idx(id); if i<0 || edit::E[i].kind!=edit::GROUP || edit::E[i].props.len>0 { return out; }
+	for e in edit::E { if e.parent==id { if !usable(e) { out.clear(); return out; } out.push(e.id); } }
+	edit::begin(); if link(out[..],edit::E[i].parent) { edit::remove(id); } else { out.clear(); } edit::commit(); out
+}
+fn align(ids const int[:],k int,mode int) bool {
+	if ids.len<2 || mode==3 && ids.len<3 { return false; }
+	var bs Bound[>..]=[]; var order int[>..]=[]; var span f32=0.0; var lo f32=1.0e20; var hi f32= -1.0e20;
+	for id,i in ids {
+		let b=measure(id); bs.push(b); let a=part(b.lo,k); let z=part(b.hi,k); lo=min(a,lo); hi=max(z,hi); span+=z-a;
+		var j=i; order.push(i); while j>0 && part(bs[order[j-1]].lo,k)>a { order[j]=order[j-1]; j-=1; } order[j]=i;
+	}
+	let gap=(hi-lo-span)/(ids.len-1) as f32; var cursor=lo; var frames Frame[>..]=[]; capture(ids,frames); var changed=false; edit::begin();
+	for i in order {
+		let a=part(bs[i].lo,k); let z=part(bs[i].hi,k); let dx=if mode==0 { lo-a } else if mode==1 { (lo+hi-a-z)*0.5 } else if mode==2 { hi-z } else { cursor-a };
+		if abs(dx as real)>0.00001 { apply(frames[..],shift(axis(k)*dx),ids[i]); changed=true; } cursor+=z-a+gap;
+	} edit::commit(); changed
+}
+fn pattern(center float3,step float3,radius f32,turn bool,total int,i int,cols int=1) Shift {
+	var x=shift(if cols>1 { float3 { step.x*(i%cols) as f32,0.0,step.z*(i/cols) as f32 } } else { step*i as f32 }); if radius>0.0 {
+		let angle=(i as real*6.283185307179586/total as real) as f32; x.center=center; let v=float3 { 0.0,0.0,radius }; x.offset=linalg::qrotate(linalg::qaxis(UP,angle),v)-v;
+		if turn { x.angle=angle; }
+	} x
+}
+fn erase(ids const int[:]) { edit::begin(); for id in ids { edit::remove(id); } edit::commit(); }
+fn paint(ids const int[:],key const byte[:],value const byte[:]) int {
+	let mask=members(ids);
+	var edits edit::Ent[>..]=[];
+	for a in edit::E {
+		if key!="hide" && !edit::solid(a.kind) && a.kind!=edit::MODEL || a.kind==edit::RULE || a.kind==edit::GROUP { continue; }
+		if !mask[a.id] { continue; }
+		var e=a; if !edit::put(e,key,value) { return -1; } if e.props[..]!=a.props[..] { edits.push(e); }
+	}
+	if edits.len>0 { edit::begin(); for e in edits { edit::set(e); } edit::commit(); } edits.len
+}
+```

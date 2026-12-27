@@ -1,0 +1,73 @@
+use std
+into layout_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.layout;
+import edit.idea;
+import edit.lang;
+import edit.takes;
+var FAILS=0;
+fn check(ok bool,label const byte[:]) { if !ok { FAILS+=1; } print(if ok { "PASS " } else { "FAIL " },label); }
+fn add(name const byte[:],p float3,kind int=edit::CUBE,parent int= -1) int { var e=edit::ent(kind,name); e.t=p; e.parent=parent; edit::add(e) }
+fn main() {
+	let zero=float3 { 0.0,0.0,0.0 };
+	let tip=add("Tip",zero); let mid=add("Mid",zero,edit::GROUP); let base=add("Base",zero,edit::GROUP);
+	let _ok=edit::reparent(tip,mid); let _yes=edit::reparent(mid,base); edit::remove(base);
+	check(edit::E.len==0,"deleting a late parent removes grandchildren");
+	check(edit::undo() && edit::E.len==3 && edit::under(tip,base),"undo restores the hierarchy");
+	check(edit::redo() && edit::E.len==0,"redo removes all descendants");
+	edit::reset(); let one=layout::ONE; let right=layout::axis(0);
+	let left=add("Post",right*(-3.0)); let cap=add("Lid",layout::UP,edit::CUBE,left); let far=add("PostB",right*3.0); let center=add("PostC",right);
+	let names=[left,cap,far,center]; let ids=layout::roots(names[..]); check(ids.len==3 && ids[0]==left && ids[1]==far,"nested selection moves a parent once");
+	var frames layout::Frame[>..]=[]; layout::capture(ids[..],frames); let before=edit::steps(); edit::drag_begin();
+	for k in 9 { layout::apply(frames[..],layout::shift(right*k as f32)); } edit::drag_end();
+	check(edit::steps()==before+1 && layout::pos(cap).x==5.0 && layout::pos(far).x==11.0,"group drag stays relative to the initial pose");
+	check(edit::undo() && layout::pos(cap).x== -3.0 && layout::pos(center).x==1.0,"one undo restores all dragged objects");
+	let mut=layout::align(ids[..],0,3); check(mut && abs(layout::pos(center).x)<0.001,"equal gaps between bounds");
+	var tall=edit::E[edit::idx(left)]; tall.s.y=3.0; edit::set(tall); let hit=layout::align(ids[..],1,0);
+	check(hit && abs(layout::measure(far).lo.y+1.5)<0.001,"align includes scaled children");
+	let step=edit::steps(); let g=layout::group(ids[..]); check(g>0 && edit::steps()==step+1 && edit::under(cap,g) && abs(layout::pos(far).y+1.0)<0.001,"group preserves world poses");
+	let old=layout::pos(cap); let released=layout::ungroup(g);
+	check(released.len==3 && edit::idx(g)<0 && linalg::length3(layout::pos(cap)-old)<0.001,"ungroup keeps nested geometry");
+	check(edit::undo() && edit::under(cap,g),"undo ungroup"); layout::erase([g]); check(edit::E.len==0 && edit::undo() && edit::under(cap,g),"erase grouped selection atomically");
+	let paint=layout::paint([g],"tex","tex:steel"); check(paint==4 && edit::has(edit::E[edit::idx(cap)].props[..],"tex") && edit::undo() && !edit::has(edit::E[edit::idx(left)].props[..],"tex"),"material propagates to meshes in one transaction");
+	edit::reset(); let zero_id=add("Mover",right*3.0); let sibling=add("Wall",right*7.0); var key=edit::ent(edit::RULE,"Here"); key.parent=zero_id; key.t=right*4.0; key.props="pose:0 cue"; let keyid=edit::add(key);
+	let gr=layout::group([zero_id,sibling]); check(gr>=0 && abs(edit::E[edit::idx(keyid)].t.x+1.0)<0.001 && edit::E[edit::idx(keyid)].parent==zero_id,"group rebases local animation keys");
+	let out=layout::ungroup(gr); check(out.len==2 && abs(edit::E[edit::idx(keyid)].t.x-4.0)<0.001,"ungroup restores animation");
+	var sel= -1; var cam=edit::Cam { eye:float3 { 0.0,0.0,10.0 },target:zero,up:layout::UP,fov_y:0.9,w:800.0,h:500.0 };
+	let oldsteps=edit::steps(); let ring=lang::exec("array Mover 4 ring 5",cam,sel);
+	check(ring && edit::steps()==oldsteps+1 && edit::E.len==9 && abs(layout::pos(sel).x+2.0)<0.001 && abs(layout::pos(sel).z+5.0)<0.001,"circular array positions and history");
+	let j=edit::idx(takes::key(sel,0.0)); check(j>=0 && edit::has(edit::E[j].props[..],"cue") && abs(edit::E[j].t.z+4.0)<0.001,"array rotates the authored path of each copy");
+	check(edit::undo() && edit::E.len==3 && edit::redo() && edit::E.len==9,"undo and redo array with keys");
+	let bad=edit::steps(); check(!lang::exec("array Mover 1000 ring 5",cam,sel) && edit::steps()==bad,"reject an excessive count before copying"); lang::ERR.clear();
+	if arg_count()>1 { var file byte[>..]=[]; arg(1,file); check(lang::save_file(file[..]) && lang::load_file(file[..]) && edit::E.len==9,"animated arrays survive save and reload"); }
+	edit::reset(); let a=add("L",zero); let b=add("R",right*3.0);
+	check(layout::enclosed(cam,edit::idx(a),350.0,200.0,450.0,300.0) && !layout::enclosed(cam,edit::idx(b),350.0,200.0,450.0,300.0),"window selection fully contains the target");
+	check(!layout::enclosed(cam,edit::idx(a),401.0,200.0,450.0,300.0) && layout::enclosed(cam,edit::idx(a),450.0,200.0,401.0,300.0),"crossing selection accepts overlap");
+var view=edit::ent(edit::CAMERA,"Bookmark"); view.t=cam.eye; view.props="bookmark:0,0,0,1"; let bookmark=edit::add(view);
+	check(edit::pick(cam,400.0,250.0,true)==a && edit::pick(cam,400.0,250.0)==a,"a saved view cannot intercept editor or game clicks"); edit::remove(bookmark);
+	let ring2=lang::exec("array R 3 3,0,0",cam,sel); check(ring2 && abs(layout::pos(sel).x-9.0)<0.001,"linear array command"); check(lang::exec("align R* x center",cam,sel) && abs(layout::pos(b).x-6.0)<0.001,"align command uses shared bounds");
+	check(lang::exec("bundle R*",cam,sel) && edit::under(b,sel) && !edit::under(a,sel),"bundle matched roots");
+	layout::focus(cam,[sel]); check(abs(cam.target.x-6.0)<0.001,"focus frames the selection");
+	let path=idea::plan("A circle of 7 pillars radius 5"); let grid=idea::plan("grid 3 by 5 spacing 2"); let stair=idea::plan("stairs 9 rise 2 run 3"); let line=idea::plan("row of 7 along Z every 2");
+	check(path.style==2 && path.space==5 && path.total==7 && grid.style==1 && grid.total==15 && grid.cols==3 && grid.space==2,"draft a ring and a grid offline");
+	check(stair.style==3 && stair.rise==2 && stair.space==3 && line.style==0 && line.axis==2 && line.space==2,"draft steps and a line offline");
+	for text in ["grid 999 by 3","circle and stairs","delete all","make 7","not a ring","grid 3 by 5; save","ring 3.5","grid 1 by 7"] { check(idea::plan(text).style<0,text); }
+	let copies=lang::replicate([a],grid.total,float3 { 2.0,0.0,2.0 },0.0,false,grid.cols);
+	check(copies.len==14 && layout::pos(copies[13]).x==4.0 && layout::pos(copies[13]).z==8.0,"grid copies fill rows at exact spacing");
+edit::reset(); let bulk=add("Bulk",zero,edit::GROUP); for k in 75 { let _i=add(str("Item",k)[..],zero,edit::CUBE,bulk); }
+	let old=edit::E.len; let log=edit::steps(); let many=lang::replicate([bulk],99,right,0.0,false);
+	check(many.len==0 && edit::E.len==old && edit::steps()==log,"oversized forest rejected before creating history");
+	let _a=add("Item075",zero); let _b=add("Item75a",zero); let _c=add("Item77",zero); let slot=edit::unique("Item3");
+	check(slot[..]=="Item75","suffix search ignores leading zeros and fills first gap");
+	let small=lang::replicate([bulk],3,right,0.0,false);
+	check(small.len==2 && edit::E.len==old+3+2*75+2 && edit::find_name("Bulk3")>=0 && edit::find_name("Item225")>=0 && edit::undo() && edit::E.len==old+3,"numbered families remain unique and undoable");
+	let now=time_ns(); var hits=0; for n in 10000 { if idea::plan("grid 3 by 5 spacing 2").total==15 { hits+=1; } } check(hits==10000,"warm layout inference"); print(hits," previews, ",(time_ns()-now)/10000," ns per warm request");
+	print("failures ",FAILS); exit(if FAILS==0 { 0 } else { 1 });
+}
+```

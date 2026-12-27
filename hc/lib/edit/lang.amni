@@ -5,6 +5,7 @@ import gfx;
 import gfx.linalg;
 import edit.scene;
 import edit.spline;
+import edit.layout;
 import edit.view;
 import edit.kits;
 import edit.people;
@@ -211,6 +212,7 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if v == "+" { let id = add(rest); if id < 0 { return false; } sel = id; return ERR.len == 0; }
 	if v == "rep" { var nx = 0; var nz = 1; for k in w.len { if w[k] == 120 { nz = max(edit::num(w[k + 1..], 1.0) as int, 1); nx = edit::num(w[..k], 0.0) as int; } } if nx == 0 { nx = edit::num(w, 0.0) as int; } if nx == 0 && w[..1] == "0" { return true; } if nx <= 0 || nx * nz > 7000 { return fail("rep takes 0 to 7000"); } let mark = NOTE.len; for z in nz { for x in nx { COUNT = (nx * nz) as real; IX = x as real; IZ = z as real; var t = fill(more); if !exec(t[..], cam, sel) { COUNT = 0.0; return false; } } } while NOTE.len > mark { NOTE.pop(); } COUNT = 0.0; return true; }
 	if v == "var" || v == "keep" || v == "state" || v == "bag" { let e, f = edit::token(l, d); let x = eval(l[e..f]); if w.len == 0 { return fail("var name value"); } if v == "bag" { store(BAG, w, x); return true; } put(w, x); return v == "state" || hold(if v == "var" { "vars" } else { "keep" }, w, x); }
+	if v == "array" || v == "align" || v == "bundle" { return arrange(v,w,more,sel); }
 	if v == "spline" { return curve(w, more, sel); }
 	if v == "gen" { return stamp(w, trim(more), cam, sel); }
 	if v == "def" || v == "beat" || v == "quest" { let kind = edit::kind_of(v); var old = if edit::tale(kind) { edit::find_note(w) } else { edit::find_name(w) }; if old >= 0 && edit::tale(edit::E[old].kind) != edit::tale(kind) { old = -1; } if old >= 0 && edit::E[old].kind != kind { return fail(str(w, " is already a thing")[..]); } if old >= 0 && trim(more) == "-" { edit::remove(edit::E[old].id); GONE += 1; return true; } var e = if old >= 0 { edit::E[old] } else { edit::ent(kind, w) }; let u = trim(more); var t = if kind == edit::DEF { grown(u) } else { copied(u) }; let g, h = edit::token(t[..], 0); if kind == edit::DEF && edit::kind_of(t[g..h]) < 0 && !special(t[g..h]) { return fail(str("def Name kind words, no kind ", t[g..h], hint(t[g..h], 1)[..])[..]); } if u.len == 0 { return fail(str(v, " needs words")[..]); } if t.len > 480 { return fail(str(w, " is ", t.len - 480, " letters too long, split it")[..]); } e.props = t[..]; if old >= 0 { edit::set(e); } else { let _i = edit::add(e); } CHANGED += 1; return true; }
@@ -227,4 +229,31 @@ fn exec(raw const byte[:], cam edit::Cam&, sel int&) bool {
 	if picks(v).len > 0 { return exec(str("= ", l)[..], cam, sel); }
 	fail(str("unknown command ", v, if edit::kind_of(v) >= 0 || kits::part(v).len > 0 { ", start with +" } else { "" })[..])
 }
-fn help(out byte[>..]&, topic const byte[:]) { if topic == "spline" { out.append(SPLINE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
+fn help(out byte[>..]&, topic const byte[:]) { if topic == "spline" { out.append(SPLINE); return; } if topic=="layout" { out.append(ARRANGE); return; } var last byte[>..] = []; for w in WORDS { if topic.len > 0 && topic != w.use && topic != w.key { continue; } if last[..] != w.use { if last.len > 0 { out.push(10); } out.append(str(w.use, ": ")); last.clear(); last.append(w.use); } if topic.len > 0 { out.append(w.about); out.append("; "); } else { out.append(w.key); out.push(32); } } }
+let ARRANGE="array Post 7 3,0,0 | array Post 9 ring 5 | align Post* x min|center|max|space | bundle Post*\nUse a name, prefix* or tag:name. Count includes the originals. A ring starts on the positive Z side.\n";
+fn replicate(ids const int[:],total int,step float3,radius f32,turn bool,cols int=1) int[>..] {
+	var made int[>..]=[]; if ids.len==0 || total<2 || total>99 || radius<0.0 || layout::copies(ids,total)>layout::MAX_NEW { return made; }
+	let center=layout::middle(ids); var frames layout::Frame[>..]=[]; edit::begin();
+	for j in 1..total {
+		let start=made.len;
+		for id in ids { let e=edit::E[edit::idx(id)]; made.push(copy_tree(id,e.parent,e.name[..])); }
+		layout::capture(made[start..],frames); layout::apply(frames[..],layout::pattern(center,step,radius,turn,total,j,cols));
+	} edit::commit(); made
+}
+fn arrange(v const byte[:],pat const byte[:],args const byte[:],sel int&) bool {
+	let found=picks(pat); let ids=layout::roots(found[..]); if ids.len==0 { return fail("No movable matches"); }
+	let a,b=edit::token(args,0); let c,d=edit::token(args,b); let x=args[a..b]; let y=args[c..d];
+	if v=="bundle" { let id=layout::group(ids[..]); if id<0 { return fail("Group needs compatible roots"); } sel=id; ADDED+=1; CHANGED+=ids.len; return true; }
+	if v=="align" {
+		let k=if x=="x" { 0 } else if x=="y" { 1 } else if x=="z" { 2 } else { -1 };
+		let mode=if y=="min" { 0 } else if y=="center" { 1 } else if y=="max" { 2 } else if y=="space" { 3 } else { -1 };
+		if k<0 || mode<0 || ids.len<2 || mode==3 && ids.len<3 { return fail(ARRANGE); }
+		if layout::align(ids[..],k,mode) { CHANGED+=ids.len; } return true;
+	}
+	let count,ok=parse_int(x); let ring=y=="ring"; let r=if ring { edit::num(trim(args[d..]),0.0) } else { 0.0 };
+	if !ok || count<2 || count>99 || ring && (r<=0.0 || r>100000.0) { return fail(ARRANGE); }
+	var delta=layout::ZERO;
+	if !ring { let parts=split(y,44); if parts.len!=3 { return fail(ARRANGE); } for w,k in parts { let f,valid=parse_flt(w); if !valid || abs(f)>100000.0 { return fail(ARRANGE); } delta=delta+layout::axis(k)*f as f32; } if linalg::length3(delta)<0.001 { return fail(ARRANGE); } }
+	let made=replicate(ids[..],count,delta,r as f32,true); if made.len==0 { return fail("Array exceeds 7000 new objects"); }
+	sel=made[made.len-1]; true
+}
