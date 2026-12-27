@@ -45,13 +45,30 @@ The agent gets one tool named `forge`. **Pause agents** in Output Log stops it a
 
 The content and game previews are local renders. Rebuild them from the repository root with `hc build hc/apps/editor/previews.amni -o /tmp/forge-previews`, then run `/tmp/forge-previews hc/apps/editor/browser.png` and `/tmp/forge-previews hc/apps/editor/starters.png games`. Rebuild the editor to embed the new images.
 
+## Inspect a running game
+
+Use **F5** or **Play** to start. If the game captures your mouse, use **Shift+F1** to release or recapture the cursor. The playback bar shows elapsed time and the physics tick number. Cycle the speed control between full, half and quarter speed. **Restart** begins a fresh run from the editor scene.
+
+| Key | Action during Play |
+| --- | --- |
+| F7 | Pause or resume the simulation |
+| F10 | Pause and advance exactly one physics tick |
+| F8 | Switch between player control and the inspection camera |
+| Escape or F5 | Stop and restore the editor scene |
+
+In **Inspect**, click an object to check its position and movement type. Use F to frame it, right drag to orbit, middle drag to pan and the wheel to zoom. The inspector also shows the score, actor count and recent game events. Inspect while running or paused. **Return** restores the game camera. Active audio can continue while the simulation is paused.
+
 ## Workspaces
 
-Open [Sunspire](Sunspire.forge) with `hc hc/apps/editor/editor.amni hc/apps/editor/Sunspire.forge`. The first camera key sets the opening view. **Level** edits the scene. Use **Story** for conversations and quests.
+Open [Skyrail](Skyrail.forge) with `hc hc/apps/editor/editor.amni hc/apps/editor/Skyrail.forge`. Press **Play** and stay on the ferry. Press **F** once each time a relay prompts you to connect. Three connections win. Press Escape to return. Select **Ferry** and open **Sequence** to edit the route.
+
+In a wide window open **Views** to jump to Overview, Terminal or Airship. **Save current view** adds a bookmark. Rename it in the Outliner. Select a bookmark to enable **Update selected view**. The editor opens at the first bookmark or the first camera key if there are no bookmarks. The player keeps the in-game camera. Save the scene to keep your bookmarks.
+
+Open [Sunspire](Sunspire.forge) with `hc hc/apps/editor/editor.amni hc/apps/editor/Sunspire.forge` for the Logic and Material examples below. **Level** edits the scene. Use **Story** for conversations and quests.
 
 ### Logic
 
-Try **Local draft** with `Press F to win after 5 points`, `On touch heal 2`, `Click to toggle visibility` or `Every 3 seconds spawn a coin`. Review the proposed cards. **Apply** adds a new event. **Replace** overwrites that event's actions. **Discard** keeps the original. Press Ctrl+Z to undo a change. Play uses the saved or applied graph.
+Try **Local draft** with `Press F to win after 5 points`, `On touch heal 2`, `On cue heal 3`, `On leave hide`, `Click to toggle visibility` or `Every 3 seconds spawn a coin`. Review the proposed cards. **Apply** adds a new event. **Replace** overwrites that event's actions. **Discard** keeps the original. Press Ctrl+Z to undo a change. Play uses the saved or applied graph.
 
 The local classifier selects one of 15 built-in behaviors. It recognizes a single trigger and action plus optional whole numbers. Without a trigger it uses the selected event. It constructs actions from fixed templates and never executes the prompt. Ambiguous matches can produce an unwanted proposal. A weak match produces no draft. The classifier uses no API, model download or network connection.
 
@@ -65,11 +82,19 @@ Select **Meridian** and choose **Material**. Pick the base or layer input and a 
 
 ### Sequence
 
-Choose **Run** or drag across the ruler to preview. Click a diamond to inspect a key. Drag it to change its time. Choose Smooth, Linear or Hold to change interpolation toward the next key. Use the zoom controls to change the visible time range. Scroll the track list when it overflows.
+Choose **Run** or drag across the ruler to preview. **Repeat** loops this preview. Scrubbing never fires gameplay events. Click a diamond to inspect a key. Drag it to change its time. The arrows beside Run step between keys. Use the zoom controls to change the visible time range. Scroll the track list when it overflows.
+
+Select the Ferry track, turn **Preview** off and enable **Paths**. Drag a square in the viewport to move a key in the camera plane. Use the fields on the right for precise coordinates. Press Escape during a drag to cancel or Ctrl+Z afterward to undo.
+
+Select the 2.50 second key. Choose **Smooth**, **Linear**, **Hold** or **Curve** to control motion toward the next key. Drag the teal and amber handles to adjust the cubic Bézier timing. Horizontal movement controls time. Vertical movement controls progress. The same curve drives position, scale and rotation. Camera keys use it for position, aim and field of view.
+
+Teal diamonds mark events. Enable **Fire cue** on an object key. **Edit logic** opens the object's **Sequence cue** event. In Skyrail, reaching each relay opens a two-second window to press F. The prompt uses the Ferry's `on.cue` handler. In a scene file, `cue:arrive` calls `on.arrive`.
 
 For a camera shot, set the playhead and choose **Use camera pose** or turn Preview off. Position the view and click **Camera key**. For an object, select it and use **Apply pose to object** to start from its current animation pose. This changes its base transform. Move, rotate or scale it and choose **Object key**. Recording at an occupied time replaces that key. Dragging one key onto another is rejected.
 
-**Play at game start** runs a sequence during play. After the final key the game resumes its regular camera and object transforms. Animated transforms affect rendering. Physics and event collision tests use the simulation pose. Save writes camera keys as `shot` rules and local transforms as `pose` rules parented to objects. The world stores the `cinema` switch. These edits run locally with no model requests.
+**Play at game start** runs the sequence during gameplay. **Restore** returns to the usual camera and original transforms. **Hold end** keeps the final pose and camera. **Loop game** repeats the sequence. Ordinary animated objects and attached colliders move on the physics tick. Platforms can carry the player. Triggers can fire on entry and exit. Player characters, cars, dynamic bodies and AI walkers keep their simulation controls. Tracks on those actors are visual and do not emit cues.
+
+Save writes camera keys as `shot` rules and local transforms as `pose` rules parented to objects. `ease:x1,y1,x2,y2` stores the two normalized handles. The world uses `cinema`, `cinehold` and `cineloop`. Camera bookmarks use `bookmark:x,y,z,fov` for the target and vertical field of view in radians. These edits run locally with no model requests.
 
 ## Start from a finished game
 
@@ -265,6 +290,10 @@ Best milliseconds per frame while playing in the editor on a Radeon RX 9060 XT. 
 All twelve run at about 60 frames a second in Chrome on the same card at 1280 x 720. A finished game lowers its own detail when a computer falls below 48.
 
 ## Checks
+
+To check offline operation on Linux with Bubblewrap, build `hc build hc/test/edit/idea_test.amni -o idea-test`. Run `bwrap --unshare-net --die-with-parent --ro-bind "$PWD/idea-test" /ideas --chdir / /ideas` with the static compiler output. The test has access to the executable and an isolated network namespace. It checks supported and ambiguous prompts, then repeats one rule and one starter request 10,000 times each. The two warm timings measure local classification. They exclude startup, rendering, electricity and any external agent.
+
+Run `hc hc/test/edit/sequence_test.amni hc/apps/editor/Skyrail.forge` to test platform motion, collisions, timed events, curves, bookmarks and a full relay run.
 
 `hc/test/edit/workspace_test` takes a writable scratch file path and an optional path to Sunspire.forge. It exercises both paths of a conditional, execution tracing, material connections, undo, shot timing, animation, save and reload. The first path is overwritten. To render the editor locally set `EDIT_SHOT` to the output PNG and `EDIT_VIEW` to `logic`, `material`, `sequence` or `story`. In Logic, `EDIT_IDEA` supplies a draft to preview.
 

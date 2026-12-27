@@ -7,18 +7,36 @@ namespace takes;
 let LENS = -1; let NONE = -2; let LIMIT = 300.0;
 var DISPLAY = -1.0; var AUTO = false; var LENGTH = 0.0;
 var BACK edit::Ent[>..] = [];
+fn parent_at(id int,at real) gfx::mat4 {
+	let j=edit::idx(id); if j<0 { return gfx::mat4_identity; } let i=edit::idx(edit::E[j].parent); if i<0 { return gfx::mat4_identity; }
+	var p=edit::E[i]; let _found=tween(p.id,at,p); let m=linalg::compose(p.t,p.r,p.s); if p.parent<0 { m } else { gfx::mul(parent_at(p.id,at),m) }
+}
 fn target(e const edit::Ent&) int { if e.kind != edit::RULE { NONE } else if edit::has(e.props[..],"shot") { LENS } else if e.parent >= 0 && edit::has(e.props[..],"pose") { e.parent } else { NONE } }
 fn time(e const edit::Ent&) real { edit::of(e.props[..],if target(e) == LENS { "shot" } else { "pose" },0,0.0) }
-fn ease(e const edit::Ent&) int { if edit::has(e.props[..],"cut") { 2 } else if edit::has(e.props[..],"linear") { 1 } else { 0 } }
-fn enabled() bool { for e in edit::E { if e.kind == edit::WORLD && edit::has(e.props[..],"cinema") { return true; } } false }
-fn enable(on bool) bool { for e,i in edit::E { if e.kind == edit::WORLD { var w = edit::E[i]; if !edit::put(w,"cinema",if on { "cinema" } else { "" }) { return false; } edit::set(w); return true; } } false }
+fn ease(e const edit::Ent&) int { if edit::has(e.props[..],"cut") { 2 } else if edit::has(e.props[..],"linear") { 1 } else if edit::has(e.props[..],"ease") { 3 } else { 0 } }
+fn option(key const byte[:]) bool { for e in edit::E { if e.kind == edit::WORLD && edit::has(e.props[..],key) { return true; } } false }
+fn enabled() bool { option("cinema") }
+fn enable(on bool,key const byte[:]="cinema") bool { for e,i in edit::E { if e.kind == edit::WORLD { var w = edit::E[i]; if !edit::put(w,key,if on { key } else { "" }) { return false; } edit::set(w); return true; } } false }
 fn length() real { var t = 0.0; for e in edit::E { if target(e) != NONE { t = max(t,time(e)); } } t }
 fn bounds(track int, at real) int, int, f32 {
 	var l = -1; var r = -1; var a = -1.0; var b = LIMIT+1.0;
 	for e,i in edit::E { if target(e) != track { continue; } let t = time(e); if t <= at && t > a { l = i; a = t; } if t >= at && t < b { r = i; b = t; } }
 	if l < 0 { return r,r,0.0; } if r < 0 || a == b { return l,l,0.0; }
-	let u = (at-a)/(b-a); let mode = ease(edit::E[l]); return l,r,(if mode == 2 { 0.0 } else if mode == 1 { u } else { u*u*(3.0-2.0*u) }) as f32;
+	return l,r,fraction(at,a,b,ease(edit::E[l]),handles(edit::E[l]));
 }
+fn handles(e const edit::Ent&) float4 {
+	let p=e.props[..]; let h=float4 { 0.35,0.0,0.7,1.0 }; if !edit::has(p,"ease") { return h; }
+	return float4 { clamp(edit::of(p,"ease",0,0.35),0.0,1.0) as f32,clamp(edit::of(p,"ease",1,0.0),0.0,1.0) as f32,clamp(edit::of(p,"ease",2,0.7),0.0,1.0) as f32,clamp(edit::of(p,"ease",3,1.0),0.0,1.0) as f32 };
+}
+fn curve_word(h float4) byte[>..] { var out byte[>..]=[]; out.append("ease:"); for v,i in [h.x,h.y,h.z,h.w] { if i>0 { out.push(44); } edit::short(out,v as real); } out }
+fn cubic(t real,p f32,q f32) real { let v=1.0-t; t*(3.0*v*v*p as real+t*(3.0*v*q as real+t)) }
+fn fraction(at real,a real,b real,mode int,h float4) f32 {
+	if b<=a || mode==2 { return 0.0; } let u=clamp((at-a)/(b-a),0.0,1.0);
+	if mode!=3 || u==0.0 || u==1.0 { return (if mode==1 { u } else { u*u*(3.0-2.0*u) }) as f32; }
+	var lo=0.0; var hi=1.0; for j in 17 { let m=(lo+hi)*0.5; if cubic(m,h.x,h.z)<u { lo=m; } else { hi=m; } }
+	cubic((lo+hi)*0.5,h.y,h.w) as f32
+}
+fn blend(out edit::Ent&,a const edit::Ent&,b const edit::Ent&,u f32) { out.t=linalg::mix3(a.t,b.t,u); out.s=linalg::mix3(a.s,b.s,u); out.r=linalg::qslerp(a.r,b.r,u); }
 fn aim(e const edit::Ent&) float3 { let p = e.props[..]; float3 { edit::of(p,"shot",1,0.0) as f32,edit::of(p,"shot",2,0.0) as f32,edit::of(p,"shot",3,0.0) as f32 } }
 fn lens(cam edit::Cam&, at real) bool {
 	let i,j,u = bounds(LENS,at); if i < 0 { return false; } let a = edit::E[i]; let b = edit::E[j];
@@ -28,11 +46,11 @@ fn lens(cam edit::Cam&, at real) bool {
 }
 fn tween(track int, at real, out edit::Ent&) bool {
 	let k = edit::idx(track); if k < 0 { return false; } let i,j,u = bounds(track,at); if i < 0 { return false; }
-	let a = edit::E[i]; let b = edit::E[j]; out = edit::E[k]; out.t = linalg::mix3(a.t,b.t,u); out.s = linalg::mix3(a.s,b.s,u); out.r = linalg::qslerp(a.r,b.r,u); true
+	out = edit::E[k]; blend(out,edit::E[i],edit::E[j],u); true
 }
 fn pose(at real) {
 	if at < 0.0 { return; }
-	for frame in edit::E { let id = target(frame); if id < 0 { continue; } var seen = false; for e in BACK { if e.id == id { seen = true; break; } } if seen { continue; }
+	for frame in edit::E { let id = target(frame); if id < 0 || LIVE && index(id)>=0 { continue; } var seen = false; for e in BACK { if e.id == id { seen = true; break; } } if seen { continue; }
 		let i = edit::idx(id); if i < 0 { continue; } var e = edit::E[i]; if tween(id,at,e) { BACK.push(edit::E[i]); edit::E[i] = e; }
 	}
 }
@@ -44,8 +62,86 @@ fn stamp(track int, at real, mode int, cam edit::Cam, replace int = -1) int {
 	let name = edit::unique(if track == LENS { "LensKey" } else { "PoseKey" }); var frame = if i >= 0 { edit::E[i] } else { edit::ent(edit::RULE,name[..]) }; var p byte[>..] = [];
 	if track == LENS { p.append("shot:"); edit::short(p,at); p.push(44); if replace >= 0 && i >= 0 { edit::trio(p,aim(frame)); p.push(44); edit::short(p,edit::of(frame.props[..],"shot",4,0.9)); } else { frame.t = cam.eye; edit::trio(p,cam.target); p.push(44); edit::short(p,cam.fov_y as real); } }
 	else { let j = edit::idx(track); if j < 0 || edit::E[j].kind == edit::RULE { return -1; } frame.parent = track; if replace < 0 { frame.t = edit::E[j].t; frame.s = edit::E[j].s; frame.r = edit::E[j].r; } p.append("pose:"); edit::short(p,at); }
-	if mode == 1 { p.append(" linear"); } else if mode == 2 { p.append(" cut"); }
+	if i>=0 && track>=0 && edit::has(frame.props[..],"cue") { let a,b=edit::span(frame.props[..],"cue"); p.push(32); p.append(frame.props[a..b]); }
+	if mode == 1 { p.append(" linear"); } else if mode == 2 { p.append(" cut"); } else if mode==3 { p.push(32); p.append(curve_word(handles(frame))); }
 	frame.props = p[..]; if i >= 0 { edit::set(frame); return frame.id; } edit::add(frame)
 }
-fn start() { DISPLAY = -1.0; LENGTH = length(); AUTO = enabled() && LENGTH > 0.0; }
-fn advance(cam edit::Cam&, at real) { DISPLAY = if AUTO && at <= LENGTH { at } else { -1.0 }; if DISPLAY >= 0.0 { let _ok = lens(cam,at); } }
+struct Sample { t real, style int, h float4, e edit::Ent }
+struct Track { base edit::Ent, keys Sample[>..]=[], cursor int=0, jump bool=false }
+struct Pulse { who int, name byte[..64], t real }
+var TRACKS Track[>..]=[]; var MAP int[>..]=[]; var FAMILY int[>..]=[]; var PULSES Pulse[>..]=[];
+var LAP=0.0; var LIVE=false; var CLOCK= -1.0; var REPEAT=false; var HOLD=false; var CAMERA=false; var RETURN_CAM edit::Cam;
+fn permitted(e const edit::Ent&) bool {
+	if e.kind==edit::RULE || e.kind==edit::WORLD || edit::note(e.kind) { return false; }
+	for key in ["player","body","car","chase","patrol","wander","flee"] { if edit::has(e.props[..],key) { return false; } } true
+}
+fn index(id int) int { if id>=0 && id<MAP.len { MAP[id] } else { -1 } }
+fn family(id int) int { if id>=0 && id<FAMILY.len { FAMILY[id] } else { -1 } }
+fn jumped(id int) bool {
+	var j=family(id); while j>=0 { if TRACKS[j].jump { return true; } j=family(TRACKS[j].base.parent); } false
+}
+fn finish() { LAP=0.0; LIVE=false; CLOCK= -1.0; DISPLAY= -1.0; AUTO=false; CAMERA=false; PULSES.clear(); MAP.clear(); FAMILY.clear(); TRACKS.clear(); }
+fn collect(id int,keys Sample[>..]&) {
+	keys.clear(); for e in edit::E { if target(e)!=id { continue; } let t=time(e); if t<0.0 || t>LIMIT { continue; }
+		let frame=Sample { t:t,style:ease(e),h:handles(e),e:e }; var j=keys.len; keys.push(frame); while j>0 && keys[j-1].t>t { keys[j]=keys[j-1]; j-=1; } keys[j]=frame;
+	}
+}
+fn cue_name(p const byte[:]) byte[>..] { let s=edit::val(p,"cue"); str("on.",if s.len>0 { s[..] } else { "cue" }) }
+fn queue(id int,frame const Sample&,begin int) {
+	let p=frame.e.props[..]; if !edit::has(p,"cue") { return; }
+	let name=cue_name(p); if name.len>64 { return; } var beat=Pulse { who:id,name:"",t:frame.t }; beat.name=name[..];
+	var at=PULSES.len; PULSES.push(beat); while at>begin && PULSES[at-1].t>beat.t { PULSES[at]=PULSES[at-1]; at-=1; } PULSES[at]=beat;
+}
+fn sample(prev real,now real,wrap bool) {
+	let begin=PULSES.len;
+	for k in TRACKS.len {
+		let id=TRACKS[k].base.id; let i=edit::idx(id); if i<0 { continue; }
+		let keys=TRACKS[k].keys[..]; var j=if wrap || prev<0.0 { 0 } else { TRACKS[k].cursor }; TRACKS[k].jump=wrap;
+		if (prev<0.0 || prev+1.0e-9<keys[0].t) && keys[0].t<=now+1.0e-9 { queue(id,keys[0],begin); }
+		while j+1<keys.len && keys[j+1].t<=now+1.0e-9 { if keys[j].style==2 { TRACKS[k].jump=true; } j+=1; queue(id,keys[j],begin); }
+		TRACKS[k].cursor=j; let hi=min(j+1,keys.len-1); let u=fraction(now,keys[j].t,keys[hi].t,keys[j].style,keys[j].h);
+		blend(edit::E[i],keys[j].e,keys[hi].e,u);
+	}
+}
+fn start() {
+	finish(); LIVE=true; LENGTH=length(); AUTO=enabled() && LENGTH>0.0; if !AUTO { return; }
+	REPEAT=option("cineloop"); HOLD=option("cinehold"); MAP.resize(edit::NEXT+1,-1); FAMILY.resize(edit::NEXT+1,-1);
+	for frame in edit::E { let id=target(frame); if id<0 || id>=MAP.len || index(id)>=0 { continue; } let i=edit::idx(id); if i<0 || !permitted(edit::E[i]) { continue; }
+		var track=Track { base:edit::E[i] }; collect(id,track.keys); if track.keys.len>0 { MAP[id]=TRACKS.len; TRACKS.push(copy(track)); }
+	}
+	for e in edit::E { if !permitted(e) { continue; } var i=edit::idx(e.id); var n=0; while i>=0 && n<edit::E.len { let a=edit::E[i]; if !permitted(a) { break; } if index(a.id)>=0 { FAMILY[e.id]=index(a.id); break; } i=edit::idx(a.parent); n+=1; } }
+	CLOCK=0.0; sample(-1.0,0.0,true);
+}
+fn drive(at real) {
+	if !AUTO && TRACKS.len>0 { for k in TRACKS.len { TRACKS[k].jump=false; } }
+	if !AUTO { return; }
+	var now=at;
+	if REPEAT {
+		let period=max(LENGTH,0.001); let lap=floor((at+1.0e-9)/period); now=clamp(at-lap*period,0.0,LENGTH);
+		if lap>LAP { sample(CLOCK,LENGTH,false); for _j in min(17,(lap-LAP-1.0) as int) { sample(-1.0,LENGTH,true); } sample(-1.0,now,true); LAP=lap; CLOCK=now; return; }
+	}
+	else if at>LENGTH+1.0e-9 {
+		if CLOCK<LENGTH-1.0e-9 { sample(CLOCK,LENGTH,false); CLOCK=LENGTH; return; }
+		if HOLD { for k in TRACKS.len { TRACKS[k].jump=false; } return; }
+		for k in TRACKS.len { let a=TRACKS[k].base; let i=edit::idx(a.id); if i>=0 { blend(edit::E[i],a,a,0.0); } TRACKS[k].jump=true; }
+		AUTO=false; CLOCK= -1.0; return;
+	}
+	sample(CLOCK,now,false);
+	CLOCK=now;
+}
+fn release(cam edit::Cam&) { if CAMERA { let w=cam.w; let h=cam.h; cam=RETURN_CAM; cam.w=w; cam.h=h; CAMERA=false; } }
+fn advance(cam edit::Cam&, at real) { DISPLAY=if AUTO && (REPEAT || HOLD || at<=LENGTH+1.0e-9) { CLOCK } else { -1.0 }; if DISPLAY>=0.0 { RETURN_CAM=cam; CAMERA=lens(cam,CLOCK); } }
+fn bookmark(e const edit::Ent&) bool { e.kind==edit::CAMERA && edit::has(e.props[..],"bookmark") }
+fn recall(cam edit::Cam&,id int= -1) bool {
+	for e in edit::E { if !bookmark(e) || id>=0 && e.id!=id { continue; } let m=edit::world(e.id); let p=float3 { m.c3.x,m.c3.y,m.c3.z }; let target=edit::vec(e.props[..],"bookmark",cam.target);
+		if abs(p.x-target.x)+abs(p.z-target.z)<0.0001 { continue; }
+		cam.eye=p; cam.target=target; cam.fov_y=clamp(edit::of(e.props[..],"bookmark",3,0.9),0.17,2.5) as f32; return true;
+	}
+	if id<0 { lens(cam,0.0) } else { false }
+}
+fn remember(cam edit::Cam,id int= -1) int {
+	let i=edit::idx(id); if id>=0 && (i<0 || !bookmark(edit::E[i]) || edit::E[i].parent>=0) { return -1; }
+	let name=edit::unique("View"); var e=if i<0 { edit::ent(edit::CAMERA,name[..]) } else { edit::E[i] };
+	e.t=cam.eye; var text byte[>..]=[]; text.append("bookmark:"); edit::trio(text,cam.target); text.push(44); edit::short(text,cam.fov_y as real);
+	if !edit::put(e,"bookmark",text[..]) { return -1; } if i>=0 { edit::set(e); return id; } edit::add(e)
+}

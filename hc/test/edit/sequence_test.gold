@@ -1,0 +1,69 @@
+use std
+into sequence_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import physics;
+import edit.scene;
+import edit.lang;
+import edit.view;
+import edit.play;
+import edit.takes;
+var CAM=edit::Cam { eye:float3 { 7.0,5.0,9.0 },target:float3 { 0.0,0.5,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.9,w:1280.0,h:800.0 };
+var FAILS=0;
+fn check(ok bool,label const byte[:]) { if !ok { FAILS+=1; } print(if ok { "PASS " } else { "FAIL " },label); }
+fn start(scene const byte[:]) { if play::ON { play::stop(); } if !lang::load_text(scene) { print("bad scene ",lang::ERR[..]); exit(1); } play::start(CAM,""); }
+fn tick(n int) { for _k in n { play::step(play::STEP); } }
+fn id(name const byte[:]) int { edit::E[edit::find_name(name)].id }
+fn main() {
+	if !gfx::open_headless(64,64) { exit(1); } editview::sky(); editview::size(800,500); play::SHUT=true;
+	start("+ world World cinema\n+ cube Ferry @0,.5,0 *4,1,4\n+ rule A @0,.5,0 *4,1,4 >Ferry pose:0 linear\n+ rule B @4,2.5,0 *4,1,4 >Ferry pose:2\n+ capsule Hero @0,1.51,0 player:5");
+	tick(60); let ferry=id("Ferry"); let a=play::act(ferry); let at=physics::transform(play::ACTS[a].body).p;
+	print("platform ",at.x," ",at.y," hero ",play::MV.pos.x," ",play::MV.pos.y);
+	check(abs(edit::world(ferry).c3.x-2.0)<0.05,"pose drives the scene on a physics tick");
+	check(abs(at.x-2.0)<0.05 && abs(at.y-1.5)<0.05,"collider tracks the moving platform");
+	check(play::MV.grounded && abs(play::MV.pos.x-2.0)<0.18 && abs(play::MV.pos.y-2.0)<0.13,"ferry carries the player");
+	play::stop(); check(edit::world(ferry).c3.x==0.0,"stop restores the authoring pose");
+	start("+ world World cinema\n+ cube Floor *17,1,9\n+ capsule Hero @0,1,0 player:5\n+ cube Trigger @-4,1,0 touch:enter+1 leave:exit+1\n+ rule Start @-4,1,0 >Trigger pose:0 linear\n+ rule End @4,1,0 >Trigger pose:2");
+	tick(60); check(lang::get("enter")==1.0 && lang::get("exit")==0.0,"animated trigger enters once"); tick(37); check(lang::get("exit")==1.0,"animated trigger leaves once");
+	start("+ world World cinema cineloop\n+ group Parent\n+ cube Deck @2,0,0 >Parent on.cue:ping+1\n+ rule A >Parent pose:0 linear\n+ rule B @4,0,0 >Parent pose:2\n+ rule D @2,0,0 >Deck pose:0 linear cue\n+ rule E @2,2,0 >Deck pose:1 cue\n+ rule F @2,0,0 >Deck pose:2 cue");
+	check(lang::get("ping")==1.0,"initial cue fires once"); tick(60);
+	let b=play::act(id("Deck")); check(b>=0 && play::ACTS[b].live,"nested deck has its own body");
+	if b>=0 && play::ACTS[b].live { let p=physics::transform(play::ACTS[b].body).p; check(abs(p.x-4.0)<0.05 && abs(p.y-2.0)<0.05,"parent and child tracks combine"); }
+	check(lang::get("ping")==2.0,"middle cue reaches actor"); tick(61); check(lang::get("ping")==4.0 && takes::CLOCK<0.05,"loop fires end and start cues exactly once");
+	start("+ world World cinema cineloop\n+ cube Light on.start:order=1 on.end:order=2\n+ rule Begin >Light pose:0 cue:start\n+ rule Last >Light pose:1 cue:end\n+ cube Late on.cue:ping+1\n+ rule After >Late pose:.5 cue");
+	tick(23); check(lang::get("ping")==0.0,"late first cue waits"); tick(17); check(lang::get("ping")==1.0,"late first cue fires once"); tick(21); check(lang::get("order")==1.0,"loop dispatches the last cue before the first"); tick(37); check(lang::get("ping")==2.0,"late first cue fires again after wrap");
+	start("+ world World cinema cinehold\n+ cube Lift @-7,0,0 on.arrive:score+5\n+ rule From @0,0,0 >Lift pose:0 cut\n+ rule To @7,0,0 >Lift pose:1 cue:arrive");
+	tick(51); check(abs(edit::world(id("Lift")).c3.x)<0.01,"cut holds its first pose"); tick(21);
+	let c=play::act(id("Lift")); let body=play::ACTS[c].body; check(abs(physics::transform(body).p.x-7.0)<0.01 && abs(physics::linear_velocity(body).x)<0.01 && lang::get("score")==5.0,"hold ends at rest with a named cue");
+	play::stop(); let to=id("To"); check(takes::stamp(id("Lift"),2.0,1,CAM,to)==to && edit::has(edit::E[edit::idx(to)].props[..],"cue"),"retiming preserves cues");
+	start("+ world World\n+ cube Wall @0,1,0 on.cue:win\n+ rule A @7,1,0 >Wall pose:0 cue\n+ rule B @9,1,0 >Wall pose:2");
+	tick(13); check(!play::OVER && abs(edit::world(id("Wall")).c3.x)<0.01,"disabled playback leaves the world alone");
+	start("+ world World cinema\n+ cube Wall @-9,1,0\n+ rule A @7,1,0 >Wall pose:0\n+ rule B @9,1,0 >Wall pose:1");
+	tick(73); check(abs(edit::world(id("Wall")).c3.x+9.0)<0.01 && abs(physics::transform(play::ACTS[play::act(id("Wall"))].body).p.x+9.0)<0.01,"ordinary playback restores the actor and collision");
+	play::stop();
+	start("+ world World cinema cinehold\n+ rule Eye @0,2,5 shot:0,0,0,0,.9\n+ rule End @5,2,5 shot:1,0,1,0,1.1");
+	play::RATE=0.25; play::step(0.017); let remainder=play::ACC; let ticks=play::TICK; play::step(0.0,true); check(play::TICK==ticks+1 && play::ACC==remainder && play::RATE==0.25,"single step advances one tick without changing speed or fractional time"); play::RATE=1.0;
+	tick(75); check(abs(play::CAM.eye.x-5.0)<0.01 && abs(play::CAM.fov_y-1.1)<0.01,"hold end keeps final camera framing");
+	start("+ world World cinema cineloop\n+ cube Beat on.cue:count+1\n+ rule A >Beat pose:0 cue\n+ rule B >Beat pose:.01");
+	tick(3); check(lang::get("count")==1.0+5.0,"subtick loops keep every cue");
+	start("+ world World cinema\n+ cube Gate\n+ rule A @0,0,0 >Gate pose:0 ease:.15,0,.35,1 cue\n+ rule B @10,0,0 >Gate pose:2\n+ rule Eye @0,2,5 shot:0,0,0,0,.9 ease:.15,0,.35,1\n+ rule EyeB @10,2,5 shot:2,0,0,0,.9");
+	tick(60); let gate=id("Gate"); let pos=edit::world(gate).c3.x; var peek=edit::E[edit::idx(gate)]; check(pos>7.5 && pos<9.0 && abs(play::CAM.eye.x-pos)<0.001 && takes::tween(gate,1.0,peek) && abs(peek.t.x-pos)<0.001,"Bezier timing matches preview, camera and simulation");
+	play::stop(); let first=id("A"); check(takes::stamp(gate,0.25,3,CAM,first)==first && edit::has(edit::E[edit::idx(first)].props[..],"cue") && abs(takes::handles(edit::E[edit::idx(first)]).z-0.35)<0.001,"retime preserves handles and cue");
+	let saved=takes::remember(CAM); var other=CAM; other.eye.x=77.0; check(saved>0 && takes::recall(other,saved) && abs(other.eye.x-CAM.eye.x)<0.001,"recall camera bookmark");
+	other.eye.z=17.0; check(takes::remember(other,saved)==saved && edit::undo() && takes::recall(other,saved) && abs(other.eye.z-CAM.eye.z)<0.001,"undo view update");
+	if arg_count()>1 {
+		var file byte[>..]=[]; arg(1,file); check(lang::load_file(file[..]),"load Skyrail"); let ferry_id=id("Ferry"); play::watch(ferry_id,"on.cue"); play::start(CAM,file[..]); check(play::mode()=="follow" && abs(play::CAM.target.x+4.0)<0.01,"bookmarks leave the follow camera on the player"); play::press("F"); check(lang::get("score")==0.0,"relay ignores an early press");
+		var error=0.0; for n in 901 {
+			tick(1); let m=edit::world(ferry_id); let d=play::mag(play::MV.pos-float3 { m.c3.x,m.c3.y,m.c3.z }); error=max(error,d);
+			if n==155 || n==335 || n==515 { play::press("F"); play::press("F"); check(lang::get("score")==play::FIRED as real,"exactly one point per relay"); }
+		}
+		var accurate=false; for line in play::LOG { if starts_with(line[..],"2.50s Ferry on.cue") { accurate=true; } } check(accurate,"event timestamps match the key time");
+		for j in 238 { play::log(str("event ",j)[..]); } check(play::LOG.len==200 && contains(play::entry(play::LOG.len-1),"event 237") && contains(play::entry(0),"event 38"),"long runs retain the latest events");
+		print("largest foot error ",error); check(error<0.23 && play::MV.grounded,"ride a complete loop without sliding off"); check(play::FIRED==3 && play::WON,"Skyrail win through timeline events"); play::stop();
+	}
+	editview::reset(); gfx::close(); print("failures ",FAILS); exit(if FAILS==0 { 0 } else { 1 });
+}
+```
