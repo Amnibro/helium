@@ -1,0 +1,67 @@
+use std
+into workbench_test.amni
+```amni
+import std;
+import os;
+import edit.berth;
+import edit.finder;
+import edit.desk;
+import edit.sheet;
+import edit.scene;
+import edit.layout;
+import math;
+import gfx;
+fn check(ok bool,msg const byte[:]) { if !ok { print("FAIL ",msg); exit(1); } print("PASS ",msg); }
+fn tile(f berth::Frame,w int,h int,low int,mask int) bool {
+	let view=berth::Box { f.left,90,w-f.left-f.right,h-90-low };
+	if view.w<323 || f.tray.h!=low-29 || low>29 && f.tray.w<513 || f.info.w>0 && f.info.w<277 || f.tools.w>0 && f.tools.w<175 { return false; }
+	if (f.tools.w>0 || f.tabs.w>0)!=(mask&1==0) || (f.info.w>0 || f.tabs.w>0)!=(mask&2==0) { return false; }
+	let all=[view,f.tools,f.info,f.tray,f.tabs,f.joint]; var area=0;
+	for r,k in all {
+		if r.w==0 { continue; } if r.x<0 || r.y<90 || r.x+r.w>w || r.y+r.h>h-29 || r.h<=0 { return false; } area+=r.w*r.h;
+		for j in k { let t=all[j]; if t.w>0 && t.x<r.x+r.w && t.x+t.w>r.x && t.y<r.y+r.h && t.y+t.h>r.y { return false; } }
+	}
+	area==w*(h-119)
+}
+fn matrix_edits() {
+	var a=edit::ent(edit::CUBE,"Rock A"); a.t=layout::UP; let first=edit::add(a);
+	var b=edit::ent(edit::CUBE,"Rock B"); b.t=layout::UP*3.0; b.s=layout::ONE*2.0; b.parent=first; let second=edit::add(b);
+	let other=edit::add(edit::ent(edit::LIGHT,"Lamp")); let world=edit::add(edit::ent(edit::WORLD,"World"));
+	let all=[first,second,other,world]; let matched=sheet::rows(all,"roCk",false,1,true);
+	check(matched.len==2 && matched[0].id==second && matched[1].id==first,"search, numeric sort and scene exclusions");
+	let rev=edit::steps(); check(sheet::apply(matched[..],1,1,"2.5")==2 && edit::steps()==rev+1 && edit::E[edit::idx(other)].t.y==0.0,"one filtered transaction");
+	check(edit::E[edit::idx(first)].t.y==3.5 && edit::E[edit::idx(second)].t.y==5.5 && layout::pos(second).y==9.0,"nested transform rows edit parent-local coordinates");
+	check(edit::undo() && layout::pos(second).y==4.0 && edit::redo() && layout::pos(second).y==9.0,"atomic undo and redo");
+	check(sheet::apply(matched[..],7,1,"-1")== -1 && edit::E[edit::idx(second)].s.y==2.0 && edit::steps()==rev+1,"one invalid scale cancels every row");
+	check(sheet::apply(matched[..],7,2,"2")==2 && edit::E[edit::idx(second)].s.y==4.0 && edit::E[edit::idx(first)].s.y==2.0,"scale multiplication preserves ratios");
+	let list=sheet::rows([second],"",true,0,false); check(list.len==1 && sheet::apply(list[..],4,0,"45")==1 && abs(edit::degrees(edit::E[edit::idx(second)].r).y-45.0)<0.001,"rotate selected in degrees");
+	let stable=edit::steps(); check(sheet::apply(list[..],1,0,"5.5")==0 && sheet::apply(list[..],0,0,"oops")== -1 && edit::steps()==stable,"no undo for invalid or unchanged values");
+	edit::remove(first); check(sheet::apply(matched[..],1,0,"3")== -1,"stale actor IDs are rejected");
+}
+fn main() {
+	matrix_edits();
+	finder::defaults(); let legacy=finder::encode(); var count=0;
+	for bank in 5 { for flip in 2 { for span in 5 { for tab in 2 { for ratio in [1,43,99] { for mask in 8 {
+		let plan=berth::Plan { bank,flip,ratio,span,tab };
+		for w in [800,937,1477,2199] { for h in [500,597,979] { for size in [175,315,9999] {
+			let low=if mask&4>0 { 29 } else { 253 }; let f=berth::solve(plan,w,h,90,low,size,size,mask);
+			if !tile(f,w,h,low,mask) { print("FAIL tile ",w," ",h," ",mask," ",bank," ",flip," ",span); exit(1); } count+=1;
+		} } }
+	} } } } } }
+	check(count>80000,"all work areas tile the window with a usable viewport and shelf");
+	for actor in [1,2] {
+		let a=berth::move(berth::Plan {},actor,3); let b=berth::move(a,actor,4); let t=berth::move(b,actor,5);
+		check(a.bank==3-actor && b.bank==a.bank && b.flip!=a.flip && t.bank==b.bank+2 && t.tab==actor-1,"drop above, below or into tabs");
+		check(berth::move(t,actor,actor).flip==0 && berth::move(t,actor,3-actor).flip==1,"edge drops unstack panels");
+	}
+	let s=berth::solve(berth::preset(2),1477,973,90,199,251,357,0);
+	check(berth::border(s,1477,973,90,1271,s.joint.y+1)==4 && berth::border(s,1477,973,90,1120,501)==2 && berth::border(s,1477,973,90,537,774)==3,"all split handles hit the visible seams");
+	let t=berth::solve(berth::preset(2),937,597,90,199,177,277,0); check(t.tabs.w>0 && t.joint.w==0 && t.tools.w==277,"short stacks become tabs");
+	for k in desk::MODES.len { finder::PLANS[k]=berth::Plan { k%5,k%2,25+k,k%5,k%2 }; }
+	let mixed=finder::encode(); finder::defaults(); check(finder::decode(mixed[..]) && finder::encode()[..]==mixed[..],"all workspace plans round trip");
+	for tail in ["5 0 43 1 0","0 2 47 1 0","3 0 0 2 0","2 0 100 0 0","0 0 45 5 0","0 1 45 2 2","1 0 45 0","1 x 45 1 0"] {
+		check(!finder::decode(str(finder::HEADER,"pins Level\nLevel 0 0 0 0 ",tail)[..]) && finder::encode()[..]==mixed[..],"invalid dock settings leave the live layout intact");
+	}
+	check(finder::decode(legacy[..]) && finder::encode()[..]==legacy[..],"legacy layout restores default positions without rewriting");
+}
+```

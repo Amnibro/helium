@@ -109,9 +109,27 @@ Drag across a 3D preview to orbit and use the wheel to zoom. The preview include
 
 Click a star on a workspace card to pin or unpin it. Right-click a tab in the toolbar for the same action. The toolbar shows pinned workspaces first and fills remaining slots with recent workspaces. The current workspace always has a tab. Unpin and pin again to move a favorite to the end of the pinned list.
 
-Choose **Layout** in Quick Find to show or hide the left panel, inspector and shelf for the current workspace. Click panels in the preview or use their buttons. Logic uses the full height for its graph. Drag panel borders in the editor to resize. Press **Escape** during a drag to cancel. **Reset this workspace** restores its panels. **Ctrl+0** in the editor resets panels across workspaces and keeps pins. **F11** gives a temporary full viewport.
+### Arrange the workbench
 
-Pins, panel sizes and visibility live in `.forge-layout` under the project library folder. Set `FORGE_PROJECTS` to choose a different library. Recent workspaces last for the session. Layout edits leave the scene and undo history untouched.
+Press **F4** or click **Layout** in the status bar. Pick a preset with the mouse or number keys **1–6**. The workspace behind the controls shows the result.
+
+- Drag the blue tools header or green inspector header to a screen edge. Drop it on the other panel to stack above, join as tabs or stack below. The strip along the bottom offers the same choices. A short stack temporarily becomes tabs.
+- Drag the gold shelf header to choose the full width, the viewport width or an extension under either side. Narrow windows reserve enough room for the shelf controls. Logic uses the full height for its graph.
+- Use **Tools**, **Inspector** and **Shelf** to show or hide panels. **Reset** previews the original layout. **Apply** or **Enter** saves it for this workspace. Toggle **This space** to **All spaces** first to copy these settings to every workspace. **Esc** cancels a drag. Press it again to discard the preview.
+
+Back in the editor, drag a border to change a width, shelf height or split. Press **Esc** during the drag to revert. Click a tab to switch panels. **Ctrl+0** resets all panel layouts and keeps pins. **F11** temporarily maximizes the viewport. Quick Find also offers visibility, reset and arrangement controls under **Layout**.
+
+Forge saves pins, placement, sizes and visibility in `.forge-layout` under the project library folder. Set `FORGE_PROJECTS` to choose a different library. Earlier layouts open with the classic panel placement. Layout edits leave scene data and undo history untouched.
+
+### Scene Matrix
+
+In Level press **Ctrl+J** or choose **Views** and **Scene Matrix**. Search for an actor name or type. Click an actor to select it or Ctrl-click to change the selection. **Select all** replaces the current selection with all matching actors across pages. **Selected** filters the table to the current selection.
+
+1. Click a numeric header to choose the field and sort it. Click again to reverse the sort. **Actor** returns to scene order. On a narrow shelf the field menu switches between position, rotation and scale.
+2. Choose **Set**, **Add** or **Multiply**, enter a number and press **Apply**. Only selected rows matching the filter change. The table shows visible movable actors. Coordinates are local to each parent. Position uses meters and rotation uses degrees. Multipliers are unitless.
+3. A value outside the inspector limits cancels the entire operation. **Ctrl+Z** undoes a batch. **Content** returns to the asset shelf. Save the scene to keep the edits.
+
+Try it on a copy of Echo Lake. Search for `plant`, select all matches and multiply **Scale Y** by `1.25`. Undo once to restore all five trees.
 
 ### Local drafts
 

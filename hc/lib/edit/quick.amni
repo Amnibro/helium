@@ -12,12 +12,13 @@ import edit.catalog;
 import edit.library;
 import edit.browser;
 import edit.finder;
+import edit.berth;
 import edit.prefab;
 import edit.turntable;
 import edit.view;
 namespace quick;
 let INK=0x10151d; let PANEL=0x1e2734; let LIGHT=0xb7c9df; let FOCUS=0x233e55;
-var OPEN=false; var RELOAD=false; var FOCUS_FIELD=false; var LAYOUT=false; var GOTO= -1; var PENDING= -1; var ALT=false; var FILTER byte[>..]=[]; var LAST byte[>..]=[]; var SNAPSHOT=gfx::Texture { 0 }; var KEY=false; var TAB=0; var REVISION= -1; var LASTPOS=float2 { -1.0,-1.0 };
+var ARRANGE=false; var OPEN=false; var RELOAD=false; var FOCUS_FIELD=false; var LAYOUT=false; var GOTO= -1; var PENDING= -1; var ALT=false; var FILTER byte[>..]=[]; var LAST byte[>..]=[]; var SNAPSHOT=gfx::Texture { 0 }; var KEY=false; var TAB=0; var REVISION= -1; var LASTPOS=float2 { -1.0,-1.0 };
 fn save() { let _ok=finder::persist(); }
 fn choose(tab int) { TAB=tab; RELOAD=true; LAYOUT=false; FOCUS_FIELD=true; }
 fn show(tab int) { OPEN=true; FILTER.clear(); LAST.clear(); SUBJECT= -1; SUBJECT_KIND= -1; ORBIT=false; REVISION=edit::REVISION; studio::LOCK=false; studio::TIP.clear(); choose(tab); LASTPOS=gfx::mouse_pos(); }
@@ -202,18 +203,20 @@ fn layout(c ui::Context,r ui::Rect) {
 	let k=desk::PAGE; let col=desk::COLORS[k]; let box=studio::box(r.x,r.y,r.w*0.57,r.h); let right=box.x+box.w+27.0; let w=r.x+r.w-right-17.0;
 	let p=finder::PANELS[k]; let mask=p.hidden; let tall=r.h-97.0; let x=r.x+7.0; let y=r.y+45.0; let wide=box.w-14.0;
 	studio::text(c,studio::box(r.x,r.y,r.w,29.0),7.0,str(desk::MODES[k],"    /    Panel layout")[..],studio::TEXT,19.0);
-	let a=if mask&1==0 { wide*0.23 } else { 0.0 as f32 }; let b=if mask&2==0 { wide*0.27 } else { 0.0 as f32 }; let d=if mask&4==0 && k!=desk::LOGIC { tall*0.27 } else { 0.0 as f32 };
+	let sw=1477; let sh=853; let scale=wide/sw as f32; let ys=tall/sh as f32;
+	let low=if mask&4==0 && k!=desk::LOGIC { if p.shelf>0 { clamp(p.shelf,199,557) } else { 247 } } else { 29 };
+	let f=berth::solve(finder::PLANS[k],sw,sh+29,0,low,if p.side>0 { p.side } else { 277 },if p.detail>0 { p.detail } else { 359 },mask);
 	studio::solid(c,studio::box(x,y,wide,tall),5.0,INK);
-	let scene=studio::box(x+a+5.0,y+5.0,wide-a-b-10.0,tall-d-10.0); picture(c,scene,k);
-	let areas=[studio::box(x+5.0,y+5.0,a-5.0,tall-d-10.0),studio::box(x+wide-b,y+5.0,b-5.0,tall-10.0),studio::box(x+5.0,y+tall-d,wide-b-10.0,d-5.0)];
-	for title,j in ["Left panel","Inspector","Shelf"] {
-		if k==desk::LOGIC && j==2 { continue; } let on=mask&(1<<j)==0; let pane=areas[j];
-		if on { studio::solid(c,pane,3.0,if hot(pane) { FOCUS } else { PANEL }); frame(c,pane,studio::EDGE); highlight(c,pane,"",title,col); }
-		let rr=studio::box(right,y+j as f32*49.0,w,41.0); let tx=str(if on { "Hide " } else { "Show " },["left panel","inspector","shelf"][j]);
-		if button(c,rr,if on { "eye" } else { "hidden" },tx[..]) || on && clicked(pane) { finder::PANELS[k].hidden=mask^(1<<j); save(); }
+	let scene=studio::box(x+f.left as f32*scale+5.0,y+5.0,wide-(f.left+f.right) as f32*scale-10.0,tall-f.tray.h as f32*ys-10.0); picture(c,scene,k);
+	let areas=[f.tools,f.info,f.tray];
+	for title,j in ["Tools","Inspector","Shelf"] {
+		if k==desk::LOGIC && j==2 { continue; } let on=mask&(1<<j)==0; let area=areas[j]; let pane=studio::box(x+area.x as f32*scale+3.0,y+area.y as f32*ys+3.0,area.w as f32*scale-5.0,area.h as f32*ys-5.0);
+		if on && area.w>0 { studio::solid(c,pane,3.0,if hot(pane) { FOCUS } else { PANEL }); frame(c,pane,studio::EDGE); highlight(c,pane,"",title,col); }
+		let rr=studio::box(right,y+j as f32*49.0,w,41.0); let tx=str(if on { "Hide " } else { "Show " },["tools","inspector","shelf"][j]);
+		if button(c,rr,if on { "eye" } else { "hidden" },tx[..]) || on && area.w>0 && clicked(pane) { finder::PANELS[k].hidden=mask^(1<<j); save(); }
 	}
-	if button(c,studio::box(right,y+tall-41.0,w,41.0),"undo","Reset this workspace") { finder::PANELS[k]=finder::Panel {}; save(); }
-	studio::text(c,studio::box(x,y+tall+7.0,wide,33.0),0.0,"Drag borders in the editor to resize panels.",studio::SOFT,14.0);
+	if button(c,studio::box(right,y+tall-41.0,w,41.0),"undo","Reset this workspace") { finder::PANELS[k]=finder::Panel {}; finder::PLANS[k]=berth::Plan {}; save(); }
+	if button(c,studio::box(x,y+tall+5.0,wide,35.0),"grid","Arrange panels    /    F4") { ARRANGE=true; close(); }
 	if button(c,studio::box(right,y+tall+5.0,w,35.0),"check","Done",true) { close(); }
 }
 fn tabs(c ui::Context,wide bool) {

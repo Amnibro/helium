@@ -2,6 +2,7 @@ import std;
 import math;
 import os;
 import edit.scene;
+import edit.berth;
 import edit.desk;
 import edit.catalog;
 import edit.idea;
@@ -79,7 +80,7 @@ let OPS=[
 ];
 let HEADER="Helium Forge Layout 1\n";
 struct Panel { side int=0,detail int=0,shelf int=0,hidden int=0 }
-var PANELS=[Panel {};15]; var PINS int[>..]=[]; var RECENT int[>..]=[]; var ERROR byte[>..]=[];
+var PLANS=[berth::Plan {};15]; var PANELS=[Panel {};15]; var PINS int[>..]=[]; var RECENT int[>..]=[]; var ERROR byte[>..]=[];
 fn index(ids const int[:],k int) int { for v,j in ids { if v==k { return j; } } -1 }
 fn recent(k int) {
 	var a int[>..]=[]; a.push(k); for v in RECENT { if k!=v { a.push(v); } } RECENT=copy(a);
@@ -98,28 +99,29 @@ fn pin(k int) {
 	if k<0 || k>=desk::MODES.len { return; }
 	let j=index(PINS[..],k); if j<0 { PINS.push(k); } else { for i in j..PINS.len-1 { PINS[i]=PINS[i+1]; } PINS.pop(); }
 }
-fn reset() { for k in PANELS.len { PANELS[k]=Panel {}; } }
+fn reset() { for k in PANELS.len { PANELS[k]=Panel {}; PLANS[k]=berth::Plan {}; } }
 fn defaults() { reset(); RECENT.clear(); PINS.clear(); for k in [desk::LEVEL,desk::LOGIC,desk::MATERIAL,desk::SEQUENCE] { PINS.push(k); } }
 fn encode() byte[>..] {
 	var t=str(HEADER,"pins"); for k in PINS { t.append(str(" ",desk::MODES[k])); } t.push(10);
-	for p,k in PANELS { t.append(str(desk::MODES[k]," ",p.side," ",p.detail," ",p.shelf," ",p.hidden,"\n")); } t
+	for p,k in PANELS { t.append(str(desk::MODES[k]," ",p.side," ",p.detail," ",p.shelf," ",p.hidden)); let q=PLANS[k]; if berth::custom(q) { t.append(str(" ",q.bank," ",q.flip," ",q.ratio," ",q.span," ",q.tab)); } t.push(10); } t
 }
 fn mode(s const byte[:]) int { for v,k in desk::MODES { if v==s { return k; } } -1 }
 fn decode(t const byte[:]) bool {
 	if !starts_with(t,HEADER) || t.len>4095 { return false; }
-	var ids int[>..]=[]; var sizes=[Panel {};15]; var seen=[false;15]; var first=true;
+	var ids int[>..]=[]; var plans=[berth::Plan {};15]; var sizes=[Panel {};15]; var seen=[false;15]; var first=true;
 	for line in split(t[HEADER.len..],10) {
 		if line.len==0 { continue; } let a=split(line,32); if a.len==0 { return false; }
 		if first {
 			if a[0]!="pins" { return false; } first=false;
 			for j in 1..a.len { let k=mode(a[j]); if k<0 || index(ids[..],k)>=0 { return false; } ids.push(k); }
 		} else {
-			let k=mode(a[0]); if k<0 || seen[k] || a.len!=5 { return false; } seen[k]=true; var v=[0;4];
-			for j in 4 { if a[j+1].len>5 { return false; } let x,ok=parse_int(a[j+1]); if !ok || x<0 || x>9999 || j==3 && x>7 { return false; } v[j]=x; }
+			let k=mode(a[0]); if k<0 || seen[k] || a.len!=5 && a.len!=10 { return false; } seen[k]=true; var v=[0;9];
+			for j in a.len-1 { if a[j+1].len>5 { return false; } let x,ok=parse_int(a[j+1]); if !ok || x<0 || x>9999 || j==3 && x>7 { return false; } v[j]=x; }
+			if a.len==10 { let q=berth::Plan { v[4],v[5],v[7-1],v[7],v[8] }; if !berth::valid(q) { return false; } plans[k]=q; }
 			sizes[k]=Panel { v[0],v[1],v[2],v[3] };
 		}
 	}
-	if first { return false; } PINS=copy(ids); PANELS=sizes; true
+	if first { return false; } PINS=copy(ids); PANELS=sizes; PLANS=plans; true
 }
 fn path() byte[>..] { str(projects::HOME[..],"/.forge-layout") }
 var SAFE=true;

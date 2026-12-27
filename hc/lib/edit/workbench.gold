@@ -1,0 +1,128 @@
+use std
+into workbench.amni
+```amni
+namespace workbench;
+import std;
+import math;
+import gfx;
+import gfx.sdf_font;
+import gfx.sdf_ttf;
+import edit.berth;
+import edit.finder;
+import edit.desk;
+let WHITE=[237 as byte,245,255,255]; let MUTED=[171 as byte,191,213,255]; let BLUE=[105 as byte,185,255,255]; let MINT=[71 as byte,222,195,255]; let GOLD=[255 as byte,193,112,255];
+let INK=[13 as byte,19,29,255]; let BASE=[31 as byte,43,59,255]; let HOT=[49 as byte,77,104,255]; let FOCUS=[29 as byte,57,83,255]; let COLORS=[BLUE,MINT,GOLD];
+let TITLES=["Classic","Mirror","Stack right","Stack left","Tabs right","Tabs left"];
+let TOOLS=["Outliner","Outliner","Surfaces","Outliner","Outliner","Landscape","Widgets","Landscape","Emitters","Skeleton","Meshes","Light mixer","Bodies","Patrols","Mixer"];
+let SHELVES=["Content","Shelf","Graph","Timeline","Shelf","Brushes","Devices","Brushes","Timeline","Pose","Modeling","Lights","Simulation","Simulation","Timeline"];
+var PAGE= -1; var BACK=finder::Panel {}; var PLAN=berth::Plan {}; var ALL=false; var DRAG=0; var X=0; var Y=0; var PRESS=false; var DOWN=false; var EXIT=0;
+var VS TextVtx[>..]=[];
+fn begin(k int) { PAGE=k; BACK=finder::PANELS[k]; PLAN=finder::PLANS[k]; ALL=false; DRAG=0; EXIT=0; PRESS=false; DOWN=false; }
+fn finish(apply bool) {
+	if !apply { finder::PANELS[PAGE]=BACK; finder::PLANS[PAGE]=PLAN; }
+	else if ALL { for k in finder::PANELS.len { finder::PANELS[k]=finder::PANELS[PAGE]; finder::PLANS[k]=finder::PLANS[PAGE]; } }
+	PAGE= -1; DRAG=0; EXIT=0;
+}
+fn preset(k int) { finder::PLANS[PAGE]=berth::preset(k); finder::PANELS[PAGE].hidden=0; }
+fn input() {
+	let mp=gfx::mouse_pos(); X=mp.x as int; Y=mp.y as int; PRESS=gfx::mouse_pressed(1); DOWN=gfx::mouse_down(1);
+	if gfx::key_pressed("Escape") || gfx::mouse_pressed(3) { if DRAG>0 { DRAG=0; } else { EXIT=1; } return; }
+	if DRAG==0 {
+		if gfx::key_pressed("Return") || gfx::key_pressed("F4") { EXIT=2; }
+		for key,j in ["1","2","3","4","5","6"] { if gfx::key_pressed(key) { preset(j); } }
+	}
+}
+fn fill(x int,y int,w int,h int,c byte[4]) { if w>0 && h>0 { sdf_rect(VS,x as f32,y as f32,w as f32,h as f32,c); } }
+fn rect(r berth::Box,c byte[4]) { fill(r.x,r.y,r.w,r.h,c); }
+fn outline(r berth::Box,c byte[4]) { fill(r.x,r.y,r.w,2,c); fill(r.x,r.y+r.h-2,r.w,2,c); fill(r.x,r.y,2,r.h,c); fill(r.x+r.w-2,r.y,2,r.h,c); }
+fn text(x int,y int,s int,t const byte[:],c byte[4]) { sdf_text(VS,x as f32,y as f32,s as f32,t,c,0,false); }
+fn label(r berth::Box,t const byte[:],c byte[4],size int=11) {
+	let s=if sdf_text_w(t,size as f32)>(r.w-9) as f32 { 10 } else { size };
+	text(r.x+(r.w-sdf_text_w(t,s as f32) as int)/2,r.y+(r.h-s)/2-1,s,t,c);
+}
+fn chip(r berth::Box,t const byte[:],on bool=false,primary bool=false) bool {
+	let hover=DRAG==0 && berth::has(r,X,Y); rect(r,if primary { if hover { WHITE } else { BLUE } } else if hover { HOT } else if on { FOCUS } else { BASE });
+	if on { fill(r.x,r.y+r.h-2,r.w,2,BLUE); } label(r,t,if primary { INK } else if on || hover { WHITE } else { MUTED }); hover && PRESS
+}
+fn miniature(x int,y int,i int) {
+	let q=berth::preset(i); fill(x,y,35,23,INK); let left=q.bank%2==1; let edge=if left { x+1 } else { x+23 };
+	if q.bank==0 { fill(x+1,y+1,8,if i==0 { 13 } else { 21 },if i==0 { BLUE } else { MINT }); fill(x+25,y+1,9,if i==0 { 21 } else { 13 },if i==0 { MINT } else { BLUE }); fill(if i==0 { x+1 } else { x+11 },y+17,23,5,GOLD); }
+	else { fill(x+1,y+17,33,5,GOLD); if q.bank<3 { fill(edge,y+1,11,5,BLUE); fill(edge,y+8,11,7,MINT); } else { fill(edge,y+1,5,3,BLUE); fill(edge+7,y+1,4,3,MINT); fill(edge,y+5,11,10,BLUE); } }
+}
+fn ribbon(w int) {
+	let wide=w>=1177; let q=finder::PLANS[PAGE]; let p=finder::PANELS[PAGE]; let inset=11;
+	fill(0,0,w,90,INK); fill(0,0,4,90,BLUE); text(19,14,14,"Arrange",WHITE);
+	if w>999 { text(117,15,11,desk::MODES[PAGE],BLUE); }
+	let width=if wide { 119 } else { 85 }; let first=if w>999 { 219 } else { 115 };
+	for name,i in ["Tools","Inspector","Shelf"] {
+		if i==2 && PAGE==desk::LOGIC { continue; } let on=p.hidden&(1<<i)==0; let x=first+(width+5)*i; let b=berth::Box { x,7,width,31 };
+		if chip(b,name,on) { finder::PANELS[PAGE].hidden^=1<<i; if !on && i<2 { finder::PLANS[PAGE].tab=i; } } fill(x+3,12,3,21,if on { COLORS[i] } else { MUTED });
+	}
+	if chip(berth::Box { w-393,7,127,31 },if ALL { "All spaces" } else { "This space" },ALL) { ALL= !ALL; }
+	if chip(berth::Box { w-261,7,71,31 },"Reset") { finder::PANELS[PAGE]=finder::Panel {}; finder::PLANS[PAGE]=berth::Plan {}; }
+	if chip(berth::Box { w-185,7,81,31 },"Cancel") { EXIT=1; }
+	if chip(berth::Box { w-99,7,87,31 },"Apply",false,true) { EXIT=2; }
+	let step=min(177,(w-2*inset)/TITLES.len);
+	for t,j in TITLES {
+		let x=inset+j*step; let r=berth::Box { x,45,step-5,38 }; let active=berth::preset(j); let on=q.bank==active.bank && (q.bank!=0 || q.flip==active.flip);
+		let hover=DRAG==0 && berth::has(r,X,Y); rect(r,if hover { HOT } else if on { FOCUS } else { BASE }); if on { fill(x,81,r.w,2,BLUE); }
+		miniature(x+9,53,j); label(berth::Box { x+45,45,r.w-47,38 },t,if on { WHITE } else { MUTED });
+		if hover && PRESS { preset(j); }
+	}
+	if w>1377 { text(inset+step*TITLES.len+13,57,11,if ALL { "Apply to every workspace" } else { "Press 1 - 6 to try a preset" },if ALL { GOLD } else { MUTED }); }
+}
+fn handle(r berth::Box,part int,t const byte[:]) {
+	if r.w<=0 { return; }
+	let c=COLORS[part-1]; let b=berth::Box { r.x+3,r.y+3,r.w-7,35 }; let hover=berth::has(b,X,Y);
+	rect(r,if DRAG==part { [7 as byte,15,25,179] } else { [7 as byte,15,25,77] }); outline(r,c);
+	rect(b,if hover || DRAG==part { HOT } else { INK }); fill(b.x,b.y,4,b.h,c);
+	for i in 2 { for j in 3 { fill(b.x+13+i*5,b.y+10+j*5,3,3,c); } }
+	text(b.x+31,b.y+11,12,t,c); if r.w>235 { text(b.x+b.w-89,b.y+11,10,str(r.w," x ",r.h)[..],MUTED); }
+	if PRESS && hover && DRAG==0 { DRAG=part; }
+}
+fn zone(r berth::Box,t const byte[:],i int,chosen int,c byte[4]) {
+	let on=i==chosen; rect(r,if on { [c[0],c[1],c[2],if r.h>71 { 99 as byte } else { 255 as byte }] } else { [31 as byte,43,59,207] }); if r.h>71 { outline(r,if on { c } else { HOT }); let badge=berth::Box { r.x+(r.w-min(133,r.w))/2,r.y+r.h/2-19,min(133,r.w),37 }; rect(badge,if on { c } else { INK }); } label(r,t,if on { INK } else { WHITE });
+	if !on { fill(r.x,r.y,3,r.h,c); }
+}
+fn targets(w int,h int,f berth::Frame) int {
+	let wide=DRAG==3; let names=if wide { ["Full width","Viewport","Under left","Under right",""] } else { ["Dock left","Dock right","Stack above","Stack below","Join tabs"] };
+	let n=if wide { 4 } else { 5 }; let col=COLORS[DRAG-1]; let sw=min(155,(w-47)/n); let x=(w-sw*n)/2; let y=h-101;
+	var pick=0; let other=if DRAG==1 { f.info } else { f.tools }; let stack=if f.tabs.w>0 { berth::Box { f.tabs.x,f.tabs.y,f.tabs.w,max(f.info.h,f.tools.h)+f.tabs.h } } else { other };
+	if X>=0 && X<w && Y>=90 && Y<y-13 {
+		if wide { pick=if X<w/4 { 3 } else if X>w*3/4 { 4 } else if Y>h/2 { 1 } else { 2 }; }
+		else if X<51 || X>w-51 { pick=if X<51 { 1 } else { 2 }; }
+		else if berth::has(stack,X,Y) { pick=if Y<stack.y+min(stack.h,y-stack.y-13)/3 { 3 } else if Y>=stack.y+2*min(stack.h,y-stack.y-13)/3 { 4 } else { 5 }; }
+	}
+	for j in n { if berth::has(berth::Box { x+j*sw,y,sw-5,51 },X,Y) { pick=j+1; } }
+	if pick>0 && !wide && pick>2 && stack.w==0 { pick=0; }
+	if !wide {
+		for j in 2 { let r=berth::Box { if j==0 { 0 } else { w-49 },91,49,y-105 }; rect(r,if j+1==pick { col } else { FOCUS }); label(r,if j==0 { "<" } else { ">" },if j+1==pick { INK } else { WHITE },19); }
+		if stack.w>0 {
+			let sx=stack.x+53; let sh=min(stack.h,y-stack.y-13)/3;
+			for j in 3 { let k=if j==1 { 5 } else if j==0 { 3 } else { 4 }; zone(berth::Box { sx,stack.y+3+j*sh,stack.w-105,sh-5 },names[k-1],k,pick,col); }
+		}
+	}
+	fill(x-11,y-11,sw*n+17,73,INK);
+	for j in n { let r=berth::Box { x+sw*j,y,sw-5,51 }; if !wide && j>1 && stack.w==0 { label(r,names[j],MUTED); } else { zone(r,names[j],j+1,pick,col); } }
+	pick
+}
+fn draw(target gfx::Texture,w int,h int,f berth::Frame) {
+	VS.clear(); ribbon(w); let p=finder::PLANS[PAGE]; let tabs=f.tabs;
+	if tabs.w>0 {
+		for j in 2 { let r=berth::Box { tabs.x+j*tabs.w/2,tabs.y,tabs.w/2,35 }; if chip(r,if j==0 { TOOLS[PAGE] } else { "Inspector" },p.tab==j) { finder::PLANS[PAGE].tab=j; } }
+	}
+	handle(f.tools,1,TOOLS[PAGE]); handle(f.info,2,"Inspector"); handle(f.tray,3,SHELVES[PAGE]);
+	let left=f.left; let mid=w-left-f.right; let cw=min(375,mid-27); let body=if f.tray.w>0 { f.tray.y-90 } else { h-119 };
+	let box=berth::Box { left+(mid-cw)/2,90+body-81,cw,59 };
+	let split=tabs.w>0 && p.bank<3; rect(box,[11,19,29,237]); fill(box.x,box.y,3,box.h,if split { GOLD } else { BLUE });
+	label(berth::Box { box.x,box.y+3,cw,27 },if DRAG==3 { "Choose a shelf width" } else if DRAG>0 { "Drop on a panel or screen edge" } else if split { "Stack folded into tabs" } else { "Drag a colored header to dock" },if split { GOLD } else { WHITE },12);
+	let dims=str(mid," x ",body,"   /   Viewport"); label(berth::Box { box.x,box.y+29,cw,25 },if DRAG>0 { "Or choose a target below" } else if split { "More height restores the split" } else { dims[..] },MUTED);
+	if DRAG>0 {
+		let dest=targets(w,h,f);
+		if !DOWN { if dest>0 { finder::PLANS[PAGE]=berth::move(p,DRAG,dest); } DRAG=0; }
+	}
+	let mode=str("Preview    /    ",desk::MODES[PAGE]); fill(0,h-29,w,29,INK); text(15,h-21,10,if ALL { "Changes apply to all workspaces" } else { mode[..] },if ALL { GOLD } else { MINT });
+	text(w-371,h-21,10,"1 - 6   Presets      Esc   Cancel      Enter   Apply",MUTED);
+	sdf_draw(target,w,h,VS);
+}
+```

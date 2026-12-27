@@ -1,0 +1,53 @@
+use std
+into sheet.amni
+```amni
+namespace sheet;
+import std;
+import math;
+import gfx;
+import edit.scene;
+import edit.layout;
+import edit.catalog;
+let TITLES=["Pos X","Pos Y","Pos Z","Rot X","Rot Y","Rot Z","Scale X","Scale Y","Scale Z"];
+let OPS=["Set","Add","Multiply"];
+struct Row { id int,value f32,picked bool }
+fn triple(e const edit::Ent&,k int) float3 { if k<3 { e.t } else if k/3==1 { edit::degrees(e.r) } else { e.s } }
+fn rows(ids const int[:],q const byte[:],selected bool,key int,desc bool) Row[>..] {
+	var marked bool[>..]=[]; marked.resize(edit::NEXT,false); for id in ids { if id>=0 && id<marked.len { marked[id]=true; } }
+	let query=catalog::fold(q); var out Row[>..]=[];
+	for e in edit::E {
+		if selected && !marked[e.id] || !layout::usable(e) || edit::obscured(e) { continue; }
+		if query.len>0 && !contains(catalog::fold(e.name[..])[..],query[..]) && !contains(catalog::fold(edit::kind_name(e.kind))[..],query[..]) { continue; }
+		let v=if key<0 { e.id as f32 } else { layout::part(triple(e,key),key%3) }; out.push(Row { e.id,v,marked[e.id] });
+	}
+	if key<0 { return out; }
+	var temp=copy(out); var step=1;
+	while step<out.len {
+		var start=0;
+		while start<out.len {
+			let mid=min(start+step,out.len); let end=min(mid+step,out.len); var i=start; var j=mid;
+			for at in start..end {
+				if j>=end || i<mid && (if desc { out[i].value>=out[j].value } else { out[i].value<=out[j].value }) { temp[at]=out[i]; i+=1; } else { temp[at]=out[j]; j+=1; }
+			}
+			start=end;
+		}
+		for v,i in temp { out[i]=v; } step*=2;
+	}
+	out
+}
+fn apply(list const Row[:],k int,op int,t const byte[:]) int {
+	let n,ok=parse_flt(t); if !ok || !(abs(n)<=100000.0) || k<0 || k>=TITLES.len || op<0 || op>=OPS.len { return -1; }
+	let lo=if k<3 { -100000.0 } else if k/3==1 { -360.0 } else { 0.001 };
+	let hi=if k/3==1 { 360.0 } else { 100000.0 }; var edits edit::Ent[>..]=[];
+	for r in list {
+		if !r.picked { continue; } let i=edit::idx(r.id); if i<0 || !layout::usable(edit::E[i]) || edit::obscured(edit::E[i]) { return -1; }
+		var e=edit::E[i]; var v=triple(e,k); let prev=layout::part(v,k%3);
+		let value=if op==1 { prev as real+n } else if op==2 { prev as real*n } else { n };
+		if !(value>=lo && value<=hi) { return -1; } if value as f32==prev { continue; }
+		if k%3==0 { v.x=value as f32; } else if k%3==1 { v.y=value as f32; } else { v.z=value as f32; }
+		if k<3 { e.t=v; } else if k/3==1 { e.r=edit::euler(v); } else { e.s=v; } edits.push(e);
+	}
+	if edits.len==0 { return 0; }
+	edit::begin(); for e in edits { edit::set(e); } edit::commit(); edits.len
+}
+```
