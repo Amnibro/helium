@@ -163,18 +163,28 @@ fn optics(tex int) {
  } }
  finish(l);
 }
+fn falls_front(group int) bool { group>=196 || group%98>=77 || group%98<21 }
 fn guide(data const f32[:],i int,j int) float3 {
- let n=if data.len==full {31} else {16}; var p=at(data,200851+(i*n+j)*3)*size; let c=smooth((-p.y as real-0.051)/0.157); let rear=smooth((0.03-p.z as real)/0.057); let side=if p.x>0.0 {1.0} else {-1.0};
- p.z+=((0.051*(1.0-rear)-0.091*rear)*c) as f32;
- p.x+=(side*0.0081*c) as f32; origin+p
+ let n=if data.len==full {31} else {16}; var p=at(data,200851+(i*n+j)*3)*size;
+ let group=(if data.len==full {i} else {i*4})/17; let fringe=falls_front(group);
+ let y= -p.y as real; let c=smooth((y-0.043)/0.13); let z=p.z as real; let chest=smooth((y-0.137)/0.107);
+ let sweep=if fringe {max(z+0.013,0.091+z*0.31)+0.053*chest} else {min(z-0.011,-0.083+z*0.23)-0.013*chest};
+ p.z=blend(z,sweep,c) as f32;
+ if fringe {
+  let fold=0.0091*bell((y-0.139)/0.037,0.0)+0.011*bell((y-0.241)/0.037,0.0);
+  let flare=(if group%98<21 && group<196 {0.011} else {0.0037})*bell((y-0.133)/0.055,0.0);
+  let inward=fold-flare;
+  p.x-=(inward*clamp(p.x as real/0.035,-1.0,1.0)) as f32; p.y-=(0.033*chest) as f32;
+ } else { p.x=blend(p.x as real,clamp(p.x as real*0.83,-0.079,0.079),smooth((y-0.035)/0.071)) as f32; }
+ origin+p
 }
 fn filaments() int {
  var pixels byte[>..]=[];
  for j in 71 { for i in 193 {
   let t=j as real/71.0; let x=i as real/193.0; let s=x+0.0031*sin(13.0*t+31.0*x)+0.0017*sin(17.0*t+21.0*x);
   let a=sin(117.0*s)+sin(271.0*s+3.1)+0.53*sin(537.0*s+1.9);
-  let tone=clamp(173.0+35.0*a+13.0*sin(17.0*t+s*47.0),57.0,255.0) as byte;
-  let opacity=clamp(0.37+a*0.23+min(x,1.0-x)*1.9,0.0,1.0); pixels.append([tone,tone,tone,(opacity*255.0) as byte]);
+  let tone=clamp(201.0+23.0*a+11.0*sin(17.0*t+s*47.0)+17.0*sin(33.0*s+0.77*t),79.0,255.0) as byte;
+  let opacity=clamp(0.21+a*0.17+min(x,1.0-x)*3.7,0.0,1.0); pixels.append([tone,tone,tone,(opacity*255.0) as byte]);
  } }
  gltf::add_texture_rgba(pixels[..],193,71,33071)
 }
@@ -183,25 +193,58 @@ fn lock(data const f32[:],i int,j int) float3 {
  let k=j/2; let b=guide(data,i,k); if j%2==0 { return b; }
  let a=guide(data,i,max(0,k-1)); let c=guide(data,i,k+1); let d=guide(data,i,min(15,k+2)); (b+c)*0.577-(a+d)*0.077
 }
+fn bundle(data const f32[:],i int,j int,inner bool) float3 {
+ let p=lock(data,i,j); if !inner { return p; }
+ let h=if data.len==full {5} else {1};
+ let r=(p*0.4+(lock(data,i-h,j)+lock(data,i+h,j))*0.3)-origin;
+ let x=r.x as real; let y=r.y as real; let z=r.z as real;
+ let face=smooth((z-0.017)/0.031)*smooth((y+0.091)/0.057);
+ let outer=smooth((abs(x)-0.071)/0.037)*smooth((y+0.17)/0.091); let brow=smooth((y-0.03)/0.043)*face;
+ let tuck=0.017*smooth((z+0.075)/0.13)-0.015*smooth((-z-0.055)/0.053)-0.79*max(0.0,-z-0.097)*smooth((y+0.19)/0.079);
+ let inside=x+(0.0053*face-0.014*outer)*clamp(x/0.043,-1.0,1.0);
+ let edge=0.091+0.011*bell(y/0.057,0.0)+0.013*smooth((-y-0.137)/0.053);
+ origin+v(blend(inside,clamp(inside,-edge,edge),0.81),y+0.0017*brow-0.0041*smooth((y-0.107)/0.037),z-tuck)
+}
+fn hairline() {
+ let cols=127; let rows=39; var m=shapes::material(v(0.009,0.0053,0.0031),0.0,0.93); m.unlit=true; m.no_shadow=true; m.alpha_mode=gltf::ALPHA_BLEND;
+ let p=panel("part",m,(cols+1)*(rows+1),0);
+ for j in rows+1 {
+  let t=j as real/rows as real;
+  for i in cols+1 {
+   let a=pi*(2.0*i as real/cols as real-1.0); let u=abs(a); let edge=119.0+17.0*smooth((u-0.39)/0.57)+179.0*smooth((u-0.83)/1.3)+2.1*sin(17.0*a)+1.1*sin(71.0*a);
+   let y=blend(11.0,edge,t); let r=section(skull,y); let n=linalg::unit3(v(sin(a),smooth((137.0-y)/101.0),cos(a)));
+   let q=point(r,a)*size+n*(0.00013+0.0027*smooth((1.0-t)*7.0)) as f32;
+   let o=vertex(origin+q,n,v(cos(a),0.0,-sin(a)),0.5+0.5*a/pi,t,22,white); gltf::verts[o+gltf::AT_COL+3]=smooth((edge-y)/23.0) as f32;
+   if i<cols && j<rows { quad(j*(cols+1)+i,cols+1); }
+  }
+ }
+ finish(p);
+}
 fn waves(data const f32[:],tex int,inner bool) {
  var m=shapes::material(white,0.0,if inner {0.91} else {0.57}); m.double_sided=true;
- if inner { m.unlit=true; m.no_shadow=true; } else { m.shading=7; m.shade_a=float4 {0.41,0.0011,0.007,0.23}; m.shade_c=float4 {0.071,-0.17,57.0,23.0}; }
- m.base_tex=gltf::TexRef {tex,0}; m.alpha_mode=gltf::ALPHA_MASK; m.alpha_cutoff=if inner {0.59} else {0.53};
- let n=if inner {297} else {511}; let p=panel(if inner {"wave_depth"} else {"waves"},m,n*62,1);
+ m.no_shadow=true;
+ if inner { m.unlit=true; } else { m.shading=7; m.shade_a=float4 {0.41,0.00037,0.003,0.09}; m.shade_c=float4 {0.071,-0.17,57.0,23.0}; }
+ m.base_tex=gltf::TexRef {tex,0}; m.alpha_mode=gltf::ALPHA_MASK; m.alpha_cutoff=if inner {0.47} else {0.55};
+ let lanes=if inner {1} else {2}; let n=297*lanes; let stride=if inner {2} else {1}; let steps=30*stride+1; let p=panel(if inner {"wave_depth"} else {"waves"},m,n*steps*2,1);
  for strand in n {
-  let i=if data.len==full {if inner {strand*17+7} else {strand*guides/n}} else {strand*1263/n};
-  let g=i as real; let angle=2.37*g; let width0=if inner {0.00171} else if i%7==0 {0.00051} else {0.0029+0.0013*cos(7.9*g)};
-  let tint=(if inner {v(0.031,0.015,0.009)} else {v(0.073,0.039,0.023)})*(1.0+0.33*sin(37.3*g)+0.19*cos(77.0*g)) as f32;
-  let axis=if inner {front} else {v(cos(angle),0.0,sin(angle))};
-  for j in 31 {
-   let t=j as real/30.0; let q=lock(data,i,j); let tangent=linalg::unit3(lock(data,i,min(j+1,30))-lock(data,i,max(0,j-1))); let side=linalg::unit3(linalg::cross3(tangent,axis)); let away=q-origin; let radial=linalg::unit3(float3 {away.x,max(0.0,away.y),away.z});
-   let normal=linalg::unit3(radial-tangent*linalg::dot3(tangent,radial)); let mantle=if inner {smooth((-away.y as real-0.031)/0.091)} else {1.0}; let width=width0*mantle*(1.0-smooth((t-0.71)/0.31))*(0.37+0.71*smooth(t*9.0));
-   let core=if inner {v(-0.017*away.x as real,0.0,-0.011*smooth((away.z as real+0.03)/0.073))} else {v(0.0,0.0,0.0)};
+  let group=strand/lanes; let lane=strand%lanes; let guide_id=group*17+(if inner {8} else {1+11*lane}); let i=if data.len==full {guide_id} else {guide_id/4};
+  let g=guide_id as real; let angle=0.73*sin(g*2.37); let axis=v(sin(angle),0.0,cos(angle));
+  let width0=if inner {0.0037} else {0.0013}; let tint=(if inner {v(0.029,0.019,0.013)} else {v(0.047,0.033,0.025)})*(1.0+0.21*sin(37.3*g)+0.13*cos(77.0*g)) as f32;
+  var last=right; var path float3[30*2+1];
+  for j in 31 { path[j*stride]=bundle(data,i,j,inner); }
+  if inner { for j in 30 { let k=j*2; path[k+1]=(path[k]+path[k+2])*0.57-(path[max(0,k-2)]+path[min(30*2,k+4)])*0.07; } }
+  for j in steps {
+   let t=j as real/(steps-1) as real; let q=path[j]; let tangent=linalg::unit3(path[min(j+1,steps-1)]-path[max(0,j-1)]); var side=linalg::unit3(linalg::cross3(tangent,axis)); if j>0 && linalg::dot3(last,side)<0.0 { side=side*(-1.0); } last=side;
+   let away=q-origin; let radial=linalg::unit3(float3 {away.x,max(0.0,away.y),away.z}); let normal=linalg::unit3(radial-tangent*linalg::dot3(tangent,radial));
+   let width=width0*(1.0-smooth((t-0.73)/0.27))*(0.55+0.45*smooth(t*9.0));
+   let rise=0.79*tangent.z as real+0.45*tangent.y as real-0.23*tangent.x as real;
+   let shine=0.35+0.33*smooth(t*7.0)+0.91*bell((rise+0.21)/0.21,0.0)+0.13*sin(17.0*t+0.05*g);
+   let d=smooth((-away.y as real+0.071)/0.27); let sweep=group as real*0.37;
    for s in [-1.0,1.0] {
-    let _o=vertex(q+core+side*(s*width) as f32,linalg::unit3(normal+side*(s*0.117) as f32),tangent,s*0.5+0.5,t,22,tint*(0.81+0.21*t+0.11*s) as f32);
-    let d=smooth((-away.y as real+0.071)/0.27)*(if inner {0.37} else {1.0}); move(p,0,v(d*(0.027+0.011*sin(g)),0.0091*d*cos(g*0.077),0.013*d*sin(angle)));
+    let _o=vertex(q+side*(s*width) as f32,linalg::unit3(normal+side*(s*0.117) as f32),tangent,s*0.5+0.5,t,22,tint*(shine+0.09*s) as f32);
+    move(p,0,v(d*(0.011+0.003*sin(sweep)),0.003*d*cos(sweep),0.003*d*sin(sweep)));
    }
-   if j<30 && (!inner || away.y<0.017) { let k=(strand*31+j)*2; if linalg::dot3(linalg::cross3(tangent,side),normal)>0.0 { quad(k,2); } else { let u=k as u32; gltf::indices.append([u,u+1,u+2,u+1,u+3,u+2]); } }
+   if j+1<steps { let k=(strand*steps+j)*2; if linalg::dot3(linalg::cross3(tangent,side),normal)>0.0 { quad(k,2); } else { let u=k as u32; gltf::indices.append([u,u+1,u+2,u+1,u+3,u+2]); } }
   }
  }
  finish(p);
@@ -212,15 +255,15 @@ fn groom(strands int) int {
  var pts float3[>..]=[]; var axes float3[>..]=[];
  let n=if fibres.len==full {guides} else {1263}; let hop=if n!=guides || strands>7 {1} else if strands>3 {2} else {4};
  for k in (n+hop-1)/hop {
-  let i=k*hop; axes.push(front);
+  let i=k*hop; if hop==4 && !falls_front(i/17) && k%3!=0 { continue; } axes.push(front);
   for j in 31 { pts.push(lock(fibres[..],i,j)-origin); }
  }
  var raw byte[>..]=[]; var floats f32[>..]=[]; var rows i32[>..]=[];
- hair::strand_out(pts[..],axes[..],hair::Style {width:0.0037,..},31,floats,rows);
+ hair::strand_out(pts[..],axes[..],hair::Style {width:0.0031,..},31,floats,rows);
  raw.append("HMG2"); hair::put_i32(raw,axes.len); hair::put_i32(raw,pts.len); hair::put_i32(raw,rows.len/4); raw.append(bytes_of(floats)); raw.append(bytes_of(rows));
  let g=hair::load(raw[..],strands); if g<0 { return -1; }
- hair::grooms[g].look=hair::Look {color:v(0.051,0.029,0.019),roughness:0.47,width:if strands>=11 {0.000073} else if hop==1 {0.000091} else if hop==2 {0.000137} else {0.00023},gain:0.87,frizz:0.039,scatter:0.77,cast:0.0,ambient:v(0.21,0.19,0.17),..};
- hair::grooms[g].phys=hair::Physics {tip:0.31,root:0.73,bend:0.77,carry:0.97,damping:0.19,..}; g
+ hair::grooms[g].look=hair::Look {color:v(0.071,0.043,0.029),roughness:0.43,width:if strands>=11 {0.000073} else if hop==1 {0.000091} else if hop==2 {0.000137} else {0.00023},gain:0.23,frizz:0.017,scatter:0.79,cast:0.0,ambient:v(0.45,0.43,0.41),falloff:21.0,..};
+ hair::grooms[g].phys=hair::Physics {tip:0.45,root:0.79,bend:0.83,carry:0.97,damping:0.23,..}; g
 }
 var neck = [Ring{303,77,-37,91},Ring{375,73,-19,93},Ring{443,71,-11,91},Ring{505,83,-9,97},Ring{541,87,-5,91}];
 var jacket = [Ring{475,79,-9,97},Ring{481,85,-9,101},Ring{511,93,-11,109},Ring{531,141,-15,121},Ring{571,251,-17,141},Ring{631,305,-17,171},Ring{753,329,-17,199}];
@@ -267,7 +310,7 @@ fn torso(data const f32[:]) {
   let f=q0+4*k; let a=data[f] as int; let b=data[f+1] as int; let c=data[f+2] as int; let d=data[f+3] as int;
   let x=at(data,159+11*a); let y=at(data,159+11*b); let z=at(data,159+11*c); let w=at(data,159+11*d);
   let avg=(x+y+z+w)*0.25;
-  if avg.y<0.073 || avg.y>1.453 || avg.y>1.441 && abs(avg.x)<0.071 { continue; }
+  if avg.y<0.073 || avg.y>1.481 || avg.y>1.441 && abs(avg.x)<0.047 { continue; }
   let normal=linalg::cross3(z-x,w-y); for i in [a,b,c,d] { norms[i]=norms[i]+normal; }
   if avg.y>0.709 && avg.y<0.931 && abs(avg.x)<0.237 { continue; }
   for i in [a,b,c,a,c,d] { gltf::indices.push(i as u32); }
@@ -322,7 +365,7 @@ fn fit(a int,path const byte[:],texture const byte[:]) bool {
   for j in k { if gltf::ints[s.joints.first+j]==gltf::nodes[i].parent { t=t-at(data[..],3*j); } }
   gltf::nodes[i].t=t; var m=gfx::mat4_identity; m.c3=float4 { -p.x,-p.y,-p.z,1.0 }; gltf::matrices[s.inverse_binds.first+k]=m;
  }
- let prim=gltf::prims.len; let mat=gltf::materials.len; fibres.clear(); fibres.append(data[..]); torso(data[..]); boots(data[..],gltf::meshes[base.meshes.first].prims); drape(data[..]); collar(false); collar(true); face(tex); optics(tex); let streaks=filaments(); waves(data[..],streaks,true); waves(data[..],streaks,false);
+ let prim=gltf::prims.len; let mat=gltf::materials.len; fibres.clear(); fibres.append(data[..]); torso(data[..]); boots(data[..],gltf::meshes[base.meshes.first].prims); drape(data[..]); collar(false); collar(true); face(tex); optics(tex); hairline(); let streaks=filaments(); waves(data[..],streaks,true); waves(data[..],streaks,false);
  gltf::meshes[base.meshes.first].prims=gltf::Span {prim,gltf::prims.len-prim}; gltf::assets[a].materials=gltf::Span {mat,gltf::materials.len-mat}; gltf::assets[a].textures.count=gltf::textures.len-base.textures.first; gltf::assets[a].images.count=gltf::images.len-base.images.first; true
 }
 ```

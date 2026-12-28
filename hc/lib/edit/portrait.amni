@@ -55,6 +55,14 @@ fn cast_camera(c edit::Cam&) {
 }
 fn next() { ANGLE=(ANGLE+1)%4; editview::camera_cut(); }
 fn active() bool { let i=edit::idx(play::ME); i>=0 && edit::val(edit::E[i].props[..],"cast")[..]=="muse" }
+fn sheen() {
+ let c=s3d::view; let toward=linalg::unit3(c.eye-c.target); let side=linalg::unit3(linalg::cross3(c.up,toward)); let sky=s3d::sky;
+ let fill=(sky.zenith+sky.horizon)*(sky.ambient*5.1); let key=c.target+toward*0.73+c.up*0.35-side*0.37;
+ let soft=s3d::lights.len<4 && sky.ambient>0.0;
+ if soft { s3d::add_rect(key,c.target,side,0.71,0.77,fill,3.0,false); }
+ hair::draw(clamp(editview::TIME-MOMENT,0.0,0.039) as f32);
+ if soft { s3d::lights.pop(); }
+}
 fn render(t gfx::Texture) {
  strands();
  let muse=ANGLE==1 && active(); let layer=undercoat(); let kept=if layer>=0 {s3d::item_remap[layer]} else {-1};
@@ -63,7 +71,7 @@ fn render(t gfx::Texture) {
  let samples=s3d::dof_samples; let far=s3d::sun.shadow_far; let contact=s3d::sun.contact; let steps=s3d::ssr_steps; let rough=s3d::ssr_rough; let ao=s3d::look.ao_radius;
  if ANGLE==1 && s3d::selective { s3d::dof_samples=min(samples,5); s3d::sun.shadow_far=min(s3d::sun.shadow_far,21.0); s3d::sun.contact=0.0; s3d::ssr_steps=7; s3d::ssr_rough=min(0.37,s3d::ssr_rough); s3d::look.ao_radius=0.13; }
  if muse { s3d::sss_on=true; s3d::sss_taps=11; s3d::look.ao_radius=0.037; s3d::look.contrast=1.035; s3d::look.saturation=1.09; s3d::look.sharpen=0.13; }
- if FINE { if s3d::render_begin() { s3d::lens_pass(); hair::draw(clamp(editview::TIME-MOMENT,0.0,0.039) as f32); s3d::render_end(t,true); } } else { s3d::render(t); } MOMENT=editview::TIME;
+ if FINE { if s3d::render_begin() { s3d::lens_pass(); sheen(); s3d::render_end(t,true); } } else { s3d::render(t); } MOMENT=editview::TIME;
  if layer>=0 { s3d::item_remap[layer]=kept; }
  s3d::sss_on=skin; s3d::sss_taps=taps; s3d::look.contrast=contrast; s3d::look.saturation=sat; s3d::look.sharpen=sharp;
  s3d::dof_samples=samples; s3d::sun.shadow_far=far; s3d::sun.contact=contact; s3d::ssr_steps=steps; s3d::ssr_rough=rough; s3d::look.ao_radius=ao;
