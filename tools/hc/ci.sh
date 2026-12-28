@@ -54,6 +54,8 @@ step net_http_client sh -c 'HC_LIB=hc/lib "$0" build hc/test/net_http_client/htt
 step proc sh -c 'HC_LIB=hc/lib "$0" build hc/test/proc/proc_test.he -o "$1/proc_t" 2>/dev/null && "$1/proc_t" | cmp -s - hc/test/proc/proc_test.out' "$HN" "$W"
 step db sh -c 'HC_LIB=hc/lib "$0" build hc/test/db/db_test.he -o "$1/db_t" 2>/dev/null && "$1/db_t" | cmp -s - hc/test/db/db_test.out' "$HN" "$W"
 step fmt sh -c 'HC_LIB=hc/lib "$0" build hc/test/fmt/fmt_test.he -o "$1/fmt_t" 2>/dev/null && "$1/fmt_t" | cmp -s - hc/test/fmt/fmt_test.out' "$HN" "$W"
+step args sh -c 'for v in X=1 HC_INL=0 HC_INL=3 HC_INL=7 HC_XA3=1 HC_NOXA=1; do env $v HC_LIB=hc/lib "$0" build hc/test/args/args_test.he -o "$1/args_t" 2>/dev/null && "$1/args_t" | cmp -s - hc/test/args/args_test.out || { echo "$v differs"; exit 1; }; done' "$HN" "$W"
+step args_fuzz sh -c 'HC_LIB=hc/lib "$0" build hc/test/args/args_fuzz.he -o "$1/args_f" 2>/dev/null && HC_LIB=hc/lib nice -n 19 "$1/args_f" "$0" clang hc "$1/args_w" 1 7 12 7' "$HN" "$W"
 step crypto env HC="$HN" tools/crypto/check.sh
 step crypto_depth sh -c 'HC_LIB=hc/lib "$0" build hc/test/crypto_depth/crypto_depth_test.he -o "$1/cd_t" 2>/dev/null && "$1/cd_t" | cmp -s - hc/test/crypto_depth/crypto_depth_test.out' "$HN" "$W"
 step codec_audio sh -c 'HC_LIB=hc/lib "$0" build hc/test/codec_audio/audio_rtc_test.he -o "$1/ar_t" 2>/dev/null && "$1/ar_t" | cmp -s - hc/test/codec_audio/audio_rtc_test.out' "$HN" "$W"

@@ -1,0 +1,176 @@
+use std
+use math
+struct Pt { x real, y real }
+struct Box { x real, y real, w real, h f32 }
+struct Tag { id i32, n i32, on bool }
+struct Sub { at i32, n i32, closed bool }
+PTS Pt[>..<] ~= []
+SUBS Sub[>..<] ~= []
+LOG real[>..<] ~= []
+CALLS ~= 0
+note(v real):
+	LOG.push(v)
+	CALLS += 1
+flush(name const byte[:], r real):
+	print(name, " ", r, " ", LOG.len, " ", LOG)
+	LOG.clear()
+point(x real, y real):
+	PTS.push(Pt{x, y})
+	let s .= SUBS[SUBS.len - 1]
+	s.n += 1
+cubic(x0 real, y0 real, x1 real, y1 real, x2 real, y2 real, x3 real, y3 real, tol real):
+	ax := x0 - 2.0 * x1 + x2; ay := y0 - 2.0 * y1 + y2
+	bx := x1 - 2.0 * x2 + x3; by := y1 - 2.0 * y2 + y3
+	m := max(sqrt(ax * ax + ay * ay), sqrt(bx * bx + by * by))
+	n := min(max(ceil(sqrt(0.75 * m / tol)) as int, 1), 100)
+	for k 1..n + 1:
+		t := (k as real) / n
+		u := 1.0 - t
+		point(u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x3, u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3)
+nine64(a real, b real, c real, d real, e real, f real, g real, h real, i real) real:
+	for k 2: note(a + k); note(i - k)
+	note(b); note(c); note(d); note(e); note(f); note(g); note(h)
+	a + b * 2.0 + c * 4.0 + d * 8.0 + e * 16.0 + f * 32.0 + g * 64.0 + h * 128.0 + i * 256.0
+ten32(a f32, b f32, c f32, d f32, e f32, f f32, g f32, h f32, i f32, j f32) f32:
+	s f32 ~= 0.0
+	for k 3:
+		note(j as real + k)
+		s = s * 2.0 + a + b * 2.0 + c * 4.0 + d * 8.0 + e * 16.0 + f * 32.0 + g * 64.0 + h * 128.0 + i * 256.0 + j * 512.0
+	note(a as real); note(h as real); note(i as real)
+	s
+fourteen(a real, b f32, c real, d f32, e real, f f32, g real, h f32, i real, j f32, k real, l f32, m real, n f32) real:
+	r ~= n as real
+	for q 2:
+		note(i); note(j as real); note(k); note(l as real); note(m); note(n as real)
+		r = r * 2.0 + a + c * 2.0 + e * 4.0 + g * 8.0 + i * 16.0 + k * 32.0 + m * 64.0
+	note(b as real); note(d as real); note(f as real); note(h as real)
+	r + (b + d * 2.0 + f * 4.0 + h * 8.0 + j * 16.0 + l * 32.0) as real
+mixed(n int, a real, b f32, on bool, c real, d real, k i32, e f32, f real, g real, h real, i f32, j real, off bool, l real) real:
+	r ~= 0.0
+	for q n:
+		note(l + q)
+		r += (if on { a + c } else { d }) + (if off { h } else { j }) + k
+	note(a); note(b as real); note(c); note(d); note(e as real); note(f); note(g); note(h); note(i as real); note(j)
+	r + b as real + e as real * 2.0 + f * 4.0 + g * 8.0 + i as real * 16.0
+views(xs real[:], a real, b real, c real, d real, e f32, f real, g real, h real, i real, on bool, ys f32[:], j real) real:
+	r ~= if on { i } else { j }
+	for x, k xs:
+		note(x * (k + 1) + i)
+		r += x * a + b
+	for y ys: r += y as real * c + j
+	note(a); note(b); note(c); note(d); note(e as real); note(f); note(g); note(h); note(i); note(j)
+	r + d + e as real * 2.0 + f * 4.0 + g * 8.0 + h * 16.0
+boxed(p Pt, a real, b real, c real, d real, t Tag, e real, f real, g real, h real, i real, q Box, j real) real:
+	r ~= if t.on { i } else { j }
+	for k t.n as int:
+		note(p.x + k); note(q.h as real)
+		r = r * 2.0 + p.y + q.x + q.w
+	note(a); note(b); note(c); note(d); note(e); note(f); note(g); note(h); note(i); note(j)
+	r + a + b * 2.0 + c * 4.0 + d * 8.0 + e * 16.0 + f * 32.0 + g * 64.0 + h * 128.0 + q.y + t.id
+wide(a int, b int, c real, d int, e int, f real, g int, h int, i int, j real, k i32, l real, m real, n real, o real, p real, q real) real:
+	r ~= 0.0
+	for z 2:
+		note((a + b * 2 + d * 4 + e * 8 + g * 16 + h * 32 + i * 64 + k * 128) as real + z)
+		r = r * 2.0 + c + f * 2.0 + j * 4.0 + l * 8.0 + m * 16.0 + n * 32.0 + o * 64.0 + p * 128.0 + q * 256.0
+	note(c); note(f); note(j); note(l); note(m); note(n); note(o); note(p); note(q)
+	r
+full(a int, b real, c int, d real, e int, f real, g int, h real, i int, j real, k bool, l real, m real, n real) real:
+	r ~= if k { b } else { d }
+	for z 2:
+		note((a + c * 2 + e * 4 + g * 8 + i * 16) as real)
+		r = r * 2.0 + f + h * 2.0 + j * 4.0 + l * 8.0 + m * 16.0 + n * 32.0
+	note(b); note(d); note(f); note(h); note(j); note(l); note(m); note(n)
+	r
+keep(a real, b real, c real, d real, e real, f real, g real, h real, i real, j real, k real) real:
+	p := a * i - b; q := c * j - d; r := e * k - f; s := g + h
+	x := nine64(k, j, i, h, g, f, e, d, c)
+	y := nine64(b, a, d, c, f, e, h, g, x - p)
+	z := ten32(a as f32, b as f32, c as f32, d as f32, e as f32, f as f32, g as f32, h as f32, i as f32, j as f32)
+	note(p); note(q); note(r); note(s)
+	x + y * 2.0 + z as real + p * a + q * b + r * c + s * d + i + j * 2.0 + k * 4.0
+recursive turn(n int, a real, b real, c real, d f32, e real, f real, g real, h real, i real, j f32) real:
+	if n == 0: return a + b * 2.0 + c * 4.0 + d as real * 8.0 + e * 16.0 + f * 32.0 + g * 64.0 + h * 128.0 + i * 256.0 + j as real * 512.0
+	note(i)
+	r := turn(n - 1, i, a, b, j, c, e, f, g, h, d)
+	r + i + j as real * 2.0 + a * 4.0
+recursive tree(n int, a real, b real, c real, d real, e real, f real, g real, h real, lo real, hi real) real:
+	if n == 0: return a + b + c + d + e + f + g + h + lo * 2.0 + hi * 4.0
+	mid := (lo + hi) * 0.5
+	l := tree(n - 1, b, c, d, e, f, g, h, a, lo, mid)
+	r := tree(n - 1, h, g, f, e, d, c, b, a, mid, hi)
+	l * 2.0 - r + a + lo + hi
+recursive again(n int, a real) real:
+	if n <= 0: return a
+	x := again(n - 1, again(n - 1, a)) + a
+	if x > 20.0 { x * 0.5 } else { x }
+split(a real, b real, c real, d real, e real, f real, g real, h real, i real, j real) real, f32, int:
+	for k 2: note(i + j * k)
+	return a + b + c + d + e, (f + g + h) as f32, (i * 2.0 + j) as! int
+into(out real&, a real, b real, c real, d real, e real, f real, g real, h real, i real, n int&):
+	for k 2: note(i + out)
+	out += a - b + c - d + e - f + g - h + i * 2.0
+	n += i as! int
+apply<F>(n int, a real, b real, c real, d real, e real, f real, g real, h real, i real) real:
+	r ~= 0.0
+	for k n: r = r * 0.5 + F(i, h, g, f, e, d, c, b, a)
+	r + i
+cback(a int, x real, b i32, y f32, c bool, z real, d int, w f32, e i32, s real, f int, t f32, u real, v real) real:
+	(a + b as int * 2 + (if c { 4 } else { 0 }) + d * 8 + e as int * 16 + f * 32) as real + x + y as real * 2.0 + z * 4.0 + w as real * 8.0 + s * 16.0 + t as real * 32.0 + u * 64.0 + v * 128.0
+bits(a real, b real, c real, d real, e real, f real, g real, h real, i real, j f32, k f32):
+	for v, q [a, b, c, d, e, f, g, h, i, j as real, k as real]: print("bits ", q, " ", std_bits(v))
+mash(x int, n int) int:
+	s ~= x
+	for k n: s = (s * 3 + k) & 65535
+	for k n: s = s ^ (s >> 3) + k
+	s
+early(a int, b int) int:
+	c := a < b
+	if a == 0 { return b }
+	v1 := mash(a, 3)
+	v2 := mash(b, 4)
+	v3 := mash(a + b, 5)
+	v4 := mash(a * b, 3)
+	v5 := mash(a - b, 4)
+	v6 := mash(a ^ b, 5)
+	mash(v1 + (c as int) * 5, 2) + mash(v2 + v3, 2) + v4 + v5 + v6 * (c as int) - v1 + v2 - v3 + a - b
+clip(v real) real: if v > 4096.0 || v < -4096.0 { v * 0.0009765625 } else { v }
+eight(a real, b real, c real, d real, e real, f real, g real, h real) real:
+	clip(a * 3.0 + b * 2.0 + c * -1.0 + d + e * 3.0 + f * 2.0 + g * 3.0 + h * 4.0)
+main():
+	d real[>..] ~= [18.0, 11.0, 3.0, 9.0, 27.0, 5.0, 1.0, 22.0, 0.25, 7.0, 13.0, 0.5, 21.0, 2.0]
+	s f32[>..] ~= []
+	for v d: s.push(v as f32)
+	SUBS.push(Sub{0, 0, false})
+	cubic(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8])
+	cubic(d[1], d[0], d[2], d[7], d[4], d[5], d[6], d[3], d[8])
+	point(d[0], d[1]); point(d[2], d[3])
+	for k 3: point(k as real, 7.0)
+	print("cubic ", PTS.len, " ", SUBS[0].n)
+	for p PTS: print(p.x, " ", p.y)
+	flush("nine64", nine64(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]))
+	flush("ten32", ten32(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9]) as real)
+	flush("fourteen", fourteen(d[0], s[1], d[2], s[3], d[4], s[5], d[6], s[7], d[8], s[9], d[10], s[11], d[12], s[13]))
+	flush("mixed", mixed(2, d[0], s[1], d[2] > 1.0, d[3], d[4], -7, s[5], d[6], d[7], d[8], s[9], d[10], d[11] > 1.0, d[12]))
+	flush("views", views(d[2..5], d[0], d[1], d[2], d[3], s[4], d[5], d[6], d[7], d[8], d[9] > 7.0, s[9..12], d[13]))
+	flush("boxed", boxed(Pt{d[0], d[1]}, d[2], d[3], d[4], d[5], Tag{70, 2, false}, d[6], d[7], d[8], d[9], d[10], Box{d[11], d[12], d[13], s[8]}, d[9]))
+	flush("wide", wide(1, 2, d[0], 3, 4, d[1], 5, 7, 8, d[2], 9, d[3], d[4], d[5], d[6], d[7], d[8]))
+	flush("full", full(1, d[0], 2, d[1], 3, d[2], 4, d[3], 5, d[4], d[5] < 7.0, d[6], d[7], d[8]))
+	flush("keep", keep(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10]))
+	flush("turn", turn(11, d[0], d[1], d[2], s[3], d[4], d[5], d[6], d[7], d[8], s[9]))
+	flush("tree", tree(5, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9]))
+	flush("again", again(5, 1.5))
+	x, y, z := split(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9])
+	flush("split", x + y as real * 100.0 + z as real * 10000.0)
+	acc ~= 0.5; cnt ~= 3
+	for k 3: into(acc, d[k], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[k + 9], cnt)
+	flush("into", acc + cnt as real * 1000.0)
+	flush("apply", apply(3, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]) { a, b, c, e, f, g, h, i, j => a + b * 2.0 + c * 4.0 + e * 8.0 + f * 16.0 + g * 32.0 + h * 64.0 + i * 128.0 + j * 256.0 })
+	flush("named", apply(2, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]) { a, b, c, e, f, g, h, i, j => nine64(j, i, h, g, f, e, c, b, a) })
+	fp := c_callback(cback)
+	flush("pointer", c_call<real>(fp, 1, d[0], 2 as i32, s[1], true, d[2], 3, s[3], 4 as i32, d[4], 5, s[5], d[6], d[7]))
+	flush("direct", cback(7, d[7], -2 as i32, s[6], false, d[5], 3, s[4], 4 as i32, d[3], 5, s[2], d[1], d[0]))
+	flush("eight", c_call<real>(c_callback(eight), d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]))
+	ew int[>..<] ~= []; for k 12: ew.push(k * 7 % 5)
+	for k 11: print("early ", k, " ", early(ew[k], ew[k + 1]), " ", early(ew[k + 1], ew[k]))
+	bits(-0.0, 1.0 / 0.0, d[0], d[8], -1.0 / 0.0, 1.0e-310, d[1], d[2], -0.0, -0.0 as f32, 1.0e-40 as f32)
+	print("calls ", CALLS)

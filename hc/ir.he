@@ -466,11 +466,12 @@ xacall(c int, a int, n int):
 	for j n { pr := pmr(c, j); v := ARGL[a + j] as int; if pr >= XMB && xg(v) < 0 { ldx(pr - XMB, v, PKW[PKO[c] + j] as int) } }
 xpar(fi int):
 	f := NFS[fi]; ts i32[>..<] ~= []; ss i32[>..<] ~= []
-	for i (f.i0 as int)..f.i1 as int { x := IR[i]; if x.op as int == I_PARAM && x.d >= 0 { pr := pmr(fi, x.c as int); if pr < XMB { stv(ARGR[pr], x.d as int) } } }
+	for i (f.i0 as int)..f.i1 as int { x := IR[i]; if x.op as int == I_PARAM && x.d >= 0 { pr := pmr(fi, x.c as int); if pr < XMB && xg(x.d as int) < 0 { stv(ARGR[pr], x.d as int) } } }
 	for i (f.i0 as int)..f.i1 as int { x := IR[i]; if x.op as int == I_PARAM && x.d >= 0 { pr := pmr(fi, x.c as int); if pr >= XMB && xg(x.d as int) < 0 { stx(pr - XMB, x.d as int, x.w as int) } } }
 	for i (f.i0 as int)..f.i1 as int { x := IR[i]; if x.op as int == I_PARAM && x.d >= 0 { pr := pmr(fi, x.c as int); if pr >= XMB && xg(x.d as int) >= 0 { ts.push(xg(x.d as int) as i32); ss.push((pr - XMB) as i32) } } }
 	xpm(ts, ss, false)
-	for i (f.i0 as int)..f.i1 as int { x := IR[i]; if x.op as int == I_PARAM && x.d >= 0 && pmr(fi, x.c as int) >= XMB { for v, k XSV { if v == x.d && XS1[k] != 0 { ssem(0xF2, false, 0x11, XREG[v] as int, RBP, vo(v as int)) } } } }
+	for i (f.i0 as int)..f.i1 as int { x := IR[i]; if x.op as int == I_PARAM && x.d >= 0 { pr := pmr(fi, x.c as int); if pr < XMB && xg(x.d as int) >= 0 { stv(ARGR[pr], x.d as int) } } }
+	for i (f.i0 as int)..f.i1 as int { x := IR[i]; if x.op as int == I_PARAM && x.d >= 0 { for v, k XSV { if v == x.d && XS1[k] != 0 { ssem(0xF2, false, 0x11, XREG[v] as int, RBP, vo(v as int)) } } } }
 pin(c int, d int):
 	if c < 6 { stv(ARGR[c], d) } else { if FAL { ld(RAX, RBP, 0, 8, false) } ld(RAX, if FAL { RAX } else { RBP }, 16 + 8 * (c - 6), 8, false); stv(RAX, d) }
 pmr(f int, c int) int:
@@ -492,6 +493,15 @@ trap_to(k int, l int, tl i32[>..<]&) int:
 	trap_ab(k, l, -1, -1, tl)
 trap_ab(k int, l int, a int, b int, tl i32[>..<]&) int:
 	lb := nlbl(); tl.push(lb); tl.push(k); tl.push(l); tl.push(a); tl.push(b); lb
+cargs(pl i32[>..]&):
+	ts i32[>..<] ~= []; ss i32[>..<] ~= []
+	for p 2:
+		q ~= 0; while q < pl.len:
+			v := pl[q]; o := pl[q + 1]; dr := pl[q + 2]; mv := dr >= 8 && o < 0 && xg(v as int) >= 0; r := if dr >= 8 { RAX } else { ARGR[dr] }
+			if p == 0 && mv { ts.push((dr - 8) as i32); ss.push(xg(v as int) as i32) }
+			if !mv && (p == 0) == (dr < 8) { if o < 0 { ldv(r, v); } else { ldv(R11, v); ld(r, R11, o, 8, false); } if dr >= 8 { sse(0x66, true, 0x6E, dr - 8, RAX) } }
+			q += 3
+		if p == 0 { xpm(ts, ss, false) }
 cg_ccx(a int, n int, c int, x0 int):
 	rk := CCK[x0]; rc := CCK[x0 + 1]; na := if rk == 3 { n - 1 } else { n }
 	ni ~= 0; nf ~= 0; pl i32[>..] ~= []; sk i32[>..] ~= []
@@ -513,10 +523,7 @@ cg_ccx(a int, n int, c int, x0 int):
 				for w (sz + 7) / 8: sk.push(v); sk.push(8 * w)
 	nw := sk.len / 2; pd := nw & 1; if pd == 1: sub_rsp(8)
 	k ~= nw - 1; while k >= 0: v := sk[2 * k]; o := sk[2 * k + 1]; if o < 0 { ldv(RAX, v); } else { ldv(R11, v); ld(RAX, R11, o, 8, false); } push_r(RAX); k--
-	q ~= 0; while q < pl.len:
-		v := pl[q]; o := pl[q + 1]; dr := pl[q + 2]; r := if dr >= 8 { RAX } else { ARGR[dr] }
-		if o < 0 { ldv(r, v); } else { ldv(R11, v); ld(r, R11, o, 8, false); } if dr >= 8 { sse(0x66, true, 0x6E, dr - 8, RAX) } q += 3
-	ldv(R11, c); mov_ri(RAX, nf); call_r(R11)
+	cargs(pl); ldv(R11, c); mov_ri(RAX, nf); call_r(R11)
 	if nw + pd > 0: add_rsp(8 * (nw + pd))
 	if rk == 1 { sse(0x66, false, 0x7E, 0, RAX) } if rk == 2: sse(0x66, true, 0x7E, 0, RAX)
 	if rk == 3:
@@ -524,21 +531,15 @@ cg_ccx(a int, n int, c int, x0 int):
 			if rc >> e & 1 != 0: ssem(0x66, false, 0xD6, xi, R11, 8 * e); xi++ else: st(if gi == 0 { RAX } else { RDX }, R11, 8 * e, 8); gi++
 cg_ccall(a int, n int, c int, m int):
 	if m & 1 << 30 != 0: cg_ccx(a, n, c, m & 0x3FFFFFFF); return
-	ni ~= 0; nf ~= 0; sk i32[>..] ~= []
+	ni ~= 0; nf ~= 0; pl i32[>..] ~= []; sk i32[>..] ~= []
 	for j n:
 		if m >> j & 1 != 0:
-			if nf < 8: nf++ else: sk.push(j)
+			if nf < 8: pl.push(ARGL[a + j]); pl.push(-1); pl.push(8 + nf); nf++ else: sk.push(j)
 		else:
-			if ni < 6: ni++ else: sk.push(j)
+			if ni < 6: pl.push(ARGL[a + j]); pl.push(-1); pl.push(ni); ni++ else: sk.push(j)
 	pd := sk.len & 1; if pd == 1: sub_rsp(8)
 	k ~= sk.len - 1; while k >= 0: ldv(RAX, ARGL[a + sk[k]]); push_r(RAX); k--
-	ni = 0; nf = 0
-	for j n:
-		v := ARGL[a + j]; if m >> j & 1 != 0:
-			if nf < 8: ldv(RAX, v); sse(0x66, true, 0x6E, nf, RAX); nf++
-		else:
-			if ni < 6: ldv(ARGR[ni], v); ni++
-	ldv(R11, c); mov_ri(RAX, nf); call_r(R11)
+	cargs(pl); ldv(R11, c); mov_ri(RAX, nf); call_r(R11)
 	if sk.len + pd > 0: add_rsp(8 * (sk.len + pd))
 	rk := m >> 28 & 3; if rk == 1 { sse(0x66, false, 0x7E, 0, RAX) } if rk == 2: sse(0x66, true, 0x7E, 0, RAX);
 srx(u i32, r int) bool:
@@ -581,7 +582,7 @@ swp(fi int) int:
 	m ~= i0
 	while m < i1 && m < i0 + 400:
 		x := IR[m]; o := x.op as int; d := x.d as int; a := x.a as int; b := x.b as int; c := x.c
-		g := o == I_NOP || o == I_LBL || o == I_PARAM || o == I_JMP || o == I_RET && av(a) && av(b) || o == I_IMM && d >= 0 && (fk(d) == 1 || dr(d)) || (o == I_MOV || o == I_EXT) && av(a) && d >= 0 && dr(d) || (o == I_BZ || o == I_BNZ) && av(a) || o == I_LD && a >= 0 && av(a) && av(b) && d >= 0 && dr(d) || o == I_ST && a >= 0 && av(a) && av(b) || o == I_CMP && av(a) && av(b) && (d < 0 || gr(d) < 0 || dr(d)) || o == I_BIN && (c == B_ADD as i64 || c == B_SUB as i64 || c == B_MUL as i64 || c == B_SHL as i64 || c == B_SHR as i64 || c == B_SAR as i64 || c == B_AND as i64 || c == B_OR as i64 || c == B_XOR as i64) && av(a) && av(b) && d >= 0 && (fk(d) != 0 || dr(d))
+		g := o == I_NOP || o == I_LBL || o == I_PARAM || o == I_JMP || o == I_RET && av(a) && av(b) || o == I_IMM && d >= 0 && (fk(d) == 1 || dr(d)) || (o == I_MOV || o == I_EXT) && av(a) && d >= 0 && dr(d) || (o == I_BZ || o == I_BNZ) && av(a) || o == I_LD && a >= 0 && av(a) && av(b) && d >= 0 && dr(d) || o == I_ST && a >= 0 && av(a) && av(b) || o == I_CMP && av(a) && av(b) && (d < 0 || dr(d) || gr(d) < 0 && fusable(m, d, i1)) || o == I_BIN && (c == B_ADD as i64 || c == B_SUB as i64 || c == B_MUL as i64 || c == B_SHL as i64 || c == B_SHR as i64 || c == B_SAR as i64 || c == B_AND as i64 || c == B_OR as i64 || c == B_XOR as i64) && av(a) && av(b) && d >= 0 && (fk(d) != 0 || dr(d))
 		if !g: break
 		if d >= 0 && (o != I_PARAM || gr(d) >= 0): ok[d] = 1
 		m++
@@ -855,7 +856,7 @@ cg_fn(fi int):
 																if lz: for q i + 1..nj { y := IR[q]; for u [y.a, y.b, y.d, y.l] { if srx(u, r as int) { lz = false } } if !lz { break } }
 																if lz: y := IR[nj]; for q (y.a as int)..(y.a as int + y.b as int) { if srx(ARGL[q], r as int) { lz = false } }
 																if !lz: ld(r, RBP, rcs(r), 8, false)
-														for v, k XSV: if XSS[k] < (i as i32) && XSE[k] > i as i32 && !xsd(i, v as int) { ssem(if v < XW.len as i32 && XW[v] == 27 { 0x66 } else { 0xF2 }, false, 0x10, XREG[v] as int, RBP, vo(v as int)) }
+														for v, k XSV: if XSS[k] < (i as i32) && XSE[k] > i as i32 && !(d >= 0 && xg(d) == XREG[v] as int) && !(x.l >= 0 && xg(x.l as int) == XREG[v] as int) && !xsd(i, v as int) { ssem(if v < XW.len as i32 && XW[v] == 27 { 0x66 } else { 0xF2 }, false, 0x10, XREG[v] as int, RBP, vo(v as int)) }
 													else:
 														if op == I_RET: if a >= 0 { if fi < XRF.len && XRF[fi] != 0 { ldx(0, a, XRF[fi] as int) } else { ldv(RAX, a) } } if b >= 0 { ldv(RDX, b) } if SWE >= 0 && i < SWE { ret() } else { epi() }
 														else:
