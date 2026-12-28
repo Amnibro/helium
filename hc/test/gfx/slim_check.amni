@@ -39,5 +39,12 @@ fn main() {
 	s3d::place(strip, gfx::translate(float3 { 0.0, 0.0, -40.0 })); s3d::set_node(strip, gltf::find_node(rig, "root"), float3 { 0.0, 0.0, 41.0 }, linalg::quat_identity(), one);
 	let away2 = shot(); s3d::skin_reach = 0.0; let away0 = shot(); let lost, thin = apart(away0[..], away2[..]);
 	check("a character out of range skips its shadow", lost > 17.0, lost, thin);
+	let small = gfx::texture(gfx::TextureDesc { format: gfx::RGBA16F, usage: gfx::COLOR_TARGET | gfx::SAMPLED, width: 128, height: 128 }); let skyward = s3d::Camera { eye: float3 { 0.0, 1.7, 5.0 }, target: float3 { 0.0, 9.0, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.5, near: 0.1, far: 100.0 };
+	let home = shot(); s3d::sides.push(s3d::SideView { world: 0, cam: skyward, clip: float4 { 0.0, 0.0, 0.0, 0.0 }, out: small, shrink: 2, bare: true }); s3d::render(tgt); gfx::flush(); let clear = gfx::read_pixels(small); let half = s3d::side_w;
+	check("a shrunk side view uses a half size target", half == 128 && s3d::side_h == 128, half as real, s3d::side_h as real);
+	check("a bare side view leaves empty sky clear", clear.len >= 8 && clear[6] == 0 && clear[7] == 0, clear[6] as real, clear[7] as real);
+	s3d::sides.push(s3d::SideView { world: 0, cam: skyward, clip: float4 { 0.0, 0.0, 0.0, 0.0 }, out: small, shrink: 2 }); s3d::render(tgt); gfx::flush(); let filled = gfx::read_pixels(small);
+	check("a normal side view fills the sky", filled.len >= 8 && filled[7] != 0, filled[6] as real, filled[7] as real);
+	let back = shot(); let shift, _m = apart(home[..], back[..]); check("side views leave the main picture alone", shift <= 1.0, shift, 1.0);
 	print(if bad == 0 { "slim: ok" } else { "slim: FAILED" });
 }

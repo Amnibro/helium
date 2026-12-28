@@ -400,10 +400,11 @@ var world = 0;
 var side = false;
 var clip_on = false;
 var clip_plane float4 = float4 { 0.0, 0.0, 0.0, 0.0 };
-struct SideView { world int, cam Camera, clip float4, out gfx::Texture }
+struct SideView { world int, cam Camera, clip float4, out gfx::Texture, shrink int = 1, bare bool = false }
 var sides SideView[>..] = [];
 var side_ms gfx::Texture;
 var side_depth gfx::Texture;
+var bare_side = false;
 var side_w = 0;
 var side_h = 0;
 var side_count = 0;
@@ -447,26 +448,27 @@ fn oblique(p gfx::mat4, v gfx::mat4, c float4) gfx::mat4 {
 	m.c0.z = cv.x * s; m.c1.z = cv.y * s; m.c2.z = cv.z * s; m.c3.z = cv.w * s;
 	m
 }
-fn side_targets() {
-	if side_w == width && side_h == height && side_depth.id != 0 { return; }
+fn side_targets(shrink int) {
+	let w = max(width / max(shrink, 1), 1); let h = max(height / max(shrink, 1), 1);
+	if side_w == w && side_h == h && side_depth.id != 0 { return; }
 	if side_ms.id != 0 { gfx::release(side_ms); }
 	if side_depth.id != 0 { gfx::release(side_depth); }
-	side_ms = if MSAA > 1 { gfx::texture(gfx::TextureDesc { format: gfx::RGBA16F, usage: gfx::COLOR_TARGET, width: width as i32, height: height as i32, samples: MSAA as i32 }) } else { none() };
-	side_depth = gfx::texture(gfx::TextureDesc { format: gfx::DEPTH32F, usage: gfx::DEPTH_TARGET, width: width as i32, height: height as i32, samples: MSAA as i32 });
-	side_w = width; side_h = height;
+	side_ms = if MSAA > 1 { gfx::texture(gfx::TextureDesc { format: gfx::RGBA16F, usage: gfx::COLOR_TARGET, width: w as i32, height: h as i32, samples: MSAA as i32 }) } else { none() };
+	side_depth = gfx::texture(gfx::TextureDesc { format: gfx::DEPTH32F, usage: gfx::DEPTH_TARGET, width: w as i32, height: h as i32, samples: MSAA as i32 });
+	side_w = w; side_h = h;
 }
 fn side_views() {
-	side_targets();
 	let home = world; let sv = view; let scm = color_ms; let sdm = depth_ms; let shd = hdr; let st = temporal; let sao = look.ssao; let sssr = ssr_on; let sgi = gi_on; let sss = ssgi_on; let slo = lens_offset; let svpn = view_proj_nj; let spvp = prev_view_proj; let smf = motion_fresh; let scf = shadow_cache_from; let scn = cap_np;
 	for s in sides {
 		use_world(s.world);
+		side_targets(s.shrink); bare_side = s.bare;
 		if probes_dirty || (probes.len > 0 && probe_gen != envmap::gen) { probe_capture(); }
 		let ssun = sun;
 		color_ms = side_ms; depth_ms = side_depth; hdr = s.out; temporal = 0; look.ssao = false; ssr_on = false; gi_on = false; ssgi_on = false; bent_ran = false; lens_offset = float2 { 0.0, 0.0 }; shadow_cache_from = 99; sun.contact = 0.0; sun.virt = false;
 		cap_np = if probe_gen == envmap::gen { min(probes.len, MAX_PROBES) } else { 0 };
 		view = s.cam; clip_on = s.clip.x != 0.0 || s.clip.y != 0.0 || s.clip.z != 0.0; clip_plane = s.clip; capturing = true; side = true;
 		setup_view(); gather(); setup_cascades(); warm_textures(); fill_frame(); light_upload(); shadow_pass(); local_shadow_pass(); color_pass();
-		capturing = false; side = false; clip_on = false; sun = ssun; side_count += 1;
+		capturing = false; side = false; bare_side = false; clip_on = false; sun = ssun; side_count += 1;
 	}
 	sides.clear();
 	use_world(home);
@@ -4333,17 +4335,19 @@ fn trans_capture() {
 }
 fn color_pass() {
 	inst_all = false;
-	let clear = x4(if see_through { float3 { 0.0, 0.0, 0.0 } } else if sky.backdrop_on { sky.backdrop } else { sky.horizon }, 1.0);
+	let clear = x4(if see_through || bare_side { float3 { 0.0, 0.0, 0.0 } } else if sky.backdrop_on { sky.backdrop } else { sky.horizon }, if bare_side { 0.0 } else { 1.0 });
 	let ez = MSAA == 1 && nd_ran && !capturing;
 	ext_pushed = false;
 	guard gfx::begin_pass(gfx::PassDesc { color: [if MSAA > 1 { color_ms } else { hdr }, none(), none(), none()], resolve: [if MSAA > 1 { hdr } else { none() }, none(), none(), none()], depth: depth_ms, clear_depth: !ez, color_value: clear, .. }) else { return; }
 	// with sky drawing off the sky pass writes the flat clear colour
-	gfx::bind(pipe_sky);
-	gfx::bind_texture(gfx::FRAGMENT, 0, envmap::texture(), envmap::smp);
-	gfx::bind_texture(gfx::FRAGMENT, 1, if clouds_live() { cloud_tex } else { white }, smp_linear);
-	gfx::bind_texture(gfx::FRAGMENT, 2, envmap::clear, envmap::smp);
-	gfx::uniforms(gfx::FRAGMENT, 0, sky_u());
-	gfx::draw(3);
+	if !bare_side {
+		gfx::bind(pipe_sky);
+		gfx::bind_texture(gfx::FRAGMENT, 0, envmap::texture(), envmap::smp);
+		gfx::bind_texture(gfx::FRAGMENT, 1, if clouds_live() { cloud_tex } else { white }, smp_linear);
+		gfx::bind_texture(gfx::FRAGMENT, 2, envmap::clear, envmap::smp);
+		gfx::uniforms(gfx::FRAGMENT, 0, sky_u());
+		gfx::draw(3);
+	}
 	sss_mode = if sss_ran && !capturing { 2 } else { 0 };
 	var frame_bound = false;
 	let p0 = if ez { pipe_lit_z } else { pipe_lit };
