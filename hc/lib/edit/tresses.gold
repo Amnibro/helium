@@ -1,0 +1,67 @@
+use std
+into tresses.amni
+```amni
+namespace tresses;
+import std;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.linalg;
+import gfx.scene3d;
+let ZERO=float3 {0.0,0.0,0.0}; let ONE=float3 {1.0,1.0,1.0}; let LINKS=7; let BANKS=3; let JOINTS=(LINKS+1)*BANKS;
+struct Mane { asset int= -1,stamp real= -1.0,dt f32=0.0,p float3[24]=[ZERO;24],old float3[24]=[ZERO;24] }
+var MANES Mane[>..]=[];
+fn center(t real) double3 { double3 {0.029*sin(4.3*t)*t,0.047*sin(t*4.1)-t*t*0.237,-t*0.26069+0.057*t*t} }
+fn anchor(i int) float3 { let a=center((i%(LINKS+1)) as real/LINKS as real); float3 {a.x as f32,a.y as f32,a.z as f32} }
+fn weight(j int,t real) {
+	let v=gltf::verts.len-gltf::VERTEX_FLOATS; let k=t*LINKS as real; let a=min(LINKS-1,k as int); let w=(k-a as real) as f32;
+	let n=(j%BANKS)*(LINKS+1)+a; gltf::verts[v+gltf::AT_JOINT]=n as f32; gltf::verts[v+gltf::AT_JOINT+1]=(n+1) as f32; gltf::verts[v+gltf::AT_WEIGHT]=1.0-w; gltf::verts[v+gltf::AT_WEIGHT+1]=w;
+}
+fn bind(asset int,main int) {
+	let a=gltf::assets[asset]; let mesh=a.nodes.first; let first=gltf::nodes.len; let at=gltf::ints.len; let inv=gltf::matrices.len;
+	var bone=gltf::nodes[mesh]; bone.mesh= -1;
+	for i in JOINTS { bone.t=anchor(i); gltf::nodes.push(bone); gltf::ints.push(first+i); gltf::matrices.push(linalg::compose(bone.t* -1.0,bone.r,ONE)); }
+	gltf::nodes[mesh].skin=gltf::skins.len; gltf::skins.push(gltf::Skin {gltf::Span {at,JOINTS},gltf::Span {inv,JOINTS},-1,gltf::Span {0,0}});
+	gltf::assets[asset].nodes.count+=JOINTS; gltf::assets[asset].roots.count+=JOINTS; gltf::assets[asset].skins.count=1;
+	let ps=gltf::meshes[a.meshes.first].prims; for j in ps.count { gltf::prims[ps.first+j].skinned=true; }
+	if main>=0 { let mat=gltf::prims[ps.first+main].material; var m=gltf::materials[mat]; m.ext=false; m.shading=7; m.shade_a=float4 {0.27,0.011,0.071,0.37}; m.shade_c=float4 {0.071,-0.17,97.0,31.0}; m.roughness=0.47; gltf::materials[mat]=m; }
+}
+fn follow(item int,asset int,m gfx::mat4,time real,elapsed real) {
+	let a=gltf::assets[asset]; if a.skins.count!=1 || a.nodes.count!=JOINTS+1 { return; }
+	while MANES.len<=item { MANES.push(Mane {}); }
+	var q=MANES[item]; let inv=linalg::inverse(m); let root=linalg::point(m,ZERO); let shift=root-q.p[0];
+	let reset=q.asset!=asset || q.stamp>time || time-q.stamp>0.17 || linalg::length3(shift)>0.43;
+	let steps=if reset || elapsed<=0.0 {0} else {clamp(ceil(min(elapsed,0.077)*120.0-0.00001) as int,1,11)}; let h=(min(elapsed,0.077)/max(1,steps) as real) as f32;
+	let travel=shift*(1.0/max(1,steps) as f32); let move=linalg::length3(shift)>0.00001 && steps==0;
+	for bank in BANKS {
+		let base=bank*(LINKS+1); let mass=bank as f32; let drag=(exp(-(5.7+mass as real*1.7)*h as real)) as f32;
+		var rest=[ZERO;8]; var link=[0.0;8];
+		for j in LINKS+1 { let i=base+j; rest[j]=linalg::point(m,anchor(i)); if j>0 { link[j]=linalg::length3(rest[j]-rest[j-1]) as real; }
+			if reset { q.p[i]=rest[j]; q.old[i]=rest[j]; } else if move { q.p[i]=q.p[i]+shift; q.old[i]=q.old[i]+shift; }
+		}
+		for tick in steps {
+			let origin=q.p[base]+travel; q.p[base]=origin; let step=if tick==0 && q.dt>0.0 {clamp(h/q.dt,0.37,2.7)} else {1.0};
+			for j in 1..LINKS+1 {
+				let i=base+j; let u=j as f32/LINKS as f32; let p=q.p[i]; let vel=(p-q.old[i])*(drag*step);
+				let target=rest[j]+(origin-root); let spring=(97.0+mass*27.0)+(1.0-u)*(1.0-u)*437.0;
+				let pull=(target-p)*spring+float3 {0.0,-9.81,0.0}; q.p[i]=p+vel+pull*(h*h); q.old[i]=p;
+			}
+			for _pass in 5 {
+				for j in 1..LINKS+1 {
+					let i=base+j; let d=q.p[i]-q.p[i-1]; let e=d*(1.0-link[j] as f32/max(0.00001,linalg::length3(d)));
+					if j>1 { q.p[i-1]=q.p[i-1]+e*0.43; } q.p[i]=q.p[i]-e*(if j==1 {1.0} else {0.57});
+					var local=linalg::point(inv,q.p[i]+(root-origin)); local.z=min(local.z,-min(0.137,j as f32*0.029)-clamp(-local.y-0.13,0.0,0.053));
+					q.p[i]=linalg::point(m,local)+(origin-root);
+				}
+			}
+		}
+		for j in LINKS+1 {
+			let i=base+j; let lo=max(base,i-1); let hi=min(base+LINKS,i+1); let u=linalg::unit3(anchor(hi)-anchor(lo));
+			let v=linalg::unit3(linalg::point(inv,q.p[hi])-linalg::point(inv,q.p[lo])); let axis=linalg::cross3(u,v);
+			let rot=if j==0 {linalg::quat_identity()} else {linalg::qnorm(linalg::Quat {axis.x,axis.y,axis.z,max(0.01,1.0+linalg::dot3(u,v))})};
+			s3d::set_node(item,a.nodes.first+1+i,linalg::point(inv,q.p[i]),rot,ONE);
+		}
+	}
+	q.asset=asset; q.stamp=time; if steps>0 || reset { q.dt=h; } MANES[item]=q;
+}
+```

@@ -3,6 +3,7 @@ import math;
 import gfx;
 import gfx.linalg;
 import gfx.gltf;
+import gfx.shapes;
 import gfx.scene3d;
 import gfx.motion;
 import noise.noise;
@@ -66,6 +67,7 @@ fn open(name const byte[:], path const byte[:]) int {
 		for k in b.count { let i = gltf::ints[s.joints.first + k]; let m = gltf::matrices[s.inverse_binds.first + k]; b.at[k] = float3 { -m.c3.x, -m.c3.y, -m.c3.z }; for j in b.count { if gltf::ints[s.joints.first + j] == gltf::nodes[i].parent { b.up[k] = j; } } b.kind[k] = kind_of(gltf::text_of(gltf::nodes[i].name)); if b.kind[k] < 0 && b.up[k] >= 0 { b.kind[k] = b.kind[b.up[k]]; } }
 		for k in b.count { let w = b.kind[k]; if w != 5 && w != 6 && w != 10 && w != 11 { continue; } var i = -1; var j = -1; for q in b.count { if b.at[q].x * b.at[k].x <= 0.0 { continue; } if i < 0 && b.kind[q] == w { i = q; } if j < 0 && b.kind[q] == w + 1 { j = q; } } if i >= 0 && j >= 0 { b.axis[k] = unit(b.at[j] - b.at[i]); } }
 		let ps = gltf::meshes[gltf::nodes[b.node].mesh].prims; b.v0 = 1 << 30; var end = 0; for k in ps.count { let p = gltf::prims[ps.first + k]; b.v0 = min(b.v0, p.vfirst); end = max(end, p.vfirst + p.vcount); if gltf::text_of(gltf::materials[p.material].name) == "eyes_scan" { b.eye = float3 { 0.0, (p.lo.y + p.hi.y) * 0.5, (p.lo.z + p.hi.z) * 0.5 }; } } b.vn = end - b.v0; for k in b.vn { b.floor = min(b.floor, gltf::verts[(b.v0 + k) * VF + 1]); } if b.tall == 0.0 { for k in b.vn { b.tall = max(b.tall, gltf::verts[(b.v0 + k) * VF + 1]); } }
+		expressions(b);
 		for g in GRIPS { let c = anchor(b, g.bone[..], g.c); var best = 0; var far f32 = 9.0; for k in b.vn { let o = (b.v0 + k) * VF; let d = float3 { gltf::verts[o], gltf::verts[o + 1], gltf::verts[o + 2] } - c; let q = dot(d, d); if q < far { far = q; best = k; } } b.grip.push(best); }
 	} else { b.asset = -1; }
 	let ok = b.asset >= 0; BASES.push(copy(b)); if ok { BASES.len - 1 } else { -1 }
@@ -170,7 +172,83 @@ fn wear(e const edit::Ent&, bi int, look uint, dyed bool) int {
 	if me >= 0 { WHO[me].look = look; WHO[me].body = to; } else { WHO.push(Who { id: e.id, look: look, body: to }); } BODIES[to].asset
 }
 fn body_of(id int) int { for w in WHO { if w.id == id { return w.body; } } -1 }
-fn blink(item int, asset int, t real) { let n = gltf::assets[asset].nodes; let c = t / 4.7; let f = (c - floor(c)) * 4.7; s3d::set_weight(item, n.first + n.count - 1, 1, (ease(0.0, 0.07, f) * (1.0 - ease(0.1, 0.21, f))) as f32); }
+struct Breath { effort real=0.0, cycle real=0.0, born real= -1.0 }
+fn delta(target int,base int,count int,v int,d float3) {
+	let o=(base+target*count+v)*gltf::MORPH_FLOATS; gltf::morphs[o]=d.x; gltf::morphs[o+1]=d.y; gltf::morphs[o+2]=d.z;
+}
+fn zone(x real,y real,u real,v real) real { let a=x/u; let b=y/v; exp(-a*a-b*b) }
+fn palate(b Base&,seam real,index int) {
+	let a=gltf::assets[b.asset]; let mesh=gltf::nodes[b.node].mesh; let ps=gltf::meshes[mesh].prims; let src=index*VF;
+	if gltf::verts.len!=(b.v0+b.vn)*VF || ps.first+ps.count!=gltf::prims.len || a.materials.first+a.materials.count!=gltf::materials.len { return; }
+	var m=gltf::default_material(); m.base=float4 {0.011,0.0017,0.0027,1.0}; m.roughness=0.97; m.metallic=0.0; m.double_sided=true; m.unlit=true;
+	let start=gltf::verts.len/VF; let at=gltf::indices.len; let center=b.eye+v3(0.0,seam,-0.009);
+	for y in 2 { for j in 9 {
+		let u=j as real*0.25-1.0; let p=center+v3(0.029*u,if y==0 {-0.021+0.011*u*u} else {0.013},-0.013*u*u);
+		shapes::vertex(p,float3 {0.0,0.0,1.0},0.0,0.0,float4 {1.0,0.0,0.0,1.0});
+		let dst=gltf::verts.len-VF; for i in 8 { gltf::verts[dst+18+i]=gltf::verts[src+18+i]; }
+		if y==1 && j>0 { for i in [0,1,9,1,10,9] { gltf::indices.push((j-1+i) as u32); } }
+	} }
+	let r=v3(0.029,0.021,0.013); gltf::prims.push(gltf::Primitive {start,18,at,48,gltf::materials.len,0,0,center-r,center+r,true,true}); gltf::materials.push(m); gltf::assets[b.asset].materials.count+=1; gltf::meshes[mesh].prims.count+=1; b.vn+=18;
+}
+fn expressions(b Base&) {
+	let mesh=gltf::meshes[gltf::nodes[b.node].mesh]; let woman=b.file[..]=="holo.glb"; let seam=if woman {-0.0631} else {-0.0793}; var eyes=false; var anchor_vertex= -1;
+	for k in mesh.prims.count { let p=gltf::prims[mesh.prims.first+k]; if gltf::text_of(gltf::materials[p.material].name)=="eyes_scan" { eyes=true; } } if !eyes { return; }
+	for k in mesh.prims.count {
+		let index=mesh.prims.first+k; let p=gltf::prims[index]; let name=gltf::text_of(gltf::materials[p.material].name);
+		let fringe=name=="braid_hair"; let iris=name=="eyes_scan"; let skin=name=="skin_scan"; let lids=name=="lashes"; let teeth=name=="teeth"; let tongue=name=="tongue"; let lips=name=="mouth"; let coat=starts_with(name,"jacket") || name=="outfit_linen";
+		if teeth { anchor_vertex=p.vfirst; } let count=if fringe {10} else if iris {8} else if skin || lids {6} else if coat {4} else if teeth || tongue || lips {3} else {0}; if count==0 || p.targets!=2 { continue; }
+		let n=p.vcount; let base=gltf::morphs.len/gltf::MORPH_FLOATS; let offset=p.mfirst*gltf::MORPH_FLOATS;
+		gltf::morphs.resize((base+count*n)*gltf::MORPH_FLOATS,0.0); for j in n*2*gltf::MORPH_FLOATS { gltf::morphs[base*gltf::MORPH_FLOATS+j]=gltf::morphs[offset+j]; }
+		gltf::prims[index].mfirst=base; gltf::prims[index].targets=count;
+		for j in n {
+			let o=(p.vfirst+j)*VF; let px=gltf::verts[o] as real; let x=abs(px); let s=if px>0.0 {1.0} else {-1.0}; let y=(gltf::verts[o+1]-b.eye.y) as real; let z=(gltf::verts[o+2]-b.eye.z) as real;
+			if fringe {
+				let loose=ease(-0.013,-0.17,y)*ease(-0.27,-0.15,y)*ease(-0.117,-0.013,z); let fall=ease(0.01,-0.19,y)*ease(-0.27,-0.15,y);
+				delta(8,base,n,j,v3(0.029*fall,0.0037*s*fall,-0.007*s*fall)); delta(9,base,n,j,v3(s*0.009*loose,0.017*loose,-0.021*fall)); continue;
+			}
+			if iris { let u=px-s*0.031; delta(6,base,n,j,v3(z*0.11,0.0,-u*0.11)); delta(7,base,n,j,v3(0.0,z*0.07,-y*0.07)); continue; }
+			if coat || skin && y< -0.17 {
+				let air=zone(x,y+0.33,0.189,0.15)*ease(-0.17,-0.031,z);
+				delta(3,base,n,j,v3(s*x*air*0.021,air*0.007,air*0.011)); continue;
+			}
+			let front=ease(-0.039,0.017,z); let line=seam-0.0013*ease(0.009,0.023,x); let ny=gltf::verts[o+4] as real;
+			let jaw=ease(0.0017,-0.0017,y-line-0.0047*ny*ease(0.007,0.001,abs(y-line)));
+			if !lids {
+				let open=if tongue {1.0} else if teeth {ease(0.001,-0.001,y-seam)} else {jaw*ease(-0.15,-0.105,y)*ease(0.081,0.023,x)*ease(-0.073,0.013,z)};
+				let corners=zone(x-0.021,y-line,0.009,0.011); let gap=zone(x,y-line,0.019,0.013)*front;
+				let pull=if skin || lips {1.0} else {0.0}; let lift=open*(0.0103-0.007*corners)*(1.0-0.37*ease(0.013,0.027,x));
+				delta(2,base,n,j,v3(s*pull*0.0017*corners,-lift+pull*(gap*0.0011-corners*0.0013),-open*0.003+pull*gap*0.0013));
+			}
+			if !skin && !lids { continue; }
+			let blink=(base+n+j)*gltf::MORPH_FLOATS; let widen=if woman {0.137} else {0.21};
+			for axis in 3 { let d=gltf::morphs[blink+axis]*widen as f32; gltf::verts[o+axis]-=d; gltf::morphs[blink+axis]+=d; }
+			let brow=zone(x-0.023,y-0.023,0.024,0.011)*front; let nose=zone(x-0.013,y+0.039,0.007,0.009)*front;
+			let cheek=zone(x-0.045,y+0.017,0.021,0.019)*front; let eye=zone(x-0.031,y,0.021,0.009)*front;
+			let lip=zone(x-0.019,y-line,0.013,0.013)*front;
+			delta(4,base,n,j,v3(-s*brow*0.0037,-brow*0.0047-eye*0.00037,0.0017*brow));
+			delta(5,base,n,j,v3(s*(0.0017*nose+0.001*lip),0.003*cheek+0.0013*nose+0.0017*lip-eye*clamp(y*0.47,-0.002,0.002),0.0013*cheek));
+		}
+	}
+	if anchor_vertex>=0 { palate(b,seam,anchor_vertex); }
+}
+fn eyelids(id int,t real,effort real) real {
+	let span=7.7+gait::whim(id,27); let p=t+gait::whim(id,28)*span; let c=p-floor(p/span)*span; var amount=0.0;
+	for j in 3 { let begin=if j==0 {0.0} else if j==1 {2.47+gait::whim(id,29)*1.13} else {5.37+gait::whim(id,30)*0.91}; let f=c-begin;
+		amount=max(amount,ease(0.0,0.073,f)*(1.0-ease(0.11,0.239,f))); if j==1 && effort>0.47 { amount=max(amount,0.87*ease(0.31,0.39,f)*(1.0-ease(0.417,0.57,f))); }
+	}
+	amount
+}
+fn blink(item int,asset int,id int,t real,dt real,speed real,bank real,state Breath&) {
+	let nodes=gltf::assets[asset].nodes; var node= -1; for q in nodes.count { let i=nodes.first+q; if gltf::nodes[i].mesh>=0 { node=i; break; } } if node<0 { return; }
+	let drive=ease(0.71,5.1,speed); let step=clamp(dt,0.0,0.1); if state.born<0.0 || t<state.born { state=Breath {cycle:gait::whim(id,31)}; } state.born=t;
+	state.effort+=(drive-state.effort)*(1.0-exp(-step*(if drive>state.effort {1.73} else {0.43})));
+	let e=state.effort; state.cycle+=step*(0.23+0.73*e+0.047*gait::whim(id,32)); state.cycle-=floor(state.cycle);
+	let p=state.cycle; let inhale=ease(0.0,0.43,p)*(1.0-ease(0.47,1.0,p)); let mouth=0.5-0.5*cos((p+0.13)*6.283185307179586);
+	let close=eyelids(id,t,e); let focus=clamp(e*0.73+abs(bank)*0.019,0.0,1.0); let gaze=t*1.37+gait::whim(id,35); let j=floor(gaze) as int; let u=ease(0.0,0.13,gaze-floor(gaze));
+	let look=gait::mix(gait::whim(id,j+37),gait::whim(id,j+38),u)*2.0-1.0;
+	let weights=[close,e*(0.31+0.57*mouth),inhale*(0.29+0.71*e),focus*(0.77+0.17*sin(t*3.7)),(0.17+e*(0.33+0.37*inhale))*(1.0-close),clamp(look*0.49-bank*0.051,-1.0,1.0),0.21*sin(t*1.73)+0.51+e*0.19];
+	for w,k in weights { s3d::set_weight(item,node,k+1,w as f32); }
+}
 fn posed(item int, body int) { let a = BODIES[body].asset; motion::rest(a); for o in s3d::node_ov { if o.item == item { motion::pose_t[o.node] = o.t; motion::pose_r[o.node] = o.r; motion::pose_s[o.node] = o.sc; } } motion::update(a, s3d::items[item].place); }
 fn grip(body int, g int) float3 {
 	let y = BODIES[body]; let v = BASES[y.base].grip[g]; let s = gltf::skins[gltf::assets[y.asset].skins.first]; let o = (y.v0 + v) * VF; let p = float3 { gltf::verts[o], gltf::verts[o + 1], gltf::verts[o + 2] }; let z = float3 { 0.0, 0.0, 0.0 }; var out = z; TURN = [z, z, z];

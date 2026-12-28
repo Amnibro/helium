@@ -15,13 +15,14 @@ fn bone(up int) {
 fn angle(x f32,y f32) real { atan2(x as real,y as real)*57.29577951308232 }
 fn main() {
 	var src byte[>..]=[]; arg(1,src); if !read_file(src[..],DATA) { exit(1); } expect("HIERARCHY"); expect("ROOT"); bone(-1); expect("MOTION"); expect("Frames:"); expect("149"); expect("Frame"); expect("Time:"); let dt=number(); if N!=31 || abs(dt*120.0-1.0)>0.001 { exit(1); }
-	var rot=[linalg::quat_identity();31]; let x=float3 {1.0,0.0,0.0}; let y=float3 {0.0,1.0,0.0}; let z=float3 {0.0,0.0,1.0}; var out byte[>..]=[]; var sample=[[0.0;18];149];
+	var rot=[linalg::quat_identity();31]; let x=float3 {1.0,0.0,0.0}; let y=float3 {0.0,1.0,0.0}; let z=float3 {0.0,0.0,1.0}; var out byte[>..]=[]; var sample=[[0.0;22];149];
 	for i in 149 {
 		P[0]=triple(); for k in N { let v=triple()*0.01745329252; let q=linalg::qmul(linalg::qmul(linalg::qaxis(z,v.x),linalg::qaxis(y,v.y)),linalg::qaxis(x,v.z)); let up=PARENT[k]; if up<0 { rot[k]=q; } else { P[k]=P[up]+linalg::qrotate(rot[up],REST[k]); rot[k]=linalg::qmul(rot[up],q); } }
 		let pelvis=P[2]-P[7]; let chest=P[18]-P[25]; let spine=P[14]-P[0];
 		sample[i][0]=angle(-pelvis.z,pelvis.x); sample[i][1]=angle(-chest.z,chest.x); sample[i][2]=angle(spine.z,spine.y); sample[i][3]=angle(chest.y,chest.x);
 		for s in 2 {
 			let h=2+s*5; let a=18+s*7; let k=4+s*7; let len=linalg::length3(REST[h+1])+linalg::length3(REST[h+2]); let ankle=P[h+2]-P[h]; let toe=P[h+3]-P[h+2]; let upper=P[a+1]-P[a]; let lower=P[a+2]-P[a+1]; let sign=if s==0 {1.0} else {-1.0};
+			let femur=P[h+1]-P[h]; let shin=P[h+2]-P[h+1]; sample[i][18+2*s]=angle(femur.z,-femur.y); sample[i][19+2*s]=acos(clamp(linalg::dot3(linalg::unit3(femur),linalg::unit3(shin)) as real,-1.0,1.0))*57.29577951308232;
 			sample[i][k]=(ankle.z/len) as real; sample[i][k+1]=((P[h+2].y-1.37)/len) as real; sample[i][k+2]=angle(-toe.y,toe.z)-13.0;
 			sample[i][k+3]=angle(upper.z,-upper.y); sample[i][k+4]=acos(clamp(linalg::dot3(linalg::unit3(upper),linalg::unit3(lower)) as real,-1.0,1.0))*57.29577951308232;
 			sample[i][k+5]=sign*angle(upper.x,linalg::length3(float3 {0.0,upper.y,upper.z})); sample[i][k+6]=sign*angle(-lower.x,linalg::length3(float3 {0.0,lower.y,lower.z}));
@@ -29,7 +30,7 @@ fn main() {
 	}
 	for f in 88 {
 		let i=43+(f+43)%88; let w=clamp((61-i) as real/19.0,0.0,1.0); let t=w*w*(3.0-2.0*w);
-		for k in 18 { let v=sample[i][k]+(sample[min(148,i+88)][k]-sample[i][k])*t; if k>0 { out.push(32); } format(out,round(v*10000.0) as int); } out.push(10);
+		for k in 22 { let v=sample[i][k]+(sample[min(148,i+88)][k]-sample[i][k])*t; if k>0 { out.push(32); } format(out,round(v*10000.0) as int); } out.push(10);
 	}
 	if !write_file("stride.txt",out[..]) { exit(1); }
 }

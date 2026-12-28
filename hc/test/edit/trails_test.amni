@@ -9,6 +9,7 @@ import gfx.scene3d;
 import edit.scene;
 import edit.wake;
 import edit.gait;
+import edit.tresses;
 import edit.footing;
 import edit.people;
 import edit.view;
@@ -17,18 +18,52 @@ import edit.play;
 import edit.gallery;
 var failures=0;
 fn check(ok bool,name const byte[:]) { if !ok { failures+=1; } print(if ok { "PASS " } else { "FAIL " },name); }
+fn expression(k int,id int) {
+	let asset=editview::LIVE[k].asset; let ps=gltf::meshes[gltf::assets[asset].meshes.first].prims; var face=false; var gaze=false;
+	for j in ps.count { let p=gltf::prims[ps.first+j]; let name=gltf::text_of(gltf::materials[p.material].name); if name=="skin_scan" { face=p.targets>=6; } if name=="eyes_scan" { gaze=p.targets>=8; } }
+	check(face && gaze,"face and eye channels on this rig");
+	var state=people::Breath {}; var peak=[0.0;8]; var low=[1.0;8]; var blinks=0; var shut=false;
+	for tick in 571 {
+		people::blink(k,asset,id,tick as real/60.0,1.0/60.0,5.1,0.0,state);
+		for w in s3d::weight_ov { if w.item==k && w.k<8 && tick>117 {
+			let x=w.w as real; peak[w.k]=max(peak[w.k],x); low[w.k]=min(low[w.k],x); if w.k==1 { if !shut && x>0.91 { blinks+=1; } shut=x>0.91; }
+		} }
+	}
+	check(blinks>=2 && blinks<=7 && low[1]==0.0,"eyelids close and reopen");
+	check(peak[2]-low[2]>0.47 && peak[3]-low[3]>0.87 && peak[4]>0.47 && peak[5]>0.53,"jaw chest brows and cheeks follow exertion");
+	check(peak[6]-low[6]>0.11 && peak[7]-low[7]>0.37,"gaze shifts independently");
+	for tick in 377 { people::blink(k,asset,id,(tick+571) as real/60.0,1.0/60.0,0.0,0.0,state); }
+	check(state.effort>0.03 && state.effort<0.1,"panting decays after the stop"); people::blink(k,asset,id,0.0,0.0,0.0,0.0,state); check(state.effort==0.0,"rewind clears exertion");
+}
+fn mane_test(k int) {
+	let asset=editview::LIVE[k].asset; let a=gltf::assets[asset]; check(a.skins.count==1 && gltf::skins[a.skins.first].joints.count==tresses::JOINTS,"segmented hair skin");
+	let m=s3d::items[k].place; var pose=m; var bend=0.0; var split=0.0; var drift=0.0;
+	for tick in 117 {
+		let t=tick as real/60.0; pose.c3.x=m.c3.x+(0.071*sin(9.0*t)) as f32; pose.c3.y=m.c3.y+(0.039*sin(17.0*t)) as f32;
+		tresses::follow(k,asset,pose,t,1.0/60.0); let chain=tresses::MANES[k]; let tip=chain.p[tresses::LINKS];
+		drift=max(drift,gait::mag(chain.p[0]-linalg::point(pose,tresses::ZERO))); split=max(split,gait::mag(tip-chain.p[tresses::JOINTS-1]));
+		bend=max(bend,gait::mag(tip-linalg::point(pose,tresses::anchor(tresses::LINKS))));
+	}
+	print("hair root drift ",drift," spread ",split," deflection ",bend);
+	check(drift<0.0001 && split>0.003 && bend>0.017 && bend<0.39,"root stays fixed while hair tips lag independently");
+	pose.c3.z+=7.0; tresses::follow(k,asset,pose,1.97,1.0/60.0);
+	check(gait::mag(tresses::MANES[k].p[7]-linalg::point(pose,tresses::anchor(7)))<0.0001,"teleport resets hair");
+}
 fn feet(name const byte[:]) {
 	let i=edit::find_name(name); let id=edit::E[i].id; let k=editview::ROW[id]; let b=people::body_of(id); let index=gait::rig(editview::LIVE[k].asset); check(b>=0 && index>=0,name); if index<0 || b<0 { return; }
-	let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; check(abs(stride/speed-88.0/120.0)<0.017,"cadence follows the captured run");
+	expression(k,id); let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; check(abs(stride/speed-88.0/120.0)<0.017,"cadence follows the captured run");
 	for side in 2 {
-		rise=0.0; var first=float3 {0.0,0.0,0.0}; var last=float3 {0.0,0.0,0.0};
+		rise=0.0; var least=179.0; var most=0.0; var change=0.0; var previous=0.0; var first=float3 {0.0,0.0,0.0}; var last=float3 {0.0,0.0,0.0};
 		for step in 241 {
 			let x=step as real/240.0; let phase=x+side as real*0.5;
+			let _h,knee,_t=gait::sprint(g,side,x,speed); let flex=knee-(g.calf[side]-g.bow[side])*57.29577951308232;
+			least=min(least,flex); most=max(most,flex); if step>0 { change=max(change,abs(flex-previous)); } previous=flex;
 			s3d::node_ov.clear(); gait::pose(k,index,id,phase,speed,0.0,1.7); footing::landing(k,index,speed,phase,0.0); people::posed(k,b); let at=gait::at(g.node[5+side]); let p=s3d::items[k].place;
 			let f=at+float3 {p.c2.x,p.c2.y,p.c2.z}*(x*stride) as f32;
 			if step==0 { first=f; } else { jump=max(jump,gait::mag(f-last)); } last=f;
 			if x<=hold*0.7 { slide=max(slide,gait::mag(f-first)); } if (f.y-first.y) as real>rise { rise=(f.y-first.y) as real; peak=x; }
 		}
+		print("knee degrees ",least," to ",most," peak step ",change); check(least>7.0 && most>99.0 && change<7.0,"flexion stays continuous through knee extension");
 		print("heel peak ",side," phase ",peak); check(abs(peak-(if side==0 {50.0} else {48.0})/88.0)<0.039,"heel peaks on the captured recovery beat");
 	}
 	print(name," drift mm ",slide*1000.0," heel rise m ",rise," peak displacement mm ",jump*1000.0);
@@ -61,6 +96,9 @@ fn spray() {
 	wake::impact(p,dir,0.13,0.13,false,1.0,0.0); check(s3d::water_ripple_ix==1,"round impact has a single wave center");
 	wake::impact(p,dir,0.053,0.137,false,1.0,0.79); check(s3d::water_ripple_ix==4 && s3d::water_ripples[1].y<s3d::water_ripples[3].y && s3d::water_ripples[1].z<s3d::water_ripples[3].z,"heel to toe pressure offsets survive coincident contact");
 	wake::impact(p,dir,0.17,0.33,true,1.0,0.0); check(s3d::water_ripple_ix==0 && s3d::water_ripples[4].x!=s3d::water_ripples[5].x && s3d::water_ripples[4].y!=s3d::water_ripples[7].y,"box launches waves at all corners");
+	let first=wake::EVENTS[1].drops[0]; var drag=false; var delayed=false;
+	for d in wake::EVENTS[1].drops { if d.r>first.r && d.drag<first.drag { drag=true; } if d.lag>0.039 { delayed=true; } }
+	check(drag && delayed,"droplet drag and emission times vary");
 	s3d::world_time=1.13; wake::draw(); var beads=0; for q in s3d::quads { if q.prm.x==10.0 { beads+=1; } } check(beads>71,"airborne droplets rendered");
 	s3d::quads.clear(); s3d::world_time=1.53; wake::draw(); var returns=0; for q in s3d::quads { if q.prm.x==1.0 { returns+=1; } } check(returns>0,"falling drops disturb surface");
 	s3d::quads.clear(); s3d::world_time=3.0; wake::draw(); check(s3d::quads.len==0,"spray dissipates");
@@ -76,7 +114,7 @@ fn main() {
 		editview::camera(play::CAM); editview::sync(); exposure(entry.key); if entry.key=="Kestrel" { let ci=edit::find_name("Courier"); let c=s3d::items[editview::ROW[edit::E[ci].id]].place; print("mount ",c.c3.x," ",c.c3.y," ",c.c3.z," facing ",c.c2.z," up ",c.c1.y," parent ",edit::E[ci].parent); check(c.c3.y>1.1 && c.c3.y<1.9 && c.c2.z< -0.7,"satchel tracks shoulders"); }
 		let left=edit::find_name("SaffronLeft"); let right=edit::find_name("SaffronRight"); let mane=edit::find_name("Cascade");
 		if left>=0 && right>=0 && mane>=0 {
-			let actor=editview::ROW[id]; let g=gait::RIGS[gait::rig(editview::LIVE[actor].asset)]; people::posed(actor,people::body_of(id)); let l=s3d::items[editview::ROW[edit::E[left].id]].place.c3; let r=s3d::items[editview::ROW[edit::E[right].id]].place.c3; let h=s3d::items[editview::ROW[edit::E[mane].id]].place.c3;
+			if entry.key=="Kestrel" { mane_test(editview::ROW[edit::E[mane].id]); } let actor=editview::ROW[id]; let g=gait::RIGS[gait::rig(editview::LIVE[actor].asset)]; people::posed(actor,people::body_of(id)); let l=s3d::items[editview::ROW[edit::E[left].id]].place.c3; let r=s3d::items[editview::ROW[edit::E[right].id]].place.c3; let h=s3d::items[editview::ROW[edit::E[mane].id]].place.c3;
 			let dl=gait::mag(gait::at(g.node[5])-float3 {l.x,l.y,l.z}); let dr=gait::mag(gait::at(g.node[6])-float3 {r.x,r.y,r.z});
 			print("socket offsets ",dl," ",dr," crown ",h.y-l.y); check(dl<0.031 && dr<0.031 && h.y-l.y>0.91,"shoe and head fittings follow separate joints");
 		} else { check(false,"trail fittings loaded"); }

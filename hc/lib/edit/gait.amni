@@ -49,9 +49,9 @@ fn stride(v real) real { let x=clamp((v-1.9)/2.41,0.0,1.0); mix(0.75+0.47*v,1.47
 fn reach(g const Rig&, s int, hip real, knee real) real { g.thigh * cos(g.bow[s] + hip * 0.017453292519943295) + g.shin * cos(g.calf[s] + (hip - knee) * 0.017453292519943295) }
 fn whim(who int, k int) real { let x = sin(who as real * 12.9898 + k as real * 78.233 + 1.7) * 43758.5453; x - floor(x) }
 fn curve(x real,a real,b real,m real,n real) real { let u=1.0-x; a+(b-a)*x*x*(3.0-2.0*x)+x*u*(m*u-n*x) }
-var TRACK=[[0.0;18];88]; var READY=false;
+var TRACK=[[0.0;22];88]; var READY=false;
 fn recorded(phase real,channel int) real {
-	if !READY { let rows=split(embed_file("kits/stride.txt"),10); for j in 88 { let fields=split(rows[j],32); for k in 18 { let v,ok=parse_int(fields[k]); if ok { TRACK[j][k]=v as real*0.0001; } } } READY=true; }
+	if !READY { let rows=split(embed_file("kits/stride.txt"),10); for j in 88 { let fields=split(rows[j],32); for k in 22 { let v,ok=parse_int(fields[k]); if ok { TRACK[j][k]=v as real*0.0001; } } } READY=true; }
 	let f=(phase-floor(phase))*88.0; let i=floor(f) as int; let a=TRACK[i%88][channel]; let b=TRACK[(i+1)%88][channel];
 	curve(f-floor(f),a,b,0.5*(b-TRACK[(i+87)%88][channel]),0.5*(TRACK[(i+2)%88][channel]-a))
 }
@@ -59,18 +59,21 @@ fn plant(v real,len real) real { clamp(0.81*len/stride(v),0.13,0.37) }
 fn carriage(phase real,v real,len real) real { len*(0.879-0.043*cos((phase-plant(v,len)*0.5)*12.566370614359172)) }
 fn sprint(g const Rig&,s int,phase real,v real) real,real,real {
 	let len=max(0.01,g.thigh+g.shin); let p=phase-floor(phase); let z=stride(v); let duty=plant(v,len); let back=duty*z*0.5; let load=clamp((p/duty-0.71)/0.29,0.0,1.0);
-	var x=back-p*z; var lift=0.077*load*load; var tip=25.0*load*load;
+	let sample=p-s as real*0.5; var swing=0.0; var x=back-p*z; var lift=0.077*load*load; var tip=25.0*load*load;
 	if p>duty {
-		let k=4+s*7; let sample=p-s as real*0.5; let release=clamp((p-duty)/0.17,0.0,1.0); let before=clamp((1.0-p)/0.147,0.0,1.0);
-		let w=release*release*(3.0-2.0*release)*before*before*(3.0-2.0*before); let land=p>0.71;
+		let k=4+s*7; let release=clamp((p-duty)/0.17,0.0,1.0); let before=clamp((1.0-p)/0.147,0.0,1.0);
+		let w=release*release*(3.0-2.0*release)*before*before*(3.0-2.0*before); let land=p>0.71; let catch=clamp((1.0-p)/0.097,0.0,1.0);
+		swing=release*release*(3.0-2.0*release)*catch*catch*(3.0-2.0*catch);
 		x=mix(if land { back+(1.0-p)*z } else { -back-(p-duty)*z },len*recorded(sample,k),w);
 		lift=mix(if land { 0.0 } else { 0.077+(p-duty)*1.37 },max(0.0,recorded(sample,k+1)),w);
 		tip=mix(if land { 0.0 } else { 25.0+(p-duty)*273.0 },recorded(sample,k+2)*0.83,w);
 	}
-	let down=carriage(phase,v,len)-lift*len; let a=g.thigh; let b=g.shin; let r=clamp(sqrt(x*x+down*down),abs(a-b)+0.0001,len-0.0001);
+	let down=carriage(phase,v,len)-lift*len; let a=g.thigh; let b=g.shin; let gap=len-sqrt(x*x+down*down); let slack=max(0.0,gap-0.003*len);
+	let r=max(abs(a-b)+0.0001,len*0.997-sqrt(slack*slack+0.000013*len*len));
 	let thigh=atan2(x,down)+acos(clamp((a*a+r*r-b*b)/max(0.00001,2.0*a*r),-1.0,1.0));
 	let knee=acos(clamp((r*r-a*a-b*b)/max(0.00001,2.0*a*b),-1.0,1.0));
-	return (thigh-g.bow[s])*57.29577951308232,(knee+g.calf[s]-g.bow[s])*57.29577951308232,tip;
+	let flex=recorded(sample,19+s*2); let bend=sqrt(flex*flex+71.0); let lead=recorded(sample,18+s*2)+0.5*(bend-flex);
+	return mix(thigh*57.29577951308232,lead,swing)-g.bow[s]*57.29577951308232,mix(knee*57.29577951308232,bend,swing)+(g.calf[s]-g.bow[s])*57.29577951308232,tip;
 }
 fn pose(item int, k int, who int, phase real, v real, air real, t real, bank real=0.0) {
 	let g = RIGS[k]; let go = clamp(v / 0.9, 0.0, 1.0) * (1.0 - air); let u = clamp((v - 1.9) / 2.4, 0.0, 1.0); let run = u * u * (3.0 - 2.0 * u); let tau = 6.283185307179586; var low = -1.0e9; let breath = sin(t * 1.7);

@@ -1180,7 +1180,7 @@ fn make_ssr() {
 		ssr_prev = gfx::texture(gfx::TextureDesc { format: gfx::RGBA16F, usage: gfx::SAMPLED | gfx::COLOR_TARGET, width: width as i32, height: height as i32, mips: 0 });
 		ssr_have = false;
 	}
-	if ssr_on && ssr_hit.id == 0 { ssr_hit = gfx::render_target(width, height, gfx::RGBA32F); }
+	if ssr_on && ssr_hit.id == 0 { ssr_hit = gfx::render_target(width, height, if selective && width<=2048 { gfx::RGBA16F } else { gfx::RGBA32F }); }
 }
 fn make_ssgi() {
 	if ssgi_new.id != 0 { return; }
@@ -4223,7 +4223,7 @@ fn draw_lit(b const Batch&) {
 	gfx::uniforms(gfx::VERTEX, 0, draw_uniforms(b, view_proj));
 	var su = surface_of(m);
 	if b.lod == 2 { su.base = f4(1.0, 1.0, 1.0, 1.0); su.alpha = f4(0.0, 0.0, 0.0, MSAA as f32); su.tri = f4(0.0, 0.0, 0.0, 0.0); }
-	if m.ext && m.shading!=4 { su.misc.w = linalg::f(sqrt((b.model.c0.x * b.model.c0.x + b.model.c0.y * b.model.c0.y + b.model.c0.z * b.model.c0.z) as real)); }
+	if m.shading==4 && sea_on { let depth=abs(view.eye.y-sea_level); su.misc.w=clamp(depth*depth*0.047,0.027,1.0); } else if m.ext && m.shading!=4 { su.misc.w = linalg::f(sqrt((b.model.c0.x * b.model.c0.x + b.model.c0.y * b.model.c0.y + b.model.c0.z * b.model.c0.z) as real)); }
 	gfx::uniforms(gfx::FRAGMENT, 1, su);
 	if m.ext { gfx::uniforms(gfx::FRAGMENT, 2, ext_of(m)); ext_pushed = true; }
 	bind_slot(0, m.base_tex, true, white);

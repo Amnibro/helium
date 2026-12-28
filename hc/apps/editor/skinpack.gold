@@ -1,0 +1,31 @@
+use std
+into skinpack.amni
+```amni
+import std;
+import os;
+import math;
+import gfx.codec_jpeg;
+import gfx.codec_png;
+let N=1024;
+var L f32[>..]=[];
+fn channel(x real) byte { round(clamp(x,0.0,1.0)*255.0) as byte }
+fn tap(x int,y int) real { L[((y+N)%N)*N+(x+N)%N] as real }
+fn main() {
+	var path byte[>..]=[]; arg(1,path); var file byte[>..]=[]; var px byte[>..]=[];
+	if !read_file(path[..],file) { exit(1); } let w,h,ok=codec_jpeg::decode(file[..],px); if !ok || w<3*N || h<2*N || px.len<w*h*4 { exit(1); }
+	for j in N { let y=j-N/2; let v=0.5+0.5*cos(y as real*6.283185307179586/N as real);
+		for i in N { let x=i-N/2; let u=0.5+0.5*cos(x as real*6.283185307179586/N as real); var t=0.0;
+			for k in 4 { let a=k%2==1; let b=k>1; let sx=w/2+x+(if a {if x<0 {N} else {-N}} else {0}); let sy=h/2+y+(if b {if y<0 {N} else {-N}} else {0}); let o=(sy*w+sx)*4;
+				t+=(if a {1.0-u} else {u})*(if b {1.0-v} else {v})*(px[o] as real*0.23+px[o+1] as real*0.57+px[o+2] as real*0.2);
+			}
+			L.push(t as f32);
+		}
+	}
+	var out byte[>..]=[]; for y in N { for x in N {
+		let mean=(tap(x-7,y)+tap(x+7,y)+tap(x,y-7)+tap(x,y+7)+tap(x+5,y+5)+tap(x-5,y-5)+tap(x+5,y-5)+tap(x-5,y+5))*0.125;
+		let dx=tap(x+1,y)-tap(x-1,y)+0.51*(tap(x+3,y)-tap(x-3,y)); let dy=tap(x,y+1)-tap(x,y-1)+0.51*(tap(x,y+3)-tap(x,y-3)); let f=0.47/sqrt(dx*dx+dy*dy+1331.0); let detail=tap(x,y)-mean;
+		out.push(channel(0.5-f*dx)); out.push(channel(0.5-f*dy)); out.push(channel(0.53-0.0047*detail)); out.push(channel(0.93+0.009*detail));
+	} }
+	var encoded byte[>..]=[]; codec_png::encode(N,N,4,out[..],encoded); if !write_file("dermis.png",encoded[..]) { exit(1); } print(encoded.len);
+}
+```
