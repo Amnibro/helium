@@ -14,7 +14,7 @@ hc hc/apps/editor/editor.amni
 
 Launch without a scene path for the library. Click the Forge logo or press **Ctrl+O** from the editor. **New** opens Templates. **Ctrl+B** opens the current project's Content Browser.
 
-- **Samples** contains twenty playable scenes. Choose Crossing to attach footsteps to moving platforms, Ascent to plant feet on stairs, Vault to edit a jump, Relay to transfer a robot's motion, Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
+- **Samples** contains twenty-one playable scenes. Choose Clockwork Sky to rack focus between moving planets, Crossing to attach footsteps to moving platforms, Ascent to plant feet on stairs, Vault to edit a jump, Relay to transfer a robot's motion, Slipstream to mix pilot animations, Encore to connect animation states, Echo Lake to mix spatial sounds, Citadel to plan patrols, Cascade to test collisions, Golden Crossing to work on a bridge in Model or Reactor to edit Logic. Change the workspace to Level to start with the whole scene. Use **Play preview** on the image to try a scene without writing a new project. Stop or press Escape to return. Preview disables save slots and pauses agent edits.
 - **Templates** includes fourteen starting points. Change the theme and numeric settings. **Add another level** queues the current template. Select the next template and choose **Create all levels** to link them. The preview plays the current selection. The thumbnail shows the default settings.
 - **Create project** writes an independent folder with `scene.forge`. **Create and play** starts the game immediately. New projects default to `~/Helium Forge`. Set `FORGE_PROJECTS` to an absolute folder to choose another location. Pick a unique name with letters, digits, dashes, underscores or internal spaces.
 - **Projects** lists recent files and project folders. Filter by title or path. Pin a title for quick access. **Open from disk** accepts a scene path or a project directory with `scene.forge`. You can also drop a scene into the library. Saving in the single Level viewport refreshes the project image.
@@ -151,6 +151,7 @@ The **content shelf** shows the props, gameplay objects, shapes, people and mate
 | W, E, R | Move, rotate or scale |
 | F | Frame the selection |
 | F11 | Expand the viewport or restore the panels |
+| Shift+C | Open cinematic lens controls |
 | Ctrl+K | Find commands, workspaces, actors, assets and local drafts |
 | Drag a panel border | Resize the Outliner, inspector or lower panel |
 | Ctrl+0 | Restore default panel sizes |
@@ -556,6 +557,20 @@ Open [Crucible](Crucible.forge) and choose **Material**. The three spheres use C
 7. Under **Maps**, choose 256, 512 or 1024 pixels and **Export PNG maps**. The four files appear in the project folder with a shared prefix. The packed map stores occlusion in red, roughness in green and metallic in blue. The emissive map contains the masked color before the intensity multiplier.
 
 Graphs support up to 17 scalar nodes within each mesh's 480-byte property budget. Long scripts and other gameplay properties can leave less room. The editor and player bake 256-pixel maps on the CPU, share identical results and reuse texture storage. Changing card positions leaves the texture cache intact. The graph supports the listed operations and five output sockets. It does not compile custom shaders.
+
+### Pull focus between moving subjects
+
+Open [Clockwork Sky](Orrery.forge) and press **Shift+C** or select **Sequence → Lens**. **Ctrl+K**, `rack focus` and **Enter** opens the same panel. Press **Space** to watch focus travel from the blue planet to the sun and back through the moon. Press **F5** for the game and **F** after the alignment cue.
+
+- **Select a shot.** Click its thumbnail or use the left and right arrows. Drag empty space on the graph to scrub. Release next to a camera key to snap to it. **Esc** during a drag restores the original time. At an intermediate time press **K** or **Add key** to capture the current framing and lens. A new key starts with the sampled focus distance.
+- **Focus on a surface.** Press **P** or use **Pick subject**. Hover over a rigid mesh and click to retain that point as it moves. Press **Esc** to cancel. Picking between keys creates a camera key. **Aim** also turns the camera toward the point. **Manual** holds the current distance. The saved distance takes over when the target is missing, hidden or behind the camera. Pick again after renaming a subject or reshaping a mesh. Skinned models, morph targets, internal glTF animations, terrain, plants and water do not participate in picking.
+- **Set the optics.** **World** inherits the level's `dof`. **Physical** gives the key its own controls. Pick a sensor height and focal length in millimeters. The camera uses vertical field of view. The output gate sets the aspect ratio. Smaller f-numbers increase blur outside the focus plane. **Bokeh** weights bright highlights. Exposure remains a lighting control.
+- **Edit the curves.** Click a dot to cue its shot. Drag a teal dot up to focus farther away or down to focus closer. While tracking, **Offset (in)** moves the focus plane along the camera axis. **Reset** returns it to the picked point. Drag an amber dot up to widen the iris or down to close it. Release to commit a single edit, press **Esc** during the drag to cancel or **Ctrl+Z** afterward to undo.
+- **Read the graph.** Teal shows focus distance. Amber shows the entrance pupil diameter in millimeters. Each track uses its own scale. Smooth, Linear and Curve interpolate reciprocal focus distance and aperture radius. Cut holds the outgoing settings. In Keys, select Curve to edit the easing handles.
+- **Compare lenses.** At a camera key choose a preset or type `soft bokeh`, `portrait headshot` or `deep focus` in **Lens assistant** and press **Preview**. Drag the divider to compare the original frame on the left with the proposal on the right. Toggle **A/B** for the full preview. **Apply** changes this key. **Apply all** updates the whole camera track in one undo step and preserves focus targets. **Cancel** or **Esc** discards the proposal. The quantized classifier selects among seven presets on this device.
+- **Render.** Select **Render** and choose **Save still at playhead** or **Render sequence**. The comparison, graph and guides stay out of the PNGs. Save the level to keep authored keys.
+
+A shot can carry `iris:1.3,24,.77,.57` for f-number, sensor height in millimeters, fallback distance in meters and highlight weight. An optional fifth `iris` value stores the signed focus offset in meters. `rack:Ocean,0,0,.43` tracks a point in Ocean's local coordinates. `aimlock` makes it the camera target too. The shot's existing field of view determines focal length. The renderer limits the blur radius to 24 pixels.
 
 ### Direct camera moves
 

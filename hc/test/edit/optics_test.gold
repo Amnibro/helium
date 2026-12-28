@@ -1,0 +1,110 @@
+use std
+into optics_test.amni
+```amni
+import std;
+import os;
+import proc;
+import math;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import edit.scene;
+import edit.lang;
+import edit.view;
+import edit.takes;
+import edit.optics;
+import edit.play;
+import edit.desk;
+import edit.director;
+import edit.glass;
+import edit.finder;
+let W=917; let H=517;
+var CAM=edit::Cam { eye:float3 { 0.0,0.0,5.0 },target:float3 { 0.0,0.0,0.0 },up:float3 { 0.0,1.0,0.0 },fov_y:0.77,w:W as f32,h:H as f32 };
+fn check(ok bool,label const byte[:]) { if !ok { print("FAIL ",label); exit(1); } print("PASS ",label); }
+fn snap() byte[>..] { var b byte[>..]=[]; edit::save(b); b }
+fn measure(t real) optics::Exposure { if !takes::lens(CAM,t) { exit(1); } optics::sample(CAM,t) }
+fn routing() {
+	let phrases=["wide architecture","candid street","natural lens","portrait headshot","tiny insect","deep focus","soft bokeh"];
+	for phrase,k in phrases { check(glass::suggest(phrase)==k,phrase); }
+	for phrase in ["avoid macro","not portrait","macro portrait","rotate a bridge",""] { check(glass::suggest(phrase)<0,"decline unsupported or ambiguous lens requests"); }
+	let t=time_ns(); var hits=0; for k in 14000 { if glass::suggest(phrases[k%phrases.len])==k%phrases.len { hits+=1; } }
+	let elapsed=time_ns()-t; print(hits," of 14000 across seven local lens intents, ",elapsed/14000," ns per warm query, ",glass::MODEL.w.len," int8 weights");
+	check(hits==14000,"repeatable offline lens ranking");
+}
+fn math_checks() {
+	routing();
+	for g in glass::GATES { let a=optics::angle(g,35.0); check(abs(35.0-optics::focal(g,a))<0.0001,"sensor to lens round trip"); }
+	let p= "+ world W\n+ group Pivot @0,0,0\n+ cube Witness @1,0,0 *2,1,1 >Pivot\n+ rule Rise @0,0,0 >Pivot pose:0 linear\n+ rule Fall @0,0,-2 >Pivot pose:2\n+ rule Start @0,0,5 shot:0,0,0,0,.5 iris:2,24,1,.3 linear\n+ rule End @0,0,5 shot:2,0,0,0,.5 iris:4,24,3,.7";
+	check(lang::load_text(p),"load manual keys"); let mid=measure(1.0); check(abs(mid.focus-1.5)<0.00001 && abs(mid.glow-0.5)<0.00001,"linear pull interpolates reciprocal depth");
+	let i=edit::find_name("Start"); let e=edit::E[i]; let a=optics::read(e);
+	check(abs(measure(0.0).radius-optics::focal(24.0,0.5)/4000.0)<0.000001,"lens radius in scene units");
+	check(director::transition(i,2) && measure(1.999).focus==1.0 && measure(2.0).focus==3.0 && edit::undo(),"hold until cut");
+	var key=a; key.subject=takes::Subject { name:"Witness",point:float3 { 0.5,0.0,0.0 } };
+	check(optics::write(i,key,0.5) && abs(measure(0.0).focus-5.0)<0.00001,"off-axis subjects use camera depth");
+	let q,ok=takes::subject_at(key.subject,1.0); check(ok && abs(q.x-2.0)<0.00001 && abs(q.z+1.0)<0.00001,"tracking includes animated parents and local scale");
+	key.subject.aim=true; check(optics::write(i,key,0.5) && abs(measure(0.0).focus-sqrt(29.0))<0.00001 && CAM.target.x==2.0,"aim lock steers the optical axis");
+	key.subject.name="Absent"; check(optics::write(i,key,0.5) && measure(0.0).missing && measure(0.0).focus==1.0 && CAM.target.x==0.0,"missing subject uses stored focus and aim");
+	key.subject.name="Bad,Name"; let before=snap(); check(!optics::write(i,key,0.5) && before[..]==snap()[..],"reject invalid target atomically");
+	key.stop=0.0; key.subject=takes::Subject {}; check(!optics::write(i,key,0.5) && before[..]==snap()[..],"reject invalid f-stop");
+	check(takes::stamp(takes::LENS,0.37,0,CAM,e.id)==e.id && optics::read(edit::E[i]).subject.name[..]=="Absent","retiming preserves the focus binding");
+	finder::search("rack focus",0,0,-1); check(finder::HITS.len>0 && finder::HITS[0].group==finder::COMMAND && finder::HITS[0].id==finder::lens_command(),"find camera controls from the editor");
+}
+fn render(screen gfx::Texture,t real,path const byte[:]) int,int {
+	let v=measure(t); takes::DISPLAY=t; editview::TIME=t; editview::camera_cut();
+	for j in 9 { editview::DT=0.0; editview::camera(CAM); editview::sync(); s3d::render(screen); gfx::flush(); }
+	check(abs(s3d::dof_focus as real-v.focus)<0.0001 && abs(s3d::dof_aperture as real-v.radius)<0.0001,"render uses sampled lens");
+	let pixels=gfx::read_pixels(screen); check(pixels.len==W*H*4 && gfx::save_png(screen,path),"save optical comparison");
+	var score=[0,0]; for row in 47..H-47 { for col in 73..W-73 {
+		let i=(row*W+col)*4; let side=if col<W/2 { 0 } else { 1 };
+		for ch in 3 { let p=pixels[i+ch] as int; let h=p-pixels[i+ch-4] as int; let k=p-pixels[i+ch-W*4] as int; score[side]+=h*h+k*k; }
+	} }
+	return score[0],score[1];
+}
+fn main() {
+	var path byte[>..]=[]; var file byte[>..]=[]; arg(1,path); arg(2,file); let near_path=str(path[..],"-near.png"); let far_path=str(path[..],"-far.png");
+	check(path.len>0 && !file_exists(path[..]) && !file_exists(near_path[..]) && !file_exists(far_path[..]),"unused save and comparison files"); math_checks();
+	check(gfx::open_headless(77,77),"headless device"); play::SHUT=true; editview::sky(); editview::size(W,H);
+	check(lang::load_file(file[..]),"open Orrery"); desk::switch_to(desk::SEQUENCE); glass::open();
+	let i=edit::find_name("BlueHour"); let start=optics::read(edit::E[i]); let snap0=snap(); let first=measure(0.0);
+	check(first.focus>0.7 && first.focus<0.85 && !first.missing && start.on,"near subject resolved");
+	let cursor=edit::CUR; glass::refresh(CAM);
+	glass::begin_pull(i,0,79.0,CAM); glass::pull(57.0,91.0,true);
+	let proposed=optics::sample(CAM,0.0,glass::HANDLE,glass::DRAFT);
+	check(glass::pulling() && proposed.focus>first.focus+0.1 && snap0[..]==snap()[..],"live curve preview leaves the scene untouched");
+	glass::settle(true); check(!glass::pulling() && edit::CUR==cursor && snap0[..]==snap()[..],"cancel curve drag without history");
+	glass::begin_pull(i,0,79.0,CAM); glass::pull(73.0,91.0,true); glass::pull(57.0,91.0,false);
+	let pulled=optics::read(edit::E[i]); check(pulled.subject.name[..]=="Ocean" && pulled.offset>0.1 && abs(measure(0.0).focus-proposed.focus)<0.001 && edit::CUR==cursor+1,"focus drag keeps tracking in one edit");
+	let off=optics::resolved(pulled,CAM,3.7); let normal=optics::resolved(start,CAM,3.7); check(abs(off.focus-normal.focus-pulled.offset)<0.0001,"offset follows the animated point");
+	check(edit::undo() && snap0[..]==snap()[..],"undo tracked offset");
+	glass::begin_pull(i,1,79.0,CAM); glass::pull(103.0,91.0,false); let stopped=optics::read(edit::E[i]); check(stopped.stop>start.stop && stopped.subject.name[..]=="Ocean" && abs(measure(0.0).focus-first.focus)<0.0001,"iris drag changes aperture alone");
+	check(edit::undo() && snap0[..]==snap()[..],"undo iris edit");
+	glass::begin_pull(i,1,79.0,CAM); glass::pull(80.0,91.0,false); check(edit::CUR==cursor && snap0[..]==snap()[..],"click without drag only cues the shot");
+	glass::begin_pull(i,0,79.0,CAM); glass::move(true); glass::pull(51.0,91.0,false); check(snap0[..]==snap()[..],"discard a stale curve handle");
+	glass::seek(0.0); glass::propose(glass::suggest("deep focus"));
+	check(glass::ready() && edit::CUR==cursor && snap()[..]==snap0[..],"draft is read only");
+	glass::move(true); check(!glass::ready() && !glass::accept(false) && snap()[..]==snap0[..],"changing shots invalidates a draft");
+	glass::seek(0.0); glass::propose(glass::suggest("soft bokeh")); check(glass::accept(true) && edit::CUR==cursor+1,"one undo for all lenses");
+	var count=0; for row in takes::order() { let item=optics::read(edit::E[row]); if item.subject.name.len>0 && abs(item.stop-1.1)<0.00001 && abs(item.glow-1.1)<0.00001 { count+=1; } }
+	check(count==4 && edit::undo() && snap()[..]==snap0[..],"keep all tracked subjects and restore framing");
+	glass::propose(glass::suggest("wide")); let end=edit::E[edit::find_name("Home")]; check(glass::accept(false) && optics::read(edit::E[i]).stop==5.7 && edit::E[edit::idx(end.id)].props[..]==end.props[..],"apply to current key only");
+	check(edit::undo() && snap()[..]==snap0[..],"restore current lens");
+	let screen=gfx::render_target(W,H,gfx::RGBA8); let left,right=render(screen,0.0,near_path[..]);
+	let a,ok=takes::subject_at(start.subject,0.0); let x,y=edit::project(CAM,edit::r3(a)); let s,d=glass::trace(CAM,x,y);
+	print("pick ",s.name[..]," ",d," focus ",first.focus," x ",x," y ",y);
+	check(ok && s.name[..]=="Ocean" && abs(d-first.focus)<0.057,"pick the actual moving sphere through the brass rings");
+	let origin,found=takes::subject_at(s,0.0); let m=measure(3.7); let b,valid=takes::subject_at(s,3.7); takes::pose(3.7); let expected=linalg::point(edit::world(edit::E[edit::find_name("Ocean")].id),s.point); takes::restore(); let delta=expected-b; let travel=b-origin; print("subject motion ",linalg::dot3(travel,travel)," squared error ",linalg::dot3(delta,delta)); check(found && valid && !m.missing && linalg::dot3(travel,travel)>0.003 && linalg::dot3(delta,delta)<0.00000001,"local point follows a nested animated transform");
+	let again=measure(0.0); var far=start; far.subject.name="Helios"; let prev=edit::CUR;
+	check(glass::edit_key(far,CAM) && edit::CUR==prev+1 && measure(0.0).focus>1.2,"retarget one key");
+	let l,r=render(screen,0.0,far_path[..]); print("image edge energy near ",left," ",right," far ",l," ",r);
+	check(left>l && r>right,"focus swaps fine detail between foreground and background");
+	check(edit::undo() && snap0[..]==snap()[..] && edit::redo() && edit::undo(),"undo and redo one lens edit");
+	glass::seek(1.5); let v=measure(1.5); let intermediate=glass::bind(CAM);
+	check(glass::edit_key(intermediate,CAM) && takes::order().len==5 && abs(measure(1.5).focus-v.focus)<0.001,"insert lens key from interpolated shot"); check(edit::undo() && snap()[..]==snap0[..],"revert new lens key");
+	check(lang::save_file(path[..]) && lang::load_file(path[..]) && abs(measure(0.0).focus-again.focus)<0.0001,"save and reopen preserves tracking");
+	takes::DISPLAY= -1.0; editview::sync(); check(s3d::dof_aperture==0.0 && s3d::dof_bokeh==0.0,"leaving the track restores world lens");
+	var report byte[>..]=[]; play::start(CAM,path[..]); play::sim(report,"1 F"); editview::camera(play::CAM); editview::sync(); let runtime=optics::sample(play::CAM,takes::DISPLAY);
+	check(!play::WON && takes::CAMERA && runtime.radius>0.0 && abs(s3d::dof_focus as real-runtime.focus)<0.0001,"play follows the camera and rejects an early signal");
+	play::sim(report,"3.5"); play::sim(report,"0.1 F"); check(play::WON,"cue unlocks the clockwork scene");
+	play::stop(); gfx::release(screen); editview::reset(); gfx::close();
+}
+```

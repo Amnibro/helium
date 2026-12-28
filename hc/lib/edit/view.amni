@@ -16,6 +16,7 @@ import edit.retarget;
 import edit.travel;
 import edit.footing;
 import edit.facetcast;
+import edit.optics;
 import edit.poly;
 import gfx.motion;
 import grow.grow;
@@ -318,7 +319,7 @@ fn weather(preview real= -1.0) {
 	s3d::look.curve = edit::of(p, "film", 0, 2.0) as int; let punch = if s3d::look.curve == 2 { 1.0 } else { 0.0 }; s3d::look.exposure = edit::of(p, "exposure", 0, 1.0) as f32; s3d::look.bloom = edit::of(p, "bloom", 0, 0.35) as f32; s3d::look.saturation = (edit::of(p, "sat", 0, 1.0) * (1.0 + 0.15 * punch)) as f32; s3d::look.contrast = edit::of(p, "contrast", 0, 1.0) as f32; s3d::look.warmth = edit::of(p, "warmth", 0, 0.0) as f32; s3d::look.vignette = edit::of(p, "vignette", 0, 0.15) as f32; s3d::look.grain = edit::of(p, "grain", 0, 0.0) as f32; s3d::look.sharpen = edit::of(p, "sharpen", 0, if fine { 0.3 } else { 0.0 }) as f32;
 	s3d::look.auto_exposure = flag(p, "auto", fine); s3d::look.ae_key = 0.22; s3d::look.ae_min = -2.0; s3d::look.ae_max = edit::of(p, "adapt", 0, if abs(edit::of(p, "hour", 0, 12.0) - 12.5) < 5.5 { 4.0 } else { 2.0 }) as f32; s3d::look.ssao = flag(p, "ao", QUALITY > 0); s3d::ao_mode = if fine { 1 } else { 0 }; s3d::look.ao_radius = 0.7; s3d::look.ao_power = 1.1;
 	s3d::gi_rt_visibility = fine; BOUNCE = flag(p, "gi", tier::on("gi")); s3d::gi_on = BOUNCE; s3d::rt_shadows = flag(p, "rt", false); s3d::rt_reflect = s3d::rt_shadows; s3d::ssr_on = flag(p, "ssr", tier::on("ssr")); s3d::ssr_max_dist = 30.0; s3d::ssgi_on = !BOUNCE && flag(p, "ssgi", tier::on("ssgi")); s3d::temporal = if flag(p, "taa", fine) { 1 } else { 0 }; s3d::alpha_to_coverage = s3d::MSAA > 1;
-	s3d::motion_blur = edit::of(p, "blur", 0, 0.0) as f32; s3d::dof_aperture = edit::of(p, "dof", 0, 0.0) as f32; s3d::dof_focus = edit::of(p, "dof", 1, 10.0) as f32;
+	s3d::motion_blur = edit::of(p, "blur", 0, 0.0) as f32; optics::WORLD=optics::Exposure { focus:max(0.1,edit::of(p,"dof",1,10.0)),radius:edit::of(p,"dof",0,0.0) };
 	s3d::wet = edit::of(p, "wet", 0, if edit::has(p, "rain") { 0.7 } else { 0.0 }) as f32; s3d::puddles = if edit::has(p, "rain") { 0.5 } else { 0.0 }; s3d::snow = edit::of(p, "drift", 0, 0.0) as f32; s3d::wind.strength = edit::of(p, "wind", 0, 0.3) as f32;
 	lens(p); SHAKE = edit::of(p, "shake", 0, 0.0);
 	let rain = edit::has(p, "rain"); let snow = edit::of(p, "snow", 0, 0.0) > 0.0;
@@ -449,6 +450,7 @@ fn sync(isolated int= -1,preview real= -1.0) {
 	}
 	if at<0.0 { sync_scene(isolated,preview); return; } takes::pose(at); sync_scene(isolated,preview); takes::restore();
 }
+fn set_lens(iris optics::Exposure) { s3d::dof_focus=iris.focus as f32; s3d::dof_aperture=iris.radius as f32; s3d::dof_bokeh=iris.glow as f32; }
 fn sync_scene(isolated int= -1,preview real= -1.0) {
 	OUTFIT = 0; if stale() { reset(); }
 	if plumes::GEN!=edit::GENERATION { plumes::clear(); }
@@ -457,6 +459,8 @@ fn sync_scene(isolated int= -1,preview real= -1.0) {
 		for e in edit::E { if e.kind==edit::MODEL { let _asset=model(e); } else if e.kind==edit::BUILD { sized(e); } }
 		scatter(); gardens(); FIELD=0; SET_BASE= -1; DT=0.0; return;
 	}
+	let lens_cam=edit::Cam { eye:s3d::view.eye,target:s3d::view.target,up:s3d::view.up,fov_y:s3d::view.fov_y,w:W as f32,h:H as f32 };
+	set_lens(optics::sample(lens_cam,takes::DISPLAY));
 	s3d::world_time = TIME as f32; let elapsed=plumes::clock(DT); s3d::fx_dt = elapsed as f32; s3d::wind.time = TIME as f32;
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }
 	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k,travel::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL && !retarget::preview(k,e.id) { motor::render(k,e.id,TIME); } }

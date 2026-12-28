@@ -1,0 +1,53 @@
+use std
+into optics.amni
+```amni
+namespace optics;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.takes;
+struct Lens { on bool=false,stop real=2.8,gate real=24.0,meters real=3.0,glow real=0.0,offset real=0.0,subject takes::Subject=takes::Subject {} }
+struct Exposure { focus real=10.0,radius real=0.0,glow real=0.0,missing bool=false }
+var WORLD=Exposure {};
+fn focal(gate real,fov f32) real { gate/(2.0*tan(clamp(fov as real,0.17,2.5)*0.5)) }
+fn angle(gate real,mm real) f32 { clamp(2.0*atan(gate/(2.0*max(1.0,mm))),0.17,2.5) as f32 }
+fn depth(cam const edit::Cam&,p float3) real { linalg::dot3(p-cam.eye,linalg::unit3(cam.target-cam.eye)) as real }
+fn read(e const edit::Ent&) Lens {
+	let p=e.props[..]; let diff=e.t-takes::aim(e); let d=sqrt(linalg::dot3(diff,diff) as real);
+	let v=edit::val(p,"iris"); var a=Lens {}; a.on=v.len>0; a.stop=clamp(edit::list(v[..],0,2.8),0.7,32.0); a.gate=clamp(edit::list(v[..],1,24.0),7.0,37.0);
+	a.meters=clamp(edit::list(v[..],2,d),0.1,2100.0); a.glow=clamp(edit::list(v[..],3,0.0),0.0,2.0); a.subject=takes::subject(p); if a.subject.name.len>0 { a.offset=clamp(edit::list(v[..],4,0.0),-2100.0,2100.0); } a
+}
+fn resolved(a const Lens&,cam const edit::Cam&,at real) Exposure {
+	if !a.on { return WORLD; }
+	var v=Exposure { focus:a.meters,radius:focal(a.gate,cam.fov_y)/(2000.0*a.stop),glow:a.glow };
+	if a.subject.name.len>0 { let q,ok=takes::subject_at(a.subject,at); let z=depth(cam,q); v.missing= !ok || !(z>=0.1 && z<=2100.0); if !v.missing { v.focus=clamp(z+a.offset,0.1,2100.0); } }
+	v
+}
+fn sample(cam const edit::Cam&,at real,index int= -1,draft Lens=Lens {}) Exposure {
+	if at<0.0 { return WORLD; } let i,j,u=takes::bounds(takes::LENS,at); if i<0 { return WORLD; }
+	let a=resolved(if i==index { draft } else { read(edit::E[i]) },cam,at); if u<=0.0 || i==j { return a; } let b=resolved(if j==index { draft } else { read(edit::E[j]) },cam,at);
+	let w=u as real; let d=1.0/((1.0-w)/max(0.1,a.focus)+w/max(0.1,b.focus));
+	Exposure { d,a.radius+(b.radius-a.radius)*w,a.glow+(b.glow-a.glow)*w,a.missing || b.missing }
+}
+fn apply(e edit::Ent&,a const Lens&,fov f32) bool {
+	if takes::target(e)!=takes::LENS || !(fov>=0.17 && fov<=2.5) { return false; }
+	var v=e; let name=a.subject.name[..]; if a.on && (!(a.stop>=0.7 && a.stop<=32.0 && a.gate>=7.0 && a.gate<=37.0 && a.meters>=0.1 && a.meters<=2100.0 && a.glow>=0.0 && a.glow<=2.0 && abs(a.offset)<=2100.0) || contains(name,",") || contains(name," ") || contains(name,"\"")) { return false; }
+	let shot=edit::val(e.props[..],"shot"); var end=0; var fields=0;
+	for ch,k in shot { if ch==44 { end=k+1; fields+=1; if fields==4 { break; } } }
+	var look=str("shot:"); if fields==4 { look.append(shot[..end]); } else { edit::short(look,takes::time(e)); look.push(44); edit::trio(look,takes::aim(e)); look.push(44); } edit::short(look,fov as real);
+	var iris byte[>..]=[]; var rack byte[>..]=[];
+	if a.on {
+		iris.append("iris:"); for n,k in [a.stop,a.gate,a.meters,a.glow] { if k>0 { iris.push(44); } edit::short(iris,n); }
+		if name.len>0 && abs(a.offset)>=0.0005 { iris.push(44); edit::short(iris,a.offset); }
+		if name.len>0 { rack.append(str("rack:",name,",")); edit::trio(rack,a.subject.point); }
+	}
+	if !edit::put(v,"iris","") || !edit::put(v,"rack","") || !edit::put(v,"aimlock","") || edit::of(e.props[..],"shot",4,0.9) as f32!=fov && !edit::put(v,"shot",look[..]) || !edit::put(v,"iris",iris[..]) || !edit::put(v,"rack",rack[..]) || !edit::put(v,"aimlock",if rack.len>0 && a.subject.aim { "aimlock" } else { "" }) { return false; }
+	e=v; true
+}
+fn write(i int,a const Lens&,fov f32) bool {
+	if i<0 || i>=edit::E.len { return false; } var e=edit::E[i]; if !apply(e,a,fov) { return false; }
+	if e.props[..]!=edit::E[i].props[..] { edit::set(e); } true
+}
+```

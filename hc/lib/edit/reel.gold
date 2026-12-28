@@ -14,7 +14,7 @@ import edit.takes;
 import edit.studio;
 import edit.desk;
 let WIDTHS=[1280,1920,3840]; let HEIGHTS=[720,1080,2160]; let RATES=[24,25,30,60];
-var OPEN=false; var DIRECT=false; var SIZE=1; var GATE=0; var SPEED=0; var GRID=true; var SAFE=false; var FIRST=0.0; var LAST= -1.0;
+var OPEN=false; var DIRECT=false; var GLASS=false; var SIZE=1; var GATE=0; var SPEED=0; var GRID=true; var SAFE=false; var FIRST=0.0; var LAST= -1.0;
 let PREP=7;
 var BUSY=false; var SINGLE=true; var INTERRUPT=false; var START=0.0; var TOTAL=0; var SAVED=0; var WARM=0; var BEFORE=0.0;
 var DIR byte[>..]=[]; var LABEL byte[>..]=[]; var NOTE byte[>..]=[]; var FAULT=false;
@@ -67,10 +67,13 @@ fn crossed(a real,b real) bool {
 	} false
 }
 fn tabs(c ui::Context) bool {
-	desk::row(c,31.0,3);
-	if studio::tool(c,"film","Keys",!OPEN,"Edit camera and object keyframes") && OPEN { OPEN=false; DIRECT=false; desk::PREVIEW=false; desk::RUN=false; }
-	if studio::tool(c,"eye","Director",DIRECT,"Edit shots and camera moves") { if !DIRECT { desk::RUN=false; } OPEN=true; DIRECT=true; }
-	if studio::tool(c,"frame","Render",OPEN && !DIRECT,"Frame a still or export a PNG sequence") { if !OPEN || DIRECT { desk::RUN=false; } OPEN=true; DIRECT=false; }
+	desk::row(c,31.0,4);
+	let mode=if !OPEN { 0 } else if !DIRECT { 3 } else if GLASS { 2 } else { 1 };
+	for title,k in ["Keys","Director","Lens","Render"] {
+		if studio::tool(c,"",title,mode==k,["Camera and object tracks","Pilot camera moves","Aperture and focus   /   Shift + C","Frame a still or render a sequence"][k]) && mode!=k {
+			OPEN=k>0; DIRECT=k==1 || k==2; GLASS=k==2; desk::RUN=false; desk::PREVIEW=OPEN; ui::window_set_scroll(c,0,0);
+		}
+	}
 	if OPEN { desk::PREVIEW=true; } OPEN
 }
 fn limit() real { let span=takes::length(); if LAST>=0.0 { LAST } else { min(takes::LIMIT,if span>0.0 { span } else { desk::SPAN }) } }

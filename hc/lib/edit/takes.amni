@@ -38,9 +38,25 @@ fn fraction(at real,a real,b real,mode int,h float4) f32 {
 }
 fn blend(out edit::Ent&,a const edit::Ent&,b const edit::Ent&,u f32) { out.t=linalg::mix3(a.t,b.t,u); out.s=linalg::mix3(a.s,b.s,u); out.r=linalg::qslerp(a.r,b.r,u); }
 fn aim(e const edit::Ent&) float3 { let p = e.props[..]; float3 { edit::of(p,"shot",1,0.0) as f32,edit::of(p,"shot",2,0.0) as f32,edit::of(p,"shot",3,0.0) as f32 } }
+struct Subject { name byte[..64]="",point float3=float3 { 0.0,0.0,0.0 },aim bool=false }
+fn subject(p const byte[:]) Subject {
+	var s=Subject {}; let word=edit::val(p,"rack"); var k=0; while k<word.len && word[k]!=44 { k+=1; }
+	if k==0 || k>64 { return s; } s.name=word[..k]; s.aim=edit::has(p,"aimlock");
+	if k<word.len { let v=word[k+1..]; s.point=float3 { edit::list(v,0,0.0) as f32,edit::list(v,1,0.0) as f32,edit::list(v,2,0.0) as f32 }; }
+	s
+}
+fn subject_at(s const Subject&,at real) float3,bool {
+	if s.name.len==0 { return s.point,false; } let i=edit::find_name(s.name[..]); if i<0 || edit::obscured(edit::E[i]) { return s.point,false; }
+	var e=edit::E[i]; if LIVE { return linalg::point(edit::world(e.id),s.point),true; }
+	let _pose=tween(e.id,at,e); let m=gfx::mul(parent_at(e.id,at),linalg::compose(e.t,e.r,e.s)); return linalg::point(m,s.point),true;
+}
+fn framing(e const edit::Ent&,at real) float3 {
+	if edit::has(e.props[..],"aimlock") { let p,ok=subject_at(subject(e.props[..]),at); if ok { return p; } }
+	aim(e)
+}
 fn lens(cam edit::Cam&, at real) bool {
 	let i,j,u = bounds(LENS,at); if i < 0 { return false; } let a = edit::E[i]; let b = edit::E[j];
-	let eye = linalg::mix3(a.t,b.t,u); let look = linalg::mix3(aim(a),aim(b),u); let delta = eye-look;
+	let eye = linalg::mix3(a.t,b.t,u); var look = linalg::mix3(framing(a,at),framing(b,at),u); if abs(eye.x-look.x)+abs(eye.z-look.z)<0.0001 { look=linalg::mix3(aim(a),aim(b),u); } let delta = eye-look;
 	if abs(delta.x)+abs(delta.z) < 0.0001 { return false; }
 	cam.eye = eye; cam.target = look; let f = edit::of(a.props[..],"shot",4,0.9); let g = edit::of(b.props[..],"shot",4,0.9); cam.fov_y = clamp(f+(g-f)*u as real,0.17,2.5) as f32; true
 }

@@ -1,0 +1,337 @@
+use std
+into glass.amni
+```amni
+namespace glass;
+import std;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.scene3d;
+import gfx.sdf_font;
+import ui;
+import edit.scene;
+import edit.poly;
+import edit.view;
+import edit.facetcast;
+import edit.takes;
+import edit.optics;
+import edit.studio;
+import edit.desk;
+import edit.director;
+import edit.reel;
+import edit.mixer;
+import edit.stride;
+import edit.idea;
+let STOPS=[1.3,2.0,2.8,4.0,5.7,8.0,11.0];
+let GLASS=[18,24,35,50,75,85,117];
+let GATES=[24.0,18.7,13.0];
+let COLORS=[0x5ae3cc,0xffbc75];
+var PICK=false; var HOLD=false; var DRAG=false; var MARK=true; var PREV=0.0;
+var HIT=takes::Subject {}; var DIST=0.0; var OLD= -1; var GEN= -1; var SPAN=0.0;
+var POINTS float2[137]; var BREAKS=[false;137]; var PEAK=0.0; var WIDE=0.0;
+let RECIPES=["Wide","Street","Natural","Portrait","Macro","Deep","Bokeh"];
+let TYPES=[
+	idea::Style { "wide","vista panoramic panorama landscape establishing wide architecture architecture skyline" },
+	idea::Style { "street","reportage documentary urban street candid handheld run travel" },
+	idea::Style { "natural","standard natural neutral normal everyday realistic balanced" },
+	idea::Style { "portrait","face portrait headshot person character dialogue interview" },
+	idea::Style { "macro","detail macro close closeup tiny miniature jewelry insect" },
+	idea::Style { "deep","deep sharp everything scenery clear crisp hyperfocal" },
+	idea::Style { "bokeh","dream dreamy bokeh blurry blur creamy soft shallow night highlights" }
+];
+let FOCALS=[18,35,50,85,117,35,50]; let IRIS=[5.7,2.8,4.0,1.7,2.8,17.0,1.1]; let BLOOM=[0.1,0.19,0.07,0.37,0.31,0.0,1.1];
+var MODEL=idea::Rank {}; var ASK byte[>..]=[]; var WRITING=false; var PLAN= -1; var VERSION= -1; var KEY= -1; var MSG=false;
+fn suggest(t const byte[:]) int { idea::choose(MODEL,t,TYPES[..]) }
+var HANDLE= -1; var ROW= -1; var STAMP= -1; var FROM=0.0; var Y0=0.0; var TOUCHED=false; var SOURCE=optics::Lens {}; var DRAFT=optics::Lens {}; var BASIS edit::Cam;
+fn pulling() bool { HANDLE>=0 && TOUCHED && STAMP==edit::REVISION && HANDLE==where_() }
+fn release() { if HANDLE>=0 { OLD= -1; } HANDLE= -1; ROW= -1; TOUCHED=false; }
+fn begin_pull(i int,row int,pos real,cam edit::Cam) {
+	clear(); PREV=desk::NOW; seek(takes::time(edit::E[i])); HANDLE=i; STAMP=edit::REVISION; ROW=row; Y0=pos; BASIS=cam; TOUCHED=false;
+	SOURCE=optics::read(edit::E[i]); let v=optics::resolved(SOURCE,cam,desk::NOW);
+	if !SOURCE.on { SOURCE.on=true; if v.radius>0.0 { SOURCE.meters=v.focus; SOURCE.stop=clamp(optics::focal(SOURCE.gate,cam.fov_y)/(2000.0*v.radius),0.7,32.0); } }
+	DRAFT=SOURCE; FROM=if row==0 { v.focus } else { v.radius*2000.0 };
+}
+fn pull(y real,height real,down bool) {
+	if HANDLE<0 { return; }
+	if STAMP!=edit::REVISION || HANDLE!=where_() || desk::RUN || !reel::DIRECT || !reel::GLASS { release(); return; }
+	if abs(y-Y0)>=3.0 { TOUCHED=true; }
+	if TOUCHED {
+		let delta=(Y0-y)/max(1.0,height-17.0); DRAFT=SOURCE;
+		if ROW==0 {
+			DRAFT.meters=clamp(FROM+delta*PEAK,0.1,2100.0); let v=optics::resolved(SOURCE,BASIS,desk::NOW);
+			if SOURCE.subject.name.len>0 && !v.missing { DRAFT.offset=clamp(SOURCE.offset+DRAFT.meters-FROM,-2100.0,2100.0); }
+		} else {
+			let focal=optics::focal(SOURCE.gate,BASIS.fov_y); DRAFT.stop=clamp(focal/max(0.01,FROM+delta*max(WIDE,focal/7.0)),0.7,32.0);
+		}
+		OLD= -1;
+	}
+	if !down {
+		if TOUCHED && abs(y-Y0)>=1.0 { let _ok=edit_key(DRAFT,BASIS); }
+		release();
+	}
+}
+fn ordinate(q optics::Exposure,row int,y f32,height f32) f32 {
+	let v=if row==0 { q.focus/PEAK } else { q.radius*2000.0/WIDE };
+	y+height*(row+1) as f32-9.0-(height-17.0)*min(v,1.0) as f32
+}
+fn clear() {
+	if PLAN>=0 { mixer::leave(); } PLAN= -1; KEY= -1; WRITING=false; MSG=false;
+}
+fn ready() bool { PLAN>=0 && reel::GLASS && reel::DIRECT && !desk::RUN && VERSION==edit::REVISION && where_()==KEY && KEY>=0 }
+fn propose(k int) {
+	clear(); if k<0 || k>=RECIPES.len || where_()<0 { MSG=true; return; }
+	PICK=false; PLAN=k; KEY=where_(); VERSION=edit::REVISION; mixer::NEED=true; mixer::COMPARE=true; mixer::CUT=0.5;
+}
+fn preset(a optics::Lens&,k int) f32 {
+	a.on=true; a.gate=24.0; a.stop=IRIS[k]; a.glow=BLOOM[k]; optics::angle(a.gate,FOCALS[k] as real)
+}
+fn accept(all bool) bool {
+	if !ready() { return false; } var changes edit::Ent[>..]=[];
+	for i in takes::order() {
+		if !all && i!=KEY { continue; } var e=edit::E[i]; var a=optics::read(e); let fov=preset(a,PLAN);
+		if !optics::apply(e,a,fov) { desk::tell("No changes. Check the space on each camera key."); return false; }
+		if edit::E[i].props[..]!=e.props[..] { changes.push(e); }
+	}
+	if changes.len>0 { edit::begin(); for e in changes { edit::set(e); } edit::commit(); desk::DIRTY=true; }
+	clear(); desk::tell(str("Lens applied    /    ",changes.len," keys")[..]); true
+}
+fn audition(cam edit::Cam&) {
+	if !ready() || mixer::NEED { return; } var a=optics::read(edit::E[KEY]); cam.fov_y=preset(a,PLAN);
+	editview::camera(cam); editview::set_lens(optics::resolved(a,cam,desk::NOW));
+}
+fn assistant(c ui::Context) {
+	desk::heading(c,"Lens assistant    /    Local",studio::TEAL); studio::layout(c,31.0,[0,95]);
+	let field=ui::widget_bounds(c); let flag=ui::edit_string(c,(ui::EDIT_FIELD|ui::EDIT_SIG_ENTER) as int,ASK,ui::FILTER_DEFAULT as int); WRITING=flag&1>0;
+	if ASK.len==0 && !WRITING { studio::text(c,field,9.0,"Try soft bokeh",studio::SOFT,14.0); }
+	if studio::tool(c,"spark","Preview",ASK.len>0,"Suggest a lens on this device") || flag&16>0 { propose(suggest(ASK[..])); }
+	if PLAN<0 {
+		for k in 2 { desk::row(c,31.0,4-k); for j in 4-k { let n=k*4+j; if studio::tool(c,"",RECIPES[n],false,"Preview against current framing") { propose(n); } } }
+		if MSG { desk::row(c,27.0,1); studio::label(c,"","Try one lens style at a time",studio::AMBER); }
+	} else {
+		let note=str(RECIPES[PLAN],"    /    ",FOCALS[PLAN]," mm    f/",small(IRIS[PLAN])[..]);
+		studio::layout(c,27.0,[0,57]); studio::label(c,"",note[..],studio::AMBER); if studio::tool(c,"","A/B",mixer::COMPARE,"Drag across the camera to compare") { mixer::COMPARE= !mixer::COMPARE; }
+		desk::row(c,31.0,3); if studio::tool(c,"check","Apply",true,"Use this lens on the current key") { let _one=accept(false); }
+		if studio::tool(c,"","Apply all",false,"Change every camera lens as one edit") { let _all=accept(true); }
+		if studio::tool(c,"","Cancel",false,"Discard the preview") { clear(); }
+	}
+}
+fn settle(exit_ bool=false) {
+	if HOLD && (exit_ || !gfx::mouse_down(1)) { edit::drag_end(); HOLD=false; }
+	if exit_ { release(); clear(); PICK=false; DRAG=false; HIT=takes::Subject {}; }
+}
+fn open() {
+	director::cancel(); settle(true); reel::OPEN=true; reel::DIRECT=true; reel::GLASS=true; desk::PREVIEW=true; desk::RUN=false; desk::TRACK=takes::LENS;
+}
+fn where_() int { edit::idx(takes::key(takes::LENS,desk::NOW)) }
+fn seek(t real) {
+	let at=clamp(t,0.0,takes::LIMIT); let k=takes::key(takes::LENS,at); desk::RUN=false; desk::NOW=at; desk::MARK=k; desk::TRACK=takes::LENS; desk::PREVIEW=true; PICK=false;
+	if k>=0 { desk::cue(k); }
+}
+fn move(next bool) {
+	var best=if next { takes::LIMIT+1.0 } else { -1.0 };
+	for i in takes::order() { let t=takes::time(edit::E[i]); if next && t>desk::NOW+0.0007 { best=min(best,t); } else if !next && t<desk::NOW-0.0007 { best=max(best,t); } }
+	if best>=0.0 && best<=takes::LIMIT { seek(best); }
+}
+fn toggle() {
+	PICK=false; if desk::NOW>=takes::length() { desk::NOW=0.0; } desk::PREVIEW=true; desk::RUN= !desk::RUN; desk::MARK= -1;
+}
+fn bind(cam edit::Cam) optics::Lens {
+	let i=where_(); if i>=0 { return optics::read(edit::E[i]); }
+	let a=optics::sample(cam,desk::NOW); let l,r,_u=takes::bounds(takes::LENS,desk::NOW); var out=optics::Lens { on:true,meters:a.focus,glow:a.glow };
+	if l>=0 { let first=optics::read(edit::E[l]); out.gate=first.gate; if l==r { out.subject=first.subject; } }
+	if a.radius>0.0 { out.stop=clamp(optics::focal(out.gate,cam.fov_y)/(2000.0*a.radius),0.7,32.0); }
+	out
+}
+fn edit_key(a const optics::Lens&,cam edit::Cam,continuous bool=false) bool {
+	let i=where_(); if i>=0 {
+		if continuous && !HOLD && gfx::mouse_down(1) && edit::TX==0 { edit::drag_begin(); HOLD=true; }
+		if !optics::write(i,a,cam.fov_y) { desk::tell("Check the lens range or free space on this key"); return false; }
+		desk::RUN=false; desk::DIRTY=true; desk::MARK=edit::E[i].id; OLD= -1; return true;
+	}
+	let name=edit::unique("LensKey"); var frame=edit::ent(edit::RULE,name[..]); frame.t=cam.eye; var p=str("shot:"); edit::short(p,desk::NOW); p.push(44); edit::trio(p,cam.target); p.push(44); edit::short(p,cam.fov_y as real); frame.props=p[..];
+	if !optics::apply(frame,a,cam.fov_y) { desk::tell("Camera key unavailable"); return false; }
+	director::saved(edit::add(frame))
+}
+fn trace(cam edit::Cam,x real,y real) takes::Subject,real {
+	let o,d=edit::ray(cam,x,y); let eye=poly::f3(o); let dir=poly::f3(d); var best=2100.0 as f32; var s=takes::Subject {}; var depth=0.0;
+	for live,k in editview::LIVE {
+		if !live.seen || live.id<0 || k>=s3d::items.len || !s3d::items[k].visible { continue; }
+		let i=edit::idx(live.id); if i<0 { continue; } let e=edit::E[i]; if e.kind==edit::WATER || e.kind==edit::TERRAIN || e.kind==edit::PLANT || edit::obscured(e) { continue; }
+		let tree=facetcast::tree(live.asset); if tree<0 { continue; }
+		let inv=linalg::inverse(s3d::items[k].place); let h=facetcast::cast(facetcast::TREES[tree],linalg::point(inv,eye),linalg::direction(inv,dir),linalg::transpose(inv),best,-1.0);
+		if h.face<0 { continue; } let q=eye+dir*h.t; let z=optics::depth(cam,q); if z<0.1 { continue; }
+		var actor=e; let _pose=takes::tween(e.id,desk::NOW,actor); let m=gfx::mul(takes::parent_at(e.id,desk::NOW),linalg::compose(actor.t,actor.r,actor.s));
+		best=h.t; depth=z; s.name=e.name; s.point=linalg::point(linalg::inverse(m),q);
+	}
+	return s,depth;
+}
+fn keys(cam edit::Cam,x int,y int) {
+	if gfx::key_pressed("Escape") { if DRAG || HANDLE>=0 { seek(PREV); } settle(true); desk::RUN=false; return; }
+	if HANDLE>=0 { return; }
+	if ready() && mixer::COMPARE { let p=gfx::mouse_pos(); let outside=p.x<x as f32 || p.y<y as f32 || p.x>=x as f32+cam.w || p.y>=y as f32+cam.h; let _drag=mixer::wipe(p.x as real-x as real,cam.w as int,outside); if !outside || mixer::WIPING { return; } }
+	if gfx::key_pressed("Space") { toggle(); } else if gfx::key_pressed("Left") { move(false); } else if gfx::key_pressed("Right") { move(true); }
+	else if gfx::key_pressed("K") { let _ok=edit_key(bind(cam),cam); }
+	else if gfx::key_pressed("P") { PICK= !PICK; desk::RUN=false; }
+	HIT=takes::Subject {}; if !PICK { return; } let p=gfx::mouse_pos(); let px=p.x-x as f32; let py=p.y-y as f32;
+	if px<0.0 || py<0.0 || px>=cam.w || py>=cam.h { return; }
+	let s,z=trace(cam,px as real,py as real); HIT=s; DIST=z;
+	if gfx::mouse_pressed(1) {
+		if s.name.len==0 { desk::tell("Pick a visible rigid surface"); return; }
+		var a=bind(cam); a.subject=s; a.offset=0.0; a.meters=z; a.on=true;
+		if edit_key(a,cam) { PICK=false; MARK=true; desk::tell(str("Tracking    /    ",s.name[..])[..]); }
+	}
+}
+fn small(v real) byte[>..] { var b byte[>..]=[]; edit::short(b,round(v*100.0)*0.01); if b.len>0 && b[0]==46 { return str("0",b[..]); } b }
+fn measure(m real) byte[>..] { str(small(m*stride::FEET)[..]," ft    /    ",small(m)[..]," m") }
+fn take_focus(a optics::Lens&,cam edit::Cam) {
+	let q=optics::resolved(a,cam,desk::NOW); a.meters=q.focus; a.offset=0.0; a.subject=takes::Subject {};
+}
+fn controls(c ui::Context,view edit::Cam) {
+	director::cancel(); settle(); if !ready() && PLAN>=0 { clear(); } WRITING=false; var cam=director::current(view); let who=where_(); let active=who>=0; let sampled=optics::sample(cam,desk::NOW,HANDLE,DRAFT);
+	studio::layout(c,29.0,[31,0,31]);
+	if studio::tool(c,"left","",false,"Previous shot") { move(false); return; }
+	let now=desk::timecode(desk::NOW); studio::label(c,"film",if active { edit::E[who].name[..] } else { now[..] },studio::AMBER);
+	if studio::tool(c,"right","",false,"Next shot") { move(true); return; }
+	var a=if pulling() { DRAFT } else { bind(cam) }; var changed=false; var slide=false;
+	if !active || desk::RUN {
+		desk::heading(c,"Live focus",studio::TEAL); desk::row(c,31.0,1); studio::label(c,"frame",measure(sampled.focus)[..],studio::TEXT);
+		desk::row(c,27.0,1); studio::label(c,"",str(small(optics::focal(a.gate,cam.fov_y))[..]," mm    /    f ",small(a.stop)[..])[..],studio::AMBER);
+		desk::row(c,33.0,1); if studio::tool(c,"plus","Key this frame",true,"Capture current framing and lens    /    K") { let _ok=edit_key(a,cam); }
+		desk::row(c,31.0,1); if studio::tool(c,"find",if PICK { "Cancel pick" } else { "Pick and key" },PICK) { PICK= !PICK; desk::RUN=false; }
+		desk::row(c,55.0,1); ui::label_wrap(c,"Choose a shot on the left or add a key at this frame to edit the lens."); return;
+	}
+	desk::heading(c,"Camera lens",studio::AMBER); desk::row(c,29.0,2);
+	if studio::tool(c,"","World",!a.on,"Use the level's depth of field") && a.on { a.on=false; a.subject=takes::Subject {}; changed=true; PICK=false; }
+	if studio::tool(c,"","Physical",a.on,"Use a lens on this shot") && !a.on { a.on=true; changed=true; }
+	if !a.on { if changed { let _ok=edit_key(a,cam); } desk::row(c,47.0,1); ui::label_wrap(c,"Choose Physical to set aperture and track a subject."); assistant(c); return; }
+	let mm=optics::focal(a.gate,cam.fov_y); desk::row(c,29.0,3);
+	for size,k in GATES { if studio::tool(c,"",["Full frame","Super 35","MFT"][k],abs(a.gate-size)<0.01,"Change the sensor and keep the focal length") { a.gate=size; cam.fov_y=optics::angle(size,mm); changed=true; } }
+	let v=mixer::dial(c,"Lens (mm)",mm,min(mm,11.0),max(mm,137.0),1.0);
+	if abs(v-mm)>0.0001 { cam.fov_y=optics::angle(a.gate,v); slide=true; }
+	desk::row(c,25.0,GLASS.len); for focal in GLASS { if studio::tool(c,"",str(focal)[..],abs(mm-focal as real)<0.35) { cam.fov_y=optics::angle(a.gate,focal as real); changed=true; } }
+	let f=mixer::dial(c,"Aperture",a.stop,0.7,32.0,0.1); if abs(f-a.stop)>0.0001 { a.stop=f; slide=true; }
+	desk::row(c,25.0,STOPS.len); for n in STOPS { if studio::tool(c,"",small(n)[..],abs(a.stop-n)<0.01) { a.stop=n; changed=true; } }
+	let glow=mixer::dial(c,"Bokeh",a.glow,0.0,2.0,0.01); if abs(a.glow-glow)>0.0001 { a.glow=glow; slide=true; }
+	desk::heading(c,"Focus",studio::TEAL); let linked=a.subject.name.len>0;
+	desk::row(c,31.0,2);
+	if studio::tool(c,"","Manual",!linked && !PICK,"Keep the current focus distance") { take_focus(a,cam); changed=true; PICK=false; }
+	if studio::tool(c,"find",if PICK { "Cancel" } else { "Pick subject" },linked || PICK,"Pick a point on a rigid mesh    /    P") { PICK= !PICK; }
+	if linked {
+		studio::layout(c,29.0,[0,91]); studio::label(c,"cube",a.subject.name[..],if sampled.missing { studio::RED } else { studio::TEAL });
+		if studio::tool(c,"frame","Aim",a.subject.aim,"Also point the camera at this subject") { a.subject.aim= !a.subject.aim; changed=true; }
+		studio::layout(c,27.0,[0,105,73]); studio::label(c,"","Offset (in)",studio::SOFT); var offset=round(a.offset*stride::FEET*1200.0)/100.0;
+		if ui::property_double(c,"##rackoffset",-99171.0,offset,99171.0,0.1,0.05) { a.offset=clamp(offset/(stride::FEET*12.0),-2100.0,2100.0); slide=true; }
+		if studio::tool(c,"","Reset",false,"Focus on the picked point") && a.offset!=0.0 { a.offset=0.0; changed=true; }
+		if sampled.missing { desk::row(c,27.0,1); studio::label(c,"","Target lost    /    Using saved distance",studio::RED); }
+	} else {
+		let dist=mixer::dial(c,"Focus (ft)",a.meters*stride::FEET,0.33,max(33.0,a.meters*stride::FEET),0.01);
+		if abs(dist-a.meters*stride::FEET)>0.0001 { a.meters=clamp(dist/stride::FEET,0.1,2100.0); slide=true; }
+	}
+	desk::row(c,27.0,1); studio::label(c,"",measure(sampled.focus)[..],studio::TEAL);
+	desk::row(c,29.0,2); let _mark=ui::checkbox_label(c,"Focus mark",MARK); let _grid=ui::checkbox_label(c,"Thirds",reel::GRID);
+	desk::heading(c,"Transition",studio::AMBER); desk::row(c,29.0,4);
+	for title,k in director::MODES { if studio::tool(c,"",title,takes::ease(edit::E[who])==k) { let _ok=director::transition(who,k); } }
+	desk::row(c,29.0,2); if studio::tool(c,"eye","Pilot") { reel::GLASS=false; director::prepare(view); }
+	if studio::tool(c,"film","Render") { reel::DIRECT=false; reel::GLASS=false; ui::window_set_scroll(c,0,0); }
+	if changed || slide { clear(); let _ok=edit_key(a,cam,slide); }
+	if PICK { clear(); } assistant(c);
+}
+fn refresh(view edit::Cam) {
+	if GEN==edit::GENERATION && OLD==edit::REVISION { return; } OLD=edit::REVISION; GEN=edit::GENERATION;
+	SPAN=takes::length(); if SPAN<0.001 { SPAN=desk::SPAN; } if !pulling() { PEAK=0.1; WIDE=1.0; }
+	var prev=0.0; var cam=view;
+	for k in POINTS.len {
+		let t=SPAN*k as real/(POINTS.len-1) as real; let ok=takes::lens(cam,t); let s=optics::sample(cam,if ok { t } else { -1.0 },HANDLE,DRAFT);
+		let iris=s.radius*2000.0; if !pulling() { PEAK=max(PEAK,s.focus*1.17); WIDE=max(WIDE,iris*1.17); }
+		POINTS[k]=float2 { s.focus as f32,iris as f32 }; BREAKS[k]=reel::crossed(prev,t); prev=t;
+	}
+}
+fn graph(c ui::Context,view edit::Cam,w int,h int) {
+	refresh(view); let tiny=w<707; let label=if tiny { 91 } else { 141 };
+	studio::layout(c,31.0,[label,33,73,33,0,if tiny { 57 } else { 89 },if tiny { 41 } else { 117 }]);
+	studio::label(c,if tiny { "" } else { "film" },if tiny { "Lens" } else { "Lens curves" },studio::TEXT);
+	if studio::tool(c,"left","",false,"Previous camera key") { move(false); }
+	if studio::tool(c,if desk::RUN { "stop" } else { "play" },if desk::RUN { "Stop" } else { "Play" },false,"Play the sequence   /   Space") { toggle(); }
+	if studio::tool(c,"right","",false,"Next camera key") { move(true); }
+	studio::label(c,"",desk::timecode(desk::NOW)[..],studio::AMBER);
+	if studio::tool(c,"","Loop",desk::LOOP) { desk::LOOP= !desk::LOOP; }
+	let at=where_(); if studio::tool(c,if at>=0 { "check" } else { "plus" },if tiny { "" } else if at>=0 { "On key" } else { "Add key" },false,"Add a camera key at the playhead    /    K") && at<0 { let cam=director::current(view); let _add=edit_key(bind(cam),cam); }
+	if h<105 { return; } desk::row(c,(h-51) as f32,1); let state,r=ui::widget(c); if state==0 || r.w<271.0 { return; }
+	let x=r.x+label as f32+5.0; let y=r.y+25.0; let span=r.w-label as f32-19.0; let ht=r.h-29.0;
+	studio::solid(c,r,3.0,0x0f151e);
+	let mp=gfx::mouse_pos(); let rows=if ht<77.0 { 1 } else { 2 }; let height=ht/rows as f32;
+	var hot= -1; var lane= -1; var nearest=121.0 as f32; let keys=takes::order();
+	if state==1 && !DRAG && HANDLE<0 {
+		for i in keys {
+			let t=takes::time(edit::E[i]); let dx=x+span*(t/SPAN) as f32-mp.x; if abs(dx)>11.0 { continue; }
+			var cam=view; if !takes::lens(cam,t) { continue; } let q=optics::sample(cam,t);
+			for k in rows { let dy=ordinate(q,k,y,height)-mp.y; let d=dx*dx+dy*dy; if d<nearest { nearest=d; hot=i; lane=k; } }
+		}
+		if hot>=0 { studio::TIP.append(if lane==0 { "Drag vertically to pull focus" } else { "Drag vertically to adjust aperture" }); }
+	}
+	if studio::pressed(c,state) {
+		if hot>=0 { var cam=view; if takes::lens(cam,takes::time(edit::E[hot])) { begin_pull(hot,lane,mp.y as real,cam); } }
+		else if mp.x>=x-7.0 { DRAG=true; PREV=desk::NOW; }
+	}
+	pull(mp.y as real,height as real,gfx::mouse_down(1)); if pulling() { refresh(view); }
+	if DRAG {
+		let f=clamp((mp.x-x)/span,0.0,1.0); let t=SPAN*f as real; var close=7.0; var stamp=t;
+		for k in takes::order() { let u=takes::time(edit::E[k]); let delta=abs(u-t)*span as real/SPAN; if delta<close { stamp=u; close=delta; } }
+		seek(stamp); if !gfx::mouse_down(1) { DRAG=false; }
+	}
+	let current=optics::sample(director::current(view),desk::NOW,HANDLE,DRAFT);
+	for k in rows {
+		let top=y+k as f32*height; let panel=studio::box(r.x+1.0,top,label as f32-3.0,height-3.0);
+		studio::solid(c,panel,3.0,if k==0 { 0x132c32 } else { 0x30261e });
+		studio::text(c,studio::box(panel.x,top,panel.w,height*0.5),9.0,if k==0 { "Focus" } else { "Iris" },COLORS[k],13.0);
+		let val=if k==0 { stride::distance(current.focus) } else { str(small(current.radius*2000.0)[..]," mm") };
+		studio::text(c,studio::box(panel.x,top+height*0.5,panel.w,height*0.5),9.0,val[..],studio::TEXT,13.0);
+		studio::solid(c,studio::box(x,top,span,height-3.0),1.0,0x18212d);
+	}
+	let n=clamp(w/89,3,17); for k in n+1 {
+		let px=x+span*k as f32/n as f32; ui::stroke_line(c,px,y-5.0,px,y+ht,1.0,studio::rgb(0x313e4b));
+		if k<n { studio::text(c,studio::box(px,r.y,73.0,19.0),5.0,str(small(SPAN*k as real/n as real)[..],"s")[..],studio::SOFT,11.0); }
+	}
+	for k in rows {
+		var lastx=x; var lasty=y;
+		for p,j in POINTS {
+			let px=x+span*j as f32/(POINTS.len-1) as f32;
+			let v=if k==0 { p.x/PEAK as f32 } else { p.y/WIDE as f32 }; let py=y+height*(k+1) as f32-9.0-(height-17.0)*min(v,1.0);
+			if j>0 && !BREAKS[j] { ui::stroke_line(c,lastx,lasty,px,py,2.0,studio::rgb(COLORS[k])); }
+			lastx=px; lasty=py;
+		}
+	}
+	for i in keys {
+		let t=takes::time(edit::E[i]); let px=x+span*(t/SPAN) as f32;
+		ui::stroke_line(c,px,y-7.0,px,y+ht,1.0,studio::rgb(0x6e7b8c));
+		var cam=view; let _shot=takes::lens(cam,t); let q=optics::sample(cam,t,HANDLE,DRAFT);
+		for k in rows {
+			let py=ordinate(q,k,y,height); if hot==i && lane==k || HANDLE==i && ROW==k { studio::disc(c,px,py,17.0,studio::TEXT); }
+			studio::disc(c,px,py,13.0,0x10151f); studio::disc(c,px,py,if i==at { 11.0 } else { 7.0 },COLORS[k]);
+		}
+	}
+	let cursor=x+span*clamp(desk::NOW/SPAN,0.0,1.0) as f32; ui::stroke_line(c,cursor,y-11.0,cursor,y+ht,1.0,studio::rgb(studio::TEXT)); studio::disc(c,cursor,y-9.0,9.0,studio::TEXT);
+}
+fn overlay(target gfx::Texture,cam edit::Cam,width int,height int,x f32,y f32) {
+	if cam.w<219.0 || cam.h<125.0 || ready() { return; }
+	let q=optics::sample(cam,desk::NOW,HANDLE,DRAFT); let i,j,u=takes::bounds(takes::LENS,desk::NOW); var s=takes::Subject {};
+	if i>=0 { s=takes::subject(edit::E[if u<0.5 { i } else { j }].props[..]); }
+	let p,found=takes::subject_at(s,desk::NOW); var px=x+cam.w*0.5; var py=y+cam.h*0.5;
+	var show=MARK && found && optics::depth(cam,p)>0.1 && abs(q.focus-optics::depth(cam,p))<0.019;
+	if show { let a,b=edit::project(cam,edit::r3(p)); px=x+a as f32; py=y+b as f32; }
+	if PICK { let mp=gfx::mouse_pos(); px=mp.x; py=mp.y; show=true; }
+	var vs TextVtx[>..]=[];
+	if show && px>=x+19.0 && px<=x+cam.w-19.0 && py>=y+19.0 && py<=y+cam.h-19.0 {
+		let col byte[4]=if PICK { [255,193,93,255] } else { [91,255,221,255] };
+		for a in [-1,1] { for b in [-1,1] {
+			let x0=px+a as f32*15.0; let y0=py+b as f32*15.0;
+			sdf_rect(vs,x0-1.0,y0-1.0-(if b>0 { 9.0 } else { 0.0 }),2.0,11.0,col);
+			sdf_rect(vs,x0-1.0-(if a>0 { 9.0 } else { 0.0 }),y0-1.0,11.0,2.0,col);
+		} }
+		sdf_rect(vs,px-1.0,py-1.0,3.0,3.0,col);
+	}
+	let msg=if pulling() { if ROW==0 { str("Focus    /    ",measure(q.focus)[..]) } else { str("Iris    /    f/",small(DRAFT.stop)[..]) } } else if PICK { if HIT.name.len>0 { str(HIT.name[..],"    /    ",stride::distance(DIST)[..],"    /    Click to track") } else { str("Pick a surface    /    Esc to cancel") } } else if q.missing { str("Target lost    /    Fallback") } else if show { str(s.name[..],"    /    ",stride::distance(q.focus)[..]) } else { str("Focus    /    ",stride::distance(q.focus)[..]) };
+	let tw=sdf_text_w(msg[..],13.0); if (PICK || MARK || pulling()) && tw+47.0<cam.w { let by=if y>135.0 { y+cam.h+7.0 } else { y+cam.h-37.0 }; sdf_rect(vs,x+11.0,by,tw+21.0,27.0,[7,15,23,231]); sdf_text(vs,x+21.0,by+7.0,13.0,msg[..],if PICK || q.missing { [255,197,119,255] } else { [99,243,219,255] },1,false); }
+	if vs.len>0 { sdf_draw(target,width,height,vs); }
+}
+```
