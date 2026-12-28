@@ -5,13 +5,16 @@
   <a href="https://amni-scient.com/helium">Website</a> ·
   <a href="#build-and-run">Quick start</a> ·
   <a href="docs/tour.md">Language tour</a> ·
-  <a href="https://amni-scient.com/helium-yacht/">Live demo</a> ·
+  <a href="https://amni-scient.com/helium-yacht/">Yacht</a> ·
+  <a href="https://amni-scient.com/helium-earth/">Helium Earth</a> ·
   <a href="#performance">Benchmarks</a>
 </p>
 
 [![Steer the yacht in a live WebGPU scene rendered by Helium Graphics](https://amni-scient.com/assets/helium-graphics/yacht-live.webp)](https://amni-scient.com/helium-yacht/)
 
 **[Steer the yacht in your browser](https://amni-scient.com/helium-yacht/)** · [See how the renderer works](hc/lib/gfx/README.md#in-the-browser-webgpu)
+
+**[Fly Helium Earth](https://amni-scient.com/helium-earth/)** · [How it was made](docs/helium-earth.md) · [Source](hc/apps/sdfworld/earth.amni)
 
 ## The Helium stack
 
@@ -119,6 +122,18 @@ The [Gold starter guide](https://github.com/Amnibro/gold/blob/main/GOLD.md) cove
 ## Graphics
 
 [Helium Graphics](https://amni-scient.com/helium-graphics) loads glTF assets, shades materials and renders scenes through SDL3 GPU or WebGPU. Its [shader compiler](hc/shaderc.he) translates GLSL into SPIR-V, MSL, HLSL and WGSL. [Helium Play](https://github.com/Amnibro/helium-play) records input and replays game ticks for testing.
+
+### Helium Earth
+
+Pick a view to fly there in your browser. The same renderer draws the curve of the planet and the ledges of the Grand Canyon. Each pixel traces a ray against measured terrain as sharper maps arrive.
+
+| [Orbit](https://amni-scient.com/helium-earth/) | [Grand Canyon](https://amni-scient.com/helium-earth/?p=2) | [Yosemite](https://amni-scient.com/helium-earth/?p=4) |
+| --- | --- | --- |
+| [![Clouds over the Atlantic from orbit](https://amni-scient.com/assets/helium-graphics/earth.webp)](https://amni-scient.com/helium-earth/) | [![Cliff ledges in the Grand Canyon](https://amni-scient.com/assets/helium-graphics/earth-land.webp)](https://amni-scient.com/helium-earth/?p=2) | [![El Capitan above the forest in Yosemite Valley](https://amni-scient.com/assets/helium-graphics/yosemite.webp)](https://amni-scient.com/helium-earth/?p=4) |
+
+[How Helium Earth was made](docs/helium-earth.md) · [Build the web app](docs/helium-earth.md#build-the-web-app) · [Graphics API](hc/lib/gfx/README.md#real-earth)
+
+### Procedural textures
 
 You can also make textures without a graphics device. [Texgen](hc/lib/texgen/) builds a field of heights. [Heightmap](hc/lib/gfx/heightmap.gold) samples across the edges to produce a normal map for lighting. These images come from the [materials example](examples/materials/materials.gold).
 

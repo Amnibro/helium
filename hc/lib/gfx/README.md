@@ -13,6 +13,7 @@ and in NOTICE). It sits on top of `hc/lib/gfx.he` (SDL3 GPU).
 
 | module | what it does |
 | --- | --- |
+| [`sdfworld`, `earth`, `globe`, `flora`](#real-earth) | [Helium Earth](../../../docs/helium-earth.md) streams terrain and imagery, traces rays against the ground and draws nearby vegetation. |
 | `linalg` | vectors, quaternions, TRS compose, 4x4 inverse, look-at / perspective / ortho helpers |
 | `zlib` | inflate (stored, fixed and dynamic Huffman blocks) |
 | `codec_png` | Decodes all PNG color types and bit depths including palette transparency and Adam7. Encodes 8-bit images with one to four channels. |
@@ -5622,17 +5623,19 @@ sdfworld::reset()
 
 ### Real Earth
 
+**[Fly Helium Earth](https://amni-scient.com/helium-earth/)** · [How it was made](../../../docs/helium-earth.md) · [App and tools](../../apps/sdfworld/)
+
 `gfx/earth` and `gfx/globe` put measured data on the same planet. `earth` keeps 32 tile windows around the camera and feeds height and color to the terrain bake. `globe` owns the camera: nine places, flights between them, steering and frame-rate scaling.
 
 - Height: Terrain Tiles (NASA SRTM, USGS 3DEP and other public surveys) from `s3.amazonaws.com/elevation-tiles-prod`.
 - Color: NASA GIBS Blue Marble Next Generation at a distance and Landsat WELD up close.
 - Landsat strips differ in tint. From high up `tint()` in `sdf_world_earth.glsl` matches bright land to Blue Marble, and color blends between detail levels so the change has no edge.
-- Close-up detail: USGS aerial imagery in the United States and EOxCloudless 2016 (Sentinel-2, CC BY 4.0, credit required) elsewhere. The bake keeps the Landsat color and takes only local contrast from these.
+- [`photo()`](shaders/sdf_world_earth.glsl) uses close-up imagery for local contrast. Where [`earth::states`](earth.amni) selects USGS aerial imagery, the shader also blends in aerial color as the camera descends. Elsewhere the detail comes from EOxCloudless 2016 (Sentinel-2, CC BY 4.0, credit required).
 - Ground: `gfx/flora` loads `land.pak`, seven scanned materials with color, normals and occlusion. The shader samples them at 2 m, 16 m, 112 m and (on cliffs) 784 m and multiplies the satellite color by each scan relative to its mean.
 - Trees: `trees.pak` holds six scanned plants from 24 directions, baked offline by `apps/sdfworld/trees`. Each sprite stores normals and depth. The shader uses them to turn the sprite toward the exact view and to shade the crown against itself. Two woven tiles of scanned fir sprigs and leaves (`trees ... needles` and `trees ... leaves`) add detail to foliage up close. `woods()` draws them as instanced billboards after the world pass and tests them against its distance target. `plant()` in `sdf_world_wood.glsl` picks position, species and height for both the billboards and their ground shadows.
 - Clouds: NASA GIBS VIIRS NOAA-20 true color from two days ago.
 - `sdfworld::soft` picks `sdf_world_soft.frag`, which blends height texels by hand for devices without linear filtering of 32-bit float textures.
-- `sdf_world_top.frag` adds the steepest step in each block to its height bound. Without that margin rays skip through sharp cliff rims.
+- [`sdf_world_top.frag`](shaders/sdf_world_top.frag) pads each block's maximum height using the steepest neighboring height change and the sample spacing. This keeps rays from skipping sharp cliff rims.
 
 ```
 earth::ask(out) int
@@ -5644,6 +5647,6 @@ globe::steer(dt, h)
 globe::height() real
 ```
 
-The caller does the network work: `ask` writes the next tile URL and returns its slot, then `give` takes the downloaded bytes. `hc/apps/sdfworld/earth.gold` is the web page (`hcn build --web`). `web::fetch_take` appends to its buffer, so clear the buffer before each call. `hc/test/gfx/earth_look.gold` renders places, flight snapshots or exact coordinates to PNG from a folder of cached tiles.
+The [browser app](../../apps/sdfworld/earth.amni) handles the network. `ask` writes the next URL and returns its job slot, or `-1` when there is no work to dispatch. Pass that slot and the response bytes to `give`. Clear the buffer before each `web::fetch_take` because it appends. The [native inspection tool](../../test/gfx/earth_look.amni) can list tile URLs or render places, flights and coordinates to PNG with a local tile cache.
 
 RX 7800 XT (RADV) at 1920x1080 with full render scale, best frame of 17: 13.9 ms standing among boulders (8.5 ms at 0.77 scale), 8.4 ms at 820 ft, 8.5 ms on the coast, 9.7 ms among the clouds at 16,400 ft, 5.0 ms at 250 mi and 3.3 ms at 3,700 mi. A frame that bakes new terrain levels takes 20 to 39 ms.
