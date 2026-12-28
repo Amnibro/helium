@@ -132,6 +132,7 @@ var spec_occlusion = true;
 var ssr_on = false;
 var lite = false;
 var selective = false;
+var prime_textures=true;
 var sky_gain f32 = 1.0;
 var lit_made = -1;
 var lit_f gfx::Pipeline[>..] = [];
@@ -988,7 +989,7 @@ fn add_probe(pos float3, lo float3, hi float3, fade f32) {
 fn clear_probes() { probes.clear(); probes_dirty = true; }
 fn add_decal(d Decal) int { decals.push(d); decals.len - 1 }
 fn clear_decals() { decals.clear(); }
-fn clear_scene() { items.clear(); cache_key.clear(); item_remap.clear(); batch.clear(); lights.clear(); quads.clear(); decals.clear(); node_ov.clear(); weight_ov.clear(); clear_probes(); clear_instances(); for i in 8 { water_ripples[i] = f4(0.0, 0.0, -99.0, 0.0); } water_ripple_ix = 0; temporal_reset = true; }
+fn clear_scene() { prime_textures=true; items.clear(); cache_key.clear(); item_remap.clear(); batch.clear(); lights.clear(); quads.clear(); decals.clear(); node_ov.clear(); weight_ov.clear(); clear_probes(); clear_instances(); for i in 8 { water_ripples[i] = f4(0.0, 0.0, -99.0, 0.0); } water_ripple_ix = 0; temporal_reset = true; }
 fn recapture() { probes_dirty = true; }
 fn probe_vol(p Probe) f32 { (p.hi.x - p.lo.x) * (p.hi.y - p.lo.y) * (p.hi.z - p.lo.z) }
 fn add_light(pos float3, rgb float3, range f32) { lights.push(Light { pos, range, rgb, 0, .. }); }
@@ -1866,26 +1867,31 @@ fn ext_of(m gltf::Material) ExtU {
 }
 // Textures are created on first use; uploads must happen outside render passes,
 // so every texture the batch will sample is created before the first pass.
+fn warm_material(m gltf::Material) {
+	warm(m.base_tex, true);
+	warm(m.emissive_tex, true);
+	warm(m.mr_tex, false);
+	warm(m.normal_tex, false);
+	warm(m.occlusion_tex, false);
+	ext_need(m.top_base, 1);
+	ext_need(m.top_mr, 0);
+	ext_need(m.top_normal, 0);
+	ext_need(m.detail, 0);
+	for k in 4 { ext_need(m.sp_base[k], 1); ext_need(m.sp_mr[k], 0); ext_need(m.sp_normal[k], 0); }
+	if m.ext {
+		ext_need(m.spec_tex, 0); ext_need(m.spec_c_tex, 1); ext_need(m.coat_tex, 0); ext_need(m.coat_r_tex, 0); ext_need(m.coat_n_tex, 0); ext_need(m.trans_tex, 0); ext_need(m.thick_tex, 0);
+		ext_need(m.aniso_tex, 0); ext_need(m.irid_tex, 0); ext_need(m.irid_t_tex, 0); ext_need(m.sheen_c_tex, 1); ext_need(m.sheen_r_tex, 0); ext_need(m.height_tex, 0);
+	}
+}
 fn warm_textures() {
 	if !capturing { tex_streamed = 0; tex_steps = 0; tex_frame_ns = 0; tex_pending = 0; }
-	for b in batch {
-		let m = bmat(b);
-		warm(m.base_tex, true);
-		warm(m.emissive_tex, true);
-		warm(m.mr_tex, false);
-		warm(m.normal_tex, false);
-		warm(m.occlusion_tex, false);
-		ext_need(m.top_base, 1);
-		ext_need(m.top_mr, 0);
-		ext_need(m.top_normal, 0);
-		ext_need(m.detail, 0);
-		for k in 4 { ext_need(m.sp_base[k], 1); ext_need(m.sp_mr[k], 0); ext_need(m.sp_normal[k], 0); }
-		if m.ext {
-			ext_need(m.spec_tex, 0); ext_need(m.spec_c_tex, 1); ext_need(m.coat_tex, 0); ext_need(m.coat_r_tex, 0); ext_need(m.coat_n_tex, 0); ext_need(m.trans_tex, 0); ext_need(m.thick_tex, 0);
-			ext_need(m.aniso_tex, 0); ext_need(m.irid_tex, 0); ext_need(m.irid_t_tex, 0); ext_need(m.sheen_c_tex, 1); ext_need(m.sheen_r_tex, 0); ext_need(m.height_tex, 0);
-		}
-	}
+	for b in batch { warm_material(bmat(b)); }
 	for d in decals { ext_need(gltf::TexRef { texture: d.base, uv: 0 }, 1); ext_need(gltf::TexRef { texture: d.normal, uv: 0 }, 0); }
+	if prime_textures && selective && !capturing && !gfx::touch_first() && tex_frame_ms<=0.0 && !tex_stream && items.len+instances.len>0 {
+		prime_textures=false;
+		for it,i in items { if it.visible && it.asset>=0 { for j in gltf::assets[it.asset].materials.count { warm_material(item_material(i,j)); } } }
+		for set in instances { if set.visible { for a in [set.asset,set.lod_asset] { if a>=0 { let ms=gltf::assets[a].materials; for j in ms.count { warm_material(gltf::materials[ms.first+j]); } } } } }
+	}
 	stream_update();
 	ext_finish();
 }
