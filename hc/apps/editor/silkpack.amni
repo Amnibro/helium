@@ -1,0 +1,27 @@
+import std;
+import os;
+import gfx;
+import gfx.gltf;
+import gfx.hair;
+import gfx.codec_png;
+import figura.body;
+fn anime() fbody::Shape { var s = fbody::Shape { age: 28.0, height: 1.740, weight: 0.330, muscle: 0.431, build: 0.628, chest: 0.575, firm: 0.620, arms: 1.067, trunk: 0.816, loin: 0.750, nape: 0.929, pate: 1.025, .. }; s.dial[0] = -0.352; s.dial[1] = 0.541; s.dial[2] = -0.383; s.dial[3] = -0.150; s.dial[4] = 0.073; s.dial[5] = -0.255; s.dial[6] = -0.207; s.dial[7] = 0.812; s.dial[9] = 0.111; s.dial[10] = 0.278; s.dial[11] = -0.080; s.dial[12] = 0.027; s.dial[13] = 0.231; s.dial[14] = 1.200; s.dial[15] = 0.647; s.dial[16] = 0.245; s.dial[17] = 0.093; s.dial[19] = 0.624; s.dial[49] = 0.051; s.dial[54] = 0.430; s.dial[56] = 0.101; s.dial[57] = 0.167; s }
+fn main(){
+if arg_count()!=4 { print("silkpack <atelier studio> <muse folder> <kit folder>"); exit(1); }
+var src byte[>..]=[]; var portrait byte[>..]=[]; var kit byte[>..]=[]; arg(1,src); arg(2,portrait); arg(3,kit);
+var buf byte[>..]=[]; if !fbody::load(str(src,"/body.bin")) || !read_file(str(src,"/fit.dat"),buf) || buf.len!=fbody::points*12 { exit(2); }
+gfx::append_as(buf,fbody::sculpt); fbody::eval(anime());
+var data f32[>..]=[]; data.append(fbody::head[..53*3]);
+if fbody::skins!=13380 || fbody::groups[1]!=13378 { exit(3); }
+for v in fbody::skins {
+data.append(fbody::rest[v*3..v*3+3]);
+for j in 4 { data.push(fbody::bone[v*4+j] as f32); }
+data.append(fbody::weight[v*4..v*4+4]);
+}
+for i in fbody::groups[1]*4 { let v=fbody::quads[i]; if v>=fbody::skins { exit(4); } data.push(v as f32); }
+buf.clear(); if !read_file(str(portrait,"/Muse.hair"),buf) || !hair::valid(buf[..]) || hair::u32_at(buf[..],8)!=156519 { exit(5); }
+for strand in 1263 { for j in 16 { let p=hair::point_at(buf[..],strand*124+j*2); data.append([p.x,p.y,p.z]); } }
+let a=gltf::load(str(portrait,"/Muse.glb")); if a<0 || gltf::images.len==0 { exit(7); }
+var px byte[>..]=[]; gltf::need_pixels(0); let im=gltf::images[0]; codec_png::encode(im.width,im.height,4,gltf::image_pixels(0),px); if px.len==0 || !write_file(str(kit,"/muse.png"),px[..]) || !write_file(str(kit,"/silk.bin"),bytes_of(data[..])) { exit(8); }
+print(data.len," samples and ",px.len," texture bytes");
+}

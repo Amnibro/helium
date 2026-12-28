@@ -7,11 +7,13 @@ import math;
 var OUT byte[>..]=[];
 fn put(s const byte[:]) { OUT.append(s); OUT.push(10); }
 fn level(k int,z real,y real) real { if k==1 { y+z*0.13 } else { y } }
+var silk=false;
 fn wing(k int) {
 	let lens=[" dist:3.57 framing:.707,.057,43"," dist:3.77 framing:.717,.237,41"," dist:3.57 framing:.71,.091,43"][k];
+	if silk { put(str("+ model Muse @0,",level(k,25.0,0.03),",25 ^180 person.glb cast:muse player:5.1 jump:5.1 key.1:lead=Muse key.2:lead=Fen key.3:lead=Bram",lens)[..]); } else {
 	put(str("+ model Saffron @0,",level(k,25.0,0.03),",25 ^180 person.glb cast:mara jacket:#913529 hair:#58311e pants:#344353 shoes:#4d3829 gear:0 sheen:.09 player:5.1 jump:5.1 key.1:lead=Saffron key.2:lead=Fen key.3:lead=Bram",lens)[..]);
 	put("+ build Courier @0,0,0 build:satchel ghost rough:.57 tex:leather tile:2.7 >Saffron");
-	put("+ build Cascade @0,0,0 build:ponytail ghost rough:.57 brushed:.43 #58311e >Saffron");
+	put("+ build Cascade @0,0,0 build:ponytail ghost rough:.57 brushed:.43 #58311e >Saffron"); }
 	put(str("+ model Fen @-1.97,",level(k,27.17,0.03),",27.17 ^180 person.glb cast:naomi height:1.67 hair:#211613 jacket:#287475 pants:#2c3637 gloves:0 sheen:.09 wing:-1.97,2.17",lens)[..]);
 	put(str("+ model Bram @1.83,",level(k,27.31,0.03),",27.31 ^180 person.glb cast:kenji jacket:#aa5727 pants:#2d2e31 sheen:.13 wing:1.83,2.31",lens)[..]);
 }
@@ -34,12 +36,12 @@ fn edge(k int) {
 fn trail(k int) {
 	edge(k);
 	put("+ build Tress @0,0,0 *0.71 build:ponytail ghost rough:.57 brushed:.39 #211613 >Fen");
-	for n in ["Saffron","Fen"] { for s in ["Left","Right"] { put(str("+ build ",n,s," @0,0,0 build:outsole ghost rough:.77 #312820 fitting:",s," >",n)[..]); } }
-	let name=["Kestrel Reach","Sunbell Downs","Glassroot Deep"][k]; let ink=["#ffda87","#fff3b3","#8ef7ff"][k];
+	for n in ["Saffron","Fen"] { if silk && n=="Saffron" { continue; } for s in ["Left","Right"] { put(str("+ build ",n,s," @0,0,0 build:outsole ghost rough:.77 #312820 fitting:",s," >",n)[..]); } }
+	let name=if silk {"Silk   /   Sunbell Downs"} else {["Kestrel Reach","Sunbell Downs","Glassroot Deep"][k]}; let ink=["#ffda87","#fff3b3","#8ef7ff"][k];
 	for z,j in [13,0,-13,-27] {
 		let x=if k==2 { ["-1.13","1.03","-1.17",".91"][j] } else { ["-1.31","1.73","-1.41",".91"][j] };
-		put(str("+ sphere Flare",j," @",x,",",level(k,z as real,1.31),",",z," *.31 ",ink," build:gem coat:.79 metal:.73 rough:.13 glow:1.37 spin:0,91,0 bob:.131,2 ghost tag:star touch:\"score+1;fx=magic;sfx=coin;?score>=4;win=",name,"  /  Trail complete;else;kill\"")[..]);
-		put(str("+ fx Dust",j," @",x,",",level(k,z as real,1.17),",",z," fx:magic vemit:33,0,.7,1.3 vshape:2,.77,1.17,.77 vradius:.007,.017,.013,.003 vtint0:3,1.7,.57,1 vtint1:1.7,.73,.13,.57")[..]);
+		put(str("+ sphere Flare",j," @",x,",",level(k,z as real,if silk {0.71} else {1.31}),",",z," *.31 ",ink," build:gem coat:.79 metal:.73 rough:.13 glow:1.37 spin:0,91,0 bob:.131,2 ghost tag:star touch:\"score+1;fx=magic;sfx=coin;?score>=4;win=",name,"  /  Trail complete;else;kill\"")[..]);
+		put(str("+ fx Dust",j," @",x,",",level(k,z as real,if silk {0.57} else {1.17}),",",z," fx:magic vemit:33,0,.7,1.3 vshape:2,.77,1.17,.77 vradius:.007,.017,.013,.003 vtint0:3,1.7,.57,1 vtint1:1.7,.73,.13,.57")[..]);
 		put(str("+ torus Mark",j," @",x,",",level(k,z as real,0.137),",",z," *.79,.17,.79 ",ink," tube:.021 glow:1.71 ghost")[..]);
 	}
 	put("+ text Plate #081724 widget:panel at:0,0 offset:33,29 extent:273,83 opacity:.81 round:7");
@@ -48,7 +50,7 @@ fn trail(k int) {
 	put(str("+ text Count ",ink," widget:pips at:0,100 offset:17,-13 extent:237,5 bar:score,4 round:2 >Plate")[..]);
 	put("+ text Tracker #f1ce85 widget:radar at:100,0 offset:-31,27 extent:119,119 range:31 track:star");
 	put("+ text Roster #081724 widget:panel at:0,100 offset:33,-29 extent:297,37 opacity:.77 round:7");
-	for actor,i in ["Saffron","Fen","Bram"] {
+	for actor,i in [if silk {"Muse"} else {"Saffron"},"Fen","Bram"] {
 		let x=53+95*i;
 		put(str("+ text Line",i," #53eed3 widget:panel at:0,100 offset:",x-37,",0 extent:73,3 round:1 showif:",actor,".leader==1 >Roster")[..]);
 		put(str("+ text Name",i," #ffdd99 widget:label at:0,50 offset:",x-43,",0 extent:87,29 size:13 text:\"",i+1,"   ",actor,"\" >Roster")[..]);
@@ -177,7 +179,8 @@ fn grotto() {
 	put("+ build Heart @0,0,-33 *2.17 build:geode #25ddff glow:3 ghost");
 }
 fn main() {
-	for name,k in ["Kestrel","Sunbell","Glassroot"] {
+	for name,j in ["Kestrel","Sunbell","Glassroot","Silk"] {
+		silk=j==3; let k=if silk {1} else {j};
 		OUT.clear(); if k==0 { coast(); } else if k==1 { downs(); } else { grotto(); } wing(k); trail(k);
 		if !write_file_atomic(str(name,".forge")[..],OUT[..]) { exit(1); }
 	}

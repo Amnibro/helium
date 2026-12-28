@@ -4,6 +4,7 @@ import math;
 import gfx;
 import gfx.scene3d;
 import gfx.linalg;
+import edit.portrait;
 import edit.gait;
 import edit.wake;
 import edit.people;
@@ -17,17 +18,7 @@ import edit.play;
 var W = 1920; var H = 1080;
 var CAM = edit::Cam { eye: float3 { 9.0, 7.0, 14.0 }, target: float3 { 0.0, 0.5, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1280.0, h: 720.0 };
 var SAMPLE=false; var SCENE_NS=0; var SUBMIT_NS=0; var CLEAN=false; var FAST=0; var CEILING=3; var STANDARD real[>..]=[];
-var ANGLE=0;
-fn cast_camera(c edit::Cam&) {
-	let id=play::ME; if id<0 || id>=editview::ROW.len { return; } let k=editview::ROW[id]; let body=people::body_of(id); if k<0 || body<0 { return; }
-	let r=gait::rig(editview::LIVE[k].asset); if r<0 { return; } let g=gait::RIGS[r]; if g.node[17]<0 { return; }
-	let m=s3d::items[k].place; let forward=linalg::unit3(float3 {m.c2.x,0.0,m.c2.z}); let right=float3 {forward.z,0.0,-forward.x}; let up=float3 {0.0,1.0,0.0}; let base=float3 {m.c3.x,m.c3.y,m.c3.z};
-	people::posed(k,body); let head=gait::at(g.node[17]); let face=ANGLE==1;
-	c.target=if face {head-up*0.039} else {base+up*(if ANGLE==2 {0.89} else {0.27})}; if ANGLE==3 { c.target=c.target-forward*0.43; }
-	let d=if face {forward*1.03+right*0.21+up*0.017} else if ANGLE==2 {right*3.51+forward*0.17} else {right*1.91-forward*0.97+up*0.39};
-	c.eye=c.target+d; c.fov_y=if face {0.49} else if ANGLE==2 {0.57} else {0.51}; editview::camera(c); s3d::dof_focus=linalg::length3(d)-(if face {0.079} else {0.0}); s3d::dof_band=if face {0.13} else {0.79};
-}
-fn draw(t gfx::Texture) { let begin=if SAMPLE { time_ns() } else { 0 }; var c = play::CAM; c.w = W as f32; c.h = H as f32; editview::camera(c); editview::sync(-1,-1.0,ANGLE==0); if ANGLE>0 { cast_camera(c); wake::draw(); } if SAMPLE { SCENE_NS+=time_ns()-begin; } if FAST>0 { s3d::ssgi_on=false; } s3d::render(t); if !CLEAN || play::OVER || play::TALK>=0 { play::hud(t, c); } if SAMPLE { SUBMIT_NS+=time_ns()-begin; } }
+fn draw(t gfx::Texture) { let begin=if SAMPLE { time_ns() } else { 0 }; var c = play::CAM; c.w = W as f32; c.h = H as f32; editview::camera(c); editview::sync(-1,-1.0,portrait::ANGLE==0); if portrait::ANGLE>0 { portrait::cast_camera(c); wake::draw(); } if SAMPLE { SCENE_NS+=time_ns()-begin; } if FAST>0 { s3d::ssgi_on=false; } portrait::render(t); if !CLEAN || play::OVER || play::TALK>=0 { play::hud(t, c); } if SAMPLE { SUBMIT_NS+=time_ns()-begin; } }
 fn aims() bool { let m = play::mode(); m == "follow" || m == "first" }
 fn setting(key const byte[:],fallback int) int { var value byte[>..]=[]; if !env(key,value) { return fallback; } let n,ok=parse_int(value[..]); if ok { n } else { fallback } }
 fn next_frame(deadline int) int {
@@ -74,18 +65,18 @@ fn main() {
 	var exe byte[>..] = []; if arg_count() > 0 { arg(0, exe); } var dir = edit::folder(exe[..]); var path byte[>..] = []; if arg_count() > 1 { arg(1, path); } else { path.append(str(dir[..], "/scene.forge")); if file_mtime(path[..]) < 0 { path.clear(); path.append("scene.forge"); } }
 	var name = edit::leaf(exe[..]); var shot byte[>..] = []; let headless = env("FORGE_SHOT", shot); let test=clamp(setting("FORGE_TRIAL",0),0,9700); let profile=clamp(setting("FORGE_FAST",if !headless && (name[..]=="Wayfinder" || name[..]=="Wayfinder.exe") { 3 } else { 0 }),0,3); H=clamp(setting("FORGE_HEIGHT",if profile==3 { H } else { 720 }),270,2170); W=H*16/9; if headless { if !gfx::open_headless(64, 64) { print("game: no GPU device"); exit(1); } play::SHUT = true; } else if !gfx::open(if name.len > 0 && !contains(name[..], ".") { name[..] } else { "Game" }, W, H) { print("game: cannot open a window: ", gfx::error()[..]); exit(1); }
 	if arg_count() > 2 { var k byte[>..] = []; arg(2, k); editview::KIT = k[..min(k.len, 240)]; } editview::BASE.clear(); var base = edit::folder(path[..]); editview::BASE.append(base[..]); editview::sky(); let _f = sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf")); if _f && profile==3 { var warm TextVtx[>..]=[]; sdf_text(warm,0.0,0.0,57.0,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 /!",[255,255,255,255],1,false); } if !lang::load_file(path[..]) { print("game: cannot read ", path[..], " ", lang::ERR[..]); exit(1); }
-	tier::AUTO = !headless; tier::SLOW_MS = 21.0; if file_mtime("forge.web") >= 0 { editview::TOP = 2; editview::QUALITY = 2; } ANGLE=clamp(setting("FORGE_CAST",0),0,3); CLEAN=setting("FORGE_CLEAN",0)>0; CEILING=min(editview::TOP,clamp(setting("FORGE_QUALITY",editview::TOP),0,3)); tier::tune_load(); let limit=tier::value("px",CEILING); pace(profile,limit); play::start(CAM, path[..]);
+	tier::AUTO = !headless; tier::SLOW_MS = 21.0; if file_mtime("forge.web") >= 0 { editview::TOP = 2; editview::QUALITY = 2; } portrait::TURN=setting("FORGE_TURN",0) as real*0.017453292519943295; portrait::STRANDS=clamp(setting("FORGE_FIBERS",4),0,31); portrait::ANGLE=clamp(setting("FORGE_CAST",if ends_with(path[..],"Silk.forge") {1} else {0}),0,3); CLEAN=setting("FORGE_CLEAN",0)>0; CEILING=min(editview::TOP,clamp(setting("FORGE_QUALITY",editview::TOP),0,3)); tier::tune_load(); let limit=tier::value("px",CEILING); pace(profile,limit); play::start(CAM, path[..]);
 	if headless { let t = gfx::render_target(W, H, gfx::RGBA8); if test>0 { trial(t,test); } else { for _k in 30 { play::step(0.033); draw(t); gfx::flush(); } } let _p = gfx::save_png(t, shot[..]); print("game: picture saved to ", shot[..]); }
 	else {
 		var loose=play::free(); if aims() && !loose { let _r=gfx::set_mouse_relative(true); } var last=time_ns(); var due=0;
 		while gfx::frame() {
 			due=if FAST==3 { next_frame(due) } else { 0 }; let n = time_ns(); let dt = min((n - last) as real * 1.0e-9, 0.1); last = n; if gfx::SW != W || gfx::SH != H { W = gfx::SW; H = gfx::SH; pace(FAST,limit); }
 			if gfx::key_pressed("Escape") { if gfx::mouse_relative() { let _r = gfx::set_mouse_relative(false); } else { break; } } else if gfx::mouse_pressed(1) && aims() && !loose && !gfx::mouse_relative() { let _r = gfx::set_mouse_relative(true); }
-			if gfx::key_pressed("F4") { ANGLE=(ANGLE+1)%4; editview::camera_cut(); }
+			if gfx::key_pressed("F4") { portrait::next(); }
 			if gfx::key_pressed("F9") { CLEAN=!CLEAN; }
 			let preset=if gfx::key_pressed("F7") { 3 } else if gfx::key_pressed("F8") { 2 } else if gfx::key_pressed("F10") { 1 } else { 0 }; if preset>0 { pace(if FAST==preset { 0 } else { preset },limit); play::say(if FAST==3 { "Native 60" } else if FAST==2 { "Sprint mode" } else if FAST==1 { "Performance mode" } else { "Standard quality" }); }
 			play::poll(W,H); play::step(dt); if play::free() != loose { loose = play::free(); let _r = gfx::set_mouse_relative(!loose && aims()); } draw(gfx::screen());
 		}
 	}
-	play::stop(); editview::reset(); gfx::close();
+	portrait::close(); play::stop(); editview::reset(); gfx::close();
 }

@@ -23,7 +23,7 @@ var failures=0;
 fn check(ok bool,name const byte[:]) { if !ok { failures+=1; } print(if ok { "PASS " } else { "FAIL " },name); }
 fn expression(k int,id int) {
 	let asset=editview::LIVE[k].asset; let ps=gltf::meshes[gltf::assets[asset].meshes.first].prims; var face=false; var gaze=false;
-	for j in ps.count { let p=gltf::prims[ps.first+j]; let name=gltf::text_of(gltf::materials[p.material].name); if name=="skin_scan" { face=p.targets>=6; } if name=="eyes_scan" { gaze=p.targets>=8; } }
+	for j in ps.count { let p=gltf::prims[ps.first+j]; let name=gltf::text_of(gltf::materials[p.material].name); if name=="skin_scan" || name=="muse" { face=p.targets>=6; } if name=="eyes_scan" || name=="iris_silk" { gaze=p.targets>=8; } }
 	check(face && gaze,"face and eye channels on this rig");
 	var state=people::Breath {}; var peak=[0.0;8]; var low=[1.0;8]; var blinks=0; var shut=false;
 	for tick in 571 {
@@ -54,14 +54,15 @@ fn mane_test(k int) {
 }
 fn feet(name const byte[:]) {
 	let i=edit::find_name(name); let id=edit::E[i].id; let k=editview::ROW[id]; let b=people::body_of(id); let index=gait::rig(editview::LIVE[k].asset); check(b>=0 && index>=0,name); if index<0 || b<0 { return; }
-	expression(k,id); let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; check(abs(stride/speed-88.0/120.0)<0.017,"cadence follows the captured run");
+	expression(k,id); let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; var high=0.0; var low=1.0; var breath=people::Breath {}; check(abs(stride/speed-88.0/120.0)<0.017,"cadence follows the captured run");
 	for side in 2 {
 		rise=0.0; var least=179.0; var most=0.0; var change=0.0; var previous=0.0; var first=float3 {0.0,0.0,0.0}; var last=float3 {0.0,0.0,0.0};
 		for step in 241 {
 			let x=step as real/240.0; let phase=x+side as real*0.5;
 			let _h,knee,_t=gait::sprint(g,side,x,speed); let flex=knee-(g.calf[side]-g.bow[side])*57.29577951308232;
 			least=min(least,flex); most=max(most,flex); if step>0 { change=max(change,abs(flex-previous)); } previous=flex;
-			s3d::node_ov.clear(); gait::pose(k,index,id,phase,speed,0.0,1.7); footing::landing(k,index,speed,phase,0.0); people::posed(k,b); let at=gait::at(g.node[5+side]); let p=s3d::items[k].place;
+			s3d::node_ov.clear(); gait::pose(k,index,id,phase,speed,0.0,1.7); footing::landing(k,index,speed,phase,0.0); if name=="Muse" { people::blink(k,editview::LIVE[k].asset,id,phase,1.0/317.0,speed,0.0,breath,phase); for w in s3d::weight_ov { if w.item==k && w.k==11 { high=max(high,w.w as real); low=min(low,w.w as real); } } }
+			people::posed(k,b); let at=gait::at(g.node[5+side]); let p=s3d::items[k].place;
 			let f=at+float3 {p.c2.x,p.c2.y,p.c2.z}*(x*stride) as f32;
 			if step==0 { first=f; } else { jump=max(jump,gait::mag(f-last)); } last=f;
 			if x<=hold*0.7 { slide=max(slide,gait::mag(f-first)); } if (f.y-first.y) as real>rise { rise=(f.y-first.y) as real; peak=x; }
@@ -69,6 +70,7 @@ fn feet(name const byte[:]) {
 		print("knee degrees ",least," to ",most," peak step ",change); check(least>7.0 && most>99.0 && change<7.0,"flexion stays continuous through knee extension");
 		print("heel peak ",side," phase ",peak); check(abs(peak-(if side==0 {50.0} else {48.0})/88.0)<0.039,"heel peaks on the captured recovery beat");
 	}
+	if name=="Muse" { print("hem range ",low," to ",high); check(high>0.41 && high<=1.0 && low<0.1,"hem lifts with ankle recovery and falls through foot strike"); }
 	print(name," drift mm ",slide*1000.0," heel rise m ",rise," peak displacement mm ",jump*1000.0);
 	check(slide<0.007,"loaded ankle stays planted"); check(jump<0.051,"continuous swing through impact"); check(rise>0.23 && rise<0.77,"heel recovers during flight");
 }
@@ -111,6 +113,23 @@ fn main() {
 	check(gfx::open_headless(77,77),"headless device"); spray(); play::SHUT=true; editview::sky(); editview::size(1280,720);
 	let cam=edit::Cam { eye:float3 { 0.0,1.7,29.0 },target:float3 { 0.0,1.3,25.0 },up:float3 { 0.0,1.0,0.0 },w:1280.0,h:720.0,fov_y:0.9 };
 	for entry in gallery::SCENES {
+		if entry.key=="Silk" {
+			check(lang::load_text(entry.source),"load the Muse run"); play::start(cam,entry.key); for j in 17 { play::step(play::STEP); }
+			editview::camera(play::CAM); editview::sync(); let id=play::ME; let body=people::body_of(id);
+			check(body>=0 && people::BASES[people::BODIES[body].base].file[..]=="silk.bin","Muse uses the fitted skeleton");
+			if body>=0 {
+				let a=gltf::assets[people::BODIES[body].asset]; let mesh=gltf::meshes[a.meshes.first]; var valid=true; var coat=false; var eye=false; var skirt=false; var hair=false;
+				for j in mesh.prims.count {
+					let p=gltf::prims[mesh.prims.first+j]; let m=gltf::materials[p.material]; let n=gltf::text_of(m.name);
+					if n=="high_knit" { coat=p.skinned; } if n=="iris_silk" { eye=m.shading==2 && m.base_tex.texture>=0; }
+					if n=="silk" { skirt=p.targets>=12; } if n=="waves" { hair=p.skinned && m.shading==7; }
+					for i in p.icount { if gltf::indices[p.ifirst+i] as int>=p.vcount { valid=false; } }
+					for i in p.vcount { let o=(p.vfirst+i)*gltf::VERTEX_FLOATS; var w f32=0.0; for k in 4 { w+=gltf::verts[o+gltf::AT_WEIGHT+k]; } if abs(w-1.0)>0.001 { valid=false; } }
+				}
+				check(valid,"all Muse draw indices and skin weights are valid"); check(coat && eye && skirt && hair,"high collar, cornea, skirt and waves"); feet("Muse");
+			}
+			play::stop(); editview::reset(); continue;
+		}
 		if entry.key!="Kestrel" && entry.key!="Sunbell" && entry.key!="Glassroot" { continue; }
 		check(lang::load_text(entry.source),entry.title); play::start(cam,entry.key); for j in 17 { play::step(play::STEP); }
 		let id=play::ME; print("start ",entry.key," at ",play::MV.pos.y); check(id>=0 && play::MV.grounded,"ready to run");
