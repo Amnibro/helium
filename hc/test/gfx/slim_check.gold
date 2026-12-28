@@ -35,6 +35,14 @@ fn main() {
 	check("slim and full pictures match", most <= 3.0 && mean < 0.07, most, mean);
 	s3d::place(left, gfx::translate(float3 { -0.3, 1.7, 0.0 })); let moved = shot(); let jump, drift = apart(full[..], moved[..]);
 	check("a moved ball changes the picture", jump > 31.0, jump, drift);
+	s3d::sun = s3d::Sun { to_sun: linalg::unit3(float3 { 0.5, 0.8, 0.4 }), rgb: float3 { 3.0, 3.0, 3.0 }, shadows: true, shadow_far: 9.0, map_size: 1024, .. };
+	let rig = gltf::load_bytes(embed_file("fixtures/scene.glb"), ""); let ms = gltf::assets[rig].materials; for k in ms.count { gltf::materials[ms.first + k].alpha_mode = gltf::ALPHA_OPAQUE; }
+	let strip = s3d::add(rig); let one = float3 { 1.0, 1.0, 1.0 };
+	s3d::place(strip, gfx::translate(float3 { 0.0, 0.0, 1.0 })); let near0 = shot(); s3d::skin_reach = 2.0; let near2 = shot(); let same, _s = apart(near0[..], near2[..]);
+	check("a character in range keeps its shadow", same == 0.0, same, 0.0);
+	s3d::place(strip, gfx::translate(float3 { 0.0, 0.0, -40.0 })); s3d::set_node(strip, gltf::find_node(rig, "root"), float3 { 0.0, 0.0, 41.0 }, linalg::quat_identity(), one);
+	let away2 = shot(); s3d::skin_reach = 0.0; let away0 = shot(); let lost, thin = apart(away0[..], away2[..]);
+	check("a character out of range skips its shadow", lost > 17.0, lost, thin);
 	print(if bad == 0 { "slim: ok" } else { "slim: FAILED" });
 }
 ```
