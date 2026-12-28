@@ -25,13 +25,32 @@ Launch without a scene path for the library. Click the Forge logo or press **Ctr
 Open [Kestrel Reach](Kestrel.forge), [Sunbell Downs](Sunbell.forge) or [Glassroot Deep](Glassroot.forge) and press **F5**. You can also search Samples for `tropical coast`, `sunbell meadow` or `crystal cave`. Each course has four sunstones. Follow the radar and pass through a stone to collect it. **Enter** restarts after a win.
 
 - Move with **WASD**, look with the mouse, hold **Shift** to sprint and press **Space** to jump. Press **1**, **2** or **3** on the ground to lead as Saffron, Fen or Bram. The underline on the roster follows the active runner.
-- In the standalone player press **F10** to switch between standard resolution and performance mode. Performance mode limits the 3D view to the pixel count of 1280 × 720 and keeps the interface at window resolution. Start in this mode with `FORGE_FAST=1 ./Wayfinder Glassroot.forge`. A custom `HELIUM_GFX_TUNE` pixel limit takes precedence.
+- In the standalone player **F9** hides the HUD for a clean view. Press **F9** again to bring it back. Dialogue and results still appear. Set `FORGE_CLEAN=1` for the same view in a capture. Use `FORGE_HEIGHT=1080 ./Wayfinder` to open a 1920 × 1080 window. Press **F10** to switch between standard quality and performance mode. Performance mode caps quality at 2 and the 3D view at the pixel count of 1280 × 720. The HUD stays at window resolution. Reflections and focus stay active while screen-space bounce light is disabled. Start in this mode with `FORGE_FAST=1 ./Wayfinder Glassroot.forge`. A custom `HELIUM_GFX_TUNE` pixel limit takes precedence.
 - Each companion uses `wing:side,back,speed` in the leader's facing direction. The first two values are lateral and trailing offsets in meters. A negative trailing value puts the companion ahead. The optional last value is the maximum catch-up speed in meters per second. The previous leader curves around the new leader during a handoff. Nearby runners leave each other space. Use these companions on open ground. They sample floor height and can cross walls or steep ledges.
-- Give each runner a unique name. Bind an action such as `key.2:lead=Fen` to hand control to a nearby companion. Test `Fen.leader==1` to show the selected runner. The follow camera accepts `framing:height,pitch` with target height as a fraction of the character and initial pitch in radians.
+- Give each runner a unique name. Bind an action such as `key.2:lead=Fen` to hand control to a nearby companion. Test `Fen.leader==1` to show the selected runner. The follow camera accepts `framing:height,pitch,fov` with target height as a fraction of the character, initial pitch in radians and optional vertical field of view in degrees.
 - **Build** shapes include `build:palm`, `build:geode` and `build:daybreak`. Parent a `build:satchel ghost` to a cast member to mount it between the shoulders. The shoulder pose comes from the live skeleton.
 - The running cycle uses speed, leg length and two-bone inverse kinematics to hold the ankle through the loaded part of a step. Authored contacts still use the Rig workspace. Exact planting during pivots, on uneven terrain and on moving surfaces requires additional work.
 
 The Gold scene generator is [trails.gold](trails.gold). It writes all three levels into its working folder. Use a separate folder to preserve edits. The standalone player supports a headless run with `FORGE_SHOT=finish.png FORGE_TRIAL=735 FORGE_COURSE=1 FORGE_RELAY=1 ./Wayfinder Kestrel.forge`. This replays a steering test with two companions and three changes of leader. The report excludes level loading and the first 47 warmup frames. It includes the simulation, rendering, HUD and GPU completion. Test without recording for timing. Set `FORGE_HEIGHT=1080` for full HD. For a capture, point `FORGE_FRAMES` at an empty folder. The player saves one PNG per 60 Hz simulation step. `FORGE_SKIP` and `FORGE_EVERY` adjust the capture range and sampling interval.
+
+### Lighting the trails
+
+Kestrel Reach uses sunrise over shallow water. Sunbell Downs uses raking afternoon light through the trees. Glassroot Deep uses a combination of skylight, pools and local sources inside the cavern. The same materials and lens settings work in play mode and the editor. Use the following properties in the level text.
+
+| Property | Effect |
+|---|---|
+| `north:-49 sunlight:5.7` | Rotate the sun path and the sky lighting together in degrees. Set the light intensity independently of the time of day. |
+| `fog:.003,.05,177 mist:.47,.57,.73 shafts:1.3,.57,.37` | Set fog density, falloff and distance. Choose a linear RGB ambient color, sun scattering strength, directionality and noise. |
+| `ao:1 occlusion:.83,1.71 contact:.17 grounding:.89` | Tune ambient occlusion radius and strength, short sun shadows and contact shading under the feet of the player and companions. Ankle position and lift drive the contact marks. The marks fade as each foot rises. |
+| `ssgi:1 indirect:1.3,7` | Set the amount and reach of screen-space bounce light. Disable `gi` when using this option. Quality 2 traces fewer rays than quality 3. |
+| `ssr:1 reflection:33,.57,.13` | Set the trace distance, roughness cutoff and surface thickness for screen-space reflections. Reflected objects can disappear at the frame edge or behind another object. |
+| `wet:.27 pools:.17,1.33,.09` | Set dampness, puddle coverage, patch size and ripple strength. |
+| `subjectfocus:1.17,1.19,.47` | Focus at the viewport aim point. In follow mode the aim point follows the runner. The values set the f-stop, extra sharp distance behind the target in meters and bokeh brightness. Camera sequences keep their own lens controls. Set the first value to zero to restore world depth of field. |
+| `caustics:1.3` | Enable light patterns below the water surface at quality 2 and up. |
+
+On a water actor with `waves`, use `absorb:.77,.19,.13` for red, green and blue attenuation per meter and `scatterrgb:.013,.177,.231` for the color returned from deep water. Use `swell:1.43,.073,1` for wave frequency, amplitude and speed. `foam:.77,.43` controls shore foam and whitecaps independently.
+
+For detail on a flat path place `+ build Border @0,0,0 build:meadow ghost seed:7`. The generated section is about 23 ft (7 m) long. The `meadow`, `strand` and `talus` variants use different stones, grass and flowers. Rotate and move them to follow the ground. The seed controls the arrangement. These decorative meshes do not conform to arbitrary slopes.
 
 ### Protecting work
 

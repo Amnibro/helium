@@ -320,52 +320,103 @@ fn finish(ms const gltf::Material[:]) int {
 	let a = shapes::finish_groups(V0, i0, lo, hi, keep[..], counts[..]); var h = Hull { asset: a, main: on_, vs: [], ix: [] }; h.vs.append(HV); h.ix.append(HI); HULLS.push(copy(h)); a
 }
 fn hull(a int) int { for k in HULLS.len { if HULLS[k].asset == a { return k; } } -1 }
+fn shingle(center double3,r real,h real,tone double3) {
+	let cap=vert(center+d3(0.13*r,h,-0.17*r),d3(0.0,1.0,0.0),0.33,0.41,d3(1.0,0.0,0.0),tone);
+	let skew=grow::range(0.47,1.13); let az=grow::range(0.0,3.1);
+	for k in 7 {
+		let a=k as real*0.8975979010256552; let u=d3(cos(a),0.0,sin(a)); let w=grow::range(0.77,1.13)*r;
+		let axis=d3(u.x*cos(az)-u.z*skew*sin(az),0.0,u.x*sin(az)+u.z*skew*cos(az)); let tangent=grow::unit(d3(-axis.z,0.0,axis.x));
+		let p=center+axis*w; let v=grow::range(0.27,0.79);
+		let _a=vert(p+d3(0.0,v*h,0.0),grow::unit(axis+d3(0.0,0.77,0.0)),p.x,p.z,tangent,tone*grow::range(0.73,1.13));
+		let _b=vert(p+axis*r*0.13-d3(0.0,h*0.77,0.0),grow::unit(axis),p.x,p.z+0.07,tangent,tone*0.31);
+	}
+	for k in 7 { let a=cap+1+(k*2) as u32; let b=cap+1+((k+1)%7*2) as u32; tri(STONE,cap,a,b,center); quad(STONE,a,a+1,b+1,b,center); }
+}
+fn spear(p double3,angle real,width real,height real,bend real,tint double3) {
+	let tangent=d3(cos(angle),0.0,sin(angle)); let tip=d3(-tangent.z,0.0,tangent.x); let up=d3(0.0,1.0,0.0); let w=tangent*width; let mid=p+up*(height*0.59)+tip*(bend*0.23); let end=p+up*height+tip*bend;
+	let n=grow::unit(up*0.57-tip*0.51); let m=grow::unit(up*0.93-tip*0.33); let a=vert(p-w,n,0.0,0.0,tangent,tint*0.19);
+	let _b=vert(p+w,n,1.0,0.0,tangent,tint*0.19); let _c=vert(mid+w*0.71,m,1.0,0.57,tangent,tint); let _d=vert(mid-w*0.71,m,0.0,0.57,tangent,tint); let _e=vert(end,up,0.5,1.0,tangent,tint*1.53);
+	quad(LEAF,a,a+1,a+2,a+3,p+tip); tri(LEAF,a+2,a+3,a+4,p+tip);
+}
+fn verge(kind int) {
+	let meadow=kind==1; let cave=kind==2;
+	for _j in if cave { 177 } else { 119 } {
+		let side=if grow::rnd()<0.5 { -1.0 } else { 1.0 }; let v=grow::rnd(); let z=grow::range(-3.57,3.57); let x=side*(1.0-v*v)*(if !meadow && side>0.0 { if cave { 2.87 } else { 2.57 } } else { 3.77 });
+		let r=grow::range(0.011,0.053)+pow(abs(x)*0.27,7.0)*grow::range(0.0,if cave { 0.31 } else { 0.17 });
+		let tone=shade(0.51)*(if cave { d3(0.37,0.51,0.71) } else if meadow { d3(0.71,0.59,0.43) } else { d3(1.17,1.13,0.97) });
+		shingle(d3(x,-0.003,z),r,r*grow::range(0.27,0.87),tone);
+	}
+	if cave { return; }
+	for _j in if meadow { 293 } else { 77 } {
+		let s=if !meadow || grow::rnd()<0.5 { -1.0 } else { 1.0 }; let z=grow::range(-3.53,3.53); let drift=0.39*sin(z*0.9+s*SEED)+0.17*sin(z*2.73+SEED); let x=s*grow::range((if meadow { 1.93 } else { 2.97 })+drift,4.51); let p=d3(x,-0.037,z);
+		let h=grow::range(0.17,0.57)*clamp(abs(x)-1.77-drift,0.31,1.0)*(0.87+drift*0.57);
+		let tint=if meadow && grow::rnd()<0.31 { d3(0.73,0.51,0.13) } else { d3(0.21,0.37,0.071)*grow::range(0.57,1.57) };
+		for _k in 11 { let a=grow::range(0.0,7.0); spear(p+d3(cos(a),0.0,sin(a))*0.053,a,if meadow { 0.011 } else { 0.021 },h*grow::range(0.57,1.33),h*grow::range(0.23,1.17),tint); }
+		if meadow && grow::rnd()<0.39 {
+			let top=p+d3(0.037,h*1.31,0.0); rod(LEAF,p,top,0.005,0.003,3,d3(0.13,0.27,0.037)); let petal=if grow::rnd()<0.27 { d3(0.91,0.23,0.037) } else { d3(1.3,1.11,0.87) };
+			for k in 7 { spear(top,k as real*0.8975979010256552,0.017,0.023,0.053,petal); }
+		}
+	}
+}
 fn plume(origin double3,az real,slope real,len real) {
 	let u=d3(cos(az),0.0,sin(az)); let v=d3(-u.z,0.0,u.x); let up=d3(0.0,1.0,0.0); var prev=origin;
-	let hue=d3(grow::range(0.17,0.43),grow::range(0.41,0.77),grow::range(0.03,0.13)); let curl=grow::range(0.49,0.83);
-	for j in 23 {
-		let t=(j+1) as real/23.0; let p=origin+(u*t+up*(slope*t-curl*t*t))*len;
-		if j%3==1 || j==22 { rod(PAINT,prev,p,0.033*(1.17-t),0.027*(1.17-t),5,hue); prev=p; }
+	let hue=d3(grow::range(0.057,0.19),grow::range(0.17,0.37),grow::range(0.033,0.087)); let curl=grow::range(0.49,0.83);
+	for j in 37 {
+		let t=(j+1) as real/37.0; let p=origin+(u*t+up*(slope*t-curl*t*t))*len;
+		if j%3==1 || j+1==37 { rod(PAINT,prev,p,0.033*(1.17-t),0.027*(1.17-t),5,hue); prev=p; }
 		if j<2 { continue; }
 		let w=len*(0.057+0.149*sin(3.141592653589793*t)); let axis=grow::unit(u+up*(slope-2.0*curl*t));
 		for sign in [-1.0,1.0] {
-			let dir=(v*sign+axis*(0.37+t)-up*grow::range(0.37,0.87))*w; let light=hue*grow::range(0.73,1.37); let a=P.len as u32; let n=grow::unit(up*0.77+v*(sign*0.57)-u*(slope-2.0*curl*t)); let edge=axis*(len*0.03);
+			let dir=(v*sign+axis*(0.37+t)-up*grow::range(0.37,0.87))*w; let light=hue*grow::range(0.73,1.37); let a=P.len as u32; let n=grow::unit(up*0.77+v*(sign*0.57)-u*(slope-2.0*curl*t)); let edge=axis*(len*0.017);
 			let _a=vert(p-edge,n,0.0,0.0,axis,light); let _b=vert(p+edge,n,1.0,0.0,axis,light); let _c=vert(p+dir*0.57+edge-up*(w*0.07),n,1.0,0.5,axis,light); let _d=vert(p+dir-up*(w*0.3),n,0.5,1.0,axis,light*1.3); let _e=vert(p+dir*0.57-edge-up*(w*0.07),n,0.0,0.5,axis,light);
-			for side in [-1.0,1.0] { let mid=p+n*side; quad(PAINT,a,a+1,a+2,a+4,mid); tri(PAINT,a+2,a+3,a+4,mid); }
+			let mid=p-n; quad(LEAF,a,a+1,a+2,a+4,mid); tri(LEAF,a+2,a+3,a+4,mid);
 		}
 	}
 }
 fn palm() {
 	var p=d3(0.0,-0.37,0.0);
-	for j in 29 { let t=(j+1) as real/29.0; let b=d3(1.71*t*t,7.7*t,0.33*sin(t*3.1)); let r=0.23-0.11*t+0.13*exp(-17.0*t); rod(BEAM,p,b,r*1.17,r,9,shade(0.17)); p=b; }
-	for j in 17 { plume(p,j as real*2.39997,0.13+j as real*0.085,grow::range(2.77,3.73)); }
+	for j in 29 { let t=(j+1) as real/29.0; let b=d3((1.39+0.77*sin(SEED))*t*t,7.7*t,0.33*sin(t*3.1)); let r=0.23-0.11*t+0.13*exp(-17.0*t); rod(BEAM,p,b,r*1.09,r,13,d3(0.77,0.91,1.1)*shade(0.23)); p=b; }
+	for j in 19 { plume(p,j as real*2.39997+grow::range(-0.17,0.17),grow::range(-0.13,0.31)+j as real*0.077,grow::range(2.31,3.97)); }
 	for j in 7 { let pos=p+d3(cos(j as real)*0.21,-0.27,sin(j as real)*0.21); rod(PAINT,pos,pos+d3(0.0,0.31,0.0),0.119,0.079,7,d3(0.57,0.33,0.05)); }
 }
 fn geode(f const Frame&) {
-	for j in 13 {
-		let a=2.39997*j as real; let d=j as real/13.0; let r=grow::range(0.15,0.35)*(1.0-d*0.53); let h=(1.0-d*0.73)*grow::range(1.71,3.17);
-		let g=turned(f,d3(d*cos(a),-0.13,d*sin(a)),d3(sin(a),0.0,-cos(a)),d*55.0);
-		let tint=d3(grow::range(0.19,0.93),grow::range(0.33,1.17),1.0);
-		facet(PAINT,g,[double2 {r*0.71,0.0},double2 {r,h*0.75},double2 {r*0.83,h*0.81},double2 {0.001,h}],5,tint);
+	for j in 23 {
+		let a=2.39997*j as real; let d=j as real/23.0; let r=grow::range(0.13,0.33)*(1.0-d*0.59); let h=(1.0-d*0.87)*grow::range(1.31,3.17);
+		let g=turned(f,d3(d*cos(a),-0.11,d*sin(a)),d3(sin(a),0.0,-cos(a)),grow::range(3.0,17.0)+d*47.0);
+		let tint=d3(grow::range(0.19,0.91),grow::range(0.41,1.17),1.0);
+		let neck=h*grow::range(0.71,0.87); let tip=neck+(h-neck)*0.33;
+		facet(PAINT,g,[double2 {r*0.77,0.0},double2 {r*0.93,h*0.19},double2 {r,neck},double2 {r*0.87,tip},double2 {r*0.13,h},double2 {0.001,h+r*0.13}],7,tint);
+		if j<13 {
+			for k in 7 {
+				let angle=k as real*0.8975979010256552; let dir=d3(cos(angle),0.0,sin(angle)); let up=d3(0.0,1.0,0.0); let b=on(g,dir*r+up*neck); let c=on(g,dir*r*0.87+up*tip);
+				let streak=if k%3==1 { d3(0.37,0.73,0.97) } else { d3(0.37,0.57,0.73) };
+				let start=on(g,dir*r*0.97+up*(neck*grow::range(0.07,0.77)));
+				rod(CHROME,start,b,0.001,r*0.031,3,streak); rod(CHROME,b,c,r*0.031,r*0.019,3,streak); rod(CHROME,c,on(g,dir*r*0.13+up*h),r*0.019,0.001,3,streak);
+			}
+			for _i in 7 { let q=grow::range(0.27,0.97); let height=q*neck; let rad=r*(0.93+0.077*q); facet(CHROME,g,[double2 {rad,height},double2 {rad+0.003,height+0.003}],7,tint*0.53); }
+		}
+		shingle(g.o+d3(0.0,0.11,0.0),r*1.3,r*grow::range(0.71,1.3),d3(0.33,0.37,0.53));
 	}
 }
 fn daybreak(f const Frame&) {
-	let brass=d3(1.0,0.57,0.13); let up=d3(0.0,1.0,0.0); let front=d3(0.0,0.0,1.0);
+	let brass=d3(0.73,0.43,0.17); let up=d3(0.0,1.0,0.0); let front=d3(0.0,0.0,1.0);
 	for sign in [-1.0,1.0] {
 		let o=d3(sign*4.3,0.0,0.0);
 		for j in 7 { let y=j as real*0.73; let r=if j==0 || j==5 { 1.13 } else { 0.93 }; box(STONE,f,o+up*(y-0.37),d3(r,0.357,r),0.057,shade(0.23)); }
 		for y in [0.19,0.37,2.9,3.83,3.97] { box(PAINT,f,o+up*y,d3(1.19,0.047,1.19),0.031,brass); }
-		banner(f,o+d3(sign*1.57,3.97,0.57),1.07,2.7);
+		for s in [-1.0,1.0] { let x=sign*4.3+s*0.71; let a=d3(x,0.27,1.03); rod(STONE,a,a+up*3.57,0.21,0.179,13,shade(0.13)); for j in 5 { let q=a+up*(0.77*j as real); rod(PAINT,q,q+up*0.037,0.23,0.217,13,brass); } }
+		for j in 31 { let x=o.x+grow::range(-1.17,1.17); let y=grow::range(0.0,1.17); shingle(d3(x,-0.07,grow::range(0.87,1.71)),0.077+y*0.21,y*0.31,shade(0.33)); }
 	}
 	let c=d3(0.0,4.37,0.0);
 	for j in 21 {
 		let a=(j as real+0.5)*180.0/21.0; let g=turned(f,c,front,a); let r=if j==10 { 1.27 } else { 0.91 };
-		box(STONE,g,d3(4.3,0.0,0.0),d3(r,0.33,r),0.037,shade(0.19));
+		box(STONE,g,d3(4.3,0.0,0.0),d3(r,0.33,r),0.037,shade(0.29)); box(STONE,g,d3(4.3,0.0,r),d3(0.53,0.251,0.07),0.037,shade(0.33));
+		box(STONE,g,d3(5.27,0.0,0.0),d3(grow::range(0.13,0.31),0.373,1.07),0.047,shade(0.33));
 		box(PAINT,g,d3(3.37,0.0,0.0),d3(0.079,0.27,r+0.09),0.029,brass);
-		if j%3==1 { box(PAINT,g,d3(5.43,0.0,0.0),d3(0.73,0.079,0.53),0.037,brass); }
+		if j%3==1 { box(PAINT,g,d3(4.3,0.0,r+0.071),d3(0.29,0.053,0.031),0.013,brass); }
 	}
-	let disc=turned(f,c+front*0.71,d3(1.0,0.0,0.0),90.0); ring(PAINT,disc,1.93,0.081,0.0,47,brass); ring(PAINT,disc,1.71,0.037,0.0,47,brass);
-	for j in 13 { let g=turned(f,c+front*0.71,front,j as real*360.0/13.0); box(PAINT,g,d3(2.37,0.0,0.0),d3(0.57,0.05,0.097),0.021,brass); }
+	let disc=turned(f,c+front*0.71,d3(1.0,0.0,0.0),90.0); ring(PAINT,disc,2.91,0.037,0.0,79,brass); ring(PAINT,disc,2.79,0.019,0.0,79,brass);
+	for j in 13 { let g=turned(f,c+front*0.71,front,j as real*360.0/13.0); box(PAINT,g,d3(3.11,0.0,0.0),d3(0.31,0.037,0.073),0.021,brass); }
 }
 fn satchel(f const Frame&) {
 	let tan=d3(0.37,0.13,0.047); let dark=d3(0.11,0.037,0.019); let brass=d3(1.0,0.57,0.13); let bone=d3(1.0,0.93,0.77);
@@ -379,12 +430,19 @@ fn satchel(f const Frame&) {
 		for y in [-0.23,-0.079] { box(CHROME,f,d3(x,y,-0.271),d3(0.021,0.027,0.005),0.003,brass); box(PAINT,f,d3(x,y,-0.277),d3(0.013,0.019,0.003),0.001,tan); }
 		rod(PAINT,b,d3(x,-0.37,-0.11),0.013,0.013,9,tan);
 	}
+	for sign in [-1.0,1.0] {
+		let x=sign*0.103;
+		for j in 21 { let y= -0.05-j as real*0.013; let p=d3(x+sign*0.009,y,-0.273); rod(CLOTH,p,p+d3(0.0,-0.007,0.0),0.001,0.001,3,bone); }
+		for y in [-0.051,-0.119,-0.153,-0.187,-0.29] { pip(CHROME,f,d3(x,y,-0.271),0.004,brass); }
+	}
+	for j in 19 { let x= -0.091+j as real*0.01; let p=d3(x,-0.211,-0.249); rod(CLOTH,p,p+d3(0.007,0.0,0.0),0.001,0.001,3,bone); }
 	let face=turned(f,d3(0.0,-0.139,-0.255),d3(1.0,0.0,0.0),-90.0);
 	ring(CHROME,face,0.047,0.005,0.0,27,brass); for j in 4 { let arm=turned(face,d3(0.0,0.003,0.0),d3(0.0,1.0,0.0),90.0*j as real+23.0); rod(CHROME,arm.o,on(arm,d3(0.0,0.0,0.041)),0.011,0.001,5,brass); }
 	rod(CLOTH,d3(-0.175,-0.035,-0.211),d3(0.175,-0.035,-0.211),0.041,0.041,17,bone);
 	for x in [-0.103,0.103] { rod(PAINT,d3(x-0.015,-0.035,-0.211),d3(x+0.015,-0.035,-0.211),0.045,0.045,17,dark); }
 }
 fn make(form const byte[:], p const byte[:]) bool {
+	if form=="strand" || form=="meadow" || form=="talus" { verge(if form=="strand" { 0 } else if form=="meadow" { 1 } else { 2 }); return true; }
 	if form=="satchel" { satchel(root()); return true; }
 	if form=="palm" { palm(); return true; } if form=="geode" { geode(root()); return true; } if form=="daybreak" { daybreak(root()); return true; }
 	let f = root(); if form == "house" { house(edit::of(p, "wide", 0, 7.0), edit::of(p, "deep", 0, 5.5), edit::of(p, "floors", 0, 1.0) as int, edit::has(p, "open"), edit::of(p, "lit", 0, DAY)); return true; }

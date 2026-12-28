@@ -182,15 +182,23 @@ fn outfit() uint { if OUTFIT != 0 { return OUTFIT; } var h = 23 as uint; for k i
 fn made(e const edit::Ent&) int {
 	let skin = skinned(e); let boxy = !skin && (e.kind == edit::CUBE || e.kind == edit::CYLINDER); var s = [1.0, 1.0, 1.0]; var r = 0.0; if boxy || skin { let m = edit::world(e.id); let q = if skin { 8.0 } else { 2.0 }; s = if e.id < 0 { [e.s.x as real, e.s.y as real, e.s.z as real] } else { [step_of(size3(float3 { m.c0.x, m.c0.y, m.c0.z }), q), step_of(size3(float3 { m.c1.x, m.c1.y, m.c1.z }), q), step_of(size3(float3 { m.c2.x, m.c2.y, m.c2.z }), q)] }; r = if skin { 0.0 } else { min(step_of(bevel(e) as f32, 2.0), min(s[0], min(s[1], s[2])) * 0.5) }; }
 	let tube=if e.kind==edit::TORUS { clamp(edit::of(e.props[..],"tube",0,0.125),0.003,0.24) } else { 0.125 };
-	let key = if e.kind==edit::TORUS && tube!=0.125 { mark(37,str("tube ",tube)[..]) } else if e.kind == edit::TERRAIN { mark(mark(37,e.props[..]),str(e.id," ",e.color.x," ",e.color.y," ",e.color.z," ",e.s.x," ",e.s.y," ",e.s.z," ",QUALITY>1)[..]) } else if e.kind == edit::BUILD { mark(mark(23, e.props[..]), str(OUTFIT == 0, " ", outfit())[..]) } else if skin { var h = 29 as uint; for n in ["build", "seed", "tex", "tile"] { h = mark(mark(h, edit::val(e.props[..], n)[..]), ";"); } mark(h, str(s[0], " ", s[1], " ", s[2], " ", outfit())[..]) } else if boxy { mark(mark(19, edit::kind_name(e.kind)), str(s[0], " ", s[1], " ", s[2], " ", r)[..]) } else if e.kind == edit::PLANT { mark(mark(17, edit::kind_name(e.kind)), str(e.props[..], (e.color.x * 255.0) as int, (e.color.y * 255.0) as int, (e.color.z * 255.0) as int, " ", e.s.x)[..]) } else if e.kind == edit::WATER { if edit::has(e.props[..], "waves") { 13 } else { 14 } } else { e.kind as uint };
+	let key = if e.kind==edit::TORUS && tube!=0.125 { mark(37,str("tube ",tube)[..]) } else if e.kind == edit::TERRAIN { mark(mark(37,e.props[..]),str(e.id," ",e.color.x," ",e.color.y," ",e.color.z," ",e.s.x," ",e.s.y," ",e.s.z," ",QUALITY>1)[..]) } else if e.kind == edit::BUILD { mark(mark(23, e.props[..]), str(OUTFIT == 0, " ", outfit())[..]) } else if skin { var h = 29 as uint; for n in ["build", "seed", "tex", "tile"] { h = mark(mark(h, edit::val(e.props[..], n)[..]), ";"); } mark(h, str(s[0], " ", s[1], " ", s[2], " ", outfit())[..]) } else if boxy { mark(mark(19, edit::kind_name(e.kind)), str(s[0], " ", s[1], " ", s[2], " ", r)[..]) } else if e.kind == edit::PLANT { mark(mark(17, edit::kind_name(e.kind)), str(e.props[..], (e.color.x * 255.0) as int, (e.color.y * 255.0) as int, (e.color.z * 255.0) as int, " ", e.s.x)[..]) } else if e.kind == edit::WATER { if edit::has(e.props[..], "waves") { mark(13,e.props[..]) } else { 14 } } else { e.kind as uint };
 	for i in MADE.len { if MADE[i].key == key { if MADE[i].ground>=0 { refresh(e,MADE[i].ground); } return i; } }
 	let g = if e.kind == edit::TERRAIN { land(e) } else { -1 }; let plain = shapes::material(float3 { 0.8, 0.8, 0.8 }, 0.0, 0.6);
-	let a = if skin || e.kind == edit::BUILD { built(e, s[..]) } else if e.kind == edit::CUBE { slab(s[..], r, plain) } else if e.kind == edit::CYLINDER { drum(max(s[0], s[2]), s[1], r, plain) } else if e.kind == edit::TERRAIN { land_mesh(e, g) } else if e.kind == edit::PLANT { grown(e) } else if e.kind == edit::WATER { if key == 13 { ocean() } else { shapes::water(0.5) } } else if e.kind==edit::TORUS && tube!=0.125 { ring(plain,tube) } else { shape_mesh(e.kind) };
+	let a = if skin || e.kind == edit::BUILD { built(e, s[..]) } else if e.kind == edit::CUBE { slab(s[..], r, plain) } else if e.kind == edit::CYLINDER { drum(max(s[0], s[2]), s[1], r, plain) } else if e.kind == edit::TERRAIN { land_mesh(e, g) } else if e.kind == edit::PLANT { grown(e) } else if e.kind == edit::WATER { if edit::has(e.props[..],"waves") { ocean(e.props[..]) } else { shapes::water(0.5) } } else if e.kind==edit::TORUS && tube!=0.125 { ring(plain,tube) } else { shape_mesh(e.kind) };
 	MADE.push(Made { key: key, asset: a, ground: g }); MADE.len - 1
 }
 fn tris(a int, m gfx::mat4, vs float3[>..]&, ix i32[>..]&) { let hull = build::hull(a); if hull >= 0 { for v in build::HULLS[hull].vs { vs.push(linalg::point(m, v)); } ix.append(build::HULLS[hull].ix[..]); return; } motion::rest(a); motion::update(a, gfx::mat4_identity); let s = gltf::assets[a].nodes; for k in s.count { let n = gltf::nodes[s.first + k]; if n.mesh < 0 { continue; } let w = gfx::mul(m, motion::world[s.first + k]); let ps = gltf::meshes[n.mesh].prims; for q in ps.count { let p = gltf::prims[ps.first + q]; let base = vs.len; for v in p.vcount { let o = (p.vfirst + v) * gltf::VERTEX_FLOATS; vs.push(linalg::point(w, float3 { gltf::verts[o], gltf::verts[o + 1], gltf::verts[o + 2] })); } for j in p.icount { ix.push((base + gltf::indices[p.ifirst + j] as int) as i32); } } } }
 fn asset(e const edit::Ent&) int { if e.kind == edit::MODEL { let a = model(e); if a >= 0 { return a; } let z = edit::shape(edit::CUBE, ""); return MADE[made(z)].asset; } MADE[made(e)].asset }
-fn ocean() int { let a = shapes::sea(0.5, if QUALITY > 1 { 257 } else { 129 }); let s = gltf::assets[a].materials; for k in s.count { let i = s.first + k; gltf::materials[i].shade_a = float4 { 0.75, 0.21, 0.14, 1.0 }; gltf::materials[i].shade_c = float4 { 0.006, 0.037, 0.05, 0.0 }; } a }
+fn ocean(p const byte[:]) int {
+	let a=shapes::sea(0.5,if QUALITY>1 { 257 } else { 129 }); let s=gltf::assets[a].materials; let c=edit::vec(p,"absorb",float3 {0.75,0.21,0.14}); let t=edit::vec(p,"scatterrgb",float3 {0.006,0.037,0.05});
+	for k in s.count { let i=s.first+k; let prior=gltf::materials[i].shade_b;
+		gltf::materials[i].shade_a=float4 {max(0.0,c.x),max(0.0,c.y),max(0.0,c.z),1.0};
+		gltf::materials[i].shade_b=float4 {clamp(edit::of(p,"swell",0,prior.x as real),0.17,7.0) as f32,clamp(edit::of(p,"swell",1,prior.y as real),0.0,0.33) as f32,clamp(edit::of(p,"swell",2,prior.z as real),0.0,3.0) as f32,clamp(edit::of(p,"foam",0,prior.w as real),0.0,1.0) as f32};
+		gltf::materials[i].shade_c=float4 {max(0.0,t.x),max(0.0,t.y),max(0.0,t.z),clamp(edit::of(p,"foam",1,0.0),0.0,1.0) as f32};
+	}
+	a
+}
 fn drawn(k int) bool { edit::solid(k) || k == edit::MODEL || k == edit::TERRAIN || k == edit::WATER || k == edit::PLANT || k == edit::BUILD }
 fn ground(i int, x real, z real) real {
 	let e = edit::E[i]; let q = linalg::point(linalg::inverse(edit::world(e.id)), float3 { x as f32, 0.0, z as f32 }); let g = MADE[made(e)].ground; if g < 0 { return 0.0; }
@@ -271,7 +279,7 @@ fn finish_of(e const edit::Ent&, base gltf::Material) gltf::Material {
 	let gl = edit::of(p, "glass", 0, if edit::has(p, "glass") { 1.0 } else { 0.0 }) as f32; if gl > 0.0 { m.ext = true; m.trans = gl; m.thick = 0.2; if !edit::has(p, "rough") { m.roughness = 0.03; } }
 	let a = edit::of(p, "alpha", 0, 1.0) as f32; if a < 1.0 { m.base.w = a; m.alpha_mode = gltf::ALPHA_BLEND; }
 	let co = edit::of(p, "coat", 0, 0.0) as f32; if co > 0.0 { m.ext = true; m.coat = co; m.coat_r = 0.05; }
-	let sh = edit::of(p, "sheen", 0, 0.0) as f32; if sh > 0.0 { m.sheen = float3 { sh, sh, sh }; m.sheen_rough = 0.4; }
+	let sh = edit::of(p, "sheen", 0, 0.0) as f32; if sh > 0.0 { m.ext=true; m.sheen = float3 { sh, sh, sh }; m.sheen_rough = 0.4; }
 	let ir = edit::of(p, "pearl", 0, 0.0) as f32; if ir > 0.0 { m.ext = true; m.irid = ir; } let an = edit::of(p, "brushed", 0, 0.0) as f32; if an > 0.0 { m.ext = true; m.aniso = an; }
 	m.unlit = m.unlit || edit::has(p, "unlit"); m.no_shadow = m.no_shadow || edit::has(p, "noshadow");
 	let ice = frost(); var cv = edit::val(p, "top"); if cv.len == 0 && !edit::has(p, "glow") && !people::is(e) && ice > 0.0 { cv.append("snow"); } if cv.len > 0 { let t = texture(cv[..]); if TEXS[t].base >= 0 { m.top_base = gltf::TexRef { TEXS[t].base, 0 }; m.top_normal = gltf::TexRef { TEXS[t].normal, 0 }; m.top_mr = gltf::TexRef { TEXS[t].orm, 0 }; m.top = edit::of(p, "cover", 0, if ice > 0.0 { ice as real } else { 0.4 }) as f32; m.top_scale = grain(cv[..]) as f32; m.top_sharp = 5.0; } }
@@ -289,7 +297,7 @@ fn dressing(s int, w const edit::Ent&, power real) gltf::Material {
 	m.sp_detile = false; m.double_sided = s == build::CLOTH || s == build::LEAF; if s == build::PANE { m.base.w = 0.33; m.alpha_mode = gltf::ALPHA_BLEND; m.normal_tex = shapes::material(float3 { 0.0, 0.0, 0.0 }, 0.0, 0.0).normal_tex; } if s == build::GLOW { m.unlit = true; m.no_shadow = true; let p = power as f32; m.base = float4 { m.base.x * p, m.base.y * p, m.base.z * p, 1.0 }; } m
 }
 fn skinned(e const edit::Ent&) bool { edit::solid(e.kind) && edit::has(e.props[..], "build") }
-fn slot(e const edit::Ent&, s int, top int) edit::Ent { var w = if s == top && s == build::PAINT { swatch("~", "#fff rough:.35") } else { swatch(build::SLOTS[s], ROWS[s]) }; if s != top { return w; } if dyed(e) { w.color = e.color; } var p byte[>..] = []; for n in if s == build::GLOW { ["tex", "tile"] } else { ["tex", "tile", "metal", "rough", "coat", "top", "cover", "bump", "wet", "glow"] } { let v = edit::val(e.props[..], n); if v.len > 0 { p.append(str(" ", n, ":", v[..])); } } p.append(w.props); w.props = p[..min(p.len, 480)]; w }
+fn slot(e const edit::Ent&, s int, top int) edit::Ent { var w = if s == top && s == build::PAINT { swatch("~", "#fff rough:.35") } else { swatch(build::SLOTS[s], ROWS[s]) }; if s != top { return w; } if dyed(e) { w.color = e.color; } var p byte[>..] = []; for n in if s == build::GLOW { ["tex", "tile"] } else { ["tex", "tile", "metal", "rough", "coat", "top", "cover", "bump", "wet", "glow","glass","pearl","brushed","sheen"] } { let v = edit::val(e.props[..], n); if v.len > 0 { p.append(str(" ", n, ":", v[..])); } } p.append(w.props); w.props = p[..min(p.len, 480)]; w }
 fn shine(e const edit::Ent&) real { edit::of(e.props[..], "power", 0, edit::of(e.props[..], "glow", 0, 2.7)) }
 fn built(e const edit::Ent&, size const real[:]) int {
 	let form = edit::val(e.props[..], "build"); let skin = skinned(e); let top = if skin || form[..]=="palm" || form[..]=="geode" || form[..]=="daybreak" || form[..]=="satchel" { build::main_of(form[..]) } else { -1 }; var ms gltf::Material[>..] = []; var scale real[>..] = []; build::TEX.clear(); let land = form[..] == "isle";
@@ -306,6 +314,26 @@ fn shown(p const byte[:], name const byte[:]) bool { if name == "taa" { s3d::tem
 fn flag(p const byte[:], name const byte[:], def bool) bool { edit::of(p, name, 0, if edit::has(p, name) || def { 1.0 } else { 0.0 }) > 0.0 }
 fn open_land() bool { for i in edit::E.len { let k = edit::E[i].kind; if k == edit::TERRAIN || k == edit::WATER || k == edit::SCATTER || edit::has(edit::E[i].props[..], "lush") { return true; } } false }
 var PROBE_SIZE=0;
+var FOOT_SHADE= -1; var GROUNDING=0.0;
+var TRACK_STOP=0.0; var TRACK_BAND=0.0; var TRACK_GLOW=0.0;
+fn photography(p const byte[:],fine bool,top bool) {
+	GROUNDING=clamp(edit::of(p,"grounding",0,0.0),0.0,1.0); TRACK_STOP=clamp(edit::of(p,"subjectfocus",0,0.0),0.0,37.0); TRACK_BAND=clamp(edit::of(p,"subjectfocus",1,0.0),0.0,11.0); TRACK_GLOW=clamp(edit::of(p,"subjectfocus",2,0.0),0.0,3.0);
+	s3d::sun.contact=if fine { clamp(edit::of(p,"contact",0,0.05),0.0,0.5) as f32 } else { 0.0 };
+	s3d::look.ao_radius=clamp(edit::of(p,"occlusion",0,0.7),0.07,3.0) as f32; s3d::look.ao_power=clamp(edit::of(p,"occlusion",1,1.1),0.0,4.0) as f32;
+	s3d::puddle_size=clamp(edit::of(p,"pools",1,1.7),0.17,13.0) as f32; s3d::ripples=clamp(edit::of(p,"pools",2,0.0),0.0,1.0) as f32;
+	s3d::puddles=clamp(edit::of(p,"pools",0,if edit::has(p,"rain") { 0.5 } else { 0.0 }),0.0,1.0) as f32;
+	s3d::fog_ambient=edit::vec(p,"mist",float3 {0.45,0.6,0.85}); s3d::fog_sun=clamp(edit::of(p,"shafts",0,1.0),0.0,13.0) as f32; s3d::fog_g=clamp(edit::of(p,"shafts",1,0.6),-0.9,0.9) as f32;
+	s3d::fog_noise=if fine { clamp(edit::of(p,"shafts",2,0.35),0.0,1.0) as f32 } else { 0.0 };
+	s3d::caustics.on=fine && flag(p,"caustics",false); s3d::caustics.strength=clamp(edit::of(p,"caustics",0,1.0),0.0,7.0) as f32;
+	s3d::ssr_steps=if edit::has(p,"reflection") { if top { 41 } else { 23 } } else { 48 }; s3d::ssr_max_dist=clamp(edit::of(p,"reflection",0,30.0),1.0,137.0) as f32; s3d::ssr_rough=clamp(edit::of(p,"reflection",1,0.5),0.07,1.0) as f32; s3d::ssr_thickness=clamp(edit::of(p,"reflection",2,0.05),0.001,1.0) as f32;
+	s3d::ssgi_intensity=clamp(edit::of(p,"indirect",0,1.0),0.0,4.0) as f32; s3d::ssgi_dist=clamp(edit::of(p,"indirect",1,10.0),0.5,37.0) as f32;
+	if edit::has(p,"indirect") { s3d::ssgi_rays=if top { 3 } else { 1 }; s3d::ssgi_steps=if top { 37 } else { 17 }; } else { s3d::ssgi_rays=4; s3d::ssgi_steps=64; }
+}
+fn tracked_lens(cam const edit::Cam&,at real) optics::Exposure {
+	if at>=0.0 || TRACK_STOP<=0.0 { return optics::sample(cam,at); }
+	let depth=clamp(optics::depth(cam,cam.target),0.37,2100.0); let radius=optics::focal(24.0,cam.fov_y)/(2000.0*max(0.7,TRACK_STOP));
+	optics::Exposure {focus:depth,radius:radius,glow:TRACK_GLOW}
+}
 fn weather(preview real= -1.0) {
 	var w = -1; for i in edit::E.len { if edit::E[i].kind == edit::WORLD { w = i; break; } }
 	let key = mark(if w < 0 { 1 as uint } else { mark(7, edit::E[w].props[..]) }, str(tier::level(), " ", QUALITY, " ", edit::E.len)[..]); let p = if w < 0 { "" } else { edit::E[w].props[..] }; let fine = QUALITY > 1; let top = QUALITY > 2;
@@ -313,17 +341,17 @@ fn weather(preview real= -1.0) {
 	let day = edit::of(p, "daylen", 0, 0.0); let hour = if preview>=0.0 { preview } else if HOUR >= 0.0 && day > 0.0 { HOUR } else { edit::of(p, "hour", 0, 15.0) };
 	let resolution=if day>0.0 || preview>=0.0 || !fine { 128 } else { 512 };
 	if hour>=0.0 && (PROBE_SIZE!=resolution || !envmap::on) { PROBE_SIZE=resolution; s3d::day_bakes=0; }
-	if hour >= 0.0 { let _b = s3d::time_of_day(s3d::Day { hour: hour as f32, day: if day > 0.0 || hour > 4.5 && hour < 19.5 { 172 } else { 280 }, haze: edit::of(p, "haze", 0, 1.0) as f32, clouds: if edit::has(p, "clouds") { 0.0 } else { 0.2 }, moon: edit::of(p, "moon", 0, 0.12) as f32, step: if day > 0.0 || preview>=0.0 { 1.5 } else { 0.5 }, size: resolution, neutral: (0.45 * clamp((7.0 - abs(hour - 12.0)) * 0.4, 0.0, 1.0)) as f32 }); }
+	if hour >= 0.0 { let _b = s3d::time_of_day(s3d::Day { hour: hour as f32, day: if day > 0.0 || hour > 4.5 && hour < 19.5 { 172 } else { 280 }, north:edit::of(p,"north",0,0.0) as f32, power:clamp(edit::of(p,"sunlight",0,3.5),0.0,37.0) as f32, haze: edit::of(p, "haze", 0, 1.0) as f32, clouds: if edit::has(p, "clouds") { 0.0 } else { 0.2 }, moon: edit::of(p, "moon", 0, 0.12) as f32, step: if day > 0.0 || preview>=0.0 { 1.5 } else { 0.5 }, size: resolution, neutral: (0.45 * clamp((7.0 - abs(hour - 12.0)) * 0.4, 0.0, 1.0)) as f32 }); }
 	let want = clamp(edit::of(p, "quality", 0, TOP as real) as int, 0, TOP); if want != QUALITY { QUALITY = want; size(W, H); weather(preview); return; } if hour < 0.0 { if key!=SKY || envmap::on { sky(); } } else if abs(hour - 12.0) > 8.2 { let c = s3d::sun.rgb; let y = (c.x + c.y + c.z) * 0.33; s3d::sun.rgb = float3 { y * 0.66, y * 0.85, y * 1.25 }; }
 	s3d::sky_night = clamp((abs(hour - 12.0) - 7.6) * 1.4, 0.0, 1.0) as f32; if key==SKY { return; } SKY=key;
-	s3d::sky.ambient = edit::of(p, "ambient", 0, 2.1) as f32; s3d::sky_fill = s3d::sky.ambient; s3d::sky_stars = edit::of(p, "stars", 0, 0.7) as f32; s3d::sky.draw = true; s3d::sun.shadows = true; s3d::shadow_lod_from = 1; s3d::sun.shadow_far = edit::of(p, "shadows", 0, if fine { 140.0 } else { 77.0 }) as f32; s3d::sun.angle = if fine { edit::of(p, "soft", 0, 0.015) as f32 } else { 0.0 }; s3d::sun.contact = if fine { 0.05 } else { 0.0 };
+	s3d::sky.ambient = edit::of(p, "ambient", 0, 2.1) as f32; s3d::sky_fill = s3d::sky.ambient; s3d::sky_stars = edit::of(p, "stars", 0, 0.7) as f32; s3d::sky.draw = true; s3d::sun.shadows = true; s3d::shadow_lod_from = 1; s3d::sun.shadow_far = edit::of(p, "shadows", 0, if fine { 140.0 } else { 77.0 }) as f32; s3d::sun.angle = if fine { edit::of(p, "soft", 0, 0.015) as f32 } else { 0.0 };
 	s3d::clouds.on = edit::of(p, "clouds", 0, 0.0) > 0.0; s3d::clouds.cover = edit::of(p, "clouds", 0, 0.5) as f32; s3d::clouds.wind = float3 { 7.0, 0.0, 3.0 }; s3d::clouds.res = if top { 0.75 } else { 0.5 };
-	let mist = edit::of(p, "fog", 0, if fine && open_land() { 0.0007 } else { 0.0 }); s3d::fog_on = mist > 0.0; s3d::fog_density = mist as f32; s3d::fog_falloff = edit::of(p, "fog", 1, if edit::has(p, "fog") { 0.1 } else { 0.02 }) as f32; s3d::fog_far = edit::of(p, "fog", 2, 700.0) as f32; s3d::fog_noise = if fine { 0.35 } else { 0.0 }; s3d::fog_ambient = float3 { 0.45, 0.6, 0.85 };
+	let mist = edit::of(p, "fog", 0, if fine && open_land() { 0.0007 } else { 0.0 }); s3d::fog_on = mist > 0.0; s3d::fog_density = mist as f32; s3d::fog_falloff = edit::of(p, "fog", 1, if edit::has(p, "fog") { 0.1 } else { 0.02 }) as f32; s3d::fog_far = edit::of(p, "fog", 2, 700.0) as f32;
 	s3d::look.curve = edit::of(p, "film", 0, 2.0) as int; let punch = if s3d::look.curve == 2 { 1.0 } else { 0.0 }; s3d::look.exposure = edit::of(p, "exposure", 0, 1.0) as f32; s3d::look.bloom = edit::of(p, "bloom", 0, 0.35) as f32; s3d::look.saturation = (edit::of(p, "sat", 0, 1.0) * (1.0 + 0.15 * punch)) as f32; s3d::look.contrast = edit::of(p, "contrast", 0, 1.0) as f32; s3d::look.warmth = edit::of(p, "warmth", 0, 0.0) as f32; s3d::look.vignette = edit::of(p, "vignette", 0, 0.15) as f32; s3d::look.grain = edit::of(p, "grain", 0, 0.0) as f32; s3d::look.sharpen = edit::of(p, "sharpen", 0, if fine { 0.3 } else { 0.0 }) as f32;
-	s3d::look.auto_exposure = flag(p, "auto", fine); s3d::look.ae_key = 0.22; s3d::look.ae_min = -2.0; s3d::look.ae_max = edit::of(p, "adapt", 0, if abs(edit::of(p, "hour", 0, 12.0) - 12.5) < 5.5 { 4.0 } else { 2.0 }) as f32; s3d::look.ssao = flag(p, "ao", QUALITY > 0); s3d::ao_mode = if fine { 1 } else { 0 }; s3d::look.ao_radius = 0.7; s3d::look.ao_power = 1.1;
-	s3d::gi_rt_visibility = fine; BOUNCE = flag(p, "gi", tier::on("gi")); s3d::gi_on = BOUNCE; s3d::rt_shadows = flag(p, "rt", false); s3d::rt_reflect = s3d::rt_shadows; s3d::ssr_on = flag(p, "ssr", tier::on("ssr")); s3d::ssr_max_dist = 30.0; s3d::ssgi_on = !BOUNCE && flag(p, "ssgi", tier::on("ssgi")); s3d::temporal = if flag(p, "taa", fine) { 1 } else { 0 }; s3d::alpha_to_coverage = s3d::MSAA > 1;
+	s3d::look.auto_exposure = flag(p, "auto", fine); s3d::look.ae_key = 0.22; s3d::look.ae_min = -2.0; s3d::look.ae_max = edit::of(p, "adapt", 0, if abs(edit::of(p, "hour", 0, 12.0) - 12.5) < 5.5 { 4.0 } else { 2.0 }) as f32; s3d::look.ssao = flag(p, "ao", QUALITY > 0); s3d::ao_mode = if fine { 1 } else { 0 };
+	s3d::gi_rt_visibility = fine; BOUNCE = flag(p, "gi", tier::on("gi")); s3d::gi_on = BOUNCE; s3d::rt_shadows = flag(p, "rt", false); s3d::rt_reflect = s3d::rt_shadows; s3d::ssr_on = flag(p, "ssr", tier::on("ssr")); s3d::ssgi_on = !BOUNCE && flag(p, "ssgi", tier::on("ssgi")); s3d::temporal = if flag(p, "taa", fine) { 1 } else { 0 }; s3d::alpha_to_coverage = s3d::MSAA > 1;
 	s3d::motion_blur = edit::of(p, "blur", 0, 0.0) as f32; optics::WORLD=optics::Exposure { focus:max(0.1,edit::of(p,"dof",1,10.0)),radius:edit::of(p,"dof",0,0.0) };
-	s3d::wet = edit::of(p, "wet", 0, if edit::has(p, "rain") { 0.7 } else { 0.0 }) as f32; s3d::puddles = if edit::has(p, "rain") { 0.5 } else { 0.0 }; s3d::snow = edit::of(p, "drift", 0, 0.0) as f32; s3d::wind.strength = edit::of(p, "wind", 0, 0.3) as f32;
+	s3d::wet = edit::of(p, "wet", 0, if edit::has(p, "rain") { 0.7 } else { 0.0 }) as f32; photography(p,fine,top); s3d::snow = edit::of(p, "drift", 0, 0.0) as f32; s3d::wind.strength = edit::of(p, "wind", 0, 0.3) as f32;
 	lens(p); SHAKE = edit::of(p, "shake", 0, 0.0);
 	let rain = edit::has(p, "rain"); let snow = edit::of(p, "snow", 0, 0.0) > 0.0;
 	if RAIN >= 0 && !rain { fx::remove(RAIN); RAIN = -1; } if SNOW >= 0 && !snow { fx::remove(SNOW); SNOW = -1; }
@@ -396,7 +424,7 @@ fn scatter() {
 		if ms.len > 0 { let wood = u.len == 0 || gait::has_any(u[..], ["tree", "fir", "pine", "maple", "frost"]); let kin = if wood && one.kind == edit::PLANT && !edit::has(one.props[..], "simple") { 3 } else { 1 }; if edit::has(p, "solid") || wood { SPOTS.append(ms[..]); } forest(one,ms[..],kin,wood,edit::of(p,"detail",0,27.0) as f32); }
 	}
 }
-fn reset() { facetcast::reset(); footing::FLOORS.clear(); poly::reset(); gait::RIGS.clear(); FINISHES.clear(); BAKES=0; people::reset(); build::HULLS.clear(); ROW.clear(); MADE.clear(); TEXS.clear(); LANDS.clear(); LIVE.clear(); RIGS.clear(); MESHES.clear(); s3d::gi_proxy.clear(); s3d::gi_blockers.clear(); edit::BOXES.clear(); edit::FITS.clear(); SET_BASE= -1; grove::PLANTS.clear(); FIELD = 0; SKY = 0; s3d::clear_scene(); gltf::reset(); s3d::forget(); s3d::day_bakes = 0; }
+fn reset() { FOOT_SHADE= -1; GROUNDING=0.0; TRACK_STOP=0.0; facetcast::reset(); footing::FLOORS.clear(); poly::reset(); gait::RIGS.clear(); FINISHES.clear(); BAKES=0; people::reset(); build::HULLS.clear(); ROW.clear(); MADE.clear(); TEXS.clear(); LANDS.clear(); LIVE.clear(); RIGS.clear(); MESHES.clear(); s3d::gi_proxy.clear(); s3d::gi_blockers.clear(); edit::BOXES.clear(); edit::FITS.clear(); SET_BASE= -1; grove::PLANTS.clear(); FIELD = 0; SKY = 0; s3d::clear_scene(); gltf::reset(); s3d::forget(); s3d::day_bakes = 0; }
 fn camera(c edit::Cam) { let v = s3d::Camera { eye: c.eye, target: c.target, up: c.up, fov_y: c.fov_y, near: 0.1, far: 2100.0 }; s3d::view = if SHAKE > 0.0 { s3d::handheld(v, TIME as f32, SHAKE as f32) } else { v }; if RAIN >= 0 { fx::emitters[RAIN].pos = c.eye; fx::dirty = true; } if SNOW >= 0 { fx::emitters[SNOW].pos = c.eye; fx::dirty = true; } }
 fn pair(src int,dst int) retarget::Plan {
 	var p=retarget::Plan { source:src,target:dst }; if src==dst || !joints::model(src) || !joints::model(dst) { return p; }
@@ -454,6 +482,23 @@ fn sync(isolated int= -1,preview real= -1.0) {
 	if at<0.0 { sync_scene(isolated,preview); return; } takes::pose(at); sync_scene(isolated,preview); takes::restore();
 }
 fn set_lens(iris optics::Exposure) { s3d::dof_focus=iris.focus as f32; s3d::dof_aperture=iris.radius as f32; s3d::dof_bokeh=iris.glow as f32; }
+fn contact_map() int {
+	if FOOT_SHADE>=0 { return FOOT_SHADE; }
+	let n=97; var a byte[>..]=[]; a.resize(n*n*4,0);
+	for j in n { for i in n { let x=i as real/48.0-1.0; let z=j as real/48.0-1.0; let r=x*x+z*z; let u=max(0.0,1.0-r); let p=(j*n+i)*4; a[p]=9; a[p+1]=13; a[p+2]=19; a[p+3]=(255.0*u*u*exp(-3.0*r)) as byte; } }
+	FOOT_SHADE=gltf::add_texture_rgba(a[..],n,n,33071); FOOT_SHADE
+}
+fn ground_cast(k int,i int) {
+	let e=edit::E[i]; let b=people::body_of(e.id); if b<0 || !s3d::items[k].visible || LIVE[k].air>0.97 { return; }
+	let r=gait::rig(LIVE[k].asset); if r<0 { return; } let g=gait::RIGS[r]; let m=s3d::items[k].place;
+	let lo,_hi=edit::box(i); let y=linalg::point(m,float3 {0.0,lo.y,0.0}).y; people::posed(k,b);
+	for side in 2 {
+		let ankle=gait::at(g.node[5+side]); let lift=clamp((ankle.y-linalg::point(m,float3 {0.0,g.sole[side],0.0}).y) as real,0.0,1.0);
+		let contact=GROUNDING*exp(-7.7*lift)*(1.0-LIVE[k].air as real); if contact<0.033 { continue; }
+		let spread=(1.0+lift*1.7) as f32; let p=float3 {ankle.x+0.051*m.c2.x,y,ankle.z+0.051*m.c2.z};
+		let _d=s3d::add_decal(s3d::Decal {pos:p,rot:joints::rotation(m),size:float3 {0.59*spread,0.21,0.97*spread},base:contact_map(),opacity:contact as f32});
+	}
+}
 fn wear(e const edit::Ent&) {
 	if e.parent<0 || e.parent>=ROW.len || e.id>=ROW.len { return; } let item=ROW[e.parent]; let k=ROW[e.id]; let body=people::body_of(e.parent);
 	if item<0 || k<0 || body<0 || item>=LIVE.len || k>=LIVE.len || LIVE[item].id!=e.parent || LIVE[k].id!=e.id { return; }
@@ -472,7 +517,7 @@ fn sync_scene(isolated int= -1,preview real= -1.0) {
 		scatter(); gardens(); FIELD=0; SET_BASE= -1; DT=0.0; return;
 	}
 	let lens_cam=edit::Cam { eye:s3d::view.eye,target:s3d::view.target,up:s3d::view.up,fov_y:s3d::view.fov_y,w:W as f32,h:H as f32 };
-	set_lens(optics::sample(lens_cam,takes::DISPLAY));
+	set_lens(tracked_lens(lens_cam,takes::DISPLAY)); s3d::dof_band=if takes::DISPLAY<0.0 && TRACK_STOP>0.0 { TRACK_BAND as f32 } else { 0.0 };
 	s3d::world_time = TIME as f32; let elapsed=plumes::clock(DT); s3d::fx_dt = elapsed as f32; s3d::wind.time = TIME as f32;
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }
 	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k,travel::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL && !retarget::preview(k,e.id) { motor::render(k,e.id,TIME); } }
@@ -489,6 +534,7 @@ fn sync_scene(isolated int= -1,preview real= -1.0) {
 	}
 	for e in edit::E { if e.kind==edit::BUILD && e.parent>=0 && edit::val(e.props[..],"build")[..]=="satchel" { wear(e); } }
 	wheels(); s3d::lights.clear(); s3d::clear_decals();
+	if GROUNDING>0.0 { for e,i in edit::E { if !people::is(e) || e.id<0 || e.id>=ROW.len || !edit::has(e.props[..],"player") && !edit::has(e.props[..],"wing") { continue; } let k=ROW[e.id]; if k>=0 && k<LIVE.len && LIVE[k].id==e.id { ground_cast(k,i); } } }
 	for i in edit::E.len {
 		let e = edit::E[i]; if !edit::lamp(e.kind) && e.kind != edit::DECAL || edit::obscured(e) { continue; }
 		let m = edit::world(e.id); let p = float3 { m.c3.x, m.c3.y, m.c3.z }; let q = e.props[..]; let c = e.color * edit::of(q, "power", 0, 4.0) as f32; let far = edit::of(q, "range", 0, 12.0) as f32; let down = linalg::unit3(float3 { -m.c1.x, -m.c1.y, -m.c1.z });

@@ -430,6 +430,7 @@ fn camera(k real) {
 	var want = if v == "top" { head + float3 { 0.0, (dist * 1.7) as f32, (dist * 0.7) as f32 } } else if v == "side" { head + float3 { 0.0, 1.0, (dist * 1.4) as f32 } } else { head - d * dist as f32 };
 	if v == "follow" { var near = 1.0; for q in 2 * 3 { let side = (q % 3 - 1) as real * 0.31; let o = float3 { head.x + (cos(YAW) * side) as f32, head.y - (if q < 3 { 0.0 } else { tall * 0.7 }) as f32, head.z + (sin(YAW) * side) as f32 }; let dip = float3 { 0.0, (if q < 3 { 0.0 } else { max(0.0, min(0.45, (want.y - head.y) as real)) }) as f32, 0.0 }; let h = physics::cast_ray_closest(W, o, want - dip - o, physics::QueryFilter { mask_bits: 8 }); if h.hit { near = min(near, h.fraction as real * 0.92); } } want = head + (want - head) * max(near, 0.12) as f32; }
 	EYE = EYE + (want - EYE) * min(k, 1.0) as f32; CAM.eye = EYE; CAM.target = head;
+	if v=="follow" { let fov=edit::of(props(i),"framing",2,0.0); if fov>0.0 { CAM.fov_y=(clamp(fov,17.0,117.0)*0.017453292519943295) as f32; } }
 }
 fn step(dt real,single bool=false) { if single { tick(); } else { ACC += min(dt, 0.1) * RATE; while ACC >= STEP { ACC -= STEP; tick(); } } editview::tick(if single { STEP } else { dt * RATE }); camera((if single { STEP } else { dt }) * 12.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } }
 fn poll(w int=0,h int=0,origin float2=float2 { 0.0,0.0 }) {
