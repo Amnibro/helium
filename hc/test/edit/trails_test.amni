@@ -18,7 +18,7 @@ var failures=0;
 fn check(ok bool,name const byte[:]) { if !ok { failures+=1; } print(if ok { "PASS " } else { "FAIL " },name); }
 fn feet(name const byte[:]) {
 	let i=edit::find_name(name); let id=edit::E[i].id; let k=editview::ROW[id]; let b=people::body_of(id); let index=gait::rig(editview::LIVE[k].asset); check(b>=0 && index>=0,name); if index<0 || b<0 { return; }
-	let g=gait::RIGS[index]; let speed=4.7; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0;
+	let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; check(abs(stride/speed-0.817)<0.037,"running cadence near the observed beach cycle");
 	for side in 2 {
 		var first=float3 {0.0,0.0,0.0}; var last=float3 {0.0,0.0,0.0};
 		for step in 241 {
@@ -26,11 +26,11 @@ fn feet(name const byte[:]) {
 			s3d::node_ov.clear(); gait::pose(k,index,id,phase,speed,0.0,1.7); footing::landing(k,index,speed,phase,0.0); people::posed(k,b); let at=gait::at(g.node[5+side]); let p=s3d::items[k].place;
 			let f=at+float3 {p.c2.x,p.c2.y,p.c2.z}*(x*stride) as f32;
 			if step==0 { first=f; } else { jump=max(jump,gait::mag(f-last)); } last=f;
-			if x<=hold*0.7 { slide=max(slide,gait::mag(f-first)); } rise=max(rise,(f.y-first.y) as real);
+			if x<=hold*0.7 { slide=max(slide,gait::mag(f-first)); } if (f.y-first.y) as real>rise { rise=(f.y-first.y) as real; peak=x; }
 		}
 	}
 	print(name," drift mm ",slide*1000.0," heel rise m ",rise," peak displacement mm ",jump*1000.0);
-	check(slide<0.007,"loaded ankle stays planted"); check(jump<0.051,"continuous swing through impact"); check(rise>0.23 && rise<0.77,"heel recovers during flight");
+	check(peak>0.37 && peak<0.57,"heel peaks near opposite contact"); check(slide<0.007,"loaded ankle stays planted"); check(jump<0.051,"continuous swing through impact"); check(rise>0.23 && rise<0.77,"heel recovers during flight");
 }
 fn spacing() real {
 	var closest=99.0;
@@ -45,8 +45,10 @@ fn exposure(key const byte[:]) {
 	check(s3d::decals.len>0 && editview::FOOT_SHADE>=0,"planted shoes cast contact shading");
 	check(s3d::caustics.on==(key=="Kestrel"),"caustics follow location");
 	let x=edit::find_name("Verge0"); check(x>=0 && editview::ROW[edit::E[x].id]>=0,"ground detail loaded");
+	if key=="Sunbell" { let land=edit::find_name("Fell"); check(land>=0 && editview::ground(land,0.0,21.0)-editview::ground(land,0.0,-21.0)>5.1,"meadow falls toward lake"); check(edit::find_name("Banner3")>=0,"road markers loaded"); }
+	if key=="Glassroot" { check(edit::find_name("Buds0")>=0 && s3d::puddles>0.57 && !s3d::sun.shadows,"reflective cave bed and light clusters"); }
 	if key=="Kestrel" {
-		let i=edit::find_name("Shallows"); let k=editview::ROW[edit::E[i].id]; let a=editview::LIVE[k].asset; let m=gltf::materials[gltf::assets[a].materials.first];
+		let coast=edit::find_name("Cay"); check(coast>=0 && editview::ground(coast,0.0,17.0)-editview::ground(coast,5.0,17.0)>0.57,"shelf slopes into the sea"); let i=edit::find_name("Shallows"); let k=editview::ROW[edit::E[i].id]; let a=editview::LIVE[k].asset; let m=gltf::materials[gltf::assets[a].materials.first];
 		check(m.shading==4 && m.shade_b.x>1.3 && m.shade_c.y>0.13 && m.shade_c.w>0.3,"coast sea optics and foam");
 	}
 }
@@ -56,7 +58,7 @@ fn main() {
 	for entry in gallery::SCENES {
 		if entry.key!="Kestrel" && entry.key!="Sunbell" && entry.key!="Glassroot" { continue; }
 		check(lang::load_text(entry.source),entry.title); play::start(cam,entry.key); for j in 17 { play::step(play::STEP); }
-		let id=play::ME; check(id>=0 && play::MV.grounded,"ready to run");
+		let id=play::ME; print("start ",entry.key," at ",play::MV.pos.y); check(id>=0 && play::MV.grounded,"ready to run");
 		editview::camera(play::CAM); editview::sync(); exposure(entry.key); if entry.key=="Kestrel" { let ci=edit::find_name("Courier"); let c=s3d::items[editview::ROW[edit::E[ci].id]].place; print("mount ",c.c3.x," ",c.c3.y," ",c.c3.z," facing ",c.c2.z," up ",c.c1.y," parent ",edit::E[ci].parent); check(c.c3.y>1.1 && c.c3.y<1.9 && c.c2.z< -0.7,"satchel tracks shoulders"); for n in ["Saffron","Fen","Bram"] { feet(n); } }
 		check(!play::lead(edit::idx(id)) && !play::lead(edit::find_name("Mark0")),"reject nonparty and duplicate selection");
 		var standing=99.0; var moving=99.0;
