@@ -74,7 +74,9 @@ __attribute__((weak)) uint64_t __errno_location(void) { return (uint64_t)(uintpt
 #define _SC_NPROCESSORS_ONLN 0
 static char hr_dle[64];
 static void *dlopen(const char *n, int f) { (void)f; void *h = (void *)LoadLibraryA(n); snprintf(hr_dle, sizeof hr_dle, "error %lu", (unsigned long)GetLastError()); return h; }
-static void *dlsym(void *h, const char *s) { return (void *)GetProcAddress((HMODULE)h, s); }
+static void *dlsym(void *h, const char *s) { void *f = (void *)GetProcAddress((HMODULE)h, s); char b[128]; return f || strlen(s) > 126 ? f : (b[0] = '_', strcpy(b + 1, strcmp(s, "__errno_location") ? s : "errno"), (void *)GetProcAddress((HMODULE)h, b)); }
+static int hr_wread(int fd, void *b, int64_t n) { char t[32768]; int r = _read(fd, t, n < 32768 ? (unsigned)n : 32768); if (r > 0) memcpy(b, t, (size_t)r); return r; }
+#define read(fd, b, n) hr_wread(fd, b, n)
 static char *dlerror(void) { return hr_dle; }
 static LONG CALLBACK hr_wfault(PEXCEPTION_POINTERS e) { if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH; uintptr_t a = (uintptr_t)e->ExceptionRecord->ExceptionInformation[1] & ~(uintptr_t)4095; MEMORY_BASIC_INFORMATION m; if (!VirtualQuery((void *)a, &m, sizeof m) || m.State != MEM_RESERVE) return EXCEPTION_CONTINUE_SEARCH; uintptr_t z = (uintptr_t)m.BaseAddress + m.RegionSize, n = z - a < 65536 ? z - a : 65536; return VirtualAlloc((void *)a, n, MEM_COMMIT, PAGE_READWRITE) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH; }
 static void *mmap(void *a, size_t n, int p, int f, int fd, int64_t o) { static volatile LONG up; (void)a; (void)fd; (void)o; if (!InterlockedExchange(&up, 1)) AddVectoredExceptionHandler(1, hr_wfault); void *r = VirtualAlloc(0, n, f & MAP_NORESERVE ? MEM_RESERVE : MEM_RESERVE | MEM_COMMIT, p ? PAGE_READWRITE : PAGE_NOACCESS); return r ? r : MAP_FAILED; }
