@@ -291,11 +291,22 @@ fn lead(next int) bool {
 }
 fn escort(i int,dt real) {
 	let p=props(i); let e=edit::E[i]; let side=edit::of(p,"wing",0,1.3); let back=edit::of(p,"wing",1,0.3); let offset=turned(float3 { side as f32,0.0,back as f32 },TURN);
-	let lo,_hi=edit::box(i); let foot=e.t+float3 { 0.0,lo.y*e.s.y,0.0 }; let lead=MV.pos+offset; let delta=float3 { lead.x-foot.x,0.0,lead.z-foot.z }; let gap=mag(delta);
+	let lo,_hi=edit::box(i); let foot=e.t+float3 { 0.0,lo.y*e.s.y,0.0 }; let lead=MV.pos+offset; let rel=float3 { foot.x-MV.pos.x,0.0,foot.z-MV.pos.z }; let reach=mag(rel); var delta=offset-rel; let radius=min(1.33,mag(offset));
+	if reach>0.001 && reach<7.0 && radius>0.1 {
+		let arc=atan2((rel.x*offset.z-rel.z*offset.x) as real,(rel.x*offset.x+rel.z*offset.z) as real);
+		if abs(arc)>1.13 { let step=if abs(arc)>2.77 { if side>0.0 { -0.77 } else { 0.77 } } else if arc>0.0 { 0.77 } else { -0.77 }; delta=turned(rel,step)*(radius/reach) as f32-rel; }
+	}
+	let gap=mag(delta);
 	let top=max(0.1,edit::of(p,"wing",2,9.0)); let move=if gap>13.0 { 0.0 } else { min(top,max(0.0,(gap-0.017)*11.0)) };
-	var at=if gap>13.0 { lead } else { foot+delta*(move*dt/max(gap,0.0001)) as f32 }; let y,_actor=floor_at(at); at.y=if y> -1.0e7 && y>MV.pos.y as real-1.1 && y<MV.pos.y as real+1.1 { y as f32 } else { MV.pos.y };
-	let angle=if move>0.25 { atan2(delta.x as real,-delta.z as real) } else { TURN };
-	settle(i,linalg::compose(float3 { at.x,at.y-lo.y*e.s.y,at.z },linalg::qslerp(e.r,facing(i,angle),min(1.0,dt*11.0) as f32),e.s)); speed_of(e.id,move);
+	var at=if gap>13.0 { lead } else { foot+delta*(move*dt/max(gap,0.0001)) as f32 }; for k in ACTS.len {
+		let other=ACTS[k].id; if other==e.id { continue; } let j=edit::idx(other); if j<0 || other!=ME && !edit::has(props(j),"wing") { continue; }
+		let body=if other==ME { MV.pos } else { edit::E[j].t }; let q=float3 { at.x-body.x,0.0,at.z-body.z }; let span=mag(q); let safe=min(0.93,radius);
+		if span<safe && span>0.0001 { at+=q*((safe-span)/span) as f32; }
+	}
+	let y,_actor=floor_at(at); at.y=if y> -1.0e7 && y>MV.pos.y as real-1.1 && y<MV.pos.y as real+1.1 { y as f32 } else { MV.pos.y };
+	let shift=float3 { at.x-foot.x,0.0,at.z-foot.z }; let speed=if gap>13.0 { 0.0 } else { mag(shift)/max(dt,0.0001) };
+	let angle=if speed>0.25 { atan2(shift.x as real,-shift.z as real) } else { TURN };
+	settle(i,linalg::compose(float3 { at.x,at.y-lo.y*e.s.y,at.z },linalg::qslerp(e.r,facing(i,angle),min(1.0,dt*11.0) as f32),e.s)); speed_of(e.id,speed);
 }
 fn walkers(dt real,preview bool=false) {
 	for k in ACTS.len {

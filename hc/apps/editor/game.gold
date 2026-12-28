@@ -37,17 +37,22 @@ fn trial(t gfx::Texture,frames int) {
 	print("frames ",frames," size ",W,"x",H," fps ",1000.0*frames as real/total," mean ",total/frames as real," p95 ",times[(frames*95-1)/100]," p99 ",times[(frames*99-1)/100]," max ",times[frames-1]," over-budget ",late);
 	print("scale ",tier::SCALE," quality ",editview::QUALITY," slowest frame ",worst," travel ",play::mag(play::MV.pos-initial)," grounded ",steps," score ",lang::get("score")," won ",play::WON," actors ",edit::E.len);
 }
+fn pace(fast bool,limit real) {
+	let pixels=if fast { if limit>0.0 { min(limit,1280.0*720.0) } else { 1280.0*720.0 } } else { limit };
+	tier::fix("px",pixels); editview::size(W,H);
+}
 fn main() {
 	var exe byte[>..] = []; if arg_count() > 0 { arg(0, exe); } var dir = edit::folder(exe[..]); var path byte[>..] = []; if arg_count() > 1 { arg(1, path); } else { path.append(str(dir[..], "/scene.forge")); if file_mtime(path[..]) < 0 { path.clear(); path.append("scene.forge"); } }
 	var name = edit::leaf(exe[..]); var shot byte[>..] = []; let headless = env("FORGE_SHOT", shot); let test=clamp(setting("FORGE_TRIAL",0),0,9700); if headless { H=clamp(setting("FORGE_HEIGHT",H),270,2170); W=H*16/9; } if headless { if !gfx::open_headless(64, 64) { print("game: no GPU device"); exit(1); } play::SHUT = true; } else if !gfx::open(if name.len > 0 && !contains(name[..], ".") { name[..] } else { "Game" }, W, H) { print("game: cannot open a window: ", gfx::error()[..]); exit(1); }
 	if arg_count() > 2 { var k byte[>..] = []; arg(2, k); editview::KIT = k[..min(k.len, 240)]; } editview::BASE.clear(); var base = edit::folder(path[..]); editview::BASE.append(base[..]); editview::sky(); let _f = sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf")); if !lang::load_file(path[..]) { print("game: cannot read ", path[..], " ", lang::ERR[..]); exit(1); }
-	tier::AUTO = !headless; tier::SLOW_MS = 21.0; if file_mtime("forge.web") >= 0 { editview::TOP = 2; editview::QUALITY = 2; } editview::size(W, H); play::start(CAM, path[..]);
+	tier::AUTO = !headless; tier::SLOW_MS = 21.0; if file_mtime("forge.web") >= 0 { editview::TOP = 2; editview::QUALITY = 2; } var fast=setting("FORGE_FAST",0)>0; let limit=tier::value("px",editview::QUALITY); if fast { pace(true,limit); } else { editview::size(W,H); } play::start(CAM, path[..]);
 	if headless { let t = gfx::render_target(W, H, gfx::RGBA8); if test>0 { trial(t,test); } else { for _k in 30 { play::step(0.033); draw(t); gfx::flush(); } } let _p = gfx::save_png(t, shot[..]); print("game: picture saved to ", shot[..]); }
 	else {
 		var loose=play::free(); if aims() && !loose { let _r=gfx::set_mouse_relative(true); } var last=time_ns();
 		while gfx::frame() {
 			let n = time_ns(); let dt = min((n - last) as real * 1.0e-9, 0.1); last = n; if gfx::SW != W || gfx::SH != H { W = gfx::SW; H = gfx::SH; editview::size(W, H); }
 			if gfx::key_pressed("Escape") { if gfx::mouse_relative() { let _r = gfx::set_mouse_relative(false); } else { break; } } else if gfx::mouse_pressed(1) && aims() && !loose && !gfx::mouse_relative() { let _r = gfx::set_mouse_relative(true); }
+			if gfx::key_pressed("F10") { fast=!fast; pace(fast,limit); play::say(if fast { "Performance mode" } else { "Standard resolution" }); }
 			play::poll(W,H); play::step(dt); if play::free() != loose { loose = play::free(); let _r = gfx::set_mouse_relative(!loose && aims()); } draw(gfx::screen());
 		}
 	}
