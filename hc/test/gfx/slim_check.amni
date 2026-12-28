@@ -1,0 +1,35 @@
+import os;
+import gfx;
+import gfx.linalg;
+import gfx.gltf;
+import gfx.shapes;
+import gfx.scene3d;
+var tgt gfx::Texture;
+var bad = 0;
+fn check(name const byte[:], ok bool, a real, b real) { print(if ok { "PASS " } else { "FAIL " }, name, " ", a, " ", b); if !ok { bad += 1; } }
+fn shot() byte[>..] { for _i in 4 { s3d::render(tgt); gfx::flush(); } gfx::read_pixels(tgt) }
+fn apart(a const byte[:], b const byte[:]) real, real { var most = 0; var sum = 0; for i in a.len { let d = abs(a[i] as int - b[i] as int); most = max(most, d); sum += d; } return most as real, sum as real / max(a.len, 1) as real; }
+fn spread(a const byte[:]) real { var lo = 255; var hi = 0; for i in a.len / 4 { lo = min(lo, a[i * 4] as int); hi = max(hi, a[i * 4] as int); } (hi - lo) as real }
+fn main() {
+	if !gfx::open_headless(256, 256) { print("slim: skipped"); return; }
+	s3d::lite = true;
+	s3d::view = s3d::Camera { eye: float3 { 0.0, 1.7, 5.0 }, target: float3 { 0.0, 0.7, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, near: 0.1, far: 100.0 };
+	s3d::temporal = 0;
+	if !s3d::init(256, 256) { print("slim: skipped"); return; }
+	tgt = gfx::render_target(256, 256, gfx::RGBA8);
+	var baked = shapes::material(float3 { 0.7, 0.4, 0.2 }, 0.0, 0.8); baked.unlit = true; baked.shaded = true;
+	let red = shapes::material(float3 { 0.8, 0.1, 0.1 }, 0.0, 0.4); let gold = shapes::material(float3 { 1.0, 0.7, 0.3 }, 1.0, 0.3);
+	let ground = s3d::add(shapes::plane(20.0, baked)); let left = s3d::add(shapes::sphere(0.7, 34, 17, red)); let right = s3d::add(shapes::sphere(0.7, 34, 17, gold));
+	s3d::place(ground, gfx::translate(float3 { 0.0, 0.0, 0.0 })); s3d::place(left, gfx::translate(float3 { -0.9, 0.7, 0.0 })); s3d::place(right, gfx::translate(float3 { 0.9, 0.7, 0.0 }));
+	let slim = shot();
+	check("slim shaders are in use", s3d::plain(red) && s3d::plain(gold) && s3d::fired(baked), s3d::lit_p.len as real, s3d::lit_b.len as real);
+	let range = spread(slim[..]); check("the scene has light and dark", range > 71.0, range, 71.0);
+	s3d::lit_p.clear(); s3d::lit_b.clear();
+	check("the full shader took over", !s3d::plain(red) && !s3d::fired(baked), s3d::lit_p.len as real, s3d::lit_b.len as real);
+	let full = shot();
+	let most, mean = apart(slim[..], full[..]);
+	check("slim and full pictures match", most <= 3.0 && mean < 0.07, most, mean);
+	s3d::place(left, gfx::translate(float3 { -0.3, 1.7, 0.0 })); let moved = shot(); let jump, drift = apart(full[..], moved[..]);
+	check("a moved ball changes the picture", jump > 31.0, jump, drift);
+	print(if bad == 0 { "slim: ok" } else { "slim: FAILED" });
+}

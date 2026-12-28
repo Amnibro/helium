@@ -1007,6 +1007,20 @@ vec4 rt_refl(vec3 rp, vec3 n, vec3 gn, vec3 v, float rough) {
 	return vec4(e + alb * ind + f0 * se + vec3(a0.w, a1.w, a2.w), 1.0);
 }
 
+#ifdef SURF_BAKED
+void main() {
+	vec3 fall = dot(in_nrm, in_nrm) > 1e-12 ? normalize(in_nrm) : vec3(0.0, 1.0, 0.0);
+	vec3 fired = base.rgb * in_col.rgb * smp(tex_base, xuv(uv_sets.x, xm_base, xo0.xy)).rgb;
+	out_rgba = vec4(fired * (1.0 - clamp(in_col.a, 0.0, 1.0) * (1.0 - sun_visibility(in_world, gl_FrontFacing ? fall : -fall))), 1.0);
+}
+#else
+#ifdef SURF_PLAIN
+#define misc vec4(0.0, 0.0, 0.0, 1.0)
+#define tri vec4(0.0)
+#define sp_s vec4(0.0)
+#define alpha vec4(0.0, 0.0, alpha.z, 0.0)
+#define emissive vec4(emissive.rgb, 0.0)
+#endif
 void main() {
 #ifdef SURF_IMPOSTOR
 	imp_main();
@@ -1207,6 +1221,7 @@ void main() {
 			oa = cs >= alpha.w ? 1.0 : cs / alpha.w + 0.015625;
 		} else if (tint.a < alpha.y) discard;
 	}
+	if (emissive.w > 1.5) { out_rgba = vec4(tint.rgb * (1.0 - clamp(in_col.a, 0.0, 1.0) * (1.0 - sun_visibility(in_world, gl_FrontFacing ? gw : -gw))), 1.0); return; }
 	if (emissive.w > 0.5) { out_rgba = vec4(tint.rgb, oa); return; }
 
 	vec3 n = normalize(in_nrm);
@@ -1694,3 +1709,4 @@ void main() {
 	else if (dbg == 11) out_rgba = vec4(in_world, 1.0);
 #endif
 }
+#endif

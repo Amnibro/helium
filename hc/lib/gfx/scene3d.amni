@@ -63,7 +63,7 @@ struct Sky { zenith float3, horizon float3, ground float3, ambient f32, draw boo
 struct Look { exposure f32, white f32, bloom f32, bloom_cut f32, desaturate f32, ssao bool, ao_radius f32, ao_power f32, ao_samples int, curve int = 0, auto_exposure bool = false, ae_key f32 = 0.18, ae_low f32 = 0.5, ae_high f32 = 0.95, ae_min f32 = -4.0, ae_max f32 = 4.0, ae_up f32 = 3.0, ae_down f32 = 1.0, ae_center f32 = 3.0, lut f32 = 0.0, vignette f32 = 0.0, chroma f32 = 0.0, grain f32 = 0.0, sharpen f32 = 0.0, saturation f32 = 1.0, contrast f32 = 1.0, warmth f32 = 0.0, lens_rain f32 = 0.0, letterbox f32 = 0.0 }
 struct NodeOv { item int, node int, t float3, r linalg::Quat, sc float3 }
 struct WeightOv { item int, node int, k int, w f32 }
-struct Item { asset int, place gfx::mat4, prev_place gfx::mat4, anim int, time f32, visible bool, anim2 int = -1, time2 f32 = 0.0, blend f32 = 1.0, bend_node int = -1, bend linalg::Quat = linalg::Quat { 0.0, 0.0, 0.0, 1.0 }, track int[4] = [-1, -1, -1, -1], tracked gfx::mat4[4] = [gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity], light_base int = -1, sway f32 = 0.0, top f32 = 0.0, shadow bool = true, remap int = -1, worlds int = 1 }
+struct Item { asset int, place gfx::mat4, prev_place gfx::mat4, anim int, time f32, visible bool, anim2 int = -1, time2 f32 = 0.0, blend f32 = 1.0, anim3 int = -1, time3 f32 = 0.0, blend3 f32 = 0.0, bend_node int = -1, bend linalg::Quat = linalg::Quat { 0.0, 0.0, 0.0, 1.0 }, track int[4] = [-1, -1, -1, -1], tracked gfx::mat4[4] = [gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity], light_base int = -1, sway f32 = 0.0, top f32 = 0.0, shadow bool = true, remap int = -1, worlds int = 1 }
 struct InstSet { asset int, first int, count int, lod_asset int = -1, lod_distance f32 = 0.0, sway f32 = 0.0, visible bool = true, top f32 = 0.0, c float3 = float3 { 0.0, 0.0, 0.0 }, r f32 = 0.0, lo float3 = float3 { 0.0, 0.0, 0.0 }, hi float3 = float3 { 0.0, 0.0, 0.0 }, ia int[3] = [0, 0, 0], na int[3] = [0, 0, 0], iv int[3] = [0, 0, 0], nv int[3] = [0, 0, 0], ic int[9] = [0, 0, 0, 0, 0, 0, 0, 0, 0], nc int[9] = [0, 0, 0, 0, 0, 0, 0, 0, 0], smax f32 = 1.0, shadow bool = true, dirty bool = true, rev int = 0, imp int = -1, imp_distance f32 = 0.0, imp_band f32 = 0.0, imp_auto int = 0, imp_h int = -1, rpx f32[4] = [0.0, 0.0, 0.0, 0.0], rq f32[8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], iq int[8] = [0, 0, 0, 0, 0, 0, 0, 0], nq int[8] = [-1, 0, 0, 0, 0, 0, 0, 0], tri int = -1, worlds int = 1 }
 struct Caustics { on bool = false, manual bool = false, strength f32 = 1.0, focus f32 = 1.0, cap f32 = 7.0, level f32 = 0.0, waves float4 = float4 { 1.1, 0.062, 1.0, 0.7 }, absorb float3 = float3 { 0.45, 0.09, 0.07 }, lo float3 = float3 { -1.0e9, 0.0, -1.0e9 }, hi float3 = float3 { 1.0e9, 0.0, 1.0e9 } }
 struct Sea { reflect bool = true, steps int = 24, under bool = true, march int = 24, shafts f32 = 1.0, scatter float3 = float3 { 0.012, 0.07, 0.08 } }
@@ -953,6 +953,7 @@ fn handheld(c Camera, t f32, amount f32) Camera {
 }
 fn animate(item int, anim int, time f32) { items[item].anim = anim; items[item].time = time; items[item].anim2 = -1; }
 fn crossfade(item int, from int, from_time f32, to int, to_time f32, w f32) { items[item].anim2 = from; items[item].time2 = from_time; items[item].anim = to; items[item].time = to_time; items[item].blend = w; }
+fn overlay(item int, anim int, time f32, w f32) { items[item].anim3 = anim; items[item].time3 = time; items[item].blend3 = w; }
 fn bend(item int, node int, q linalg::Quat) { items[item].bend_node = node; items[item].bend = q; }
 fn track(item int, slot int, node int) { items[item].track[slot] = node; }
 fn tracked(item int, slot int) gfx::mat4 { items[item].tracked[slot] }
@@ -961,6 +962,7 @@ fn pose(ii int) {
 	motion::rest(it.asset);
 	if it.anim2 >= 0 { motion::apply(it.anim2, it.time2, 1.0); }
 	if it.anim >= 0 { motion::apply(it.anim, it.time, if it.anim2 >= 0 { it.blend } else { 1.0 }); }
+	if it.anim3 >= 0 && it.blend3 > 0.0 { motion::apply(it.anim3, it.time3, it.blend3); }
 	if it.bend_node >= 0 { motion::pose_r[it.bend_node] = linalg::qmul(motion::pose_r[it.bend_node], it.bend); }
 	for o in node_ov { if o.item == ii { motion::pose_t[o.node] = o.t; motion::pose_r[o.node] = o.r; motion::pose_s[o.node] = o.sc; } }
 	for o in weight_ov { if o.item == ii { motion::pose_w[o.node * motion::MAX_WEIGHTS + o.k] = o.w; } }
@@ -1239,6 +1241,8 @@ fn init(w int, h int, ow int, oh int) bool {
 	sh_fs = embed_shader("shaders/surface.frag");
 	sh_fl = embed_shader("shaders/surface_lite.frag");
 	sh_fr = embed_shader("shaders/surface_relief.frag");
+	sh_fb = embed_shader("shaders/surface_baked.frag");
+	sh_fp = embed_shader("shaders/surface_plain.frag");
 	let vs = sh_vs;
 	let fs = sh_fs;
 	let scr = embed_shader("shaders/screen.vert");
@@ -4147,10 +4151,19 @@ fn family() int { if gi_on && gi_cascades > 0 { 2 } else if lite { 1 } else { 0 
 fn lit_at(k int) gfx::Pipeline { let g = family(); if g == 2 { lit_relief(k) } else if g == 1 { lit_l[k] } else { lit_f[k] } }
 fn lit_rel(m gltf::Material) bool { family() == 0 && (m.relief > 0.0 || m.fine > 0.0 || m.patchy > 0.0 || m.sp_height) }
 fn lit_relief(k int) gfx::Pipeline { while lit_r.len < 6 { lit_r.push(lit_make(sh_fr, lit_r.len)); } lit_r[k] }
+var sh_fb const byte[:] = "";
+var lit_b gfx::Pipeline[>..] = [];
+var sh_fp const byte[:] = "";
+var lit_p gfx::Pipeline[>..] = [];
+fn plain(m gltf::Material) bool { family() == 1 && lit_p.len == 4 && !m.unlit && !m.ext && m.shading == 0 && m.catcher == 0.0 && m.tri == 0.0 && m.top_base.texture < 0 && m.sp_base[0].texture < 0 && m.sp_base[1].texture < 0 && m.sp_base[2].texture < 0 && m.sp_base[3].texture < 0 && m.alpha_mode == gltf::ALPHA_OPAQUE }
+fn slim_pipe(m gltf::Material, k int) gfx::Pipeline { if fired(m) { lit_b[k] } else { lit_p[k] } }
+fn fired(m gltf::Material) bool { family() == 1 && lit_b.len == 4 && m.unlit && m.shaded && m.alpha_mode == gltf::ALPHA_OPAQUE }
 fn lit_use() {
 	let g = family(); let nf = if g > 1 { 0 } else if lite { 2 } else { 6 };
 	while lit_f.len < nf { lit_f.push(lit_make(sh_fs, lit_f.len)); }
 	while g == 1 && lit_l.len < 6 { lit_l.push(lit_make(sh_fl, lit_l.len)); }
+	while g == 1 && lit_b.len < 4 { lit_b.push(lit_make(sh_fb, lit_b.len)); }
+	while g == 1 && lit_p.len < 4 { lit_p.push(lit_make(sh_fp, lit_p.len)); }
 	while blend_all.len < 4 { blend_all.push(gfx::Pipeline { .. }); }
 	let bk = g / 2 * 2; if blend_all[bk].id == 0 { for q in 2 { blend_all[bk + q] = gfx::pipeline(sh_vs, if g > 1 { sh_fr } else { sh_fs }, surface_desc(if q == 0 { gfx::CULL_BACK } else { gfx::CULL_FRONT }, gfx::BLEND_ALPHA, false)); } }
 	pipe_blend = blend_all[bk]; pipe_blend_back = blend_all[bk + 1];
@@ -4165,7 +4178,7 @@ fn mip_scale() f32 { (if mip_bias_auto && !capturing && !taa_native { min(width 
 fn surface_of(m gltf::Material) SurfaceU {
 	SurfaceU {
 		base: m.base,
-		emissive: x4(m.emissive, if m.unlit { 1.0 } else { 0.0 }),
+		emissive: x4(m.emissive, if m.unlit { if m.shaded { 2.0 } else { 1.0 } } else { 0.0 }),
 		params: f4(m.metallic, m.roughness, if m.normal_tex.texture < 0 || gltf::textures[m.normal_tex.texture].image < 0 { 0.0 } else { m.normal_scale }, m.occlusion_strength),
 		alpha: f4(m.alpha_mode as f32, m.alpha_cutoff, if m.double_sided && !m.keep_normal { 1.0 } else { 0.0 }, if cut_cover(m) { MSAA as f32 } else { 0.0 }),
 		uv_sets: f4(m.base_tex.uv as f32, m.mr_tex.uv as f32, m.normal_tex.uv as f32, m.occlusion_tex.uv as f32),
@@ -4340,7 +4353,7 @@ fn color_pass() {
 			let b .= batch[bi];
 			if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis { continue; }
 			if lit_pipe(bmat(b)).id != match_pp.id { continue; }
-			let fp = if b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0 { pipe_fade[pass] } else if lit_rel(bmat(b)) { lit_relief(if pass > 1 { pass + 2 } else if ez { pass + 2 } else { pass }) } else { pp };
+			let fp = if b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0 { pipe_fade[pass] } else if lit_rel(bmat(b)) { lit_relief(if pass > 1 { pass + 2 } else if ez { pass + 2 } else { pass }) } else if pass < 2 && b.lod < 2 && (fired(bmat(b)) || plain(bmat(b))) { slim_pipe(bmat(b), if ez { pass + 2 } else { pass }) } else { pp };
 			if fp.id != cur {
 				gfx::bind(fp);
 				if !frame_bound { bind_geometry(); bind_frame_lit(); frame_bound = true; }
