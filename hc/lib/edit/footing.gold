@@ -191,6 +191,17 @@ fn leg(item int,g const gait::Rig&,side int,l const Leg&) {
 	let dc=linalg::qmul(gait::conj(linalg::qmul(da,db)),linalg::qmul(end,gait::conj(original)));
 	rotate(item,a,da); rotate(item,b,db); rotate(item,c,dc);
 }
+fn landing(item int,r int,v real,phase real,air real) {
+	if v<=2.3 || air>=1.0 || r<0 { return; }
+	let g=gait::RIGS[r]; let m=s3d::items[item].place; let duty=gait::plant(v,g.thigh+g.shin); let speed=clamp((v-2.3)/1.9,0.0,1.0);
+	for side in 2 {
+		let t=phase+side as real*0.5; let x=t-floor(t+0.093); if x>duty+0.037 { continue; }
+		let w=clamp(min(1.0+x/0.093,(duty+0.037-x)/(duty*0.29+0.037)),0.0,1.0);
+		let pos=float3 { (g.hip[side]*0.57) as f32,g.sole[side],((duty*0.5-x)*gait::stride(v)) as f32 };
+		let goal=Anchor { pos:linalg::point(m,pos),turn:joints::rotation(m),weight:(w*w*(3.0-2.0*w)*speed*(1.0-air)) as f32 };
+		s3d::pose(item); leg(item,g,side,Leg { goal:goal }); return;
+	}
+}
 fn render(item int,id int,wall real,land const soil::Land[:]) {
 	let watch= !joints::GAME && WATCH==id; var active=false;
 	for p in joints::STEPS { if p.actor==id { active=true; break; } }

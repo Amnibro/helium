@@ -1,0 +1,52 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.motion;
+import gfx.scene3d;
+import edit.scene;
+import edit.gait;
+import edit.footing;
+import edit.people;
+import edit.view;
+import edit.lang;
+import edit.play;
+import edit.gallery;
+var failures=0;
+fn check(ok bool,name const byte[:]) { if !ok { failures+=1; } print(if ok { "PASS " } else { "FAIL " },name); }
+fn feet(name const byte[:]) {
+	let i=edit::find_name(name); let id=edit::E[i].id; let k=editview::ROW[id]; let b=people::body_of(id); let index=gait::rig(editview::LIVE[k].asset); check(b>=0 && index>=0,name); if index<0 || b<0 { return; }
+	let g=gait::RIGS[index]; let speed=4.7; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0;
+	for side in 2 {
+		var first=float3 {0.0,0.0,0.0}; var last=float3 {0.0,0.0,0.0};
+		for step in 241 {
+			let x=step as real/240.0; let phase=x+side as real*0.5;
+			s3d::node_ov.clear(); gait::pose(k,index,id,phase,speed,0.0,1.7); footing::landing(k,index,speed,phase,0.0); people::posed(k,b); let at=gait::at(g.node[5+side]); let p=s3d::items[k].place;
+			let f=at+float3 {p.c2.x,p.c2.y,p.c2.z}*(x*stride) as f32;
+			if step==0 { first=f; } else { jump=max(jump,gait::mag(f-last)); } last=f;
+			if x<=hold*0.7 { slide=max(slide,gait::mag(f-first)); } rise=max(rise,(f.y-first.y) as real);
+		}
+	}
+	print(name," drift mm ",slide*1000.0," heel rise m ",rise," peak displacement mm ",jump*1000.0);
+	check(slide<0.007,"loaded ankle stays planted"); check(jump<0.051,"continuous swing through impact"); check(rise>0.23 && rise<0.77,"heel recovers during flight");
+}
+fn main() {
+	check(gfx::open_headless(77,77),"headless device"); play::SHUT=true; editview::sky(); editview::size(1280,720);
+	let cam=edit::Cam { eye:float3 { 0.0,1.7,29.0 },target:float3 { 0.0,1.3,25.0 },up:float3 { 0.0,1.0,0.0 },w:1280.0,h:720.0,fov_y:0.9 };
+	for entry in gallery::SCENES {
+		if entry.key!="Kestrel" && entry.key!="Sunbell" && entry.key!="Glassroot" { continue; }
+		check(lang::load_text(entry.source),entry.title); play::start(cam,entry.key); for j in 17 { play::step(play::STEP); }
+		let id=play::ME; check(id>=0 && play::MV.grounded,"ready to run");
+		editview::camera(play::CAM); editview::sync(); if entry.key=="Kestrel" { let ci=edit::find_name("Courier"); let c=s3d::items[editview::ROW[edit::E[ci].id]].place; print("mount ",c.c3.x," ",c.c3.y," ",c.c3.z," facing ",c.c2.z," up ",c.c1.y," parent ",edit::E[ci].parent); check(c.c3.y>1.1 && c.c3.y<1.9 && c.c2.z< -0.7,"satchel tracks shoulders"); for n in ["Saffron","Fen","Bram"] { feet(n); } }
+		check(!play::lead(edit::idx(id)) && !play::lead(edit::find_name("Mark0")),"reject nonparty and duplicate selection");
+		for j in 731 {
+			if j==57 || j==237 || j==417 { let n=if j==57 { "Fen" } else if j==237 { "Bram" } else { "Saffron" }; play::press(if j==57 { "2" } else if j==237 { "3" } else { "1" }); check(edit::idx(play::ME)==edit::find_name(n) && lang::get(str(n,".leader")[..])==1.0,n); }
+			play::IN_Z=1.0; let step=edit::find_name(str("Flare",lang::get("score") as int)[..]); if step>=0 { let d=edit::E[step].t-play::MV.pos; play::IN_X=clamp(d.x as real/max(1.7,-d.z as real*0.51),-0.73,0.73); }
+			play::step(play::STEP); if play::WON { break; }
+		}
+		check(play::ME==id && lang::get("score")==4.0 && play::WON,"all four sunstones collected in relay");
+		play::stop(); check(edit::find_name("Flare0")>=0 && edit::has(edit::E[edit::find_name("Saffron")].props[..],"player"),"stop restores roster and pickups"); editview::reset();
+	}
+	gfx::close(); if failures>0 { exit(1); }
+}
