@@ -1927,7 +1927,7 @@ fn bind_slot(slot int, r gltf::TexRef, srgb bool, fallback gfx::Texture) {
 var item_remap int[>..] = [];
 fn remap_new(asset int) int { let r = item_remap.len; let ms = gltf::assets[asset].materials; for k in ms.count { item_remap.push(ms.first + k); } r }
 fn item_mat(ii int, prim int) int { let m = gltf::prims[prim].material; if ii < 0 || m < 0 || items[ii].remap < 0 { return m; } let ms = gltf::assets[items[ii].asset].materials; if m >= ms.first && m < ms.first + ms.count { item_remap[items[ii].remap + m - ms.first] } else { m } }
-fn item_material(item int, k int) gltf::Material { let ms = gltf::assets[items[item].asset].materials; let m = if items[item].remap < 0 { ms.first + k } else { item_remap[items[item].remap + k] }; gltf::materials[m] }
+fn item_material(item int, k int) gltf::Material { let ms = gltf::assets[items[item].asset].materials; let m = if items[item].remap < 0 { ms.first + k } else { item_remap[items[item].remap + k] }; gltf::materials[if m<0 {ms.first+k} else {m}] }
 fn recolor(item int, k int, m gltf::Material) { let ms = gltf::assets[items[item].asset].materials; if k < 0 || k >= ms.count { return; } if items[item].remap < 0 { items[item].remap = remap_new(items[item].asset); } let at = items[item].remap + k; if item_remap[at] == ms.first + k { gltf::materials.push(m); item_remap[at] = gltf::materials.len - 1; } else { gltf::materials[item_remap[at]] = m; } }
 fn bmat(b const Batch&) gltf::Material { let m = item_mat(b.item, b.prim); if m >= 0 { gltf::materials[m] } else { gltf::default_material() } }
 fn material_of(prim int) gltf::Material {
@@ -4799,8 +4799,8 @@ fn render_begin() bool {
 	fog_pass(); passlog::mark("fog");
 	true
 }
-fn render_end(target gfx::Texture) {
-	lens_pass(); passlog::mark("lens");
+fn render_end(target gfx::Texture,lens_done bool=false) {
+	if !lens_done { lens_pass(); } passlog::mark("lens");
 	matte_pass(); passlog::mark("matte");
 	temporal_pass(); passlog::mark("temporal");
 	ssr_capture(); passlog::mark("ssr_capture");
