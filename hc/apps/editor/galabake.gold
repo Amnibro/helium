@@ -1,0 +1,81 @@
+use std
+into galabake.amni
+```amni
+import os;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.scene3d;
+import gfx.linalg;
+import gfx.hairdo;
+import figura.pool;
+import figura.body;
+import figura.rig;
+import figura.soft;
+import figura.gait;
+import figura.pin;
+import figura.cast;
+import figura.look;
+import figura.paint;
+import figura.weave;
+import figura.tailor;
+import figura.closet;
+let keys=17;
+fn map(t gltf::TexRef,b f32[>..]&) {
+ b.append([t.texture as f32,t.uv as f32,t.m.x,t.m.y,t.m.z,t.m.w]);
+ if t.texture<0 { return; }
+ let i=gltf::textures[t.texture].image; let im=gltf::images[i]; let path=str("tex",t.texture,"-",im.width,"-",im.height);
+ if file_mtime(path[..])<0 { assert(write_file(path[..],gltf::image_pixels(i))); }
+}
+fn material(m gltf::Material,b f32[>..]&) {
+ b.append([m.base.x,m.base.y,m.base.z,m.base.w,m.metallic,m.roughness,m.shading as f32,m.alpha_mode as f32,m.alpha_cutoff,if m.double_sided {1.0} else {0.0},m.normal_scale,m.aniso]);
+ for f in [m.shade_a,m.shade_b,m.shade_c,float4 {m.sheen.x,m.sheen.y,m.sheen.z,m.sheen_rough}] { b.append([f.x,f.y,f.z,f.w]); }
+ map(m.base_tex,b); map(m.normal_tex,b); map(m.mr_tex,b); map(m.detail,b);
+}
+fn snap(step int,hub float3) {
+ var frame f32[>..]=[]; var data f32[>..]=[];
+ let h=fcast::head(0); let r=frig::turn[22]; frame.append([h.c3.x-hub.x,h.c3.y,h.c3.z-hub.z,r.x,r.y,r.z,r.w]);
+ for item in s3d::items {
+  if !item.visible { continue; }
+  let a=gltf::assets[item.asset]; let pieces=gltf::meshes[a.meshes.first].prims;
+  for k in pieces.count {
+   let p=gltf::prims[pieces.first+k]; if p.icount<3 { continue; }
+   if step==0 {
+    let m=gltf::materials[p.material]; print("surface ",pieces.first+k," points ",p.vcount," faces ",p.icount/3," shading ",m.shading," maps ",m.base_tex.texture," ",m.normal_tex.texture," ",m.mr_tex.texture," ",m.detail.texture);
+    data.append([p.vcount as f32,p.icount as f32]); material(m,data);
+    for i in p.icount { data.push(gltf::indices[p.ifirst+i] as f32); }
+   }
+   for i in p.vcount {
+    let off=(p.vfirst+i)*gltf::VERTEX_FLOATS;
+    if step==0 { data.append(gltf::verts[off+6..off+18]); }
+    let at=(p.mfirst+i)*gltf::MORPH_FLOATS; var v=float3 {gltf::verts[off],gltf::verts[off+1],gltf::verts[off+2]}; var n=float3 {gltf::verts[off+3],gltf::verts[off+4],gltf::verts[off+5]};
+    if p.targets>0 { v=v+float3 {gltf::morphs[at],gltf::morphs[at+1],gltf::morphs[at+2]}; n=n+float3 {gltf::morphs[at+4],gltf::morphs[at+5],gltf::morphs[at+6]}; }
+    v=linalg::point(item.place,v)-hub; n=linalg::unit3(linalg::direction(item.place,n)); frame.append([v.x,v.y,v.z,n.x,n.y,n.z]);
+   }
+  }
+ }
+ if step==0 { assert(write_file("geometry",bytes_of(data))); }
+ assert(write_file(str("pose",step),bytes_of(frame))); print("sample ",step," floats ",frame.len);
+}
+fn main() {
+ let a=args(); assert(a.len==2 && fbody::load(str(a[1],"/body.bin")));
+ frig::reserve(1); fpaint::reserve(2048); fpool::open(11); frig::learn(); flook::sub=1; assert(flook::open(171,257));
+ var shape=fcast::muse(); shape.heel=0.055; shape.plat=0.012;
+ let marks=str(a[1],"/marks.txt"); let sheet=str(a[1],"/real.txt"); let look=fcast::Look {smile:0.8,over:0.007,shape:shape,marks:marks[..],sheet:sheet[..],hair:"low ponytail",shade:"mahogany",bare:true,neck:0.12,..};
+ let actor=fcast::make(0,look); let style=hairdo::style(look.hair); var groom byte[>..]=[]; assert(hairdo::grow(style,7,groom)>0); assert(write_file("crown",groom));
+ var path float3[>..]=[]; hairdo::tail_line(style,1.0,path); var line f32[>..]=[]; for p in path { line.append([p.x,p.y,p.z]); } assert(write_file("line",bytes_of(line)));
+ fpin::standard(0); let rest=frig::Pose {..}; frig::pose(0,rest); ftail::clear(); fsoft::clear(); fsoft::take(0,fbody::give,1.0); fsoft::ready();
+ let flesh=fsoft::Flesh {..}; fcloset::gala(0,fcloset::Cut {..}); fweave::hang(); ftail::tuck(s3d::cloths[fcast::actors[actor].skin].prim);
+ let st=fgait::Style {stand:0.054,open:7.0,idle:1.5,..}; let legs=fgait::study(0,st); var w=fgait::Walker {..};
+ fgait::begin(w,legs,float3 {0.0,0.0,0.0},0.0,st); var stand=frig::Pose {..}; fgait::pose(w,stand,st);
+ var pose=frig::Pose {..}; frig::raw=true; let warm=97; let begin=warm+131; let cycle=fgait::stride(3.7);
+ for i in begin+keys*2 {
+  let dt=if i<begin {1.0/60.0} else {cycle/(2*keys) as real};
+  if i<warm { let u=clamp((i as real-14.0)/49.0,0.0,1.0); let t=(u*u*(3.0-2.0*u)) as f32; pose.root=rest.root+(stand.root-rest.root)*t; for j in 55 { pose.q[j]=linalg::qslerp(rest.q[j],stand.q[j],t); } }
+  else { w.want=3.7; fgait::advance(w,dt,st); fgait::pose(w,pose,st); }
+  frig::pose(0,pose); fsoft::step(0,dt,flesh); if i==67 { fweave::recut(0.8,-1,0.0); } fweave::frame(dt);
+  if i==warm-1 || i>=begin && (i-begin)%2==0 { ftail::draw(); fcast::show(actor,pose); snap(if i<warm {0} else {1+(i-begin)/2},w.pos); }
+ }
+ fpool::close();
+}
+```

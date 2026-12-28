@@ -47,17 +47,27 @@ fn sightline(c edit::Cam,head float3) {
 		if fade<1.0 { for j in 4 { s3d::quads[i].c[j].w*=fade; } }
 	}
 }
+fn gala() bool { let i=edit::idx(play::ME); i>=0 && edit::E[i].asset[..]=="gala.glb" }
 fn cast_camera(c edit::Cam&) {
-	let id=play::ME; if id<0 || id>=editview::ROW.len { return; } let k=editview::ROW[id]; let body=people::body_of(id); if k<0 || body<0 { return; }
-	let r=gait::rig(editview::LIVE[k].asset); if r<0 { return; } let g=gait::RIGS[r]; if g.node[17]<0 { return; }
+	let id=play::ME; if id<0 || id>=editview::ROW.len { return; } let k=editview::ROW[id]; if k<0 || k>=s3d::items.len { return; }
 	let m=s3d::items[k].place; let forward=linalg::unit3(float3 {m.c2.x,0.0,m.c2.z}); let right=float3 {forward.z,0.0,-forward.x}; let up=float3 {0.0,1.0,0.0}; let base=float3 {m.c3.x,m.c3.y,m.c3.z};
+	if gala() {
+		let a=s3d::items[k].asset; let node=gltf::find_node(a,"MuseHead"); if node<0 { return; }
+		s3d::pose(k); let head=linalg::point(motion::world[node],float3 {0.0,1.587,0.03});
+		let close=ANGLE==2; let profile=ANGLE==3; let dist=if close {1.85} else {3.97}; let turn=if profile {1.23} else {TURN};
+		c.target=if close {head-up*0.083} else {base+up*0.91}; let ray=play::turned(forward*dist as f32,turn)+up*(if close {0.035} else {0.27});
+		c.eye=c.target+ray; sightline(c,head); c.fov_y=if close {0.397} else {0.53}; editview::camera(c);
+		s3d::view.near=if close {1.23} else {2.53}; s3d::dof_focus=linalg::length3(ray)-0.051; s3d::dof_band=if close {0.31} else {0.83}; return;
+	}
+	let body=people::body_of(id); if body<0 { return; }
+	let r=gait::rig(editview::LIVE[k].asset); if r<0 { return; } let g=gait::RIGS[r]; if g.node[17]<0 { return; }
 	people::posed(k,body); let head=gait::at(g.node[17]); let face=ANGLE==1; let muse=face && active();
 	c.target=if muse {head-up*0.019} else if face {head-up*0.039} else {base+up*(if ANGLE==2 {0.89} else {0.27})}; if ANGLE==3 { c.target=c.target-forward*0.43; }
 	let d=if muse {play::turned(forward*1.91,TURN)-up*0.0031} else if face {play::turned(forward*1.03+right*0.21,TURN)+up*0.017} else if ANGLE==2 {right*3.51+forward*0.17} else {right*1.91-forward*0.97+up*0.39};
 	c.eye=c.target+d; if face { sightline(c,head); } c.fov_y=if muse {0.219} else if face {0.49} else if ANGLE==2 {0.57} else {0.51}; editview::camera(c); if face { s3d::view.near=if muse {1.47} else {0.71}; } s3d::dof_focus=linalg::length3(d)-(if face {0.079} else {0.0}); s3d::dof_band=if face {0.21} else {0.79};
 }
 fn next() { ANGLE=(ANGLE+1)%4; editview::camera_cut(); }
-fn active() bool { let i=edit::idx(play::ME); i>=0 && edit::val(edit::E[i].props[..],"cast")[..]=="muse" }
+fn active() bool { let i=edit::idx(play::ME); gala() || i>=0 && edit::val(edit::E[i].props[..],"cast")[..]=="muse" }
 fn sheen() {
  let c=s3d::view; let toward=linalg::unit3(c.eye-c.target); let side=linalg::unit3(linalg::cross3(c.up,toward)); let sky=s3d::sky;
  let fill=(sky.zenith+sky.horizon)*(sky.ambient*5.1); let key=c.target+toward*0.73+c.up*0.35-side*0.37;
@@ -68,11 +78,11 @@ fn sheen() {
 }
 fn render(t gfx::Texture) {
  strands();
- let muse=ANGLE==1 && active(); let layer=undercoat(); let kept=if layer>=0 {s3d::item_remap[layer]} else {-1};
+ let muse=ANGLE==1 && active() || ANGLE>=2 && gala(); let layer=undercoat(); let kept=if layer>=0 {s3d::item_remap[layer]} else {-1};
  if layer>=0 { s3d::item_remap[layer]= -2; }
  let skin=s3d::sss_on; let taps=s3d::sss_taps; let contrast=s3d::look.contrast; let sat=s3d::look.saturation; let sharp=s3d::look.sharpen;
  let samples=s3d::dof_samples; let far=s3d::sun.shadow_far; let contact=s3d::sun.contact; let steps=s3d::ssr_steps; let rough=s3d::ssr_rough; let ao=s3d::look.ao_radius;
- if ANGLE==1 && s3d::selective { s3d::dof_samples=min(samples,5); s3d::sun.shadow_far=min(s3d::sun.shadow_far,21.0); s3d::sun.contact=0.0; s3d::ssr_steps=7; s3d::ssr_rough=min(0.37,s3d::ssr_rough); s3d::look.ao_radius=0.13; }
+ if (ANGLE==1 || muse) && s3d::selective { s3d::dof_samples=min(samples,5); s3d::sun.shadow_far=min(s3d::sun.shadow_far,21.0); s3d::sun.contact=0.0; s3d::ssr_steps=7; s3d::ssr_rough=min(0.37,s3d::ssr_rough); s3d::look.ao_radius=0.13; }
  if muse { s3d::sss_on=true; s3d::sss_taps=11; s3d::look.ao_radius=0.037; s3d::look.contrast=1.035; s3d::look.saturation=1.09; s3d::look.sharpen=0.13; }
  if FINE { if s3d::render_begin() { s3d::lens_pass(); sheen(); s3d::render_end(t,true); } } else { s3d::render(t); } MOMENT=editview::TIME;
  if layer>=0 { s3d::item_remap[layer]=kept; }

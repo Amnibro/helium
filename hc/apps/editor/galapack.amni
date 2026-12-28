@@ -1,0 +1,197 @@
+import std;
+import os;
+import math;
+import ffi;
+import gfx;
+import gfx.linalg;
+import gfx.hair;
+import gfx.codec_png;
+extern "libz.so.1" {
+ fn squeeze(out uint,len uint,src uint,n int,level i32) i32="compress2";
+}
+let count=17;
+var folder byte[>..]=[];
+var blob byte[>..]=[];
+var table byte[>..]=[];
+var buffers byte[>..]=[];
+var surfaces byte[>..]=[];
+var locks byte[>..]=[];
+var dyes byte[>..]=[];
+var images byte[>..]=[];
+var textures byte[>..]=[];
+var tex int[>..]=[];
+var slots=0;
+var fields=0;
+var frames f32[>..][>..]=[];
+fn input(file const byte[:]) byte[>..] { var b byte[>..]=[]; assert(read_file(str(folder[..],"/",file),b)); b }
+fn floats(file const byte[:]) f32[>..] { let b=input(file); var v f32[>..]=[]; gfx::append_as(b[..],v); v }
+fn join(b byte[>..]&,s const byte[:]) { if b.len>0 { b.push(44); } b.append(s); }
+fn view(b const byte[:]) int {
+ while blob.len%4!=0 { blob.push(0); }
+ join(buffers,str("{\"buffer\":0,\"byteOffset\":",blob.len,",\"byteLength\":",b.len,"}")); blob.append(b); slots+=1; slots-1
+}
+fn field(x const byte[:],n int,w int,kind int,bounds const byte[:]="") int {
+ let slot=view(x); let dim=["","SCALAR","VEC2","VEC3","VEC4"];
+ join(table,str("{\"bufferView\":",slot,",\"componentType\":",kind,",\"count\":",n,",\"type\":\"",if w==16 {"MAT4"} else {dim[w]},"\"",bounds,"}")); fields+=1; fields-1
+}
+fn attribute(v const f32[:],width int,limits bool=false) int {
+ if !limits { return field(bytes_of(v),v.len/width,width,5126); }
+ var lo=[1.0e9;3]; var hi=[-1.0e9;3];
+ for i in v.len { let x=v[i] as real; let k=i%width; lo[k]=min(lo[k],x); hi[k]=max(hi[k],x); }
+ if width==1 { return field(bytes_of(v),v.len,1,5126,str(",\"min\":[",lo[0],"],\"max\":[",hi[0],"]")); }
+ field(bytes_of(v),v.len/3,3,5126,str(",\"min\":[",lo[0],",",lo[1],",",lo[2],"],\"max\":[",hi[0],",",hi[1],",",hi[2],"]"))
+}
+fn picture(i int) int {
+ for t,j in tex { if i==t { return j; } }
+ var names byte[>..]=[]; assert(list_dir(folder[..],names)); let prefix=str("tex",i,"-");
+ for file in split(names[..],10) {
+  if !starts_with(file,prefix[..]) { continue; }
+  let dims=split(file,45); let w,a=parse_int(dims[1]); let h,b=parse_int(dims[2]); let p=input(file); assert(a && b && w*h*4==p.len);
+  var raw byte[>..]=[]; for row in h { raw.push(0); raw.append(p[row*w*4..(row+1)*w*4]); }
+  var zip byte[>..]=[]; zip.resize(raw.len+raw.len/97+733,0); var size=[zip.len]; assert(squeeze(ffi::ptr(zip[..]),ffi::ptr(bytes_of(size)),ffi::ptr(raw[..]),raw.len,5)==0);
+  var png byte[>..]=[137,80,78,71,13,10,26,10]; var hd byte[>..]=[]; codec_png::put_be32(hd,w as u32); codec_png::put_be32(hd,h as u32); hd.append([8,6,0,0,0]); codec_png::put_chunk(png,"IHDR",hd[..]); codec_png::put_chunk(png,"IDAT",zip[..size[0]]); codec_png::put_chunk(png,"IEND","");
+  let slot=view(png[..]); join(images,str("{\"bufferView\":",slot,",\"mimeType\":\"image/png\"}")); join(textures,str("{\"source\":",tex.len,"}")); tex.push(i); return tex.len-1;
+ }
+ assert(false); -1
+}
+fn texref(name const byte[:],m const f32[:],p int) byte[>..] {
+ if m[p]<0.0 { return str(""); }
+ let i=picture(m[p] as int); str(",\"",name,"\":{\"index\":",i,",\"texCoord\":",m[p+1] as int,",\"extensions\":{\"KHR_texture_transform\":{\"scale\":[",m[p+2],",",m[p+5],"]}}}")
+}
+fn four(m const f32[:],p int) byte[>..] { str("[",m[p],",",m[p+1],",",m[p+2],",",m[p+3],"]") }
+fn material(m const f32[:],i int) {
+ let names=["Complexion","Left iris","Left lid","Right iris","Right lid","Lashes","Brows","Fine hair","Shoes","Bodice","Satin","Floral lace"];
+ let mode=["OPAQUE","MASK","BLEND"]; let model=m[6] as int;
+ var s=str("{\"name\":\"",names[i],"\",\"alphaMode\":\"",mode[m[7] as int],"\",\"alphaCutoff\":",m[8],",\"doubleSided\":",if m[9]>0.0 {"true"} else {"false"},",\"pbrMetallicRoughness\":{\"baseColorFactor\":",four(m,0)[..],",\"metallicFactor\":",m[4],",\"roughnessFactor\":",m[5]);
+ s.append(texref("baseColorTexture",m,28)); s.append(texref("metallicRoughnessTexture",m,40)); s.push(125); s.append(texref("normalTexture",m,34));
+ if model==1 || model==3 { s.append(str(",\"extras\":{\"shade\":{\"model\":",model,",\"a\":",four(m,12)[..],",\"b\":",four(m,16)[..],",\"c\":",four(m,20)[..],",\"sheen\":",four(m,24)[..])); s.append(texref("detail",m,46)); s.append("}}"); }
+ s.push(125); join(dyes,s[..]);
+}
+fn vec(a const f32[:],i int) float3 { float3 {a[i],a[i+1],a[i+2]} }
+fn rot(a const f32[:]) linalg::Quat { linalg::Quat {a[3],a[4],a[5],a[6]} }
+fn start(p const f32[:],n const f32[:],idx const u32[:],col const f32[:],i int) byte[>..] {
+ var rgba byte[>..]=[]; for f in col { rgba.push((clamp(f,0.0,1.0)*255.0+0.5) as byte); }
+ let v=attribute(p,3,true); let u=attribute(n,3); let c=field(rgba[..],rgba.len/4,4,5121,",\"normalized\":true"); let s=field(bytes_of(idx),idx.len,1,5125); str("{\"material\":",i,",\"indices\":",s,",\"attributes\":{\"POSITION\":",v,",\"NORMAL\":",u,",\"COLOR_0\":",c)
+}
+fn body() {
+ let data=floats("geometry"); var pos=0; var first=7; var j=0;
+ while pos<data.len {
+  let nv=data[pos] as int; let ni=data[pos+1] as int; let m=pos+2; pos+=54; material(data[m..m+52],j);
+  let fixed=j>=1 && j<=7; let rest=frames[0][..]; let q=rot(rest); let inv=linalg::Quat {-q.x,-q.y,-q.z,q.w};
+  var idx u32[>..]=[]; var p f32[>..]=[]; var n f32[>..]=[]; var uv f32[>..]=[]; var fine f32[>..]=[]; var tang f32[>..]=[]; var col f32[>..]=[];
+  for i in ni { assert(data[pos+i]>=0.0 && data[pos+i]<nv as f32); idx.push(data[pos+i] as u32); } pos+=ni;
+  for i in nv {
+   let o=first+i*6; var b=vec(rest,o); var h=vec(rest,o+3);
+   if fixed { b=linalg::qrotate(inv,b-vec(rest,0)); h=linalg::qrotate(inv,h); }
+   p.append([b.x,b.y,b.z]); n.append([h.x,h.y,h.z]); uv.append(data[pos..pos+2]); fine.append(data[pos+2..pos+4]); tang.append(data[pos+4..pos+8]);
+   for k in 4 { col.push(clamp(data[pos+8+k],0.0,1.0)); } pos+=12;
+  }
+  var prim=start(p[..],n[..],idx[..],col[..],j);
+  if j>=5 && j<=7 { prim.push(125); } else { let t=attribute(tang[..],4); let a=attribute(uv[..],2); let b=attribute(fine[..],2); prim.append(str(",\"TANGENT\":",t,",\"TEXCOORD_0\":",a,",\"TEXCOORD_1\":",b,"}")); }
+  if fixed { prim.push(125); join(locks,prim[..]); } else {
+   var targets byte[>..]=[];
+   for f in count {
+    let src=frames[f+1][..]; var dp f32[>..]=[]; var dn f32[>..]=[];
+    for i in nv { let e=first+i*6; for k in 3 { dp.push(src[e+k]-p[i*3+k]); dn.push(src[e+k+3]-n[i*3+k]); } }
+    let v=attribute(dp[..],3,true); let u=attribute(dn[..],3); join(targets,str("{\"POSITION\":",v,",\"NORMAL\":",u,"}"));
+   }
+   prim.append(str(",\"targets\":[",targets[..],"]}")); join(surfaces,prim[..]);
+  }
+  first+=nv*6; j+=1;
+ }
+ assert(j==12 && first==frames[0].len);
+}
+let segments=7;
+var rig byte[>..]=[];
+var tail byte[>..]=[];
+var skin byte[>..]=[];
+fn band(tie float3) {
+ var p f32[>..]=[]; var n f32[>..]=[]; var idx u32[>..]=[]; var col f32[>..]=[]; let rows=11; let cols=29;
+ let axis=linalg::unit3(float3 {0.0,-0.29,-1.0}); let up=float3 {0.0,-axis.z,axis.y}; let tau=2.0*3.141592653589793;
+ for i in rows {
+  let a=tau*i as real/rows as real;
+  for j in cols {
+   let angle=tau*j as real/cols as real; let ray=up*cos(angle) as f32+float3 {sin(angle) as f32,0.0,0.0};
+   let normal=ray*cos(a) as f32+axis*sin(a) as f32; let point=tie+ray*0.0091+normal*0.0037;
+   p.append([point.x,point.y,point.z]); n.append([normal.x,normal.y,normal.z]); col.append([1.0,1.0,1.0,1.0]);
+   let r=i*cols; let s=((i+1)%rows)*cols; let k=(j+1)%cols;
+   idx.append([(r+j) as u32,(r+k) as u32,(s+j) as u32,(r+k) as u32,(s+k) as u32,(s+j) as u32]);
+  }
+ }
+ join(dyes,"{\"name\":\"Satin tie\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.021,0.009,0.011,1],\"metallicFactor\":0,\"roughnessFactor\":0.43}}");
+ var mesh=start(p[..],n[..],idx[..],col[..],13); mesh.append("}}"); join(locks,mesh[..]);
+}
+fn ponytail() {
+ let line=floats("line"); let last=line.len/3-1; let tie=vec(line[..],0); let tip=vec(line[..],last*3);
+ var joints=str("1"); var ib f32[>..]=[]; var parent=float3 {0.0,0.0,0.0};
+ for j in segments+1 {
+  let pivot=if j==0 {parent} else {vec(line[..],3*((j-1)*last/segments))};
+  ib.append([1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,-pivot.x,-pivot.y,-pivot.z,1.0]);
+  if j==0 { continue; }
+  let delta=pivot-parent; parent=pivot; join(joints,str(j+2)); var part=str("{\"name\":\"Tail",j,"\",\"translation\":[",delta.x,",",delta.y,",",delta.z,"]"); if j<segments { part.append(str(",\"children\":[",j+3,"]")); } part.push(125); join(rig,part[..]);
+ }
+ let mats=field(bytes_of(ib),segments+1,16,5126); skin.append(str("{\"skeleton\":1,\"joints\":[",joints[..],"],\"inverseBindMatrices\":",mats,"}"));
+ var bone byte[>..]=[]; var wgt byte[>..]=[];
+ let data=input("crown"); assert(hair::valid(data[..])); let groups=hair::u32_at(data[..],4); let steps=hair::u32_at(data[..],8)/groups;
+ var p f32[>..]=[]; var n f32[>..]=[]; var idx u32[>..]=[]; var col f32[>..]=[];
+ let scalp=float3 {0.0,1.697,-0.017}; let slope=segments as f32/(tie.y-tip.y);
+ for guide in groups {
+  let start=guide*steps; let g=guide as real; var prev=float3 {1.0,0.0,0.0};
+  for j in steps {
+   let f=j as real/(steps-1) as real; let b=hair::point_at(data[..],start+j);
+   let tangent=linalg::unit3(hair::point_at(data[..],start+min(steps-1,j+1))-hair::point_at(data[..],start+max(0,j-1)));
+   let amt=clamp((tie.z-b.z)*117.0,0.0,1.0); let depth=clamp((tie.y-b.y)*slope,0.0,segments as f32); let center=vec(line[..],3*min(last,(depth*last as f32/segments as f32+0.5) as int));
+   let ray=linalg::unit3(b-scalp*(1.0-amt)-center*amt); let weight=clamp(amt*(0.37+depth),0.0,segments as f32); let joint=weight as int; let share=((weight-joint as f32)*255.0+0.5) as int;
+   let natural=linalg::unit3(linalg::cross3(tangent,ray)); var side=linalg::unit3(natural+ray*(0.33*sin(g*2.3)) as f32); if linalg::dot3(side,prev)<0.0 { side=side*(-1.0); } prev=side;
+   let width=(0.00083+0.00029*sin(g*5.7))*min(1.0,0.17+f*11.0)*(1.0-0.97*pow(f,5.0)); let root=(p.len/3) as u32;
+   for sign in [-1.0,1.0] {
+    bone.append([if share==255 {0} else {joint as byte},if share==0 {0} else {min(segments,joint+1) as byte},0,0]); wgt.append([(255-share) as byte,share as byte,0,0]);
+    let pinch=clamp(1.0-linalg::length3(b-tie)*37.0,0.0,1.0); let spread=float3 {cos(5.7*g) as f32,sin(5.7*g) as f32,0.0}*(0.0077*pinch*pinch) as f32;
+    let taper=depth as real/segments as real; let loose=pow(taper,3.0); let drift=float3 {sin(g*1.7+taper*5.1) as f32,(1.0+sin(g*2.17)) as f32,cos(g*7.1+taper*5.7) as f32};
+    let point=b+spread+side*(width*sign) as f32+drift*(loose*0.007) as f32-(b-center)*(loose*0.23) as f32; let normal=linalg::unit3(ray+side*(sign*0.23) as f32);
+    let c=(0.71+0.21*sin(71.0*g)+0.09*sign+0.07*cos(f*17.0+g)) as f32; p.append([point.x,point.y,point.z]); n.append([normal.x,normal.y,normal.z]); col.append([c,c,c,1.0]);
+   }
+   if j+1<steps {
+    if linalg::dot3(linalg::cross3(tangent,side),ray)>0.0 { idx.append([root,root+2,root+1,root+1,root+2,root+3]); }
+    else { idx.append([root,root+1,root+2,root+1,root+3,root+2]); }
+   }
+  }
+ }
+ join(dyes,"{\"name\":\"Mahogany ponytail\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.049,0.015,0.009,1],\"metallicFactor\":0,\"roughnessFactor\":0.59}}");
+ var mesh=start(p[..],n[..],idx[..],col[..],12); let j=field(bone[..],bone.len/4,4,5121); let w=field(wgt[..],wgt.len/4,4,5121,",\"normalized\":true"); mesh.append(str(",\"JOINTS_0\":",j,",\"WEIGHTS_0\":",w,"}}")); tail.append(mesh[..]); band(tie);
+}
+fn swing(j int,i int,run bool) linalg::Quat {
+ if j<0 { return linalg::Quat {0.0,0.0,0.0,1.0}; }
+ let t=j as real/segments as real; let a=2.0*3.141592653589793*i as real/count as real-1.13*t;
+ let lift=if run {0.23+0.115*t+(0.087+0.077*t)*sin(2.0*a-0.31)} else {0.091};
+ let sway=if run {(0.113+0.21*t)*sin(a+0.73)} else {0.0};
+ linalg::qmul(linalg::qaxis(float3 {0.0,0.0,1.0},sway as f32),linalg::qaxis(float3 {1.0,0.0,0.0},lift as f32))
+}
+fn clip(run bool) byte[>..] {
+ let cycles=if run {count} else {1}; let duration=if run {120.0/(157.0+5.7*3.7)} else {1.0};
+ var ts f32[>..]=[]; var ws f32[>..]=[]; var tr f32[>..]=[]; var qr f32[>..]=[];
+ for i in cycles+1 {
+  let phase=i%cycles; let f=frames[if run {1+phase} else {0}][..]; ts.push((duration*i as real/cycles as real) as f32);
+  for j in count { ws.push(if run && j==phase {1.0} else {0.0}); } tr.append(f[..3]); qr.append(f[3..7]);
+ }
+ let time=attribute(ts[..],1,true); var samplers byte[>..]=[]; var channels byte[>..]=[];
+ let keys=["weights","translation","rotation"]; let w=attribute(ws[..],1); let t=attribute(tr[..],3); let r=attribute(qr[..],4);
+ for value,j in [w,t,r] { join(samplers,str("{\"input\":",time,",\"output\":",value,"}")); join(channels,str("{\"sampler\":",j,",\"target\":{\"node\":",min(1,j),",\"path\":\"",keys[j],"\"}}")); }
+ for k in segments {
+  var angles f32[>..]=[];
+  for i in cycles+1 {
+   let prev=swing(k-1,i%cycles,run); let q=linalg::qmul(linalg::Quat {-prev.x,-prev.y,-prev.z,prev.w},swing(k,i%cycles,run)); angles.append([q.x,q.y,q.z,q.w]);
+  }
+  let out=attribute(angles[..],4); join(samplers,str("{\"input\":",time,",\"output\":",out,"}")); join(channels,str("{\"sampler\":",k+3,",\"target\":{\"node\":",k+3,",\"path\":\"rotation\"}}"));
+ }
+ str("{\"name\":\"",if run {"Run"} else {"Idle"},"\",\"samplers\":[",samplers[..],"],\"channels\":[",channels[..],"]}")
+}
+fn main() {
+ let a=args(); assert(a.len==3); folder.append(a[1]); for j in count+1 { frames.push(floats(str("pose",j))); }
+ body(); ponytail(); let idle=clip(false); let run=clip(true); let f=frames[0][..]; var weights byte[>..]=[]; for j in count { join(weights,"0"); }
+ var js=str("{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":[\"KHR_texture_transform\"],\"scene\":0,\"scenes\":[{\"nodes\":[0,1,2]}],\"nodes\":[{\"name\":\"Gala\",\"mesh\":0},{\"name\":\"MuseHead\",\"mesh\":1,\"children\":[3],\"translation\":[",f[0],",",f[1],",",f[2],"],\"rotation\":",four(f,3)[..],"},{\"name\":\"Ponytail\",\"mesh\":2,\"skin\":0},",rig[..],"],\"skins\":[",skin[..],"],");
+ js.append(str("\"meshes\":[{\"primitives\":[",surfaces[..],"],\"weights\":[",weights[..],"]},{\"primitives\":[",locks[..],"]},{\"primitives\":[",tail[..],"]}],\"materials\":[",dyes[..],"],\"textures\":[",textures[..],"],\"images\":[",images[..],"],"));
+ js.append(str("\"animations\":[",idle[..],",",run[..],"],\"accessors\":[",table[..],"],\"bufferViews\":[",buffers[..],"],\"buffers\":[{\"byteLength\":",blob.len,"}]}"));
+ while js.len%4!=0 { js.push(32); } while blob.len%4!=0 { blob.push(0); }
+ var out byte[>..]=[]; for v in [0x46546c67,2,28+js.len+blob.len,js.len,0x4e4f534a] { hair::put_i32(out,v); } out.append(js[..]); hair::put_i32(out,blob.len); hair::put_i32(out,0x004e4942); out.append(blob[..]); assert(write_file(a[2],out[..])); print("Gala GLB bytes ",out.len);
+}
