@@ -365,7 +365,9 @@ fn tracked_lens(cam const edit::Cam&,at real) optics::Exposure {
 }
 fn weather(preview real= -1.0) {
 	var w = -1; for i in edit::E.len { if edit::E[i].kind == edit::WORLD { w = i; break; } }
-	let key = mark(if w < 0 { 1 as uint } else { mark(7, edit::E[w].props[..]) }, str(tier::level(), " ", QUALITY, " ", edit::E.len)[..]); let p = if w < 0 { "" } else { edit::E[w].props[..] }; let fine = QUALITY > 1; let top = QUALITY > 2;
+	let p = if w < 0 { "" } else { edit::E[w].props[..] }; let fine = QUALITY > 1; let top = QUALITY > 2;
+	let land = fine && !edit::has(p,"fog") && open_land();
+	let key = mark(if w < 0 { 1 as uint } else { mark(7,p) }, str(tier::level(), " ", QUALITY, " ", land)[..]);
 	if gfx::DEV==0 { lens(p); SHAKE=edit::of(p,"shake",0,0.0); return; }
 	let day = edit::of(p, "daylen", 0, 0.0); let hour = if preview>=0.0 { preview } else if HOUR >= 0.0 && day > 0.0 { HOUR } else { edit::of(p, "hour", 0, 15.0) };
 	let resolution=if day>0.0 || preview>=0.0 || !fine { 128 } else { 512 };
@@ -375,7 +377,7 @@ fn weather(preview real= -1.0) {
 	s3d::sky_night = clamp((abs(hour - 12.0) - 7.6) * 1.4, 0.0, 1.0) as f32; if key==SKY { return; } SKY=key;
 	s3d::sky.ambient = edit::of(p, "ambient", 0, 2.1) as f32; s3d::sky_fill = s3d::sky.ambient; s3d::sky_gain=clamp(edit::of(p,"skygain",0,1.0),0.13,3.0) as f32; s3d::sky_stars = edit::of(p, "stars", 0, 0.7) as f32; s3d::sky.draw = true; s3d::sun.shadows = !flag(p,"sheltered",false); s3d::shadow_lod_from = 1; s3d::sun.shadow_far = edit::of(p, "shadows", 0, if fine { 140.0 } else { 77.0 }) as f32; s3d::sun.angle = if fine && !s3d::selective { edit::of(p, "soft", 0, 0.015) as f32 } else { 0.0 };
 	s3d::clouds.on = edit::of(p, "clouds", 0, 0.0) > 0.0; s3d::clouds.cover = edit::of(p, "clouds", 0, 0.5) as f32; s3d::clouds.density=clamp(edit::of(p,"clouds",1,120.0),0.0,537.0) as f32; s3d::clouds.scale=clamp(edit::of(p,"clouds",2,0.001),0.0001,0.017) as f32; s3d::clouds.wind = float3 { 7.0, 0.0, 3.0 }; s3d::clouds.res = if s3d::selective { 0.33 } else if top { 0.75 } else { 0.5 };
-	let mist = edit::of(p, "fog", 0, if fine && open_land() { 0.0007 } else { 0.0 }); s3d::fog_on = mist > 0.0; s3d::fog_density = mist as f32; s3d::fog_falloff = edit::of(p, "fog", 1, if edit::has(p, "fog") { 0.1 } else { 0.02 }) as f32; s3d::fog_far = edit::of(p, "fog", 2, 700.0) as f32;
+	let mist = edit::of(p, "fog", 0, if land { 0.0007 } else { 0.0 }); s3d::fog_on = mist > 0.0; s3d::fog_density = mist as f32; s3d::fog_falloff = edit::of(p, "fog", 1, if edit::has(p, "fog") { 0.1 } else { 0.02 }) as f32; s3d::fog_far = edit::of(p, "fog", 2, 700.0) as f32;
 	s3d::look.curve = edit::of(p, "film", 0, 2.0) as int; let punch = if s3d::look.curve == 2 { 1.0 } else { 0.0 }; s3d::look.exposure = edit::of(p, "exposure", 0, 1.0) as f32; s3d::look.bloom = edit::of(p, "bloom", 0, 0.35) as f32; s3d::look.saturation = (edit::of(p, "sat", 0, 1.0) * (1.0 + 0.15 * punch)) as f32; s3d::look.contrast = edit::of(p, "contrast", 0, 1.0) as f32; s3d::look.warmth = edit::of(p, "warmth", 0, 0.0) as f32; s3d::look.vignette = edit::of(p, "vignette", 0, 0.15) as f32; s3d::look.grain = edit::of(p, "grain", 0, 0.0) as f32; s3d::look.sharpen = edit::of(p, "sharpen", 0, if fine { 0.3 } else { 0.0 }) as f32;
 	s3d::look.auto_exposure = flag(p, "auto", fine); s3d::look.ae_key = 0.22; s3d::look.ae_min = -2.0; s3d::look.ae_max = edit::of(p, "adapt", 0, if abs(edit::of(p, "hour", 0, 12.0) - 12.5) < 5.5 { 4.0 } else { 2.0 }) as f32; s3d::look.ssao = flag(p, "ao", QUALITY > 0); s3d::ao_mode = if fine { 1 } else { 0 };
 	s3d::gi_rt_visibility = fine; BOUNCE = flag(p, "gi", tier::on("gi")); s3d::gi_on = BOUNCE; s3d::rt_shadows = flag(p, "rt", false); s3d::rt_reflect = s3d::rt_shadows; s3d::ssr_on = flag(p, "ssr", tier::on("ssr")); s3d::ssgi_on = !BOUNCE && flag(p, "ssgi", tier::on("ssgi")); s3d::temporal = if flag(p, "taa", fine) { 1 } else { 0 }; s3d::alpha_to_coverage = s3d::MSAA > 1;
@@ -490,8 +492,8 @@ var TARGET_ID u32=0;
 fn camera_cut() { s3d::temporal_reset=true; s3d::motion_fresh=true; s3d::ssgi_valid=false; s3d::expo_fresh=true; s3d::ssr_have=false; }
 fn wash(t gfx::Texture) { if t.id>0 && gfx::begin_pass(gfx::PassDesc { color:[t,s3d::none(),s3d::none(),s3d::none()],.. }) { gfx::end_pass(); } }
 fn prepare_frame() {
-	if !s3d::ready || s3d::hdr.id==0 || TARGET_ID==s3d::hdr.id { return; }
-	let resized=TARGET_ID!=0; TARGET_ID=s3d::hdr.id; if !resized { return; }
+	if !s3d::ready || s3d::hdr.id==0 || TARGET_ID==s3d::nd_depth.id { return; }
+	let resized=TARGET_ID!=0; TARGET_ID=s3d::nd_depth.id; if !resized { return; }
 	camera_cut();
 	if s3d::temporal_on() { s3d::ensure_history(); for t in s3d::history { wash(t); } }
 	let depth=s3d::ssr_on || s3d::ssgi_live();
