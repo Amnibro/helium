@@ -1895,7 +1895,9 @@ fn ext_of(m gltf::Material) ExtU {
 }
 // Textures are created on first use; uploads must happen outside render passes,
 // so every texture the batch will sample is created before the first pass.
-fn warm_material(m gltf::Material) {
+var prime_blend=0;
+fn warm_material(m gltf::Material,prime bool=false) {
+	if prime && m.alpha_mode==gltf::ALPHA_BLEND { prime_blend=if m.double_sided {2} else {max(1,prime_blend)}; }
 	warm(m.base_tex, true);
 	warm(m.emissive_tex, true);
 	warm(m.mr_tex, false);
@@ -1917,8 +1919,8 @@ fn warm_textures() {
 	for d in decals { ext_need(gltf::TexRef { texture: d.base, uv: 0 }, 1); ext_need(gltf::TexRef { texture: d.normal, uv: 0 }, 0); }
 	if prime_textures && selective && !capturing && !gfx::touch_first() && tex_frame_ms<=0.0 && !tex_stream && items.len+instances.len>0 {
 		prime_textures=false;
-		for it,i in items { if it.visible && it.asset>=0 { for j in gltf::assets[it.asset].materials.count { warm_material(item_material(i,j)); } } }
-		for set in instances { if set.visible { for a in [set.asset,set.lod_asset] { if a>=0 { let ms=gltf::assets[a].materials; for j in ms.count { warm_material(gltf::materials[ms.first+j]); } } } } }
+		for it,i in items { if it.visible && it.asset>=0 { for j in gltf::assets[it.asset].materials.count { warm_material(item_material(i,j),true); } } }
+		for set in instances { if set.visible { for a in [set.asset,set.lod_asset] { if a>=0 { let ms=gltf::assets[a].materials; for j in ms.count { warm_material(gltf::materials[ms.first+j],true); } } } } }
 	}
 	stream_update();
 	ext_finish();
@@ -4333,6 +4335,7 @@ fn color_pass() {
 	let ez = MSAA == 1 && nd_ran && !capturing;
 	ext_pushed = false;
 	guard gfx::begin_pass(gfx::PassDesc { color: [if MSAA > 1 { color_ms } else { hdr }, none(), none(), none()], resolve: [if MSAA > 1 { hdr } else { none() }, none(), none(), none()], depth: depth_ms, clear_depth: !ez, color_value: clear, .. }) else { return; }
+	if !capturing && prime_blend>0 { gfx::bind(pipe_blend); if prime_blend==2 { gfx::bind(pipe_blend_back); } prime_blend=0; }
 	// with sky drawing off the sky pass writes the flat clear colour
 	gfx::bind(pipe_sky);
 	gfx::bind_texture(gfx::FRAGMENT, 0, envmap::texture(), envmap::smp);
