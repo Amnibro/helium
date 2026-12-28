@@ -10,6 +10,7 @@ import gfx.motion;
 import gfx.gltf;
 import gfx.scene3d;
 import edit.scene;
+import edit.wake;
 import edit.gait;
 import edit.footing;
 import edit.people;
@@ -21,9 +22,9 @@ var failures=0;
 fn check(ok bool,name const byte[:]) { if !ok { failures+=1; } print(if ok { "PASS " } else { "FAIL " },name); }
 fn feet(name const byte[:]) {
 	let i=edit::find_name(name); let id=edit::E[i].id; let k=editview::ROW[id]; let b=people::body_of(id); let index=gait::rig(editview::LIVE[k].asset); check(b>=0 && index>=0,name); if index<0 || b<0 { return; }
-	let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; check(abs(stride/speed-0.817)<0.037,"running cadence near the observed beach cycle");
+	let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; check(abs(stride/speed-88.0/120.0)<0.017,"cadence follows the captured run");
 	for side in 2 {
-		var first=float3 {0.0,0.0,0.0}; var last=float3 {0.0,0.0,0.0};
+		rise=0.0; var first=float3 {0.0,0.0,0.0}; var last=float3 {0.0,0.0,0.0};
 		for step in 241 {
 			let x=step as real/240.0; let phase=x+side as real*0.5;
 			s3d::node_ov.clear(); gait::pose(k,index,id,phase,speed,0.0,1.7); footing::landing(k,index,speed,phase,0.0); people::posed(k,b); let at=gait::at(g.node[5+side]); let p=s3d::items[k].place;
@@ -31,9 +32,10 @@ fn feet(name const byte[:]) {
 			if step==0 { first=f; } else { jump=max(jump,gait::mag(f-last)); } last=f;
 			if x<=hold*0.7 { slide=max(slide,gait::mag(f-first)); } if (f.y-first.y) as real>rise { rise=(f.y-first.y) as real; peak=x; }
 		}
+		print("heel peak ",side," phase ",peak); check(abs(peak-(if side==0 {50.0} else {48.0})/88.0)<0.039,"heel peaks on the captured recovery beat");
 	}
 	print(name," drift mm ",slide*1000.0," heel rise m ",rise," peak displacement mm ",jump*1000.0);
-	check(peak>0.37 && peak<0.57,"heel peaks near opposite contact"); check(slide<0.007,"loaded ankle stays planted"); check(jump<0.051,"continuous swing through impact"); check(rise>0.23 && rise<0.77,"heel recovers during flight");
+	check(slide<0.007,"loaded ankle stays planted"); check(jump<0.051,"continuous swing through impact"); check(rise>0.23 && rise<0.77,"heel recovers during flight");
 }
 fn spacing() real {
 	var closest=99.0;
@@ -55,28 +57,54 @@ fn exposure(key const byte[:]) {
 		check(m.shading==4 && m.shade_b.x>1.3 && m.shade_c.y>0.13 && m.shade_c.w>0.3,"coast sea optics and foam");
 	}
 }
+fn spray() {
+	wake::clear(); s3d::sea_on=true; s3d::sea_level=0.0; s3d::sea_lo=float3 {-7.0,0.0,-7.0}; s3d::sea_hi=float3 {7.0,0.0,7.0};
+	let p=float3 {0.0,0.0,0.0}; let dir=float3 {0.0,0.0,1.0}; s3d::world_time=1.0;
+	check(wake::wet(p) && !wake::wet(p+wake::UP*0.017) && !wake::wet(p+dir*9.0),"dry soles and out-of-bounds contacts stay dry");
+	wake::impact(p,dir,0.13,0.13,false,1.0,0.0); check(s3d::water_ripple_ix==1,"round impact has a single wave center");
+	wake::impact(p,dir,0.053,0.137,false,1.0,0.79); check(s3d::water_ripple_ix==4 && s3d::water_ripples[1].y<s3d::water_ripples[3].y && s3d::water_ripples[1].z<s3d::water_ripples[3].z,"heel to toe pressure offsets survive coincident contact");
+	wake::impact(p,dir,0.17,0.33,true,1.0,0.0); check(s3d::water_ripple_ix==0 && s3d::water_ripples[4].x!=s3d::water_ripples[5].x && s3d::water_ripples[4].y!=s3d::water_ripples[7].y,"box launches waves at all corners");
+	s3d::world_time=1.13; wake::draw(); var beads=0; for q in s3d::quads { if q.prm.x==10.0 { beads+=1; } } check(beads>71,"airborne droplets rendered");
+	s3d::quads.clear(); s3d::world_time=1.53; wake::draw(); var returns=0; for q in s3d::quads { if q.prm.x==1.0 { returns+=1; } } check(returns>0,"falling drops disturb surface");
+	s3d::quads.clear(); s3d::world_time=3.0; wake::draw(); check(s3d::quads.len==0,"spray dissipates");
+	for j in 71 { wake::impact(p,dir,0.1,0.1,false,1.0,0.0); } check(wake::EVENTS.len==17,"impact pool stays bounded"); s3d::world_time=0.0; wake::draw(); check(wake::EVENTS.len==0 && s3d::water_ripples[0].w==0.0,"time reset clears waves"); s3d::sea_on=false;
+}
 fn main() {
-	check(gfx::open_headless(77,77),"headless device"); play::SHUT=true; editview::sky(); editview::size(1280,720);
+	check(gfx::open_headless(77,77),"headless device"); spray(); play::SHUT=true; editview::sky(); editview::size(1280,720);
 	let cam=edit::Cam { eye:float3 { 0.0,1.7,29.0 },target:float3 { 0.0,1.3,25.0 },up:float3 { 0.0,1.0,0.0 },w:1280.0,h:720.0,fov_y:0.9 };
 	for entry in gallery::SCENES {
 		if entry.key!="Kestrel" && entry.key!="Sunbell" && entry.key!="Glassroot" { continue; }
 		check(lang::load_text(entry.source),entry.title); play::start(cam,entry.key); for j in 17 { play::step(play::STEP); }
 		let id=play::ME; print("start ",entry.key," at ",play::MV.pos.y); check(id>=0 && play::MV.grounded,"ready to run");
-		editview::camera(play::CAM); editview::sync(); exposure(entry.key); if entry.key=="Kestrel" { let ci=edit::find_name("Courier"); let c=s3d::items[editview::ROW[edit::E[ci].id]].place; print("mount ",c.c3.x," ",c.c3.y," ",c.c3.z," facing ",c.c2.z," up ",c.c1.y," parent ",edit::E[ci].parent); check(c.c3.y>1.1 && c.c3.y<1.9 && c.c2.z< -0.7,"satchel tracks shoulders"); for n in ["Saffron","Fen","Bram"] { feet(n); } }
+		editview::camera(play::CAM); editview::sync(); exposure(entry.key); if entry.key=="Kestrel" { let ci=edit::find_name("Courier"); let c=s3d::items[editview::ROW[edit::E[ci].id]].place; print("mount ",c.c3.x," ",c.c3.y," ",c.c3.z," facing ",c.c2.z," up ",c.c1.y," parent ",edit::E[ci].parent); check(c.c3.y>1.1 && c.c3.y<1.9 && c.c2.z< -0.7,"satchel tracks shoulders"); }
+		let left=edit::find_name("SaffronLeft"); let right=edit::find_name("SaffronRight"); let mane=edit::find_name("Cascade");
+		if left>=0 && right>=0 && mane>=0 {
+			let actor=editview::ROW[id]; let g=gait::RIGS[gait::rig(editview::LIVE[actor].asset)]; people::posed(actor,people::body_of(id)); let l=s3d::items[editview::ROW[edit::E[left].id]].place.c3; let r=s3d::items[editview::ROW[edit::E[right].id]].place.c3; let h=s3d::items[editview::ROW[edit::E[mane].id]].place.c3;
+			let dl=gait::mag(gait::at(g.node[5])-float3 {l.x,l.y,l.z}); let dr=gait::mag(gait::at(g.node[6])-float3 {r.x,r.y,r.z});
+			print("socket offsets ",dl," ",dr," crown ",h.y-l.y); check(dl<0.031 && dr<0.031 && h.y-l.y>0.91,"shoe and head fittings follow separate joints");
+		} else { check(false,"trail fittings loaded"); }
+		if entry.key=="Kestrel" { for n in ["Saffron","Fen","Bram"] { feet(n); } }
 		check(!play::lead(edit::idx(id)) && !play::lead(edit::find_name("Mark0")),"reject nonparty and duplicate selection");
 		var standing=99.0; var moving=99.0;
 		for key in ["3","2","1"] { play::press(key); for _step in 97 { play::step(play::STEP); standing=min(standing,spacing()); } }
 		print("idle spacing m ",standing); check(standing>0.79,"standing handoff clearance");
 		play::stop(); play::start(cam,entry.key); for _j in 17 { play::step(play::STEP); }
+		s3d::sea_on=true; s3d::sea_level=if entry.key=="Kestrel" {-0.071} else if entry.key=="Glassroot" {0.091} else {-9.0};
+		s3d::sea_lo=float3 {-7.0,0.0,-37.0}; s3d::sea_hi=float3 {7.0,0.0,37.0};
 		for j in 731 {
 			if j==57 || j==237 || j==417 { let n=if j==57 { "Fen" } else if j==237 { "Bram" } else { "Saffron" }; play::press(if j==57 { "2" } else if j==237 { "3" } else { "1" }); check(edit::idx(play::ME)==edit::find_name(n) && lang::get(str(n,".leader")[..])==1.0,n); }
 			play::IN_Z=1.0; let step=edit::find_name(str("Flare",lang::get("score") as int)[..]); if step>=0 { let d=edit::E[step].t-play::MV.pos; play::IN_X=clamp(d.x as real/max(1.7,-d.z as real*0.51),-0.73,0.73); }
-			play::step(play::STEP); moving=min(moving,spacing()); if play::WON { break; }
+			play::step(play::STEP); moving=min(moving,spacing()); if j<47 { editview::sync(); s3d::quads.clear(); } if j==47 { if entry.key=="Glassroot" { check(wake::EVENTS.len>=3,"wading produces repeated shoe impacts"); } else if entry.key=="Sunbell" { check(wake::EVENTS.len==0,"running on dry hillside produces no spray"); } s3d::sea_on=false; } if play::WON { break; }
 		}
 		print("relay spacing m ",moving); check(moving>0.79,"running handoff clearance");
 		check(play::ME==id && lang::get("score")==4.0 && play::WON,"all four sunstones collected in relay");
 		play::stop(); check(edit::find_name("Flare0")>=0 && edit::has(edit::E[edit::find_name("Saffron")].props[..],"player"),"stop restores roster and pickups"); editview::reset();
 	}
+	check(lang::load_text("+ water Lake *21\n+ cube Raft @0,3,0 *1.7,.7,.9 body:100\n+ sphere Ball @3,3,0 *.71 body:3"),"load falling shapes"); play::start(cam,"");
+	for frame in 57 { play::step(play::STEP); }
+	check(wake::EVENTS.len==2,"two independent splash entries");
+	if wake::EVENTS.len==2 { check(wake::EVENTS[0].box!=wake::EVENTS[1].box,"collision shapes preserved"); }
+	play::stop(); check(wake::EVENTS.len==0,"scene stop clears impacts");
 	check(lang::load_text("+ world Clear hour:12 auto:0"),"plain world loads"); editview::camera(cam); editview::sync();
 	check(s3d::dof_aperture==0.0 && s3d::dof_band==0.0 && s3d::puddles==0.0 && s3d::ripples==0.0 && !s3d::caustics.on && s3d::decals.len==0,"scene change clears trail optics");
 	gfx::close(); if failures>0 { exit(1); }

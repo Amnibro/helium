@@ -103,11 +103,25 @@ fn bent(b const Base&, k int) float3 {
 	for j in 4 { let w = gltf::verts[o + 22 + j]; if w <= 0.0 { continue; } let i = gltf::verts[o + 18 + j] as int; let d = p - b.at[i]; s = s + (NP[i] + M0[i] * d.x + M1[i] * d.y + M2[i] * d.z) * w; c0 = c0 + M0[i] * w; c1 = c1 + M1[i] * w; c2 = c2 + M2[i] * w; }
 	F0 = c0 * G0.x + c1 * G0.y + c2 * G0.z; F1 = c0 * G1.x + c1 * G1.y + c2 * G1.z; F2 = c0 * G2.x + c1 * G2.y + c2 * G2.z; s * SIZE
 }
+fn drape(o int,coat bool) {
+	let p=float3 {gltf::verts[o],gltf::verts[o+1],gltf::verts[o+2]}; let n=float3 {gltf::verts[o+3],gltf::verts[o+4],gltf::verts[o+5]};
+	let y=(p.y/SIZE) as real; let z=(p.z/SIZE) as real; let s=if p.x<0.0 {-1.0} else {1.0}; let x=abs((p.x/SIZE) as real);
+	let waist=ease(0.89,0.99,y)*(1.0-ease(1.03,1.25,y)); let arm=ease(0.21,0.31,x)*(1.0-ease(0.37,0.47,x));
+	let knee=ease(0.25,0.41,y)*(1.0-ease(0.47,0.59,y)); let ankle=ease(0.09,0.13,y)*(1.0-ease(0.15,0.27,y));
+	let w=if coat {0.0037*max(arm,waist)} else {0.0041*knee+0.0031*ankle+0.0019*ease(0.59,0.77,y)};
+	if w<0.00001 { return; }
+	let a=if coat {79.0} else {89.0}; let b=if coat {37.0+arm*43.0} else {-53.0}; let c=27.0*s;
+	let u=a*y+b*x+c*z+0.91*sin(31.0*y+23.0*z)+s*0.77; let v=0.57*a*y-37.0*x-23.0*z;
+	let amount=w*(sin(u)+0.53*sin(v)+0.17*sin(2.0*u)); let f=w*(cos(u)+0.34*cos(2.0*u)); let h=w*0.53*cos(v); let q=0.91*cos(31.0*y+23.0*z);
+	let grad=v3(s*(f*b-37.0*h),f*(a+31.0*q)+0.57*a*h,f*(c+23.0*q)-23.0*h); let normal=unit(n-(grad-n*dot(n,grad))*0.77);
+	let t=float3 {gltf::verts[o+10],gltf::verts[o+11],gltf::verts[o+12]}; let tangent=unit(t-normal*dot(t,normal)); let moved=p+n*(amount as f32*SIZE);
+	gltf::verts[o]=moved.x; gltf::verts[o+1]=moved.y; gltf::verts[o+2]=moved.z; gltf::verts[o+3]=normal.x; gltf::verts[o+4]=normal.y; gltf::verts[o+5]=normal.z; gltf::verts[o+10]=tangent.x; gltf::verts[o+11]=tangent.y; gltf::verts[o+12]=tangent.z;
+}
 fn shape(b const Base&, y const Body&) {
 	frame(b); let a = gltf::assets[y.asset]; let s = gltf::skins[a.skins.first];
 	for k in b.vn { let p = bent(b, k); let i = (b.v0 + k) * VF; let o = (y.v0 + k) * VF; let n0 = float3 { gltf::verts[i + 3], gltf::verts[i + 4], gltf::verts[i + 5] }; let t0 = float3 { gltf::verts[i + 10], gltf::verts[i + 11], gltf::verts[i + 12] }; let n = unit(cross(F1, F2) * n0.x + cross(F2, F0) * n0.y + cross(F0, F1) * n0.z); let t = unit(F0 * t0.x + F1 * t0.y + F2 * t0.z); gltf::verts[o] = p.x; gltf::verts[o + 1] = p.y; gltf::verts[o + 2] = p.z; gltf::verts[o + 3] = n.x; gltf::verts[o + 4] = n.y; gltf::verts[o + 5] = n.z; gltf::verts[o + 10] = t.x; gltf::verts[o + 11] = t.y; gltf::verts[o + 12] = t.z; }
 	for k in b.count { let i = gltf::ints[s.joints.first + k]; let u = b.up[k]; gltf::nodes[i].t = (if u < 0 { NP[k] } else { NP[k] - NP[u] }) * SIZE; let c = NP[k] * SIZE; var m = gfx::mat4_identity; m.c3 = float4 { -c.x, -c.y, -c.z, 1.0 }; gltf::matrices[s.inverse_binds.first + k] = m; }
-	let ps = gltf::meshes[a.meshes.first].prims; for k in ps.count { let p = gltf::prims[ps.first + k]; var lo = float3 { 9.0, 9.0, 9.0 }; var hi = float3 { -9.0, -9.0, -9.0 }; for v in p.vcount { let o = (p.vfirst + v) * VF; lo = float3 { min(lo.x, gltf::verts[o]), min(lo.y, gltf::verts[o + 1]), min(lo.z, gltf::verts[o + 2]) }; hi = float3 { max(hi.x, gltf::verts[o]), max(hi.y, gltf::verts[o + 1]), max(hi.z, gltf::verts[o + 2]) }; } gltf::prims[ps.first + k].lo = lo; gltf::prims[ps.first + k].hi = hi; }
+	let ps = gltf::meshes[a.meshes.first].prims; for k in ps.count { let p = gltf::prims[ps.first + k]; let part=gltf::text_of(gltf::materials[p.material].name); let cloth=part=="jacket" || part=="trousers"; var lo = float3 { 9.0, 9.0, 9.0 }; var hi = float3 { -9.0, -9.0, -9.0 }; for v in p.vcount { let o = (p.vfirst + v) * VF; if cloth { drape(o,part=="jacket"); } lo = float3 { min(lo.x, gltf::verts[o]), min(lo.y, gltf::verts[o + 1]), min(lo.z, gltf::verts[o + 2]) }; hi = float3 { max(hi.x, gltf::verts[o]), max(hi.y, gltf::verts[o + 1]), max(hi.z, gltf::verts[o + 2]) }; } gltf::prims[ps.first + k].lo = lo; gltf::prims[ps.first + k].hi = hi; }
 	s3d::touch_verts(y.v0, b.vn); gait::forget(y.asset);
 }
 fn twin(bi int) Body {

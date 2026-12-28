@@ -13,6 +13,7 @@ import gfx.scene3d;
 import gfx.envmap;
 import gfx.fx;
 import edit.plumes;
+import edit.wake;
 import edit.surface;
 import edit.joints;
 import edit.motor;
@@ -42,7 +43,7 @@ struct Rig { id int, row int, at float3, nose float3, roll real, turn real, seen
 struct Made { key uint, asset int, ground int }
 struct Tex { name byte[..240], base int, orm int, normal int, mean float3 }
 let LAND_STEP=64;
-struct Live { id int, asset int, mat uint, anim f32, blend f32, used bool, seen bool, air f32 = 0.0, last_axis float3 = float3 {0.0,0.0,0.0}, bank real=0.0, grounded bool[2]=[false;2] }
+struct Live { id int, asset int, mat uint, anim f32, blend f32, used bool, seen bool, air f32 = 0.0, last_axis float3 = float3 {0.0,0.0,0.0}, bank real=0.0, immersed bool[2]=[false;2], depth f32[2]=[-99.0;2] }
 let SHAPES = [edit::CUBE, edit::SPHERE, edit::PLANE, edit::CYLINDER, edit::CONE, edit::CAPSULE, edit::TORUS];
 var MESHES Mesh[>..] = []; var MADE Made[>..] = []; var TEXS Tex[>..] = []; var LANDS soil::Land[>..] = []; var LIVE Live[>..] = [];
 var BASE byte[>..] = []; var TIME = 0.0; var DT = 0.0; var SKY uint = 0; var FIELD uint = 0; var RAIN = -1; var SNOW = -1; var HOUR = -1.0; var SPEED f32[>..] = []; var BOUNCE = false; var VIEW byte[..16]; var DIST = 8.0; var SHAKE = 0.0; var AIR = -1; var SELF = -1; var ROW int[>..] = []; var ROW int[>..] = []; var SPOTS gfx::mat4[>..] = []; var OUTFIT uint = 0; var RIGS Rig[>..] = []; let ROWS = ["#efe3c8 tex:plaster", "#b0a390 tex:cliff", "tex:rooftile", "#a5672e tex:planks", "#b0a390 tex:cliff", "#2a2623 metal:1 rough:.5", "#11181c rough:.06", "#fc8", "#d9cfbd tex:fabric", "#fff tex:planks", "#fff rough:.6", "tex:paving", "tex:asphalt", "#17171a rough:.85", "#d0d4d8 metal:1 rough:.17", "#0b0f14 rough:.05 coat:1", "#e8e6dc rough:.7"];
@@ -291,6 +292,19 @@ fn finish_of(e const edit::Ent&, base gltf::Material) gltf::Material {
 	if edit::has(p,"surface") && custom_finish(e,m) { return m; }
 	if edit::has(p, "tex") { var tn = edit::val(p, "tex"); let t = texture(tn[..]); let s = kits::surface(tn[..]); if edit::has(s, "own") { let d = TEXS[t].mean; m.base = if dyed(e) { float4 { min(e.color.x / max(d.x, 0.02), 4.0), min(e.color.y / max(d.y, 0.02), 4.0), min(e.color.z / max(d.z, 0.02), 4.0), m.base.w } } else { float4 { 1.0, 1.0, 1.0, m.base.w } }; } m.fine = edit::of(s, "fine", 0, 0.0) as f32; m.patchy = edit::of(s, "patchy", 0, 0.0) as f32; m.sp_detile = edit::has(s, "mixed"); m.relief = if QUALITY > 1 { (edit::of(s, "deep", 0, 0.0) * edit::of(p, "depth", 0, 1.0)) as f32 } else { 0.0 }; if TEXS[t].base >= 0 { m.base_tex = gltf::TexRef { TEXS[t].base, 0 }; if tn[..] == "wood" { m.base = float4 { m.base.x * 2.7, m.base.y * 2.5, m.base.z * 2.2, m.base.w }; } } if TEXS[t].normal >= 0 { m.normal_tex = gltf::TexRef { TEXS[t].normal, 0 }; m.normal_scale = edit::of(p, "bump", 0, 1.0) as f32; m.mr_tex = gltf::TexRef { TEXS[t].orm, 0 }; m.occlusion_tex = m.mr_tex; m.occlusion_strength = 1.0; if !edit::has(p, "metal") { m.metallic = 1.0; } if !edit::has(p, "rough") { m.roughness = 1.0; } } if !contains(tn[..], ".") || edit::has(p, "tile") { m.tri = edit::of(p, "tile", 0, grain(tn[..])) as f32; } }
 	else if own && gl == 0.0 && !m.unlit && g == 0.0 && m.roughness > 0.25 && QUALITY > 0 { let t = texture("micro"); m.normal_tex = gltf::TexRef { TEXS[t].normal, 0 }; m.normal_scale = 0.4; m.tri = 0.7; }
+	if people::is(e) && QUALITY>0 {
+		let n=gltf::text_of(m.name); let coat=n=="jacket"; let jeans=n=="trousers"; let leather=n=="shoes" || n=="gloves";
+		if coat || jeans || leather {
+			let t=texture(if coat {"fabric"} else if jeans {"denim"} else {"leather"}); let scale f32=if coat {11.7} else if jeans {9.7} else {5.7};
+			m.shading=3; m.shade_a=float4 {0.17,if leather {0.0} else {0.27},if leather {0.91} else {0.53},0.0}; m.shade_b=float4 {if leather {0.27} else {0.43},0.0,0.0,0.0};
+			m.shade_c=if leather {float4 {0.0,0.0,0.0,0.0}} else {float4 {0.13,if coat {13.0} else {23.0},if coat {-1.0} else {3.0},if coat {7.0} else {0.0}}};
+			m.detail=gltf::TexRef { TEXS[t].normal,0 }; m.detail.m=float4 {scale,0.0,0.0,scale}; m.roughness=if leather {0.47} else {0.59}; m.normal_scale=if coat {1.27} else {0.71};
+		} else if n=="hair" || n=="braid_hair" || n=="scalp" {
+			m.ext=true; m.aniso=0.71; m.roughness=0.39; m.sheen=float3 {0.11,0.077,0.057}; m.sheen_rough=0.37;
+		} else if n=="skin_scan" {
+			let pore=texture("micro"); m.detail.texture=TEXS[pore].normal; m.shade_b.x=0.13; m.shade_b.y=0.0; m.shade_c.y=0.23;
+		}
+	}
 	let wt = edit::of(p, "wet", 0, 0.0) as f32; if wt > 0.0 { let k = 1.0 - 0.45 * wt; m.base = float4 { m.base.x * k, m.base.y * k, m.base.z * k, m.base.w }; m.roughness *= 1.0 - 0.8 * wt; }
 	m
 }
@@ -305,7 +319,7 @@ fn skinned(e const edit::Ent&) bool { edit::solid(e.kind) && edit::has(e.props[.
 fn slot(e const edit::Ent&, s int, top int) edit::Ent { var w = if s == top && s == build::PAINT { swatch("~", "#fff rough:.35") } else { swatch(build::SLOTS[s], ROWS[s]) }; if s != top { return w; } if dyed(e) { w.color = e.color; } var p byte[>..] = []; for n in if s == build::GLOW { ["tex", "tile"] } else { ["tex", "tile", "metal", "rough", "coat", "top", "cover", "bump", "wet", "glow","glass","pearl","brushed","sheen"] } { let v = edit::val(e.props[..], n); if v.len > 0 { p.append(str(" ", n, ":", v[..])); } } p.append(w.props); w.props = p[..min(p.len, 480)]; w }
 fn shine(e const edit::Ent&) real { edit::of(e.props[..], "power", 0, edit::of(e.props[..], "glow", 0, 2.7)) }
 fn built(e const edit::Ent&, size const real[:]) int {
-	let form = edit::val(e.props[..], "build"); let skin = skinned(e); let top = if skin || form[..]=="palm" || form[..]=="frostbuds" || form[..]=="geode" || form[..]=="daybreak" || form[..]=="satchel" { build::main_of(form[..]) } else { -1 }; var ms gltf::Material[>..] = []; var scale real[>..] = []; build::TEX.clear(); let land = form[..] == "isle";
+	let form = edit::val(e.props[..], "build"); let skin = skinned(e); let top = if skin || form[..]=="palm" || form[..]=="frostbuds" || form[..]=="geode" || form[..]=="daybreak" || form[..]=="satchel" || form[..]=="ponytail" || form[..]=="outsole" { build::main_of(form[..]) } else { -1 }; var ms gltf::Material[>..] = []; var scale real[>..] = []; build::TEX.clear(); let land = form[..] == "isle";
 	for _n, s in build::SLOTS { var w = slot(e, s, top); if land && s == build::FLOOR { w = swatch("turf", "#5d8246 tex:grass lush:1.4"); let c = w.color; build::TURF = double3 { c.x as real * 0.8, c.y as real * 1.1, c.z as real * 0.8 }; build::LUSH = if QUALITY > 0 { edit::of(w.props[..], "lush", 0, 1.0) } else { 0.0 }; } let tn = edit::val(w.props[..], "tex"); var nm byte[..24]; nm = tn[..min(tn.len, 24)]; build::TEX.push(nm); let g = if tn.len > 0 { edit::of(w.props[..], "tile", 0, grain(tn[..])) } else { 0.7 }; var m = dressing(s, w, shine(e)); if land && (s == build::FLOOR || s == build::STONE) || s == build::FLOOR && form[..] == "floor" && (contains(tn[..], "paving") || contains(tn[..], "cobble")) { m.tri = g as f32; } ms.push(m); scale.push(g); }
 	var hour = 10.0; for w in edit::E { if w.kind == edit::WORLD { hour = edit::of(w.props[..], "hour", 0, 10.0); } } build::DAY = clamp((abs(hour - 12.0) - 3.7) / 2.1, 0.0, 1.0); build::FINE = QUALITY > 0; build::begin(edit::of(e.props[..], "seed", 0, 7.0) as int, scale[..]); build::MAIN = top; if !(if skin { build::dress(form[..], double3 { size[0], size[1], size[2] }) } else { build::make(form[..], e.props[..]) }) { let _m = build::make("crate", ""); } build::finish(ms[..])
 }
@@ -429,7 +443,7 @@ fn scatter() {
 		if ms.len > 0 { let wood = u.len == 0 || gait::has_any(u[..], ["tree", "fir", "pine", "maple", "frost"]); let kin = if wood && one.kind == edit::PLANT && !edit::has(one.props[..], "simple") { 3 } else { 1 }; if edit::has(p, "solid") || wood { SPOTS.append(ms[..]); } forest(one,ms[..],kin,wood,edit::of(p,"detail",0,27.0) as f32); }
 	}
 }
-fn reset() { FOOT_SHADE= -1; GROUNDING=0.0; TRACK_STOP=0.0; facetcast::reset(); footing::FLOORS.clear(); poly::reset(); gait::RIGS.clear(); FINISHES.clear(); BAKES=0; people::reset(); build::HULLS.clear(); ROW.clear(); MADE.clear(); TEXS.clear(); LANDS.clear(); LIVE.clear(); RIGS.clear(); MESHES.clear(); s3d::gi_proxy.clear(); s3d::gi_blockers.clear(); edit::BOXES.clear(); edit::FITS.clear(); SET_BASE= -1; grove::PLANTS.clear(); FIELD = 0; SKY = 0; s3d::clear_scene(); gltf::reset(); s3d::forget(); s3d::day_bakes = 0; }
+fn reset() { wake::clear(); FOOT_SHADE= -1; GROUNDING=0.0; TRACK_STOP=0.0; facetcast::reset(); footing::FLOORS.clear(); poly::reset(); gait::RIGS.clear(); FINISHES.clear(); BAKES=0; people::reset(); build::HULLS.clear(); ROW.clear(); MADE.clear(); TEXS.clear(); LANDS.clear(); LIVE.clear(); RIGS.clear(); MESHES.clear(); s3d::gi_proxy.clear(); s3d::gi_blockers.clear(); edit::BOXES.clear(); edit::FITS.clear(); SET_BASE= -1; grove::PLANTS.clear(); FIELD = 0; SKY = 0; s3d::clear_scene(); gltf::reset(); s3d::forget(); s3d::day_bakes = 0; }
 fn camera(c edit::Cam) { let v = s3d::Camera { eye: c.eye, target: c.target, up: c.up, fov_y: c.fov_y, near: 0.1, far: 2100.0 }; s3d::view = if SHAKE > 0.0 { s3d::handheld(v, TIME as f32, SHAKE as f32) } else { v }; if RAIN >= 0 { fx::emitters[RAIN].pos = c.eye; fx::dirty = true; } if SNOW >= 0 { fx::emitters[SNOW].pos = c.eye; fx::dirty = true; } }
 fn pair(src int,dst int) retarget::Plan {
 	var p=retarget::Plan { source:src,target:dst }; if src==dst || !joints::model(src) || !joints::model(dst) { return p; }
@@ -496,24 +510,40 @@ fn contact_map() int {
 	FOOT_SHADE=gltf::add_texture_rgba(a[..],n,n,33071); FOOT_SHADE
 }
 fn ground_cast(k int,i int) {
-	let e=edit::E[i]; let b=people::body_of(e.id); if b<0 || !s3d::items[k].visible || LIVE[k].air>0.97 { return; }
+	let e=edit::E[i]; let b=people::body_of(e.id); if b<0 || !s3d::items[k].visible { return; }
 	let r=gait::rig(LIVE[k].asset); if r<0 { return; } let g=gait::RIGS[r]; let m=s3d::items[k].place;
 	let lo,_hi=edit::box(i); let y=linalg::point(m,float3 {0.0,lo.y,0.0}).y; people::posed(k,b);
 	for side in 2 {
 		let ankle=gait::at(g.node[5+side]); let lift=clamp((ankle.y-linalg::point(m,float3 {0.0,g.sole[side],0.0}).y) as real,0.0,1.0);
-		let down=lift<0.031 && LIVE[k].air<0.13; if down && !LIVE[k].grounded[side] && LIVE[k].blend>0.71 && s3d::sea_on && abs((y-s3d::sea_level) as real)<0.093 && ankle.x>=s3d::sea_lo.x && ankle.x<=s3d::sea_hi.x && ankle.z>=s3d::sea_lo.z && ankle.z<=s3d::sea_hi.z { s3d::add_ripple(ankle.x,ankle.z,min(1.73,LIVE[k].blend*0.27)); } LIVE[k].grounded[side]=down;
+		let toe=float3 {ankle.x+0.057*m.c2.x,ankle.y-(g.sole[side]-lo.y)*m.c1.y,ankle.z+0.057*m.c2.z};
+		let surface=float3 {toe.x,s3d::sea_level,toe.z}; let inside=wake::wet(surface); let wet=inside && toe.y<=surface.y; let speed=LIVE[k].blend;
+		let depth=surface.y-toe.y; let vertical=if LIVE[k].depth[side]> -97.0 && DT>0.0 && DT<0.13 {abs(depth-LIVE[k].depth[side])/DT as f32} else {0.0}; LIVE[k].depth[side]=if inside {depth} else {-99.0};
+		if wet!=LIVE[k].immersed[side] && inside && (speed>0.51 || vertical>0.91) && abs(depth)<0.27 {
+			let dir=float3 {m.c2.x,0.0,m.c2.z}; let force=min(1.37,0.11+speed*0.147+vertical*0.13);
+			wake::impact(surface,dir,0.053*m.c1.y,0.137*m.c1.y,false,if wet {force} else {force*0.47},speed*(if wet {0.13} else {0.35}));
+		}
+		LIVE[k].immersed[side]=wet;
 		let contact=GROUNDING*exp(-7.7*lift)*(1.0-LIVE[k].air as real); if contact<0.033 { continue; }
 		let spread=(1.0+lift*1.7) as f32; let p=float3 {ankle.x+0.051*m.c2.x,y,ankle.z+0.051*m.c2.z};
 		let _d=s3d::add_decal(s3d::Decal {pos:p,rot:joints::rotation(m),size:float3 {0.59*spread,0.21,0.97*spread},base:contact_map(),opacity:contact as f32});
 	}
 }
-fn wear(e const edit::Ent&) {
+fn wear(e const edit::Ent&,form const byte[:]) {
 	if e.parent<0 || e.parent>=ROW.len || e.id>=ROW.len { return; } let item=ROW[e.parent]; let k=ROW[e.id]; let body=people::body_of(e.parent);
 	if item<0 || k<0 || body<0 || item>=LIVE.len || k>=LIVE.len || LIVE[item].id!=e.parent || LIVE[k].id!=e.id { return; }
 	let r=gait::rig(LIVE[item].asset); if r<0 { return; } let g=gait::RIGS[r]; if g.node[9]<0 || g.node[10]<0 { return; }
-	people::posed(item,body); let a=gait::at(g.node[9]); let b=gait::at(g.node[10]); let p=(a+b)*0.5; let up=linalg::unit3(p-gait::at(g.node[0])); var right=linalg::unit3(a-b); let base=s3d::items[item].place.c0;
+	people::posed(item,body); let phase=LIVE[item].anim as real*6.283185307179586; let strength=clamp((LIVE[item].blend as real-1.7)*0.33,0.0,1.0);
+	if form!="satchel" {
+		let hair=form=="ponytail"; let side=if edit::val(e.props[..],"fitting")[..]=="Right" {1} else {0}; let bone=g.node[if hair {17} else {5+side}]; if bone<0 { return; }
+		let nod= -7.0+strength*(17.0+13.0*sin(phase*2.0-1.3))+LIVE[item].air as real*7.0;
+		let sway=strength*(23.0*sin(phase-0.77)-LIVE[item].bank*1.37);
+		let t=if hair {float3 {0.0,0.073,-0.083}} else {float3 {0.0,(0.088-g.sole[side]),0.0}};
+		let q=if hair {linalg::qmul(gait::spin(1,sway),gait::spin(0,nod))} else {linalg::quat_identity()};
+		s3d::place(k,gfx::mul(motion::world[bone],linalg::compose(t+e.t,linalg::qmul(q,e.r),e.s))); s3d::items[k].visible=s3d::items[k].visible && s3d::items[item].visible; return;
+	}
+	let a=gait::at(g.node[9]); let b=gait::at(g.node[10]); let p=(a+b)*0.5; let up=linalg::unit3(p-gait::at(g.node[0])); var right=linalg::unit3(a-b); let base=s3d::items[item].place.c0;
 	if linalg::dot3(right,float3 {base.x,base.y,base.z})<0.0 { right=right* -1.0; } let front=linalg::unit3(linalg::cross3(right,up)); right=linalg::cross3(up,front);
-	let phase=LIVE[item].anim as real*6.283185307179586; let strength=clamp((LIVE[item].blend as real-1.7)*0.33,0.0,1.0); let mount=p+up*(0.013*strength*sin(phase*2.0-0.71)) as f32-front*(0.011*strength*(1.0-cos(phase*2.0))) as f32;
+	let mount=p+up*(0.013*strength*sin(phase*2.0-0.71)) as f32-front*(0.011*strength*(1.0-cos(phase*2.0))) as f32;
 	let m=gfx::mat4 { linalg::col(right.x,right.y,right.z,0.0),linalg::col(up.x,up.y,up.z,0.0),linalg::col(front.x,front.y,front.z,0.0),linalg::col(mount.x,mount.y,mount.z,1.0) };
 	s3d::place(k,gfx::mul(m,linalg::compose(e.t,linalg::qmul(e.r,gait::spin(2,2.7*strength*sin(phase-0.51))),e.s))); s3d::items[k].visible=s3d::items[k].visible && s3d::items[item].visible;
 }
@@ -529,7 +559,7 @@ fn sync_scene(isolated int= -1,preview real= -1.0) {
 	set_lens(tracked_lens(lens_cam,takes::DISPLAY)); s3d::dof_band=if takes::DISPLAY<0.0 && TRACK_STOP>0.0 { TRACK_BAND as f32 } else { 0.0 };
 	s3d::world_time = TIME as f32; let elapsed=plumes::clock(DT); s3d::fx_dt = elapsed as f32; s3d::wind.time = TIME as f32;
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }
-	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; LIVE[k].bank=0.0; LIVE[k].last_axis=float3 {0.0,0.0,0.0}; LIVE[k].grounded=[false;2]; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k,travel::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL && !retarget::preview(k,e.id) { motor::render(k,e.id,TIME); } }
+	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; LIVE[k].bank=0.0; LIVE[k].last_axis=float3 {0.0,0.0,0.0}; LIVE[k].immersed=[false;2]; LIVE[k].depth=[-99.0;2]; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k,travel::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL && !retarget::preview(k,e.id) { motor::render(k,e.id,TIME); } }
 	for k in LIVE.len { if !LIVE[k].seen { LIVE[k].id = -1; s3d::items[k].visible = false; } }
 	joints::refresh(); footing::FLOORS.clear();
 	if joints::STEPS.len>0 || footing::WATCH>=0 {
@@ -541,9 +571,10 @@ fn sync_scene(isolated int= -1,preview real= -1.0) {
 		}
 		for v,k in LIVE { if !v.seen || v.id<0 || !joints::model(v.id) || retarget::VISIBLE && !joints::GAME && v.id==retarget::EDIT.target { continue; } footing::render(k,v.id,TIME,LANDS[..]); }
 	}
-	for e in edit::E { if e.kind==edit::BUILD && e.parent>=0 && edit::val(e.props[..],"build")[..]=="satchel" { wear(e); } }
+	for e in edit::E { if e.kind==edit::BUILD && e.parent>=0 { let form=edit::val(e.props[..],"build"); if form[..]=="satchel" || form[..]=="ponytail" || form[..]=="outsole" { wear(e,form[..]); } } }
 	wheels(); s3d::lights.clear(); s3d::clear_decals();
-	if GROUNDING>0.0 { for e,i in edit::E { if !people::is(e) || e.id<0 || e.id>=ROW.len || !edit::has(e.props[..],"player") && !edit::has(e.props[..],"wing") { continue; } let k=ROW[e.id]; if k>=0 && k<LIVE.len && LIVE[k].id==e.id { ground_cast(k,i); } } }
+	if GROUNDING>0.0 || s3d::sea_on { for e,i in edit::E { if !people::is(e) || e.id<0 || e.id>=ROW.len || !edit::has(e.props[..],"player") && !edit::has(e.props[..],"wing") { continue; } let k=ROW[e.id]; if k>=0 && k<LIVE.len && LIVE[k].id==e.id { ground_cast(k,i); } } }
+	wake::draw();
 	for i in edit::E.len {
 		let e = edit::E[i]; if !edit::lamp(e.kind) && e.kind != edit::DECAL || edit::obscured(e) { continue; }
 		let m = edit::world(e.id); let p = float3 { m.c3.x, m.c3.y, m.c3.z }; let q = e.props[..]; let c = e.color * edit::of(q, "power", 0, 4.0) as f32; let far = edit::of(q, "range", 0, 12.0) as f32; let down = linalg::unit3(float3 { -m.c1.x, -m.c1.y, -m.c1.z });

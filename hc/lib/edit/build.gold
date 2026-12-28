@@ -260,7 +260,7 @@ fn flagged(f const Frame&, w real, h real, d real) {
 	let laid = TEX[FLOOR][..]; if contains(laid, "paving") || contains(laid, "cobble") { let was = SCALE[FLOOR]; let u = max(min(w, d), 0.1); SCALE[FLOOR] = max(round(u * was * 0.5), 1.0) * 2.0 / u; box(FLOOR, f, d3(0.0, h * 0.5, 0.0), d3(w * 0.5, max(h, 0.004) * 0.5, d * 0.5), 0.0, d3(1.0, 1.0, 1.0)); SCALE[FLOOR] = was; return; }
 	box(FLOOR, f, d3(0.0, (h - 0.03) * 0.5, 0.0), d3(w * 0.5, max(h - 0.03, 0.004) * 0.5, d * 0.5), 0.0, d3(0.32, 0.31, 0.3)); let size = max(1.05, sqrt(w * d / 900.0)); let nx = max(round(w / size) as int, 1); let nz = max(round(d / size) as int, 1); let px = w / nx as real; let pz = d / nz as real; for iz in nz { for ix in nx { let split = grow::pick(5) == 0; for q in if split { 2 } else { 1 } { let hw = if split { px * 0.25 } else { px * 0.5 }; let c = d3((ix as real + 0.5) * px - w * 0.5 + (if split { (q as real - 0.5) * px * 0.5 } else { 0.0 }), h - 0.024, (iz as real + 0.5) * pz - d * 0.5); box(FLOOR, turned(f, c, d3(1.0, 0.0, 0.4), grow::range(-0.17, 0.17)), d3(0.0, 0.0, 0.0), d3(hw - 0.007, 0.022, pz * 0.5 - 0.007), 0.008, shade(0.12) * (0.94 + 0.12 * grow::noise(d3(c.x * 0.4, 1.0, c.z * 0.4)))); } } }
 }
-fn main_of(form const byte[:]) int { for w in ["wall", "pillar", "tower", "isle", "case"] { if form == w { return STONE; } } for w in ["crate", "door", "chest", "shelf", "table", "barrel", "log", "sign"] { if form == w { return BEAM; } } for w in ["car", "drone", "coin", "key", "heart", "gem", "frostbuds", "geode", "palm", "daybreak", "satchel"] { if form == w { return PAINT; } } if form == "rug" { CLOTH } else if form == "portal" || form == "plate" || form == "obelisk" { GLOW } else if form == "wheel" { RUBBER } else if form == "floor" { FLOOR } else { -1 } }
+fn main_of(form const byte[:]) int { for w in ["wall", "pillar", "tower", "isle", "case"] { if form == w { return STONE; } } for w in ["crate", "door", "chest", "shelf", "table", "barrel", "log", "sign"] { if form == w { return BEAM; } } for w in ["car", "drone", "coin", "key", "heart", "gem", "frostbuds", "geode", "palm", "daybreak", "satchel", "ponytail", "outsole"] { if form == w { return PAINT; } } if form == "rug" { CLOTH } else if form == "portal" || form == "plate" || form == "obelisk" { GLOW } else if form == "wheel" { RUBBER } else if form == "floor" { FLOOR } else { -1 } }
 fn dress(form const byte[:], s double3) bool {
 	let f = foot(s.y); let long_ = s.z > s.x; let g = if long_ { turned(f, d3(0.0, 0.0, 0.0), d3(0.0, 1.0, 0.0), 90.0) } else { f }; let w = max(s.x, s.z); let t = min(s.x, s.z); let r = w * 0.5; var fit = false; HV.clear(); HI.clear();
 	if form == "wall" { ashlar(g, w, s.y, t); } else if form == "case" { if metal() { cased(f, s.x, s.y, s.z); } else { ashlar(g, w, s.y, t); } } else if form == "pillar" { pillar(f, r, s.y); } else if form == "tower" { tower(f, r, s.y); } else if form == "isle" { isle(f, s.x, s.y, s.z); } else if form == "door" { gate(g, w, s.y, t); } else if form == "chest" { chest(g, w, s.y, t); } else if form == "shelf" { shelf(g, w, s.y, t); } else if form == "table" { table(g, w, s.y, t); } else if form == "rug" { rug(g, w, s.y, t); } else if form == "coin" { coin(root(), r); } else if form == "key" { key(root(), w); } else if form == "heart" { heart(root(), w); } else if form == "gem" { facet(PAINT, foot(0.0), [double2 { 0.0, -w * 0.62 }, double2 { w * 0.27, -w * 0.17 }, double2 { w * 0.46, w * 0.1 }, double2 { w * 0.42, w * 0.18 }, double2 { w * 0.24, w * 0.36 }, double2 { 0.0, w * 0.38 }], 8, PLAIN); } else if form == "drone" { drone(root(), r); } else if form == "obelisk" { obelisk(f, r, s.y); } else if form == "wheel" { wheel_of(root(), r, s.y); } else if form == "portal" { portal(f, r, s.y); } else if form == "plate" { plate(f, r, s.y); } else if form == "spikes" { spikes(f, r, s.y); } else if form == "floor" { flagged(f, s.x, s.y, s.z); } else if form == "car" { car(root(), -s.y * 0.5 - 0.38); } else if form == "log" { timber(root(), r, s.y); } else if form == "sign" { sign(g, w, s.y); } else { fit = make(form, ""); if !fit { return false; } }
@@ -475,40 +475,65 @@ fn frostbuds(f const Frame&) {
 		rod(CHROME,on(g,d3(r,0.0,0.0)),on(g,d3(0.0,h,0.0)),0.009,0.001,3,d3(0.71,0.97,1.3));
 	}
 }
+fn lock_point(t real,j int) double3 {
+	let k=j as real; let a=k*2.399963229728653+1.9*t; let r=sqrt((k+0.5)/79.0); let span=0.237+0.047*sin(k*7.1)+0.037*cos(k*3.7);
+	let width=(0.023+0.029*sin(t*3.13))*r; let sweep=sin(7.7*t+k*0.13)*t*t*0.031;
+	d3(cos(a)*width+0.057*sin(4.3*t)*t+sweep,0.047*sin(t*4.1)-t*t*span+sin(a)*width+sweep*0.47,-t*0.173-t*span*0.37+0.057*t*t+sin(a)*width*0.49)
+}
+fn ponytail(f const Frame&) {
+	let tie=turned(f,d3(0.0,0.013,-0.031),d3(1.0,0.0,0.0),-57.0);
+	for j in 5 { ring(if j%4==0 {CHROME} else {CLOTH},tie,0.031,0.004,j as real*0.005,21,if j%4==0 { d3(0.93,0.47,0.11) } else { d3(0.21,0.47,0.43) }); }
+	for j in 79 {
+		let hair=PLAIN*(0.87+0.21*sin(j as real*3.17)+0.13*cos(j as real*1.13)); let at=P.len as u32;
+		for h in 18 {
+			let t=h as real/17.0; let p=lock_point(t,j); let tangent=grow::unit(lock_point(t+0.007,j)-lock_point(t-0.007,j)); let v=grow::unit(cross3(tangent,f.x)); let w=cross3(v,tangent);
+			let r=(if j>73 {0.0033} else {0.0089})*(1.0-0.77*t*t)*(1.0+0.39*sin(t*3.7));
+			for k in 5 { let a=k as real*1.2566370614359172; let n=v*cos(a)+w*sin(a); let outward=grow::unit(n*0.47+w*cos(j as real*2.399963229728653+1.9*t)+v*sin(j as real*2.399963229728653+1.9*t)); let _v=vert(p+n*r,outward,k as real*0.2,t,tangent,hair*(1.17-0.39*t)); }
+			if h>0 { for k in 5 { let b=at+((h-1)*5) as u32; let i=b+k as u32; let l=b+((k+1)%5) as u32; quad(PAINT,i,l,l+5,i+5,(p+lock_point((h-1) as real/17.0,j))*0.5); } }
+		}
+	}
+}
+fn outsole(f const Frame&) {
+	let dark=d3(0.077,0.071,0.07); let edge=d3(0.47,0.29,0.19); let thread=d3(0.79,0.57,0.31);
+	for j in 17 {
+		let z= -0.053+j as real*0.0147; let w=curve([0.0,2.0,5.0,9.0,13.0,15.0,17.0],[0.021,0.039,0.033,0.047,0.051,0.041,0.017],j as real); let y= -0.083+max(0.0,z-0.13)*0.43;
+		box(RUBBER,f,d3(0.0,y,z),d3(w,0.009,0.009),0.004,dark);
+		for s in [-1.0,1.0] {
+			let c=d3(s*w,y+0.007,z); rod(PAINT,c,c+d3(0.0,0.0,0.015),0.005,0.005,7,edge);
+			if j%2==0 { let lug=turned(f,d3(s*w*0.47,y-0.011,z),f.y,27.0*s); box(RUBBER,lug,d3(0.0,0.0,0.0),d3(w*0.51,0.0037,0.007),0.003,d3(0.21,0.17,0.13)); }
+		}
+	}
+	for j in 5 { let z=0.047+j as real*0.017; let y=0.011-j as real*0.0097; for s in [-1.0,1.0] { let p=d3(0.027*s,y,z); pip(CHROME,f,p,0.004,edge); rod(CLOTH,p,d3(-0.027*s,y-0.007,z+0.013),0.0027,0.0027,7,thread); } }
+}
+fn belt(a double3,b double3,w real,tint double3) {
+	let x=grow::unit(b-a); let z=grow::unit(cross3(x,d3(1.0,0.0,0.0))); let y=cross3(z,x); let f=Frame {(a+b)*0.5,x,y,z}; let h=0.5*sqrt(dot3(b-a,b-a));
+	box(PAINT,f,d3(0.0,0.0,0.0),d3(h,w,0.0057),0.004,tint);
+	for s in [-1.0,1.0] { rod(PAINT,a+y*(s*w),b+y*(s*w),0.0027,0.0027,7,tint*1.57); }
+}
 fn satchel(f const Frame&) {
-	let tan=d3(0.37,0.13,0.047); let dark=d3(0.11,0.037,0.019); let brass=d3(1.0,0.57,0.13); let bone=d3(1.0,0.93,0.77);
-	let band=turned(f,d3(0.0,0.071,0.0),d3(1.0,0.0,0.0),-7.0);
-	for j in 5 { let r=0.113+0.007*sin(j as real*1.7); ring(CLOTH,band,r,0.027,0.017*j as real,27,if j==1 { brass } else { d3(0.21,0.57,0.59) }); }
-	box(PAINT,f,d3(0.0,-0.19,-0.149),d3(0.147,0.173,0.073),0.023,dark);
-	box(CLOTH,f,d3(0.0,-0.19,-0.19),d3(0.141,0.151,0.051),0.019,d3(0.13,0.29,0.33));
-	box(PAINT,f,d3(0.0,-0.13,-0.231),d3(0.147,0.091,0.017),0.013,tan);
+	let hide=d3(0.39,0.133,0.043); let dark=d3(0.13,0.047,0.019); let gold=d3(0.87,0.47,0.11); let thread=d3(0.91,0.71,0.43);
+	let bag=turned(f,d3(0.0,-0.189,-0.143),f.z,-5.0);
+	let shell=Frame {bag.o,bag.x,bag.y,bag.z*0.57};
+	let profile=[double2 {0.0,-0.157},double2 {0.073,-0.153},double2 {0.117,-0.133},double2 {0.131,-0.097},double2 {0.13,-0.053},double2 {0.119,-0.011},double2 {0.123,0.0},double2 {0.113,0.053},double2 {0.097,0.077},double2 {0.109,0.093},double2 {0.107,0.117},double2 {0.077,0.137},double2 {0.0,0.141}];
+	lathe(PAINT,shell,profile[..],43,hide);
+	let flap=Frame {on(bag,d3(0.0,0.037,-0.053)),bag.x,bag.y,bag.z*0.27};
+	lathe(PAINT,flap,[double2 {0.0,-0.083},double2 {0.055,-0.071},double2 {0.109,-0.037},double2 {0.117,0.037},double2 {0.107,0.083},double2 {0.0,0.097}],37,d3(0.57,0.21,0.073));
 	for s in [-1.0,1.0] {
-		let x=s*0.103; let a=d3(x,-0.03,-0.219); let b=d3(x,-0.37,-0.235);
-		plank(PAINT,f,a,d3(x,0.057,-0.031),0.037,0.019,dark); plank(PAINT,f,d3(x,0.057,-0.031),d3(x,0.031,0.073),0.037,0.019,tan);
-		box(PAINT,f,d3(x,-0.199,-0.251),d3(0.013,0.17,0.009),0.005,dark);
-		for y in [-0.23,-0.079] { box(CHROME,f,d3(x,y,-0.271),d3(0.021,0.027,0.005),0.003,brass); box(PAINT,f,d3(x,y,-0.277),d3(0.013,0.019,0.003),0.001,tan); }
-		rod(PAINT,b,d3(x,-0.37,-0.11),0.013,0.013,9,tan);
+		let a=d3(s*0.109,0.033,0.09); let b=d3(s*0.119,0.041,-0.03); let c=d3(s*0.071,-0.119,-0.179);
+		belt(a,b,0.017,dark); belt(b,c,0.017,dark); belt(a,d3(s*0.111,-0.13,0.137),0.017,dark); belt(d3(s*0.111,-0.13,0.137),d3(s*0.149,-0.31,0.071),0.017,dark); belt(d3(s*0.111,-0.271,-0.179),d3(s*0.149,-0.31,0.071),0.013,dark);
+		for j in 17 {
+			let t=j as real/17.0; let p=d3(s*0.109*sin(t*1.57),-0.041+0.049*t*t,-0.073-0.009*cos(t*2.1));
+			rod(CLOTH,on(bag,p),on(bag,p+d3(s*0.005*cos(t*1.57),0.004*t,0.0)),0.0013,0.0013,5,thread);
+		}
+		let pouch=Frame {on(bag,d3(s*0.107,-0.057,-0.031)),bag.x*0.37,bag.y*0.37,bag.z*0.31}; lathe(PAINT,pouch,profile[..],21,dark); ring(PAINT,pouch,0.119,0.017,0.051,23,hide); pip(CHROME,pouch,d3(0.0,0.039,-0.133),0.015,gold);
 	}
-	for sign in [-1.0,1.0] {
-		let x=sign*0.103;
-		for j in 21 { let y= -0.05-j as real*0.013; let p=d3(x+sign*0.009,y,-0.273); rod(CLOTH,p,p+d3(0.0,-0.007,0.0),0.001,0.001,3,bone); }
-		for y in [-0.051,-0.119,-0.153,-0.187,-0.29] { pip(CHROME,f,d3(x,y,-0.271),0.004,brass); }
-	}
-	for j in 19 { let x= -0.091+j as real*0.01; let p=d3(x,-0.211,-0.249); rod(CLOTH,p,p+d3(0.007,0.0,0.0),0.001,0.001,3,bone); }
-	let face=turned(f,d3(0.0,-0.139,-0.255),d3(1.0,0.0,0.0),-90.0);
-	ring(CHROME,face,0.047,0.005,0.0,27,brass); for j in 4 { let arm=turned(face,d3(0.0,0.003,0.0),d3(0.0,1.0,0.0),90.0*j as real+23.0); rod(CHROME,arm.o,on(arm,d3(0.0,0.0,0.041)),0.011,0.001,5,brass); }
-	rod(CLOTH,d3(-0.175,-0.035,-0.211),d3(0.175,-0.035,-0.211),0.041,0.041,17,bone);
-	let roll=turned(f,d3(0.0,-0.333,-0.211),d3(0.0,0.0,1.0),90.0);
-	rod(CLOTH,on(roll,d3(0.0,-0.19,0.0)),on(roll,d3(0.0,0.19,0.0)),0.053,0.053,21,d3(0.39,0.57,0.51));
-	for s in [-1.0,1.0] {
-		for i in 5 { ring(CLOTH,roll,0.009*(i+1) as real,0.005,s*0.191,19,if i%2==0 { d3(0.23,0.39,0.37) } else { d3(0.57,0.71,0.59) }); }
-		for x in [0.097,0.113] { ring(PAINT,roll,0.053,0.009,s*x,19,dark); }
-	}
-	for x in [-0.103,0.103] { rod(PAINT,d3(x-0.015,-0.035,-0.211),d3(x+0.015,-0.035,-0.211),0.045,0.045,17,dark); }
+	let strap=turned(bag,d3(0.0,-0.037,-0.079),f.z,3.0); box(PAINT,strap,d3(0.0,0.0,0.0),d3(0.017,0.053,0.005),0.004,dark);
+	let face=turned(bag,d3(0.0,-0.019,-0.087),f.x,-90.0); ring(CHROME,face,0.021,0.003,0.0,21,gold); pip(CHROME,face,d3(0.0,0.0,0.0),0.01,gold);
+	for j in 7 { let t=j as real*0.013; let p=d3(0.0,-0.113+t,-0.073); pip(CHROME,bag,p,0.0027,gold); }
 }
 fn make(form const byte[:], p const byte[:]) bool {
 	if form=="strand" || form=="meadow" || form=="talus" { verge(if form=="strand" { 0 } else if form=="meadow" { 1 } else { 2 }); return true; }
-	if form=="refuge" { refuge(root()); return true; } if form=="waypost" { waypost(root()); return true; } if form=="frostbuds" { frostbuds(root()); return true; } if form=="satchel" { satchel(root()); return true; }
+	if form=="refuge" { refuge(root()); return true; } if form=="waypost" { waypost(root()); return true; } if form=="frostbuds" { frostbuds(root()); return true; } if form=="satchel" { satchel(root()); return true; } if form=="ponytail" { ponytail(root()); return true; } if form=="outsole" { outsole(root()); return true; }
 	if form=="palm" { palm(); return true; } if form=="geode" { geode(root()); return true; } if form=="daybreak" { daybreak(root()); return true; }
 	let f = root(); if form == "house" { house(edit::of(p, "wide", 0, 7.0), edit::of(p, "deep", 0, 5.5), edit::of(p, "floors", 0, 1.0) as int, edit::has(p, "open"), edit::of(p, "lit", 0, DAY)); return true; }
 	if form == "lantern" { lantern(f, edit::of(p, "tall", 0, 2.5)); return true; } if form == "well" { well(f); return true; } if form == "fence" { fence(f, edit::of(p, "long", 0, 5.0)); return true; } if form == "cart" { cart(f); return true; } if form == "bench" { bench(f); return true; } if form == "barrel" { barrel(f); return true; } if form == "crate" { crate(f, edit::of(p, "wide", 0, 0.8) * 0.5); return true; } if form == "logs" { logs(f, edit::of(p, "long", 0, 1.7), edit::of(p, "tall", 0, 0.9)); solid(f, d3(0.0, 0.45, 0.0), d3(0.9, 0.45, 0.27)); return true; } if form == "stall" { stall(f, [d3(0.62, 0.12, 0.1), d3(0.14, 0.3, 0.42), d3(0.22, 0.36, 0.17)][grow::pick(3)]); return true; }

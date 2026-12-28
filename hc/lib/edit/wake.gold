@@ -1,0 +1,67 @@
+use std
+into wake.amni
+```amni
+namespace wake;
+import math;
+import gfx.linalg;
+import gfx.scene3d;
+let UP=float3 {0.0,1.0,0.0};
+struct Drop { p float3,v float3,r f32,lag f32 }
+struct Impact { p float3,axis float3,cross float3,width f32,length f32,box bool,gain f32,start f32,drops Drop[>..]=[] }
+var EVENTS Impact[>..]=[]; var NEXT=0; var SEED=17; var CLOCK f32= -1.0;
+fn clear() { EVENTS.clear(); NEXT=0; SEED=17; CLOCK= -1.0; s3d::clear_ripples(); }
+fn random() f32 { SEED=(SEED*137+1973)%7919; SEED as f32/7919.0 }
+fn wet(p float3) bool { s3d::sea_on && p.y<=s3d::sea_level && p.x>=s3d::sea_lo.x && p.x<=s3d::sea_hi.x && p.z>=s3d::sea_lo.z && p.z<=s3d::sea_hi.z }
+fn rim(a const Impact&,u f32,v f32,spread f32) float3 {
+	let d=if a.box { max(abs(u),abs(v)) } else { 1.0 };
+	a.axis*(u*(a.length/d+spread))+a.cross*(v*(a.width/d+spread))
+}
+fn impact(p float3,forward float3,width f32,length f32,box bool,power f32,trail f32) {
+	if power<0.07 { return; }
+	let dir=if abs(forward.x)+abs(forward.z)>0.0001 { linalg::unit3(float3 {forward.x,0.0,forward.z}) } else { float3 {0.0,0.0,1.0} };
+	let gain=clamp(power,0.17,1.77); var a=Impact {p:p,axis:dir,cross:linalg::cross3(UP,dir),width:clamp(width,0.03,1.7),length:clamp(length,0.03,1.7),box:box,gain:gain,start:s3d::world_time};
+	let taps=if box {4} else if abs(width-length)>0.01 {3} else {1};
+	for j in taps {
+		let shift=if box { dir*(if j<2 {a.length} else {-a.length})+a.cross*(if j%2==0 {a.width} else {-a.width}) } else { dir*((j as f32-1.0)*(if taps==1 {0.0} else {a.length})) };
+		s3d::add_ripple(p.x+shift.x,p.z+shift.z,gain*(if box {0.37} else if taps==1 {1.0} else if j==1 {0.77} else {0.39}),if box {0.0} else {j as f32*0.013},true);
+	}
+	for j in (97.0*gain) as int+9 {
+		let angle=(j as real+random() as real)*2.399963229728653; let u=cos(angle) as f32; let v=sin(angle) as f32; let dir0=dir*u+a.cross*v;
+		let speed=(0.27+random()*1.37)*min(gain,1.37); let h=random(); let y=(0.47+2.17*h*h)*sqrt(gain as real) as f32;
+		let vel=dir0*speed+UP*y-dir*(trail*(0.27+random()*0.59)); let r=(0.0027+0.0087*random())*(1.17-h*0.51);
+		a.drops.push(Drop {p+rim(a,u,v,0.0),vel,r,random()*0.057});
+	}
+	if EVENTS.len<17 { EVENTS.push(copy(a)); } else { EVENTS[NEXT]=copy(a); NEXT=(NEXT+1)%17; }
+}
+fn spot(p float3,r float3,h float3,c float4,shape int) { s3d::quad(p-r-h,p+r-h,p+r+h,p-r+h,c,c,c,c,shape); }
+fn surface(a const Impact&,age f32) {
+	let fade=a.gain*max(0.0,1.0-age*1.07); let size=age*1.57; let w=0.019+0.033*age;
+	var prev=rim(a,1.0,0.0,size); let n=if a.box {40} else {47};
+	for j in n {
+		let angle=(j+1) as real*6.283185307179586/n as real; let u=cos(angle) as f32; let v=sin(angle) as f32; let next=rim(a,u,v,size);
+		let f=sin(angle*5.0+a.start as real*17.0+age as real*7.0) as f32; let d=linalg::unit3(prev+next)*w; let p=a.p+UP*(0.013+0.007*f); let color=s3d::f4(0.49,0.87,1.0,fade*(0.13+0.11*f));
+		s3d::quad(p+prev-d,p+prev+d,p+next+d,p+next-d,color,color,color,color,0);
+		if age<0.23 { let h=UP*((0.077+0.047*f)*sin(age as real*13.65909849387) as f32*a.gain); let end=p+next; let from=p+prev; let pale=s3d::f4(0.39,0.71,0.89,(0.13+0.11*f)*fade); let tip=s3d::f4(0.77,0.97,1.0,0.037*fade); s3d::quad(from,end,end+h+d*2.7,from+h*0.79+d*2.7,pale,pale,tip,tip,2); }
+		prev=next;
+	}
+}
+fn draw() {
+	if CLOCK>s3d::world_time { clear(); } CLOCK=s3d::world_time; if !s3d::sea_on || EVENTS.len==0 { return; }
+	let eye=s3d::forward(); let right=linalg::unit3(linalg::cross3(eye,UP)); let up=linalg::cross3(right,eye);
+	for a in EVENTS {
+		let t=CLOCK-a.start; if t<0.0 || t>1.31 || abs(a.p.y-s3d::sea_level)>0.01 || linalg::length3(a.p-s3d::view.eye)>37.0 { continue; }
+		if t<0.93 { surface(a,t); }
+		for drop,j in a.drops {
+			let age=t-drop.lag; if age<0.0 { continue; } let end=drop.v.y*(2.0/9.81); let dt=min(age,end); let pos=drop.p+drop.v*dt-UP*(4.905*dt*dt);
+			if age>=end {
+				let d=age-end; if j%5==0 && d<0.29 { let r=0.023+d*0.51; spot(pos+UP*0.013,a.axis*r,a.cross*r,s3d::f4(0.57,0.87,1.0,0.15*(1.0-d/0.29)),1); }
+				continue;
+			}
+			let v=drop.v-UP*(9.81*dt); let streak=v-eye*linalg::dot3(eye,v); let axis=linalg::unit3(streak+up*0.01); let r=drop.r; let h=axis*(r+min(0.023,linalg::length3(streak)*0.0037)); let side=linalg::cross3(axis,eye)*r;
+			spot(pos,side*1.13,h*1.13,s3d::f4(0.0,0.0,0.0,0.79),10);
+			spot(pos+up*(r*0.27),side,h,s3d::f4(0.23,0.53,0.77,0.49),2);
+			spot(pos+(up-right*0.37)*(r*0.47),right*(r*0.57),up*(r*0.57),s3d::f4(0.91,0.97,1.0,if j%7==0 {2.9} else {0.77}),2);
+		}
+	}
+}
+```

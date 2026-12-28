@@ -6,6 +6,7 @@ import gfx.linalg;
 import gfx.sdf_font;
 import gfx.fx;
 import edit.plumes;
+import edit.wake;
 import physics;
 import physics.mover;
 import nav.mesh;
@@ -24,7 +25,7 @@ import edit.story;
 import edit.widgets;
 namespace play;
 struct Base { id int, props byte[..480], color float3 }
-struct Act { id int, key uint, live bool, dyn bool, body physics::Body, t0 float3, r0 linalg::Quat, born real, next real, was bool, crowd int, leg int, wait real, at float3, shot real }
+struct Act { id int, key uint, live bool, dyn bool, body physics::Body, t0 float3, r0 linalg::Quat, born real, next real, was bool, crowd int, leg int, wait real, at float3, shot real, immersed bool=false }
 struct Pair { a int, b int, seen int }
 struct Later { at real, me int, it int, t byte[..480], pass int, index int, program int= -1 }
 struct Program { g pins::Graph, used bool[>..]=[] }
@@ -176,14 +177,14 @@ fn open_study() bool { if ON { return false; } close_study(); STUDY=true; open_w
 fn start(cam edit::Cam, doc const byte[:]) {
 	if ON { return; } acoustics::close(); close_study(); edit::OMIT.clear(); NOW.clear(); KEEP.clear(); lang::BAG.clear(); lang::VARS.clear(); DOC.clear(); DOC.append(doc); edit::shelve(KEPT); CAM = cam; ON = true; begin();
 }
-fn begin() {
+fn begin() { wake::clear();
 	plumes::enter(false); plumes::clear(); joints::game(true); motor::game(true); takes::start(); travel::play(true);
 	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; WON=false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); PROGRAMS.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
 	open_world(); editview::STILL = false; editview::sync(); editview::STILL = true;
 	plant_shapes();
 	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && !takes::bookmark(e) && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } pulses();
 }
-fn wipe() { takes::release(CAM); takes::finish(); acoustics::close(); physics::destroy(W); ACTS.clear(); }
+fn wipe() { wake::clear(); takes::release(CAM); takes::finish(); acoustics::close(); physics::destroy(W); ACTS.clear(); }
 fn stop() { if !ON { return; } wipe(); plumes::clear(); joints::game(false); motor::game(false); travel::play(false); ON = false; editview::STILL = false; HELD = false; edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
 fn kept(all const lang::Var[:], name const byte[:]) bool { for v in all { if v.name[..] == name { return true; } } false }
 fn passing(n const byte[:]) bool { n == "time" || n == "win" || n == "lose" || n == "speed" }
@@ -388,7 +389,20 @@ fn drive(k int, i int, dt real) {
 	}
 	YAW = if AIM >= 0 { YAW } else { let h = atan2(fwd.x as real, -fwd.z as real); var df = h - YAW; df = df - floor((df + 3.141592653589793) / 6.283185307179586) * 6.283185307179586; YAW + df * min(dt * 3.0, 1.0) }; speed_of(ME, abs(speed)); lang::put("speed", abs(speed) * 2.23694);
 }
-fn water(k int) { let t = physics::transform(ACTS[k].body).p; for e in edit::E { if e.kind == edit::WATER { let m = edit::world(e.id); if abs((t.x - m.c3.x) as real) < e.s.x as real * 0.5 && abs((t.z - m.c3.z) as real) < e.s.z as real * 0.5 && t.y < m.c3.y { let b = ACTS[k].body; let ms = physics::mass(b); let v = physics::linear_velocity(b); let d = clamp((m.c3.y - t.y) as real * 2.0, 0.0, 1.0) as f32; physics::apply_force_to_center(b, float3 { -v.x * ms * 1.0, (9.8 * 1.7 * d - v.y * 2.5) * ms, -v.z * ms * 1.0 }, true); } } } }
+fn water(k int) {
+	let b=ACTS[k].body; let xf=physics::transform(b); let t=xf.p; var wet=false;
+	for e in edit::E {
+		if e.kind!=edit::WATER { continue; } let m=edit::world(e.id);
+		if abs(t.x-m.c3.x)>=e.s.x*0.5 || abs(t.z-m.c3.z)>=e.s.z*0.5 { continue; }
+		let i=edit::idx(ACTS[k].id); if i<0 { continue; } let item=edit::E[i]; let v=physics::linear_velocity(b);
+		let q=linalg::Quat {xf.q.x,xf.q.y,xf.q.z,xf.q.w}; let axis=linalg::qrotate(q,float3 {0.0,0.0,1.0}); let round=item.kind==edit::SPHERE; let size=item.s*0.5;
+		let height=if round { max(size.x,max(size.y,size.z)) } else { abs(axis.y)*size.z+abs(linalg::qrotate(q,float3 {1.0,0.0,0.0}).y)*size.x+abs(linalg::qrotate(q,float3 {0.0,1.0,0.0}).y)*size.y };
+		if t.y-height>m.c3.y { continue; } wet=true;
+		if !ACTS[k].immersed && v.y< -0.37 { wake::impact(float3 {t.x,m.c3.y,t.z},axis,if round {height} else {size.x},if round {height} else {size.z},item.kind==edit::CUBE,-v.y*0.27,0.0); }
+		if t.y<m.c3.y { let ms=physics::mass(b); let d=clamp((m.c3.y-t.y)*2.0,0.0,1.0); physics::apply_force_to_center(b,float3 {-v.x*ms,(9.8*1.7*d-v.y*2.5)*ms,-v.z*ms},true); }
+	}
+	ACTS[k].immersed=wet;
+}
 fn tick() {
 	let dt = STEP; TICK += 1; T += dt; joints::advance(T); lang::put("time", T); for e in edit::E { if e.kind == edit::WORLD { let day = edit::of(e.props[..], "daylen", 0, 0.0); if day > 0.0 { editview::HOUR += dt * 24.0 / day; if editview::HOUR >= 24.0 { editview::HOUR -= 24.0; } } } }
 	motions(); if !stride(dt) { hero(dt); } walkers(dt); solve();
