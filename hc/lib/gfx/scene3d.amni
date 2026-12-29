@@ -63,7 +63,7 @@ struct Sky { zenith float3, horizon float3, ground float3, ambient f32, draw boo
 struct Look { exposure f32, white f32, bloom f32, bloom_cut f32, desaturate f32, ssao bool, ao_radius f32, ao_power f32, ao_samples int, curve int = 0, auto_exposure bool = false, ae_key f32 = 0.18, ae_low f32 = 0.5, ae_high f32 = 0.95, ae_min f32 = -4.0, ae_max f32 = 4.0, ae_up f32 = 3.0, ae_down f32 = 1.0, ae_center f32 = 3.0, lut f32 = 0.0, vignette f32 = 0.0, chroma f32 = 0.0, grain f32 = 0.0, sharpen f32 = 0.0, saturation f32 = 1.0, contrast f32 = 1.0, warmth f32 = 0.0, lens_rain f32 = 0.0, letterbox f32 = 0.0 }
 struct NodeOv { item int, node int, t float3, r linalg::Quat, sc float3 }
 struct WeightOv { item int, node int, k int, w f32 }
-struct Item { asset int, place gfx::mat4, prev_place gfx::mat4, anim int, time f32, visible bool, anim2 int = -1, time2 f32 = 0.0, blend f32 = 1.0, bend_node int = -1, bend linalg::Quat = linalg::Quat { 0.0, 0.0, 0.0, 1.0 }, track int[4] = [-1, -1, -1, -1], tracked gfx::mat4[4] = [gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity], light_base int = -1, sway f32 = 0.0, top f32 = 0.0, shadow bool = true, remap int = -1, worlds int = 1 }
+struct Item { asset int, place gfx::mat4, prev_place gfx::mat4, anim int, time f32, visible bool, anim2 int = -1, time2 f32 = 0.0, blend f32 = 1.0, anim3 int = -1, time3 f32 = 0.0, blend3 f32 = 0.0, bend_node int = -1, bend linalg::Quat = linalg::Quat { 0.0, 0.0, 0.0, 1.0 }, track int[4] = [-1, -1, -1, -1], tracked gfx::mat4[4] = [gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity], light_base int = -1, sway f32 = 0.0, top f32 = 0.0, shadow bool = true, remap int = -1, worlds int = 1 }
 struct InstSet { asset int, first int, count int, lod_asset int = -1, lod_distance f32 = 0.0, sway f32 = 0.0, visible bool = true, top f32 = 0.0, c float3 = float3 { 0.0, 0.0, 0.0 }, r f32 = 0.0, lo float3 = float3 { 0.0, 0.0, 0.0 }, hi float3 = float3 { 0.0, 0.0, 0.0 }, ia int[3] = [0, 0, 0], na int[3] = [0, 0, 0], iv int[3] = [0, 0, 0], nv int[3] = [0, 0, 0], ic int[9] = [0, 0, 0, 0, 0, 0, 0, 0, 0], nc int[9] = [0, 0, 0, 0, 0, 0, 0, 0, 0], smax f32 = 1.0, shadow bool = true, dirty bool = true, rev int = 0, imp int = -1, imp_distance f32 = 0.0, imp_band f32 = 0.0, imp_auto int = 0, imp_h int = -1, rpx f32[4] = [0.0, 0.0, 0.0, 0.0], rq f32[8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], iq int[8] = [0, 0, 0, 0, 0, 0, 0, 0], nq int[8] = [-1, 0, 0, 0, 0, 0, 0, 0], tri int = -1, worlds int = 1 }
 struct Caustics { on bool = false, manual bool = false, strength f32 = 1.0, focus f32 = 1.0, cap f32 = 7.0, level f32 = 0.0, waves float4 = float4 { 1.1, 0.062, 1.0, 0.7 }, absorb float3 = float3 { 0.45, 0.09, 0.07 }, lo float3 = float3 { -1.0e9, 0.0, -1.0e9 }, hi float3 = float3 { 1.0e9, 0.0, 1.0e9 } }
 struct Sea { reflect bool = true, steps int = 24, under bool = true, march int = 24, shafts f32 = 1.0, scatter float3 = float3 { 0.012, 0.07, 0.08 } }
@@ -130,6 +130,7 @@ var fog_res f32 = 1.0;
 var shadow_taps = 12;
 var tex_max_linear = 0;
 var tex_max_srgb = 0;
+var tex_full int[>..] = [];
 var gtao_steps = 8;
 var gtao_falloff f32 = 0.1;
 var spec_occlusion = true;
@@ -277,6 +278,34 @@ var rect_detail = 3;
 var test_all_lights = false;
 var test_cluster_range f32 = 1.0;
 var alpha_to_coverage = false;
+var near_first = false;
+var pipe_sky_far gfx::Pipeline;
+var sky_far_made = false;
+fn front_key(b Batch) f32 {
+	if b.joint_base >= 0 { return b.depth - 1000.0; }
+	let pr = gltf::prims[b.prim];
+	b.depth - linalg::length3(pr.hi - pr.lo) * 0.5 * sizecull::scale_of(b.model)
+}
+fn front_order() int[>..] {
+	var at int[>..] = [];
+	var key f32[>..] = [];
+	for bi in batch.len {
+		key.push(if near_first && !capturing && batch[bi].vis { front_key(batch[bi]) } else { 0.0 as f32 });
+		at.push(bi);
+		var j = bi;
+		while near_first && j > 0 && key[at[j - 1]] > key[bi] { at[j] = at[j - 1]; at[j - 1] = bi; j -= 1; }
+	}
+	at
+}
+fn sky_draw(late bool) {
+	if late && !sky_far_made { pipe_sky_far = gfx::pipeline(embed_shader("shaders/sky_far.vert"), embed_shader("shaders/sky.frag"), gfx::PipelineDesc { cull: gfx::CULL_NONE, depth_test: true, depth_write: false, depth_compare: gfx::COMPARE_LESS_EQUAL }); sky_far_made = true; }
+	gfx::bind(if late { pipe_sky_far } else { pipe_sky });
+	gfx::bind_texture(gfx::FRAGMENT, 0, envmap::texture(), envmap::smp);
+	gfx::bind_texture(gfx::FRAGMENT, 1, if clouds_live() { cloud_tex } else { white }, smp_linear);
+	gfx::bind_texture(gfx::FRAGMENT, 2, envmap::clear, envmap::smp);
+	gfx::uniforms(gfx::FRAGMENT, 0, sky_u());
+	gfx::draw(3);
+}
 var mip_bias f32 = 0.0;
 var mip_bias_auto = true;
 var test_morph_still = false;
@@ -400,10 +429,11 @@ var world = 0;
 var side = false;
 var clip_on = false;
 var clip_plane float4 = float4 { 0.0, 0.0, 0.0, 0.0 };
-struct SideView { world int, cam Camera, clip float4, out gfx::Texture }
+struct SideView { world int, cam Camera, clip float4, out gfx::Texture, shrink int = 1, bare bool = false }
 var sides SideView[>..] = [];
 var side_ms gfx::Texture;
 var side_depth gfx::Texture;
+var bare_side = false;
 var side_w = 0;
 var side_h = 0;
 var side_count = 0;
@@ -447,26 +477,27 @@ fn oblique(p gfx::mat4, v gfx::mat4, c float4) gfx::mat4 {
 	m.c0.z = cv.x * s; m.c1.z = cv.y * s; m.c2.z = cv.z * s; m.c3.z = cv.w * s;
 	m
 }
-fn side_targets() {
-	if side_w == width && side_h == height && side_depth.id != 0 { return; }
+fn side_targets(shrink int) {
+	let w = max(width / max(shrink, 1), 1); let h = max(height / max(shrink, 1), 1);
+	if side_w == w && side_h == h && side_depth.id != 0 { return; }
 	if side_ms.id != 0 { gfx::release(side_ms); }
 	if side_depth.id != 0 { gfx::release(side_depth); }
-	side_ms = if MSAA > 1 { gfx::texture(gfx::TextureDesc { format: gfx::RGBA16F, usage: gfx::COLOR_TARGET, width: width as i32, height: height as i32, samples: MSAA as i32 }) } else { none() };
-	side_depth = gfx::texture(gfx::TextureDesc { format: gfx::DEPTH32F, usage: gfx::DEPTH_TARGET, width: width as i32, height: height as i32, samples: MSAA as i32 });
-	side_w = width; side_h = height;
+	side_ms = if MSAA > 1 { gfx::texture(gfx::TextureDesc { format: gfx::RGBA16F, usage: gfx::COLOR_TARGET, width: w as i32, height: h as i32, samples: MSAA as i32 }) } else { none() };
+	side_depth = gfx::texture(gfx::TextureDesc { format: gfx::DEPTH32F, usage: gfx::DEPTH_TARGET, width: w as i32, height: h as i32, samples: MSAA as i32 });
+	side_w = w; side_h = h;
 }
 fn side_views() {
-	side_targets();
 	let home = world; let sv = view; let scm = color_ms; let sdm = depth_ms; let shd = hdr; let st = temporal; let sao = look.ssao; let sssr = ssr_on; let sgi = gi_on; let sss = ssgi_on; let slo = lens_offset; let svpn = view_proj_nj; let spvp = prev_view_proj; let smf = motion_fresh; let scf = shadow_cache_from; let scn = cap_np;
 	for s in sides {
 		use_world(s.world);
+		side_targets(s.shrink); bare_side = s.bare;
 		if probes_dirty || (probes.len > 0 && probe_gen != envmap::gen) { probe_capture(); }
 		let ssun = sun;
 		color_ms = side_ms; depth_ms = side_depth; hdr = s.out; temporal = 0; look.ssao = false; ssr_on = false; gi_on = false; ssgi_on = false; bent_ran = false; lens_offset = float2 { 0.0, 0.0 }; shadow_cache_from = 99; sun.contact = 0.0; sun.virt = false;
 		cap_np = if probe_gen == envmap::gen { min(probes.len, MAX_PROBES) } else { 0 };
 		view = s.cam; clip_on = s.clip.x != 0.0 || s.clip.y != 0.0 || s.clip.z != 0.0; clip_plane = s.clip; capturing = true; side = true;
 		setup_view(); gather(); setup_cascades(); warm_textures(); fill_frame(); light_upload(); shadow_pass(); local_shadow_pass(); color_pass();
-		capturing = false; side = false; clip_on = false; sun = ssun; side_count += 1;
+		capturing = false; side = false; bare_side = false; clip_on = false; sun = ssun; side_count += 1;
 	}
 	sides.clear();
 	use_world(home);
@@ -645,6 +676,8 @@ var tex_srgb gfx::Texture[>..] = [];
 var tex_linear gfx::Texture[>..] = [];
 var tex_compress = false;
 var tex_gpu_bc = true;
+var tex_fit = false;
+var tex_ship = false;
 var tex_cache byte[>..] = [];
 var tex_encoded = 0;
 var tex_cached = 0;
@@ -825,6 +858,7 @@ var cull_px f32 = 0.0;
 var cull_k f32 = 0.0;
 var lod_bias f32 = 1.0;
 var lod_px f32 = 0.0;
+var skin_reach f32 = 0.0;
 var lod_shadow f32 = 4.0;
 var lod_floor int = 12;
 var dl_at int[>..] = [];
@@ -953,6 +987,7 @@ fn handheld(c Camera, t f32, amount f32) Camera {
 }
 fn animate(item int, anim int, time f32) { items[item].anim = anim; items[item].time = time; items[item].anim2 = -1; }
 fn crossfade(item int, from int, from_time f32, to int, to_time f32, w f32) { items[item].anim2 = from; items[item].time2 = from_time; items[item].anim = to; items[item].time = to_time; items[item].blend = w; }
+fn overlay(item int, anim int, time f32, w f32) { items[item].anim3 = anim; items[item].time3 = time; items[item].blend3 = w; }
 fn bend(item int, node int, q linalg::Quat) { items[item].bend_node = node; items[item].bend = q; }
 fn track(item int, slot int, node int) { items[item].track[slot] = node; }
 fn tracked(item int, slot int) gfx::mat4 { items[item].tracked[slot] }
@@ -961,6 +996,7 @@ fn pose(ii int) {
 	motion::rest(it.asset);
 	if it.anim2 >= 0 { motion::apply(it.anim2, it.time2, 1.0); }
 	if it.anim >= 0 { motion::apply(it.anim, it.time, if it.anim2 >= 0 { it.blend } else { 1.0 }); }
+	if it.anim3 >= 0 && it.blend3 > 0.0 { motion::apply(it.anim3, it.time3, it.blend3); }
 	if it.bend_node >= 0 { motion::pose_r[it.bend_node] = linalg::qmul(motion::pose_r[it.bend_node], it.bend); }
 	for o in node_ov { if o.item == ii { motion::pose_t[o.node] = o.t; motion::pose_r[o.node] = o.r; motion::pose_s[o.node] = o.sc; } }
 	for o in weight_ov { if o.item == ii { motion::pose_w[o.node * motion::MAX_WEIGHTS + o.k] = o.w; } }
@@ -1124,7 +1160,7 @@ fn ensure_glow() {
 	if glow.len == GLOW_LEVELS { return; }
 	var gw = max(out_width / 2, 1);
 	var gh = max(out_height / 2, 1);
-	for k in GLOW_LEVELS { glow.push(gfx::render_target(gw, gh, gfx::RGBA16F)); gw = max(gw / 2, 1); gh = max(gh / 2, 1); }
+	for k in GLOW_LEVELS { glow.push(gfx::render_target(gw, gh, glow_format())); gw = max(gw / 2, 1); gh = max(gh / 2, 1); }
 }
 fn ensure_fog_tex(fw int, fh int) {
 	if fog_tex.id != 0 && fog_w == fw && fog_h == fh { return; }
@@ -1141,10 +1177,10 @@ fn make_targets(w int, h int, ow int, oh int) {
 	out_height = oh;
 	msaa_made = MSAA;
 	hist_valid = false;
-	color_ms = if MSAA > 1 { gfx::texture(gfx::TextureDesc { format: gfx::RGBA16F, usage: gfx::COLOR_TARGET, width: w as i32, height: h as i32, samples: MSAA as i32 }) } else { none() };
+	color_ms = if MSAA > 1 { gfx::texture(gfx::TextureDesc { format: color_format(), usage: gfx::COLOR_TARGET, width: w as i32, height: h as i32, samples: MSAA as i32 }) } else { none() };
 	nd_depth = gfx::texture(gfx::TextureDesc { format: gfx::DEPTH32F, usage: gfx::DEPTH_TARGET, width: w as i32, height: h as i32 });
 	depth_ms = if MSAA > 1 { gfx::texture(gfx::TextureDesc { format: gfx::DEPTH32F, usage: gfx::DEPTH_TARGET, width: w as i32, height: h as i32, samples: MSAA as i32 }) } else { nd_depth };
-	hdr = gfx::render_target(w, h, gfx::RGBA16F);
+	hdr = gfx::render_target(w, h, color_format());
 	nd = gfx::render_target(w, h, gfx::RGBA16F);
 }
 
@@ -1239,6 +1275,8 @@ fn init(w int, h int, ow int, oh int) bool {
 	sh_fs = embed_shader("shaders/surface.frag");
 	sh_fl = embed_shader("shaders/surface_lite.frag");
 	sh_fr = embed_shader("shaders/surface_relief.frag");
+	sh_fb = embed_shader("shaders/surface_baked.frag");
+	sh_fp = embed_shader("shaders/surface_plain.frag");
 	let vs = sh_vs;
 	let fs = sh_fs;
 	let scr = embed_shader("shaders/screen.vert");
@@ -1247,11 +1285,11 @@ fn init(w int, h int, ow int, oh int) bool {
 	sd.depth_bias = 1.5;
 	sd.depth_bias_slope = 2.0;
 	let vs_sh = embed_shader("shaders/depth_only.vert");
-	pipe_shadow = gfx::pipeline(vs_sh, embed_shader("shaders/depth_only.frag"), sd);
-	pipe_shadow_op = gfx::pipeline(vs_sh, embed_shader("shaders/empty.frag"), sd);
-	pipe_shelter = gfx::pipeline(vs, embed_shader("shaders/shelter.frag"), surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true));
-	pipe_normals = gfx::pipeline(vs, embed_shader("shaders/normals.frag"), surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, true));
-	pipe_normals_two = gfx::pipeline(vs, embed_shader("shaders/normals.frag"), surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true));
+	pipe_shadow = mesh_pipe(vs_sh, embed_shader("shaders/depth_only.frag"), sd);
+	pipe_shadow_op = mesh_pipe(vs_sh, embed_shader("shaders/empty.frag"), sd);
+	pipe_shelter = mesh_pipe(vs, embed_shader("shaders/shelter.frag"), surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true));
+	pipe_normals = mesh_pipe(vs, embed_shader("shaders/normals.frag"), surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, true));
+	pipe_normals_two = mesh_pipe(vs, embed_shader("shaders/normals.frag"), surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true));
 	pipe_sky = gfx::pipeline(scr, embed_shader("shaders/sky.frag"));
 	envmap::setup();
 	pipe_sky_motion = gfx::pipeline(scr, embed_shader("shaders/sky_motion.frag"));
@@ -1309,8 +1347,8 @@ fn init(w int, h int, ow int, oh int) bool {
 	smp_trans = gfx::sampler(gfx::SamplerDesc { min_filter: gfx::LINEAR, mag_filter: gfx::LINEAR, mip_filter: gfx::LINEAR, wrap_u: gfx::CLAMP, wrap_v: gfx::CLAMP, wrap_w: gfx::CLAMP });
 	pipe_ext_copy = gfx::pipeline(scr, embed_shader("shaders/ext_copy.frag"));
 	pipe_trans_copy = gfx::pipeline(embed_shader("shaders/screen.vert"), embed_shader("shaders/trans_copy.frag"));
-	pipe_sss = gfx::pipeline(vs, fs, surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, false));
-	pipe_sss_two = gfx::pipeline(vs, fs, surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, false));
+	pipe_sss = mesh_pipe(vs, fs, surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, false));
+	pipe_sss_two = mesh_pipe(vs, fs, surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, false));
 	pipe_sss_set = gfx::pipeline(scr, embed_shader("shaders/sss_setup.frag"));
 	pipe_sss_blur = gfx::pipeline(scr, embed_shader("shaders/sss.frag"));
 	pipe_probe_copy = gfx::pipeline(scr, embed_shader("shaders/probe_copy.frag"));
@@ -1372,7 +1410,7 @@ fn pool_upload(buf gfx::Buffer&, cap int&, have int, bytes const byte[:], usage 
 		return from == 0;
 	}
 	if have != -1 { gfx::release(buf); }
-	cap = max(128, bytes.len + bytes.len / 2);
+	cap = max(128, bytes.len + min(bytes.len / 2, 8 << 20));
 	buf = gfx::buffer(usage, cap, bytes);
 	true
 }
@@ -1380,15 +1418,81 @@ fn touch_verts(first int, count int) {
 	verts_dirty_lo = if verts_dirty_lo < 0 { first } else { min(verts_dirty_lo, first) };
 	verts_dirty_hi = max(verts_dirty_hi, first + count);
 }
+let SLIM_BYTES = 64;
+let SLIM_STEP = 65536;
+var slim_verts = false;
+var thin_color = false;
+var even_edges = false;
+fn even_now() f32 { if even_edges && !capturing { 1.0 } else { 0.0 } }
+fn color_format() i32 { if thin_color && even_edges && gfx::format_supported(gfx::RGB10A2) { gfx::RGB10A2 } else if thin_color && gfx::format_supported(gfx::RG11B10F) { gfx::RG11B10F } else { gfx::RGBA16F } }
+fn glow_format() i32 { if thin_color && gfx::format_supported(gfx::RG11B10F) { gfx::RG11B10F } else { gfx::RGBA16F } }
+var slim_words u32[>..] = [];
+fn half_bits(v f32) int {
+	let b = word_bits(v);
+	let e = (b >> 23) & 255;
+	let s = (b >> 16) & 32768;
+	if e < 113 { s } else { s | min(((e - 112) << 10) + ((b & 8388607) >> 13) + ((b >> 12) & 1), 31743) }
+}
+fn word_bits(v f32) int { let x f32[1] = [v]; let b = bytes_of(x); b[0] as int | (b[1] as int << 8) | (b[2] as int << 16) | (b[3] as int << 24) }
+fn slim_pack(first int, count int) {
+	slim_words.clear();
+	slim_words.resize(count * 16, 0 as u32);
+	for k in count {
+		let s = (first + k) * gltf::VERTEX_FLOATS;
+		let d = k * 16;
+		for i in 3 { slim_words[d + i] = word_bits(gltf::verts[s + i]) as u32; }
+		slim_words[d + 3] = (half_bits(gltf::verts[s + gltf::AT_NRM]) | (half_bits(gltf::verts[s + gltf::AT_NRM + 1]) << 16)) as u32;
+		slim_words[d + 4] = half_bits(gltf::verts[s + gltf::AT_NRM + 2]) as u32;
+		for i in 4 { slim_words[d + 5 + i] = word_bits(gltf::verts[s + gltf::AT_UV0 + i]) as u32; }
+		var tan = 0;
+		for i in 4 { tan |= ((round(clamp(gltf::verts[s + gltf::AT_TAN + i], -1.0, 1.0) * 127.0) as int) & 255) << (8 * i); }
+		slim_words[d + 9] = tan as u32;
+		for i in 2 {
+			slim_words[d + 10 + i] = (half_bits(gltf::verts[s + gltf::AT_COL + i * 2]) | (half_bits(gltf::verts[s + gltf::AT_COL + i * 2 + 1]) << 16)) as u32;
+			slim_words[d + 12 + i] = (half_bits(gltf::verts[s + gltf::AT_JOINT + i * 2]) | (half_bits(gltf::verts[s + gltf::AT_JOINT + i * 2 + 1]) << 16)) as u32;
+			slim_words[d + 14 + i] = ((round(clamp(gltf::verts[s + gltf::AT_WEIGHT + i * 2], 0.0, 1.0) * 65535.0) as int) | ((round(clamp(gltf::verts[s + gltf::AT_WEIGHT + i * 2 + 1], 0.0, 1.0) * 65535.0) as int) << 16)) as u32;
+		}
+	}
+}
+fn slim_send(first int, last int) {
+	var at = first;
+	while at < last {
+		let n = min(last - at, SLIM_STEP);
+		slim_pack(at, n);
+		gfx::update_buffer(vbuf, at * SLIM_BYTES, bytes_of(slim_words));
+		at += n;
+	}
+}
+fn slim_upload() {
+	let total = gltf::verts.len / gltf::VERTEX_FLOATS;
+	let had = if uploaded_verts > 0 { uploaded_verts / gltf::VERTEX_FLOATS } else { 0 };
+	if uploaded_verts == -1 || total * SLIM_BYTES > vbuf_cap || total < had {
+		if uploaded_verts != -1 { gfx::release(vbuf); }
+		vbuf_cap = max(128, total * SLIM_BYTES * 9 / 8);
+		vbuf = gfx::buffer(gfx::BUFFER_VERTEX, vbuf_cap, []);
+		slim_send(0, total);
+		return;
+	}
+	slim_send(had, total);
+	if verts_dirty_lo < 0 { return; }
+	slim_send(verts_dirty_lo, min(verts_dirty_hi, had));
+}
+fn mesh_pipe(vs const byte[:], fs const byte[:], d gfx::PipelineDesc) gfx::Pipeline {
+	var e = d;
+	if slim_verts { for f, i in [gfx::VERTEX_FLOAT3, gfx::VERTEX_HALF4, gfx::VERTEX_FLOAT2, gfx::VERTEX_FLOAT2, gfx::VERTEX_BYTE4_NORM, gfx::VERTEX_HALF4, gfx::VERTEX_HALF4, gfx::VERTEX_USHORT4_NORM] { e.formats[i] = f; } }
+	gfx::pipeline(vs, fs, e)
+}
 fn upload_geometry() {
 	if gltf::verts.len != uploaded_verts || verts_dirty_lo >= 0 {
-		let bytes = bytes_of(gltf::verts);
-		let old = uploaded_verts;
-		let full = pool_upload(vbuf, vbuf_cap, if old >= 0 { old * 4 } else { old }, bytes[..], gfx::BUFFER_VERTEX);
-		if !full && verts_dirty_lo >= 0 {
-			let a = verts_dirty_lo * gltf::VERTEX_FLOATS * 4;
-			let b = min(verts_dirty_hi * gltf::VERTEX_FLOATS, old) * 4;
-			if b > a { gfx::update_buffer(vbuf, a, bytes[a..b]); }
+		if slim_verts { slim_upload(); } else {
+			let bytes = bytes_of(gltf::verts);
+			let old = uploaded_verts;
+			let full = pool_upload(vbuf, vbuf_cap, if old >= 0 { old * 4 } else { old }, bytes[..], gfx::BUFFER_VERTEX);
+			if !full && verts_dirty_lo >= 0 {
+				let a = verts_dirty_lo * gltf::VERTEX_FLOATS * 4;
+				let b = min(verts_dirty_hi * gltf::VERTEX_FLOATS, old) * 4;
+				if b > a { gfx::update_buffer(vbuf, a, bytes[a..b]); }
+			}
 		}
 		verts_dirty_lo = -1; verts_dirty_hi = 0;
 		uploaded_verts = gltf::verts.len;
@@ -1460,18 +1564,25 @@ fn tex_path(image int, srgb bool, out byte[>..]&) {
 	if ck > 0.0 { out.append(str("k", (ck * 100.0) as int)[..]); }
 	out.append(".ktx2");
 }
+fn tex_whole(image int) bool { for w in tex_full { if w == image { return true; } } false }
 fn tex_bake(image int, srgb bool, path const byte[:], file byte[>..]&, mode int) bool {
 	let im = gltf::images[image];
-	let mips = mip_count(im.width, im.height);
+	let cut = cut_of(image);
+	let cap = if !tex_fit || cut > 0.0 || tex_whole(image) { 0 } else if srgb { tex_max_srgb } else { tex_max_linear };
+	var tw = im.width;
+	var th = im.height;
+	while cap > 0 && max(tw, th) > cap { tw = max(tw / 2, 1); th = max(th / 2, 1); }
+	let mips = mip_count(tw, th);
 	if path.len > 0 && mode < 2 {
 		file.clear();
 		if (if mode == 1 { read_file_range(path, 0, 512, file) } else { read_file(path, file) }) {
 			tex_read += file.len;
 			let info = if mode == 1 { ktx2::head(file[..]) } else { ktx2::read(file[..]) };
-			if info.ok && info.kind == bc::BC7 && info.width == im.width && info.height == im.height && info.levels == mips && info.srgb == srgb { tex_cached += 1; return true; }
+			if info.ok && info.kind == bc::BC7 && info.width == tw && info.height == th && info.levels == mips && info.srgb == srgb { tex_cached += 1; return true; }
 		}
 	}
 	file.clear();
+	if tex_ship { return false; }
 	gltf::need_pixels(image);
 	var cur byte[>..] = [];
 	cur.append(gltf::image_pixels(image));
@@ -1480,7 +1591,7 @@ fn tex_bake(image int, srgb bool, path const byte[:], file byte[>..]&, mode int)
 	var nxt byte[>..] = [];
 	var w = im.width;
 	var h = im.height;
-	let cut = cut_of(image);
+	while w > tw || h > th { let nw, nh = bc::halve(cur[..], w, h, srgb, nxt); cur.clear(); cur.append(nxt[..]); w = nw; h = nh; }
 	let want = if cut > 0.0 { cut_share(cur[..], cut) } else { 0.0 };
 	var fit byte[>..] = [];
 	for k in mips {
@@ -1490,7 +1601,7 @@ fn tex_bake(image int, srgb bool, path const byte[:], file byte[>..]&, mode int)
 		data.append(blk[..]);
 		if k + 1 < mips { let nw, nh = bc::halve(cur[..], w, h, srgb, nxt); cur.clear(); cur.append(nxt[..]); w = nw; h = nh; }
 	}
-	if !ktx2::write(bc::BC7, srgb, im.width, im.height, mips, data[..], false, file) { return false; }
+	if !ktx2::write(bc::BC7, srgb, tw, th, mips, data[..], false, file) { return false; }
 	tex_encoded += 1;
 	if path.len > 0 { let _ = make_dir(tex_cache[..]); let _ = write_file_atomic(path, file[..]); }
 	true
@@ -2649,8 +2760,8 @@ fn imp_pipes() {
 	pipe_imp_depth = gfx::pipeline(iv, embed_shader("shaders/impostor_depth.frag"), sd);
 	pipe_imp_nd = gfx::pipeline(iv, embed_shader("shaders/impostor_normals.frag"), sd);
 	pipe_imp_nd_soft = gfx::pipeline(iv, embed_shader("shaders/impostor_normals.frag"), surface_desc(gfx::CULL_BACK, gfx::BLEND_NONE, false));
-	pipe_imp_bake = gfx::pipeline(vs, bf, sd);
-	pipe_imp_bake_two = gfx::pipeline(vs, bf, surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true));
+	pipe_imp_bake = mesh_pipe(vs, bf, sd);
+	pipe_imp_bake_two = mesh_pipe(vs, bf, surface_desc(gfx::CULL_NONE, gfx::BLEND_NONE, true));
 	pipe_imp_down = gfx::pipeline(embed_shader("shaders/screen.vert"), embed_shader("shaders/impostor_down.frag"));
 }
 fn impostor(asset int) int { impostor(asset, 12, 176) }
@@ -2910,7 +3021,7 @@ fn fill_frame() {
 	frame_u.view_dir = x4(fwd, if sun.shadows && sun.angle > 0.0 { linalg::f(tan(sun.angle as real)) } else { 0.0 });
 	frame_u.to_sun = x4(linalg::unit3(sun.to_sun), if sun.shadows { 1.0 + max(sun.soft, 0.0) } else { 0.0 });
 	frame_u.sun_rgb = x4(sun.rgb, sun.reach);
-	frame_u.zenith = x4(sky.zenith, 0.0);
+	frame_u.zenith = x4(sky.zenith, even_now());
 	frame_u.horizon = x4(sky.horizon, 0.0);
 	frame_u.ground = x4(sky.ground, 0.0);
 	let count = min(lights.len, MAX_LIGHTS);
@@ -3603,6 +3714,9 @@ fn shadow_pass() {
 			} else if b.joint_base < 0 {
 				let pr = gltf::prims[b.prim];
 				if pr.targets == 0 && (b.item < 0 || items[b.item].sway == 0.0) && !in_view(gfx::mul(vp, b.model), pr.lo, pr.hi) { continue; }
+			} else if skin_reach > 0.0 && b.item >= 0 {
+				let p = items[b.item].place.c3; let r = skin_reach;
+				if !in_view(vp, linalg::v3(p.x - r, p.y - r * 0.5, p.z - r), linalg::v3(p.x + r, p.y + r * 1.5, p.z + r)) { continue; }
 			}
 			if b.inst >= 0 && b.lod == 2 { last_vp = vp; imp_back = if sh_mask { pipe_shadow } else { pipe_shadow_op }; draw_prim(b); continue; }
 			gfx::uniforms(gfx::VERTEX, 0, draw_uniforms_ex(b, vp, false, false));
@@ -3857,7 +3971,7 @@ fn fullscreen(p gfx::Pipeline) { gfx::bind(p); }
 
 fn sky_u() SkyU {
 	let to_sun = linalg::unit3(sun.to_sun);
-	SkyU { inv_view_proj: linalg::inverse(view_proj_nj), prev_view_proj: prev_view_proj, to_sun: x4(to_sun, if sky.draw && !see_through { 0.0 } else { 1.0 }), sun_rgb: x4(sun.rgb, 0.0), zenith: x4(sky.zenith, 0.0), horizon: x4(if see_through { float3 { 0.0, 0.0, 0.0 } } else if sky.backdrop_on && !sky.draw { sky.backdrop } else { sky.horizon }, 0.0), ground: x4(sky.ground, 0.0), env: frame_u.env, env_rot: frame_u.env_rot, cloud: f4(if clouds_live() { 1.0 } else { 0.0 }, if clouds_live() && envmap::clear_on { 1.0 } else { 0.0 }, sky_night, sky_stars) }
+	SkyU { inv_view_proj: linalg::inverse(view_proj_nj), prev_view_proj: prev_view_proj, to_sun: x4(to_sun, if sky.draw && !see_through { 0.0 } else { 1.0 }), sun_rgb: x4(sun.rgb, 0.0), zenith: x4(sky.zenith, even_now()), horizon: x4(if see_through { float3 { 0.0, 0.0, 0.0 } } else if sky.backdrop_on && !sky.draw { sky.backdrop } else { sky.horizon }, 0.0), ground: x4(sky.ground, 0.0), env: frame_u.env, env_rot: frame_u.env_rot, cloud: f4(if clouds_live() { 1.0 } else { 0.0 }, if clouds_live() && envmap::clear_on { 1.0 } else { 0.0 }, sky_night, sky_stars) }
 }
 
 // Prepass: normal + depth (nd) for SSAO, and the motion target when it is wanted. Both
@@ -4142,17 +4256,26 @@ fn ssr_capture() {
 	ssr_have = true;
 }
 fn cut_cover(m gltf::Material) bool { MSAA > 1 && alpha_to_coverage && m.alpha_mode == gltf::ALPHA_MASK }
-fn lit_make(f const byte[:], k int) gfx::Pipeline { gfx::pipeline(sh_vs, f, if k < 4 { surface_desc(if k % 2 == 0 { gfx::CULL_BACK } else { gfx::CULL_NONE }, gfx::BLEND_NONE, k < 2) } else { gfx::PipelineDesc { cull: if k == 4 { gfx::CULL_BACK } else { gfx::CULL_NONE }, depth_test: true, depth_write: true, depth_compare: gfx::COMPARE_LESS_EQUAL, alpha_to_coverage: true } }) }
+fn lit_make(f const byte[:], k int) gfx::Pipeline { mesh_pipe(sh_vs, f, if k < 4 { surface_desc(if k % 2 == 0 { gfx::CULL_BACK } else { gfx::CULL_NONE }, gfx::BLEND_NONE, k < 2) } else { gfx::PipelineDesc { cull: if k == 4 { gfx::CULL_BACK } else { gfx::CULL_NONE }, depth_test: true, depth_write: true, depth_compare: gfx::COMPARE_LESS_EQUAL, alpha_to_coverage: true } }) }
 fn family() int { if gi_on && gi_cascades > 0 { 2 } else if lite { 1 } else { 0 } }
 fn lit_at(k int) gfx::Pipeline { let g = family(); if g == 2 { lit_relief(k) } else if g == 1 { lit_l[k] } else { lit_f[k] } }
 fn lit_rel(m gltf::Material) bool { family() == 0 && (m.relief > 0.0 || m.fine > 0.0 || m.patchy > 0.0 || m.sp_height) }
 fn lit_relief(k int) gfx::Pipeline { while lit_r.len < 6 { lit_r.push(lit_make(sh_fr, lit_r.len)); } lit_r[k] }
+var sh_fb const byte[:] = "";
+var lit_b gfx::Pipeline[>..] = [];
+var sh_fp const byte[:] = "";
+var lit_p gfx::Pipeline[>..] = [];
+fn plain(m gltf::Material) bool { family() == 1 && lit_p.len == 4 && !m.unlit && !m.ext && m.shading == 0 && m.catcher == 0.0 && m.tri == 0.0 && m.top_base.texture < 0 && m.sp_base[0].texture < 0 && m.sp_base[1].texture < 0 && m.sp_base[2].texture < 0 && m.sp_base[3].texture < 0 && m.alpha_mode == gltf::ALPHA_OPAQUE }
+fn slim_pipe(m gltf::Material, k int) gfx::Pipeline { if fired(m) { lit_b[k] } else { lit_p[k] } }
+fn fired(m gltf::Material) bool { family() == 1 && lit_b.len == 4 && m.unlit && m.shaded && m.alpha_mode == gltf::ALPHA_OPAQUE }
 fn lit_use() {
 	let g = family(); let nf = if g > 1 { 0 } else if lite { 2 } else { 6 };
 	while lit_f.len < nf { lit_f.push(lit_make(sh_fs, lit_f.len)); }
 	while g == 1 && lit_l.len < 6 { lit_l.push(lit_make(sh_fl, lit_l.len)); }
+	while g == 1 && lit_b.len < 4 { lit_b.push(lit_make(sh_fb, lit_b.len)); }
+	while g == 1 && lit_p.len < 4 { lit_p.push(lit_make(sh_fp, lit_p.len)); }
 	while blend_all.len < 4 { blend_all.push(gfx::Pipeline { .. }); }
-	let bk = g / 2 * 2; if blend_all[bk].id == 0 { for q in 2 { blend_all[bk + q] = gfx::pipeline(sh_vs, if g > 1 { sh_fr } else { sh_fs }, surface_desc(if q == 0 { gfx::CULL_BACK } else { gfx::CULL_FRONT }, gfx::BLEND_ALPHA, false)); } }
+	let bk = g / 2 * 2; if blend_all[bk].id == 0 { for q in 2 { blend_all[bk + q] = mesh_pipe(sh_vs, if g > 1 { sh_fr } else { sh_fs }, surface_desc(if q == 0 { gfx::CULL_BACK } else { gfx::CULL_FRONT }, gfx::BLEND_ALPHA, false)); } }
 	pipe_blend = blend_all[bk]; pipe_blend_back = blend_all[bk + 1];
 	pipe_lit = lit_at(0); pipe_lit_two = lit_at(1); pipe_lit_z = lit_at(2); pipe_lit_two_z = lit_at(3); pipe_cut = lit_at(4); pipe_cut_two = lit_at(5);
 	pipe_full = if g > 1 { lit_relief(0) } else { lit_f[0] }; pipe_full_two = if g > 1 { lit_relief(1) } else { lit_f[1] };
@@ -4165,7 +4288,7 @@ fn mip_scale() f32 { (if mip_bias_auto && !capturing && !taa_native { min(width 
 fn surface_of(m gltf::Material) SurfaceU {
 	SurfaceU {
 		base: m.base,
-		emissive: x4(m.emissive, if m.unlit { 1.0 } else { 0.0 }),
+		emissive: x4(m.emissive, if m.unlit { if m.shaded { 2.0 } else { 1.0 } } else { 0.0 }),
 		params: f4(m.metallic, m.roughness, if m.normal_tex.texture < 0 || gltf::textures[m.normal_tex.texture].image < 0 { 0.0 } else { m.normal_scale }, m.occlusion_strength),
 		alpha: f4(m.alpha_mode as f32, m.alpha_cutoff, if m.double_sided && !m.keep_normal { 1.0 } else { 0.0 }, if cut_cover(m) { MSAA as f32 } else { 0.0 }),
 		uv_sets: f4(m.base_tex.uv as f32, m.mr_tex.uv as f32, m.normal_tex.uv as f32, m.occlusion_tex.uv as f32),
@@ -4316,31 +4439,28 @@ fn trans_capture() {
 }
 fn color_pass() {
 	inst_all = false;
-	let clear = x4(if see_through { float3 { 0.0, 0.0, 0.0 } } else if sky.backdrop_on { sky.backdrop } else { sky.horizon }, 1.0);
+	let clear = x4(if see_through || bare_side { float3 { 0.0, 0.0, 0.0 } } else if sky.backdrop_on { sky.backdrop } else { sky.horizon }, if bare_side { 0.0 } else { 1.0 });
 	let ez = MSAA == 1 && nd_ran && !capturing;
 	ext_pushed = false;
 	guard gfx::begin_pass(gfx::PassDesc { color: [if MSAA > 1 { color_ms } else { hdr }, none(), none(), none()], resolve: [if MSAA > 1 { hdr } else { none() }, none(), none(), none()], depth: depth_ms, clear_depth: !ez, color_value: clear, .. }) else { return; }
 	// with sky drawing off the sky pass writes the flat clear colour
-	gfx::bind(pipe_sky);
-	gfx::bind_texture(gfx::FRAGMENT, 0, envmap::texture(), envmap::smp);
-	gfx::bind_texture(gfx::FRAGMENT, 1, if clouds_live() { cloud_tex } else { white }, smp_linear);
-	gfx::bind_texture(gfx::FRAGMENT, 2, envmap::clear, envmap::smp);
-	gfx::uniforms(gfx::FRAGMENT, 0, sky_u());
-	gfx::draw(3);
+	let sky_late = near_first && !capturing && !bare_side;
+	if !bare_side && !sky_late { sky_draw(false); }
 	sss_mode = if sss_ran && !capturing { 2 } else { 0 };
 	var frame_bound = false;
 	let p0 = if ez { pipe_lit_z } else { pipe_lit };
 	let p1 = if ez { pipe_lit_two_z } else { pipe_lit_two };
 	imp_kind = 0;
+	let front = front_order();
 	for pass in if MSAA > 1 && alpha_to_coverage { 4 } else { 2 } {
 		let pp = if pass == 0 { p0 } else if pass == 1 { p1 } else if pass == 2 { pipe_cut } else { pipe_cut_two };
 		let match_pp = if pass == 0 { pipe_lit } else if pass == 1 { pipe_lit_two } else if pass == 2 { pipe_cut } else { pipe_cut_two };
 		var cur u32 = 0;
-		for bi in batch.len {
+		for bi in front {
 			let b .= batch[bi];
 			if b.mode == gltf::ALPHA_BLEND || b.trans || !b.vis { continue; }
 			if lit_pipe(bmat(b)).id != match_pp.id { continue; }
-			let fp = if b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0 { pipe_fade[pass] } else if lit_rel(bmat(b)) { lit_relief(if pass > 1 { pass + 2 } else if ez { pass + 2 } else { pass }) } else { pp };
+			let fp = if b.inst >= 0 && b.lod < 2 && instances[b.inst].imp >= 0 { pipe_fade[pass] } else if lit_rel(bmat(b)) { lit_relief(if pass > 1 { pass + 2 } else if ez { pass + 2 } else { pass }) } else if pass < 2 && b.lod < 2 && (fired(bmat(b)) || plain(bmat(b))) { slim_pipe(bmat(b), if ez { pass + 2 } else { pass }) } else { pp };
 			if fp.id != cur {
 				gfx::bind(fp);
 				if !frame_bound { bind_geometry(); bind_frame_lit(); frame_bound = true; }
@@ -4350,6 +4470,7 @@ fn color_pass() {
 			draw_lit(b);
 		}
 	}
+	if sky_late { sky_draw(true); frame_bound = false; }
 	sss_mode = 0;
 	pane_draw();
 	var any_trans = false;
@@ -4622,7 +4743,7 @@ fn glow_pass() {
 	guard gfx::begin_pass(gfx::PassDesc { color: [glow[0], none(), none(), none()], .. }) else { return; }
 	gfx::bind(pipe_bright);
 	gfx::bind_texture(gfx::FRAGMENT, 0, resolved(), smp_linear);
-	gfx::uniforms(gfx::FRAGMENT, 0, GlowU { texel: f4(1.0 / out_width as f32, 1.0 / out_height as f32, 0.0, 0.0), cut: cut });
+	gfx::uniforms(gfx::FRAGMENT, 0, GlowU { texel: f4(1.0 / out_width as f32, 1.0 / out_height as f32, even_now(), 0.0), cut: cut });
 	gfx::draw(3);
 	gfx::end_pass();
 	for k in 1..GLOW_LEVELS {
@@ -4711,7 +4832,7 @@ fn grade_pass(target gfx::Texture) {
 	gfx::bind_texture(gfx::FRAGMENT, 2, lut_tex, smp_linear);
 	gfx::bind_texture(gfx::FRAGMENT, 3, if !matte_live { white } else if temporal_used { matte_hist[matte_at] } else { matte_cur }, smp_linear);
 	gfx::bind_storage_buffer(gfx::FRAGMENT, 0, expo_buf);
-	gfx::uniforms(gfx::FRAGMENT, 0, GradeU { tone: f4(look.exposure, look.white, look.bloom, look.desaturate), mode: f4(look.curve as f32, if look.auto_exposure { 1.0 } else { 0.0 }, if lut_n > 0 { clamp(look.lut, 0.0, 1.0) } else { 0.0 }, lut_n as f32), lens: f4(look.vignette, look.chroma, look.grain, look.sharpen), color: f4(look.saturation, look.contrast, look.warmth, 0.0), frame: f4(out_width as f32, out_height as f32, (frames % 1024) as f32, if matte_live { 1.0 } else { 0.0 }), drops: f4(look.lens_rain, world_time, 0.0, look.letterbox) });
+	gfx::uniforms(gfx::FRAGMENT, 0, GradeU { tone: f4(look.exposure, look.white, look.bloom, look.desaturate), mode: f4(look.curve as f32, if look.auto_exposure { 1.0 } else { 0.0 }, if lut_n > 0 { clamp(look.lut, 0.0, 1.0) } else { 0.0 }, lut_n as f32), lens: f4(look.vignette, look.chroma, look.grain, look.sharpen), color: f4(look.saturation, look.contrast, look.warmth, even_now()), frame: f4(out_width as f32, out_height as f32, (frames % 1024) as f32, if matte_live { 1.0 } else { 0.0 }), drops: f4(look.lens_rain, world_time, 0.0, look.letterbox) });
 	gfx::draw(3);
 	gfx::end_pass();
 }

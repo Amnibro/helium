@@ -1,0 +1,57 @@
+use std
+into slim_check.amni
+
+```amni
+import os;
+import gfx;
+import gfx.linalg;
+import gfx.gltf;
+import gfx.shapes;
+import gfx.scene3d;
+var tgt gfx::Texture;
+var bad = 0;
+fn check(name const byte[:], ok bool, a real, b real) { print(if ok { "PASS " } else { "FAIL " }, name, " ", a, " ", b); if !ok { bad += 1; } }
+fn shot() byte[>..] { for _i in 4 { s3d::render(tgt); gfx::flush(); } gfx::read_pixels(tgt) }
+fn apart(a const byte[:], b const byte[:]) real, real { var most = 0; var sum = 0; for i in a.len { let d = abs(a[i] as int - b[i] as int); most = max(most, d); sum += d; } return most as real, sum as real / max(a.len, 1) as real; }
+fn spread(a const byte[:]) real { var lo = 255; var hi = 0; for i in a.len / 4 { lo = min(lo, a[i * 4] as int); hi = max(hi, a[i * 4] as int); } (hi - lo) as real }
+fn main() {
+	if !gfx::open_headless(256, 256) { print("slim: skipped"); return; }
+	s3d::lite = true;
+	s3d::view = s3d::Camera { eye: float3 { 0.0, 1.7, 5.0 }, target: float3 { 0.0, 0.7, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, near: 0.1, far: 100.0 };
+	s3d::temporal = 0;
+	if !s3d::init(256, 256) { print("slim: skipped"); return; }
+	tgt = gfx::render_target(256, 256, gfx::RGBA8);
+	var baked = shapes::material(float3 { 0.7, 0.4, 0.2 }, 0.0, 0.8); baked.unlit = true; baked.shaded = true;
+	let red = shapes::material(float3 { 0.8, 0.1, 0.1 }, 0.0, 0.4); let gold = shapes::material(float3 { 1.0, 0.7, 0.3 }, 1.0, 0.3);
+	let ground = s3d::add(shapes::plane(20.0, baked)); let left = s3d::add(shapes::sphere(0.7, 34, 17, red)); let right = s3d::add(shapes::sphere(0.7, 34, 17, gold));
+	s3d::place(ground, gfx::translate(float3 { 0.0, 0.0, 0.0 })); s3d::place(left, gfx::translate(float3 { -0.9, 0.7, 0.0 })); s3d::place(right, gfx::translate(float3 { 0.9, 0.7, 0.0 }));
+	let slim = shot();
+	check("slim shaders are in use", s3d::plain(red) && s3d::plain(gold) && s3d::fired(baked), s3d::lit_p.len as real, s3d::lit_b.len as real);
+	let range = spread(slim[..]); check("the scene has light and dark", range > 71.0, range, 71.0);
+	s3d::near_first = true; let sorted = shot(); let most_s, mean_s = apart(slim[..], sorted[..]); check("nearest first with a late sky draws the same picture", most_s <= 2.0, most_s, mean_s); s3d::near_first = false;
+	s3d::even_edges = true; let level = shot(); let most_e, mean_e = apart(slim[..], level[..]); check("balanced edges leave flat areas alone", mean_e < 1.7, mean_e, 1.7); check("balanced edges change something", most_e > 0.0, most_e, mean_e); s3d::even_edges = false;
+	s3d::lit_p.clear(); s3d::lit_b.clear();
+	check("the full shader took over", !s3d::plain(red) && !s3d::fired(baked), s3d::lit_p.len as real, s3d::lit_b.len as real);
+	let full = shot();
+	let most, mean = apart(slim[..], full[..]);
+	check("slim and full pictures match", most <= 3.0 && mean < 0.07, most, mean);
+	s3d::place(left, gfx::translate(float3 { -0.3, 1.7, 0.0 })); let moved = shot(); let jump, drift = apart(full[..], moved[..]);
+	check("a moved ball changes the picture", jump > 31.0, jump, drift);
+	s3d::sun = s3d::Sun { to_sun: linalg::unit3(float3 { 0.5, 0.8, 0.4 }), rgb: float3 { 3.0, 3.0, 3.0 }, shadows: true, shadow_far: 9.0, map_size: 1024, .. };
+	let rig = gltf::load_bytes(embed_file("fixtures/scene.glb"), ""); let ms = gltf::assets[rig].materials; for k in ms.count { gltf::materials[ms.first + k].alpha_mode = gltf::ALPHA_OPAQUE; }
+	let strip = s3d::add(rig); let one = float3 { 1.0, 1.0, 1.0 };
+	s3d::place(strip, gfx::translate(float3 { 0.0, 0.0, 1.0 })); let near0 = shot(); s3d::skin_reach = 2.0; let near2 = shot(); let same, _s = apart(near0[..], near2[..]);
+	check("a character in range keeps its shadow", same == 0.0, same, 0.0);
+	s3d::place(strip, gfx::translate(float3 { 0.0, 0.0, -40.0 })); s3d::set_node(strip, gltf::find_node(rig, "root"), float3 { 0.0, 0.0, 41.0 }, linalg::quat_identity(), one);
+	let away2 = shot(); s3d::skin_reach = 0.0; let away0 = shot(); let lost, thin = apart(away0[..], away2[..]);
+	check("a character out of range skips its shadow", lost > 17.0, lost, thin);
+	let small = gfx::texture(gfx::TextureDesc { format: gfx::RGBA16F, usage: gfx::COLOR_TARGET | gfx::SAMPLED, width: 128, height: 128 }); let skyward = s3d::Camera { eye: float3 { 0.0, 1.7, 5.0 }, target: float3 { 0.0, 9.0, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.5, near: 0.1, far: 100.0 };
+	let home = shot(); s3d::sides.push(s3d::SideView { world: 0, cam: skyward, clip: float4 { 0.0, 0.0, 0.0, 0.0 }, out: small, shrink: 2, bare: true }); s3d::render(tgt); gfx::flush(); let clear = gfx::read_pixels(small); let half = s3d::side_w;
+	check("a shrunk side view uses a half size target", half == 128 && s3d::side_h == 128, half as real, s3d::side_h as real);
+	check("a bare side view leaves empty sky clear", clear.len >= 8 && clear[6] == 0 && clear[7] == 0, clear[6] as real, clear[7] as real);
+	s3d::sides.push(s3d::SideView { world: 0, cam: skyward, clip: float4 { 0.0, 0.0, 0.0, 0.0 }, out: small, shrink: 2 }); s3d::render(tgt); gfx::flush(); let filled = gfx::read_pixels(small);
+	check("a normal side view fills the sky", filled.len >= 8 && filled[7] != 0, filled[6] as real, filled[7] as real);
+	let back = shot(); let shift, _m = apart(home[..], back[..]); check("side views leave the main picture alone", shift <= 1.0, shift, 1.0);
+	print(if bad == 0 { "slim: ok" } else { "slim: FAILED" });
+}
+```

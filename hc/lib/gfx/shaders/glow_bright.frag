@@ -4,7 +4,9 @@ layout(location = 0) in vec2 in_uv;
 layout(set = 2, binding = 0) uniform sampler2D tex_hdr;
 layout(set = 3, binding = 0) uniform Glow { vec4 texel; vec4 cut; }; // cut: threshold, knee, clamp
 layout(location = 0) out vec4 out_rgb;
+vec3 uneven(vec3 e) { vec3 c = e * e; return texel.z > 0.5 ? c / max(1.0 - max(c.r, max(c.g, c.b)), 0.015625) : e; }
 vec3 keep(vec3 c) {
+	c = uneven(c);
 	c = min(c, vec3(cut.z));
 	float m = max(c.r, max(c.g, c.b));
 	float lo = cut.x - cut.y;

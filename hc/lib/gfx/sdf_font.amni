@@ -177,6 +177,8 @@ fn tt_next(t const byte[:], i int) int, int {
 	for k in n { if j < t.len { cp = cp * 64 + ((t[j] as int) & 63); j += 1; } }
 	return cp, j;
 }
+var text_drop f32 = 0.07;
+var text_dark f32 = 1.0;
 fn tt_text(vs TextVtx[>..]&, x f32, y f32, px f32, t const byte[:], c byte[4], weight int, outline bool) f32 {
 	let s = px / TT_BAKE;
 	let ks = TT_BAKE / TT_CAP * s;
@@ -184,8 +186,9 @@ fn tt_text(vs TextVtx[>..]&, x f32, y f32, px f32, t const byte[:], c byte[4], w
 	for pass in 2 {
 		let is_bg = pass == 0;
 		if is_bg && c[3] == 0 { continue; }
-		let o = if outline { 0.0 } else if is_bg { max(1.0, px * 0.07) } else { 0.0 };
-		let col byte[4] = if is_bg { [0, 0, 0, c[3]] } else { c };
+		let o = if outline { 0.0 } else if is_bg { max(1.0, px * text_drop) } else { 0.0 };
+		let dark = if text_dark >= 1.0 { c[3] } else { (c[3] as f32 * text_dark * max(c[0], max(c[1], c[2])) as f32 / 255.0) as byte };
+		let col byte[4] = if is_bg { [0, 0, 0, dark] } else { c };
 		let um f32 = if outline && is_bg { 2.0 } else { 0.0 };
 		pen = x + o;
 		var pg = -1;

@@ -1,0 +1,55 @@
+use std
+into pack_check.amni
+
+```amni
+import gfx;
+import gfx.linalg;
+import gfx.gltf;
+import gfx.ktx2;
+import gfx.shapes;
+import gfx.scene3d;
+var tgt gfx::Texture;
+var bad = 0;
+fn check(name const byte[:], ok bool, a real, b real) { print(if ok { "PASS " } else { "FAIL " }, name, " ", a, " ", b); if !ok { bad += 1; } }
+fn shot() byte[>..] { for _i in 4 { s3d::render(tgt); gfx::flush(); } gfx::read_pixels(tgt) }
+fn apart(a const byte[:], b const byte[:]) real, real { var most = 0; var sum = 0; for i in a.len { let d = abs(a[i] as int - b[i] as int); most = max(most, d); sum += d; } return most as real, sum as real / a.len as real; }
+fn setup(narrow bool) bool {
+	if s3d::uploaded_verts >= 0 { gfx::release(s3d::vbuf); s3d::uploaded_verts = -1; s3d::vbuf_cap = 0; }
+	s3d::slim_verts = narrow; s3d::ready = false;
+	s3d::lit_f.clear(); s3d::lit_l.clear(); s3d::lit_r.clear(); s3d::lit_b.clear(); s3d::lit_p.clear(); s3d::fade_all.clear(); s3d::imp_all.clear(); s3d::blend_all.clear(); s3d::lit_made = -1;
+	if !s3d::init(256, 256) { return false; }
+	s3d::temporal = 0;
+	true
+}
+fn main() {
+	for v, i in [0.0 as f32, 1.0, 0.5, -2.0, 65504.0] { let want = [0, 15360, 14336, 49152, 31743][i]; let got = s3d::half_bits(v); check("a number packs into half its size", got == want, got as real, want as real); }
+	if !gfx::open_headless(256, 256) { print("pack: skipped"); return; }
+	s3d::lite = true;
+	s3d::view = s3d::Camera { eye: float3 { 0.0, 1.7, 5.0 }, target: float3 { 0.0, 0.7, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, near: 0.1, far: 100.0 };
+	if !setup(false) { print("pack: skipped"); return; }
+	tgt = gfx::render_target(256, 256, gfx::RGBA8);
+	let ground = s3d::add(shapes::plane(20.0, shapes::material(float3 { 0.7, 0.4, 0.2 }, 0.0, 0.8))); let ball = s3d::add(shapes::sphere(0.7, 34, 17, shapes::material(float3 { 0.8, 0.1, 0.1 }, 0.0, 0.4)));
+	let rig = gltf::load_bytes(embed_file("fixtures/scene.glb"), ""); let strip = s3d::add(rig);
+	s3d::place(ground, gfx::translate(float3 { 0.0, 0.0, 0.0 })); s3d::place(ball, gfx::translate(float3 { -0.9, 0.7, 0.0 })); s3d::place(strip, gfx::translate(float3 { 0.7, 0.0, 1.0 }));
+	let first = shot(); check("the scene restarts", setup(false), 1.0, 1.0); let wide = shot(); let odd, off = apart(first[..], wide[..]); print("restart alone changes ", odd, " ", off);
+	check("the scene restarts with compact vertices", setup(true), 1.0, 1.0);
+	let compact = shot();
+	let most, mean = apart(wide[..], compact[..]);
+	check("compact and full vertices draw the same picture", most <= 4.0 && mean < 0.07, most, mean);
+	let need = gltf::verts.len / gltf::VERTEX_FLOATS * s3d::SLIM_BYTES;
+	check("the vertex buffer holds 64 bytes a vertex", s3d::vbuf_cap >= need && s3d::vbuf_cap <= max(128, need * 9 / 8), s3d::vbuf_cap as real, need as real);
+	let late = s3d::add(shapes::sphere(0.4, 17, 9, shapes::material(float3 { 0.1, 0.2, 0.9 }, 0.0, 0.4))); s3d::place(late, gfx::translate(float3 { 0.0, 1.7, 1.0 }));
+	let joined = shot(); let grew, _g = apart(compact[..], joined[..]);
+	check("a shape added later shows up", grew > 31.0, grew, 31.0);
+	var px byte[>..] = []; for y in 32 { for x in 64 { for v in [x * 4, y * 7, 31, 255] { px.push(v as byte); } } }
+	let image = gltf::images.len; gltf::images.push(gltf::Image { width: 64, height: 32, pixels: gltf::Span { gltf::pixels.len, px.len }, ok: true, .. }); gltf::pixels.append(px[..]);
+	var file byte[>..] = []; s3d::tex_max_srgb = 32;
+	let whole = s3d::tex_bake(image, true, "", file, 0); let big = ktx2::read(file[..]);
+	check("a pressed picture keeps its size by default", whole && big.width == 64 && big.height == 32, big.width as real, big.height as real);
+	s3d::tex_fit = true; let cut = s3d::tex_bake(image, true, "", file, 0); let small = ktx2::read(file[..]);
+	check("a pressed picture obeys the size limit when asked", cut && small.width == 32 && small.height == 16, small.width as real, small.height as real);
+	s3d::tex_ship = true; let made = s3d::tex_bake(image, true, "no_such_picture.ktx2", file, 0);
+	check("ready-made only never encodes while running", !made && file.len == 0, file.len as real, 0.0);
+	print(if bad == 0 { "pack: ok" } else { "pack: FAILED" });
+}
+```
