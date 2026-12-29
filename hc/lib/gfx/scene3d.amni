@@ -130,6 +130,7 @@ var fog_res f32 = 1.0;
 var shadow_taps = 12;
 var tex_max_linear = 0;
 var tex_max_srgb = 0;
+var tex_full int[>..] = [];
 var gtao_steps = 8;
 var gtao_falloff f32 = 0.1;
 var spec_occlusion = true;
@@ -1563,10 +1564,11 @@ fn tex_path(image int, srgb bool, out byte[>..]&) {
 	if ck > 0.0 { out.append(str("k", (ck * 100.0) as int)[..]); }
 	out.append(".ktx2");
 }
+fn tex_whole(image int) bool { for w in tex_full { if w == image { return true; } } false }
 fn tex_bake(image int, srgb bool, path const byte[:], file byte[>..]&, mode int) bool {
 	let im = gltf::images[image];
 	let cut = cut_of(image);
-	let cap = if !tex_fit || cut > 0.0 { 0 } else if srgb { tex_max_srgb } else { tex_max_linear };
+	let cap = if !tex_fit || cut > 0.0 || tex_whole(image) { 0 } else if srgb { tex_max_srgb } else { tex_max_linear };
 	var tw = im.width;
 	var th = im.height;
 	while cap > 0 && max(tw, th) > cap { tw = max(tw / 2, 1); th = max(th / 2, 1); }
