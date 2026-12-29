@@ -90,6 +90,9 @@ layout(set = 3, binding = 0) uniform Frame {
 	vec4 rain;
 	vec4 ripples_u[8];
 };
+vec3 even(vec3 c) { c = max(c, vec3(0.0)); return zenith.w > 0.5 ? sqrt(c / (1.0 + max(c.r, max(c.g, c.b)))) : c; }
+vec3 uneven(vec3 e) { vec3 c = e * e; return zenith.w > 0.5 ? c / max(1.0 - max(c.r, max(c.g, c.b)), 0.015625) : e; }
+float even_shade(float a) { return zenith.w > 0.5 ? 1.0 - sqrt(2.0 * (1.0 - a) / (2.0 - a)) : a; }
 vec3 eval_ripples(vec2 xz, float now) {
 	vec2 grad = vec2(0.0);
 	float foam = 0.0;
@@ -860,7 +863,7 @@ vec3 transmitted(vec3 n, vec3 v, float rough, vec3 tint, vec3 ef, ExtS x) {
 	float lw = log2(sz.x);
 	float lod = fg ? 0.0 : min(lw * rough * clamp(x_ior.x * 2.0 - 2.0, 0.0, 1.0), lw - 4.0);
 	vec3 att = x_trans.z > 0.0 ? exp(log(max(x_atten.rgb, vec3(1e-4))) / x_trans.z * length(fg ? vec3(0.0) : ray)) : vec3(1.0);
-	return (1.0 - ef) * textureLod(tex_trans, uv, lod).rgb * att * tint;
+	return (1.0 - ef) * uneven(textureLod(tex_trans, uv, lod).rgb) * att * tint;
 }
 vec3 sea_px(vec3 p) {
 	vec4 c = vp * vec4(p, 1.0);
@@ -914,7 +917,7 @@ vec4 sea_trace(vec3 ro, vec3 rd) {
 			}
 			if (ok) {
 				vec2 e = smoothstep(vec2(0.0), vec2(0.05), q.xy) * (vec2(1.0) - smoothstep(vec2(0.95), vec2(1.0), q.xy));
-				return vec4(textureLod(tex_trans, q.xy, 0.0).rgb, e.x * e.y);
+				return vec4(uneven(textureLod(tex_trans, q.xy, 0.0).rgb), e.x * e.y);
 			}
 		}
 		tp = t;
@@ -1011,7 +1014,7 @@ vec4 rt_refl(vec3 rp, vec3 n, vec3 gn, vec3 v, float rough) {
 void main() {
 	vec3 fall = dot(in_nrm, in_nrm) > 1e-12 ? normalize(in_nrm) : vec3(0.0, 1.0, 0.0);
 	vec3 fired = base.rgb * in_col.rgb * smp(tex_base, xuv(uv_sets.x, xm_base, xo0.xy)).rgb;
-	out_rgba = vec4(fired * (1.0 - clamp(in_col.a, 0.0, 1.0) * (1.0 - sun_visibility(in_world, gl_FrontFacing ? fall : -fall))), 1.0);
+	out_rgba = vec4(even(fired * (1.0 - clamp(in_col.a, 0.0, 1.0) * (1.0 - sun_visibility(in_world, gl_FrontFacing ? fall : -fall)))), 1.0);
 }
 #else
 #ifdef SURF_PLAIN
@@ -1028,7 +1031,7 @@ void main() {
 	if (in_fade > 0.0 && imp_dither(gl_FragCoord.xy) < in_fade) discard;
 #endif
 	float cst = eye.w > 1.5 ? texture(tex_ao, gl_FragCoord.xy * screen.xy).g : 1.0;
-	if (misc.x > 0.0) { out_rgba = vec4(0.0, 0.0, 0.0, misc.x * (1.0 - sun_visibility(in_world, normalize(in_nrm)) * cst)); return; }
+	if (misc.x > 0.0) { out_rgba = vec4(0.0, 0.0, 0.0, even_shade(misc.x * (1.0 - sun_visibility(in_world, normalize(in_nrm)) * cst))); return; }
 	int model = int(misc.y + 0.5);
 	bool is_water = model == 4;
 	if (is_water) model = 0;
@@ -1221,8 +1224,8 @@ void main() {
 			oa = cs >= alpha.w ? 1.0 : cs / alpha.w + 0.015625;
 		} else if (tint.a < alpha.y) discard;
 	}
-	if (emissive.w > 1.5) { out_rgba = vec4(tint.rgb * (1.0 - clamp(in_col.a, 0.0, 1.0) * (1.0 - sun_visibility(in_world, gl_FrontFacing ? gw : -gw))), 1.0); return; }
-	if (emissive.w > 0.5) { out_rgba = vec4(tint.rgb, oa); return; }
+	if (emissive.w > 1.5) { out_rgba = vec4(even(tint.rgb * (1.0 - clamp(in_col.a, 0.0, 1.0) * (1.0 - sun_visibility(in_world, gl_FrontFacing ? gw : -gw)))), 1.0); return; }
+	if (emissive.w > 0.5) { out_rgba = vec4(even(tint.rgb), oa); return; }
 
 	vec3 n = normalize(in_nrm);
 	if (!gl_FrontFacing && alpha.z > 0.5) n = -n;
@@ -1488,6 +1491,7 @@ void main() {
 		float zw = dot(in_world - eye.xyz, view_dir.xyz);
 		vec4 bg = textureLod(tex_trans, clamp(wuv + n.xz * 0.025, vec2(0.0), vec2(1.0)), 0.0);
 		if (bg.a > 0.0 && bg.a < zw - 0.03) bg = textureLod(tex_trans, clamp(wuv, vec2(0.0), vec2(1.0)), 0.0);
+		bg.rgb = uneven(bg.rgb);
 		float wdz = bg.a > 0.0 ? (bg.a < zw - 0.03 ? 1.5 : max(bg.a - zw, 0.0)) : 7.0;
 		vec3 tw = exp(-shade_a.rgb * max(wdz, 0.02));
 		vec3 sk = (env.x > 0.5 ? textureLod(tex_env, vec4(env_dir(vec3(0.0, 1.0, 0.0)), 0.0), env.w).rgb * env.y : sky_color(vec3(0.0, 1.0, 0.0), l, zenith.rgb, horizon.rgb, ground.rgb, vec3(0.0))) + sun_rgb.rgb * max(to_sun.y, 0.0) * 0.318309886;
@@ -1500,7 +1504,7 @@ void main() {
 		oa = 1.0;
 	}
 	if (is_puff) { float ed = clamp(dot(normalize(in_nrm), v), 0.0, 1.0); oa *= ed * ed * ed; }
-	out_rgba = vec4(rgb, oa);
+	out_rgba = vec4(even(rgb), oa);
 #else
 	vec3 albedo = tint.rgb * (1.0 - metal);
 	vec3 f0 = mix(vec3(model == 1 ? shade_c.x : 0.04), tint.rgb, metal);
@@ -1693,7 +1697,7 @@ void main() {
 		if (wdz < 0.04) { vec4 sb0 = texelFetch(tex_trans, ivec2(clamp(floor(gl_FragCoord.xy), vec2(0.0), vec2(textureSize(tex_trans, 0)) - vec2(1.0))), 0); if (sb0.a > 0.0) rgb = mix(sb0.rgb, rgb, smoothstep(0.0, 0.04, wdz)); }
 	}
 	if (is_puff) { float ed = clamp(dot(normalize(in_nrm), normalize(eye.xyz - in_world)), 0.0, 1.0); oa *= ed * ed * ed; }
-	out_rgba = vec4(rgb, oa);
+	out_rgba = vec4(even(rgb), oa);
 
 	int dbg = int(uv_sets2.y + 0.5);
 	if (dbg == 1) out_rgba = vec4(n * 0.5 + 0.5, 1.0);

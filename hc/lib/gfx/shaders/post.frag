@@ -66,6 +66,8 @@ vec3 lens_drop(vec2 uv, float asp, float amt, float t) {
 	}
 	return o;
 }
+vec3 uneven(vec3 e) { vec3 c = e * e; return color.w > 0.5 ? c / max(1.0 - max(c.r, max(c.g, c.b)), 0.015625) : e; }
+vec3 seen(vec2 uv) { return uneven(textureLod(tex_hdr, uv, 0.0).rgb); }
 void main() {
 	vec2 cen = in_uv - 0.5;
 	vec2 suv = in_uv; float dk = 1.0;
@@ -73,16 +75,25 @@ void main() {
 	vec3 c;
 	if (lens.y > 0.0) {
 		vec2 cd = cen * dot(cen, cen) * lens.y;
-		c = vec3(textureLod(tex_hdr, suv + cd, 0.0).r + textureLod(tex_glow, suv + cd, 0.0).r * tone.z, textureLod(tex_hdr, suv, 0.0).g + textureLod(tex_glow, suv, 0.0).g * tone.z, textureLod(tex_hdr, suv - cd, 0.0).b + textureLod(tex_glow, suv - cd, 0.0).b * tone.z);
+		c = vec3(seen(suv + cd).r + textureLod(tex_glow, suv + cd, 0.0).r * tone.z, seen(suv).g + textureLod(tex_glow, suv, 0.0).g * tone.z, seen(suv - cd).b + textureLod(tex_glow, suv - cd, 0.0).b * tone.z);
+	} else if (color.w > 0.5 && lens.w > 0.0) {
+		vec2 tx = 1.0 / vec2(textureSize(tex_hdr, 0));
+		vec3 e = textureLod(tex_hdr, suv, 0.0).rgb;
+		vec3 n0 = textureLod(tex_hdr, suv + vec2(tx.x, 0.0), 0.0).rgb;
+		vec3 n1 = textureLod(tex_hdr, suv - vec2(tx.x, 0.0), 0.0).rgb;
+		vec3 n2 = textureLod(tex_hdr, suv + vec2(0.0, tx.y), 0.0).rgb;
+		vec3 n3 = textureLod(tex_hdr, suv - vec2(0.0, tx.y), 0.0).rgb;
+		e = clamp(e + (e - 0.25 * (n0 + n1 + n2 + n3)) * lens.w, min(e, min(min(n0, n1), min(n2, n3))), max(e, max(max(n0, n1), max(n2, n3))));
+		c = uneven(e) + texture(tex_glow, suv).rgb * tone.z;
 	} else {
-		c = texture(tex_hdr, suv).rgb;
+		c = seen(suv);
 		c += texture(tex_glow, suv).rgb * tone.z;
 	}
 	if (frame.w > 0.5) { cover = clamp(texture(tex_matte, suv).r, 0.0, 1.0); c /= max(cover, 0.05); }
-	if (lens.w > 0.0) {
+	if (lens.w > 0.0 && (color.w < 0.5 || lens.y > 0.0)) {
 		vec2 tx = 1.0 / vec2(textureSize(tex_hdr, 0));
 		float lc = log(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
-		float la = 0.25 * (log(max(dot(textureLod(tex_hdr, suv + vec2(tx.x, 0.0), 0.0).rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4)) + log(max(dot(textureLod(tex_hdr, suv - vec2(tx.x, 0.0), 0.0).rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4)) + log(max(dot(textureLod(tex_hdr, suv + vec2(0.0, tx.y), 0.0).rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4)) + log(max(dot(textureLod(tex_hdr, suv - vec2(0.0, tx.y), 0.0).rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4)));
+		float la = 0.25 * (log(max(dot(seen(suv + vec2(tx.x, 0.0)), vec3(0.2126, 0.7152, 0.0722)), 1e-4)) + log(max(dot(seen(suv - vec2(tx.x, 0.0)), vec3(0.2126, 0.7152, 0.0722)), 1e-4)) + log(max(dot(seen(suv + vec2(0.0, tx.y)), vec3(0.2126, 0.7152, 0.0722)), 1e-4)) + log(max(dot(seen(suv - vec2(0.0, tx.y)), vec3(0.2126, 0.7152, 0.0722)), 1e-4)));
 		c *= exp(clamp((lc - la) * lens.w, -0.5, 0.5));
 	}
 	c *= dk;
