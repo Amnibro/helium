@@ -10,11 +10,13 @@ import gfx.motion;
 import gfx.linalg;
 import gfx.scene3d;
 import edit.gait;
+import gfx.museface;
+import gfx.visage;
 import edit.kinetic;
 let zero=kinetic::ZERO; let up=kinetic::UP;
-struct Rig {asset int,closed bool,bones int[27]=[-1;27],body int[9]=[-1;9],head int,tip int,pins int[9]=[-1;9],arms float3[27]=[zero;27]}
+struct Rig {asset int,closed bool,style int=0,tail int= -1,bones int[27]=[-1;27],body int[9]=[-1;9],head int,tip int,pins int[9]=[-1;9],arms float3[27]=[zero;27]}
 struct Fall {
- item int,id int,asset int,stamp real= -1.0,scale f32=1.0,root float3=zero,velocity float3=zero,
+ item int,id int,asset int,stamp real= -1.0,scale f32=1.0,root float3=zero,velocity float3=zero,tread f32=0.0,flutter f32=0.0,swirl f32=0.0,
  pos float3[27]=[zero;27],speed float3[27]=[zero;27],aim float3[27]=[zero;27],pin float3[9]=[zero;9],body float3[9]=[zero;9]
 }
 var rigs Rig[>..]=[]; var falls Fall[>..]=[];
@@ -37,7 +39,7 @@ fn bind(a int) {
  }
  let ms=gltf::assets[a].materials;
  for k in ms.count { let m .= gltf::materials[ms.first+k]; if gltf::text_of(m.name)=="skin" && m.shading!=1 { m.shading=1; m.shade_a=gltf::shade_preset(1,0); m.shade_b=gltf::shade_preset(1,1); m.shade_c=gltf::shade_preset(1,2); m.shade_c.y=0.37; } }
- rigs.push(b);
+ b.tail=museface::fibers(a); rigs.push(b);
 }
 fn veil(next float3[27]&,peg const float3[9]&,leg const float3[9]&,back float3,n int,open bool) {
 	let heart=leg[8];
@@ -90,6 +92,11 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,time real,dt real,cold bool,tread f
  let h=if cold {0.013 as f32} else {(dt/ticks as real) as f32};
  let base=linalg::point(m,zero); let inv=1.0/q.scale; let back=linalg::unit3(float3 {-m.c2.x,0.0,-m.c2.z});
  let delta=if cold {zero} else {(base-q.root)*inv}; let flow=kinetic::limit(delta*(1.0/(ticks as f32*h)),11.0);
+ let takeoff=if cold {0.0 as f32} else {clamp((tread-q.tread)/(h*ticks as f32),-31.0,31.0)};
+ q.tread=tread;
+ let braided=b.style==3 || b.style==4 || b.style==8 || b.style==10;
+ let length=if b.style==1 {0.57 as f32} else if b.style==14 || b.style==15 {0.77 as f32} else {1.0 as f32};
+ let drag=if braided {0.43 as f32} else if b.style==14 || b.style==15 {0.93 as f32} else {0.73 as f32};
  let windflow=flow-back*tread; let speed=linalg::length3(windflow); let run=clamp(speed*0.31,0.0,1.0);
  var limb=[zero;9]; var pins=[zero;9]; var outs=[zero;9]; var goals=[zero;27]; var span=[0.0 as f32;27];
  for n,k in b.body { limb[k]=(gait::at(n)-base)*inv; }
@@ -99,7 +106,7 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,time real,dt real,cold bool,tread f
   for k in 3 {
    let i=at+k; let arm=b.arms[i]; span[i]=linalg::length3(arm);
    let world=linalg::direction(top,arm)*inv; let rest=linalg::direction(m,arm)*inv;
-   p=p+linalg::mix3(world,rest,if c==8 {0.43} else {0.77}); goals[i]=p;
+   p=p+linalg::mix3(world,rest,if c==8 {0.21} else {0.77}); goals[i]=p;
   }
   let axis=float3 {p.x-limb[8].x,0.0,p.z-limb[8].z};
   outs[c]=if c==8 {back} else {linalg::unit3(axis)};
@@ -116,10 +123,19 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,time real,dt real,cold bool,tread f
    let braid=c==8;
    for k in 3 {
     let i=c*3+k; let v=q.speed[i]; let deep=(k+1) as f32; aim[i]=linalg::mix3(q.aim[i],goals[i],w);
-    let spring=if braid { [83.0 as f32,9.0,3.0][k] } else { [93.0 as f32,57.0,33.0][k] };
-    let calm=if cold {17.0 as f32} else if braid {11.7-run*3.7} else {13.0-deep-run*2.1};
-    let wind=(if braid {1.17 as f32} else {0.37 as f32})*deep*0.33*run;
-    let a=(aim[i]-q.pos[i])*spring-(v-flow)*calm-windflow*(wind*speed)-up*9.81+breeze*(deep*(if braid {0.27 as f32} else if b.closed {0.91 as f32} else {0.47 as f32}));
+    var a=zero;
+    if braid {
+     let origin=if k==0 {peg[c]} else {q.pos[i-1]}; let start=if k==0 {peg[c]} else {aim[i-1]};
+     let axis=aim[i]-start; let stiffness=[93.0 as f32,31.0,11.0][k]*(if braided {1.73 as f32} else {1.0 as f32})/length;
+     let damping=if cold {17.0 as f32} else {7.7-deep*0.93-run*1.17};
+     let air=breeze*0.73-windflow-(v-flow)*0.57;
+     let lead=if k==0 {axis} else if k==1 {q.pos[i-1]-peg[c]} else {q.pos[i-1]-q.pos[i-2]};
+     let curve=linalg::mix3(axis,linalg::unit3(lead)*span[i],if k==0 {0.0 as f32} else {0.53 as f32});
+     a=(origin+curve-q.pos[i])*stiffness-(v-flow)*damping-up*9.81+back*(takeoff*0.73)+air*(linalg::length3(air)*drag*length*(0.41+deep*0.19))+breeze*(deep*0.23);
+    } else {
+     let spring=[93.0 as f32,57.0,33.0][k]; let calm=if cold {17.0 as f32} else {13.0-deep-run*2.1};
+     a=(aim[i]-q.pos[i])*spring-(v-flow)*calm-windflow*(0.37*deep*0.33*run*speed)-up*9.81+breeze*(deep*(if b.closed {0.91 as f32} else {0.47 as f32}));
+    }
     next[i]=q.pos[i]+(v+a*h)*h-drift;
    }
   }
@@ -140,11 +156,11 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,time real,dt real,cold bool,tread f
     for k in 3 {
      let i=c*3+k; var s=next[i];
      if c==8 {
-      let dir=linalg::unit3(s-from); let bound=if k==0 {0.77 as f32} else {0.71 as f32};
+      let dir=linalg::unit3(s-from); let bound=if k==0 {0.77 as f32} else if braided {0.43 as f32} else {0.57 as f32};
       s=from+linalg::unit3(prior+kinetic::limit(dir-prior,bound))*span[i];
       for part in 2 {
        let a=leg[6+part]; let ab=leg[7+part]-a; let u=clamp(linalg::dot3(s-a,ab)/max(0.0001,linalg::dot3(ab,ab)),0.0,1.0);
-       let radius=if part==0 {0.083+0.073*u} else {0.157 as f32};
+       let radius=(if part==0 {0.083+0.073*u} else {0.157 as f32})+(if b.style==9 || b.style==10 || b.style==8 {0.027 as f32} else {0.007 as f32});
        let d=s-(a+ab*u); let along=linalg::dot3(d,back); let off=d-back*along;
        let need=sqrt(max(0.0,(radius*radius-linalg::dot3(off,off)) as real)) as f32;
        if along<need && along> -0.19 { s=s+back*(need-along); }
@@ -170,6 +186,10 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,time real,dt real,cold bool,tread f
    q.speed[i]=flow+kinetic::limit(v,if i>=24 {2.7} else {2.31}); q.pos[i]=next[i];
   }
  }
+ let relative=q.speed[26]-flow; let sideways=linalg::dot3(relative,linalg::cross3(back,up));
+ let wave=clamp(run*0.73+linalg::length3(relative)*0.23,0.0,1.0);
+ let gust=if cold {1.0 as f32} else {1.0-exp(-dt*9.1) as f32};
+ q.flutter+=(wave-q.flutter)*gust; q.swirl+=(clamp(sideways,-1.0,1.0)-q.swirl)*gust;
  q.body=limb; q.pin=pins; q.aim=goals; q.root=base; q.velocity=flow;
  if cold { q.speed=[zero;27]; }
 }
@@ -192,6 +212,13 @@ fn apply(item int,id int,a int,time real,dt real,tread f32=0.0) {
    s3d::set_node(item,n,gltf::nodes[n].t,linalg::qnorm(linalg::qmul(gait::conj(parent),r)),kinetic::ONE);
    start=q.pos[i]; parent=r;
   }
+ }
+ if b.tail>=0 {
+  let style=b.style;
+  let weight=if visage::pinned(style) || style==13 {0.0 as f32} else if style==3 || style==4 || style==8 || style==10 {0.31 as f32} else {1.0 as f32};
+  let flutter=time*7.7+q.id as real*0.73;
+  s3d::set_weight(item,b.tail,0,weight*(0.47+q.flutter*(0.37+0.33*cos(flutter) as f32)));
+  s3d::set_weight(item,b.tail,1,weight*(0.11*sin(time*1.71) as f32+q.flutter*0.53*sin(flutter) as f32+q.swirl*0.37));
  }
  q.stamp=time; falls[at]=q;
 }

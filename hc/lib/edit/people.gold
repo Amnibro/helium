@@ -16,6 +16,7 @@ import edit.scene;
 import edit.kits;
 import edit.lang;
 import edit.gait;
+import gfx.museface;
 import edit.silk;
 let VF = 26;
 let ASSET = "person.glb";
@@ -236,20 +237,13 @@ fn expressions(b Base&) {
 	}
 	if anchor_vertex>=0 { palate(b,seam,anchor_vertex); }
 }
-fn eyelids(id int,t real,effort real) real {
-	let span=7.7+gait::whim(id,27); let p=t+gait::whim(id,28)*span; let c=p-floor(p/span)*span; var amount=0.0;
-	for j in 3 { let begin=if j==0 {0.0} else if j==1 {2.47+gait::whim(id,29)*1.13} else {5.37+gait::whim(id,30)*0.91}; let f=c-begin;
-		amount=max(amount,ease(0.0,0.073,f)*(1.0-ease(0.11,0.239,f))); if j==1 && effort>0.47 { amount=max(amount,0.87*ease(0.31,0.39,f)*(1.0-ease(0.417,0.57,f))); }
-	}
-	amount
-}
 fn blink(item int,asset int,id int,t real,dt real,speed real,bank real,state Breath&,phase real=0.0) {
 	let nodes=gltf::assets[asset].nodes; var node= -1; for q in nodes.count { let i=nodes.first+q; if gltf::nodes[i].mesh>=0 { node=i; break; } } if node<0 { return; }
 	let drive=ease(0.71,5.1,speed); let step=clamp(dt,0.0,0.1); if state.born<0.0 || t<state.born { state=Breath {cycle:gait::whim(id,31)}; } state.born=t;
 	state.effort+=(drive-state.effort)*(1.0-exp(-step*(if drive>state.effort {1.73} else {0.43})));
 	let e=state.effort; state.cycle+=step*(0.23+0.73*e+0.047*gait::whim(id,32)); state.cycle-=floor(state.cycle);
 	let p=state.cycle; let inhale=ease(0.0,0.43,p)*(1.0-ease(0.47,1.0,p)); let mouth=0.5-0.5*cos((p+0.13)*6.283185307179586);
-	let close=eyelids(id,t,e); let focus=clamp(e*0.73+abs(bank)*0.019,0.0,1.0); let gaze=t*1.37+gait::whim(id,35); let j=floor(gaze) as int; let u=ease(0.0,0.13,gaze-floor(gaze));
+	let close=museface::eyelids(id,t,e); let focus=clamp(e*0.73+abs(bank)*0.019,0.0,1.0); let gaze=t*1.37+gait::whim(id,35); let j=floor(gaze) as int; let u=ease(0.0,0.13,gaze-floor(gaze));
 	let look=gait::mix(gait::whim(id,j+37),gait::whim(id,j+38),u)*2.0-1.0;
 	let silk=gltf::text_of(gltf::materials[gltf::assets[asset].materials.first].name)=="satin";
 	if silk {

@@ -5,6 +5,7 @@ import gfx;
 import gfx.linalg;
 import gfx.gltf;
 import gfx.creator;
+import gfx.museface;
 import gfx.shapes;
 import gfx.scene3d;
 import gfx.envmap;
@@ -45,7 +46,7 @@ struct Rig { id int, row int, at float3, nose float3, roll real, turn real, seen
 struct Made { key uint, asset int, ground int }
 struct Tex { name byte[..240], base int, orm int, normal int, mean float3 }
 let LAND_STEP=64;
-struct Live { id int, asset int, mat uint, anim f32, blend f32, used bool, seen bool, air f32 = 0.0, last_axis float3 = float3 {0.0,0.0,0.0}, bank real=0.0, pivot real=0.0, cycle real=0.0, immersed bool[2]=[false;2], depth f32[2]=[-99.0;2], breath people::Breath=people::Breath {} }
+struct Live { id int, asset int, mat uint, anim f32, blend f32, used bool, seen bool, air f32 = 0.0, last_axis float3 = float3 {0.0,0.0,0.0}, bank real=0.0, pivot real=0.0, cycle real=0.0, immersed bool[2]=[false;2], depth f32[2]=[-99.0;2], breath people::Breath=people::Breath {}, face museface::State=museface::State {} }
 let SHAPES = [edit::CUBE, edit::SPHERE, edit::PLANE, edit::CYLINDER, edit::CONE, edit::CAPSULE, edit::TORUS];
 var MESHES Mesh[>..] = []; var MADE Made[>..] = []; var TEXS Tex[>..] = []; var LANDS soil::Land[>..] = []; var LIVE Live[>..] = [];
 var BASE byte[>..] = []; var TIME = 0.0; var DT = 0.0; var SKY uint = 0; var FIELD uint = 0; var RAIN = -1; var SNOW = -1; var HOUR = -1.0; var SPEED f32[>..] = []; var BOUNCE = false; var VIEW byte[..16]; var DIST = 8.0; var SHAKE = 0.0; var AIR = -1; var SELF = -1; var ROW int[>..] = []; var ROW int[>..] = []; var SPOTS gfx::mat4[>..] = []; var OUTFIT uint = 0; var RIGS Rig[>..] = []; let ROWS = ["#efe3c8 tex:plaster", "#b0a390 tex:cliff", "tex:rooftile", "#a5672e tex:planks", "#b0a390 tex:cliff", "#2a2623 metal:1 rough:.5", "#11181c rough:.06", "#fc8", "#d9cfbd tex:fabric", "#fff tex:planks", "#fff rough:.6", "tex:paving", "tex:asphalt", "#17171a rough:.85", "#d0d4d8 metal:1 rough:.17", "#0b0f14 rough:.05 coat:1", "#e8e6dc rough:.7"];
@@ -607,7 +608,7 @@ fn sync_scene(isolated int= -1,preview real= -1.0,spray bool=true) {
 	if ROW.len <= edit::NEXT { ROW.resize(edit::NEXT + 1, -1); } for k in LIVE.len { LIVE[k].seen = false; if LIVE[k].id >= 0 { ROW[LIVE[k].id] = k; } }
 	for i in edit::E.len { let e = edit::E[i]; if !drawn(e.kind) { continue; } let a = asset(e); var k = ROW[e.id]; if k >= LIVE.len || k >= 0 && (LIVE[k].id != e.id || LIVE[k].asset != a) { k = -1; } if k < 0 { for j in LIVE.len { if LIVE[j].id < 0 && LIVE[j].asset == a { k = j; break; } } if k < 0 { let _it = s3d::add(a); LIVE.push(Live { id: -1, asset: a, mat: 0, anim: 0.0, blend: 0.0, used: false, seen: false }); k = LIVE.len - 1; } if e.kind == edit::BUILD { sized(e); } LIVE[k].id = e.id; LIVE[k].mat = 0; LIVE[k].anim = 0.0; LIVE[k].blend = 0.0; LIVE[k].bank=0.0; LIVE[k].pivot=0.0; LIVE[k].cycle=0.0; LIVE[k].air=0.0; LIVE[k].last_axis=float3 {0.0,0.0,0.0}; LIVE[k].immersed=[false;2]; LIVE[k].depth=[-99.0;2]; LIVE[k].breath=people::Breath {}; ROW[e.id] = k; } LIVE[k].seen = true; s3d::place(k,travel::world(e.id)); s3d::items[k].visible = !edit::obscured(e) && e.id != SELF && edit::of(e.props[..], "alpha", 0, 1.0) > 0.0; paint(k, i); animate(k, i); if e.kind==edit::MODEL && !retarget::preview(k,e.id) { motor::render(k,e.id,TIME); } }
 	for k in LIVE.len { if !LIVE[k].seen { LIVE[k].id = -1; s3d::items[k].visible = false; } }
- if kinetic::SUITS.len>0 || drape::rigs.len>0 { for v,k in LIVE { if v.seen && (joints::GAME || joints::TARGET!=v.id) { kinetic::apply(k,v.id,v.asset,TIME,DT); drape::apply(k,v.id,v.asset,TIME,DT); } } }
+ if kinetic::SUITS.len>0 || drape::rigs.len>0 { for v,k in LIVE { if v.seen && (joints::GAME || joints::TARGET!=v.id) { kinetic::apply(k,v.id,v.asset,TIME,DT); drape::apply(k,v.id,v.asset,TIME,DT); museface::drive(k,v.asset,v.id,LIVE[k].face,TIME,DT,v.blend as real,v.bank); } } }
 	joints::refresh(); footing::FLOORS.clear();
 	if joints::STEPS.len>0 || footing::WATCH>=0 {
 		for e in edit::E {

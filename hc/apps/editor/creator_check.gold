@@ -10,6 +10,9 @@ import gfx.sdf_ttf;
 import gfx.gltf;
 import gfx.scene3d;
 import gfx.creator;
+import gfx.linalg;
+import edit.gait;
+import edit.drape;
 import gfx.visage;
 import gfx.codec_png;
 var w=1347; var h=757;
@@ -26,7 +29,35 @@ fn main() {
  for name in ["satin","azure"] { let a=gltf::load(str(argv[1],"/",name,".glb")); assert(a>=0 && creator::attach(a)); }
  if argv.len==3 {
   creator::open(); creator::fixed=1.0/60.0; creator::playhead(3);
-  if native {
+  if argv[2]=="hair" {
+   for suit in 2 {
+    creator::change(suit); let a=creator::who; let key=s3d::add(a); let g=gait::rig(a); drape::bind(a); let r=drape::index(a); assert(g>=0 && r>=0);
+    var spot=drape::zero; var peak=0.0 as f32; var travel=0.0 as f32; var fall=0.0 as f32; var error=0.0 as f32; var turn=0.0 as f32;
+    for j in 437 {
+     let run=j>=71 && j<247; let speed=if run {4.1} else {0.0};
+     let t=j as real/60.0; let yaw=clamp((j-127) as real/51.0,0.0,1.0)*1.57; let angle=linalg::qaxis(drape::up,yaw as f32);
+     spot=spot+linalg::qrotate(angle,float3 {0.0,0.0,(speed/60.0) as f32});
+     s3d::place(key,linalg::compose(spot,angle,float3 {1.0,1.0,1.0}));
+     gait::crossing(key,g,0,t*1.37-floor(t*1.37),speed,0.0,t,0.0,0.0);
+     drape::apply(key,19,a,t,1.0/60.0);
+     let q=drape::falls[drape::falls.len-1]; var previous=q.pin[8];
+     for k in 3 { let i=24+k; let diff=q.pos[i]-previous; let e=abs(linalg::length3(diff)-linalg::length3(drape::rigs[r].arms[i])); assert(e<0.0001); error=max(error,e); previous=q.pos[i]; }
+     let local=linalg::qrotate(gait::conj(angle),previous-q.pin[8]); let v=linalg::length3(q.speed[26]);
+     if run { travel=max(travel,-local.z); if j>127 && j<197 { turn=max(turn,abs(local.x)); } }
+     if j>=397 { fall=max(fall,-local.y); peak=max(peak,v); }
+    }
+    print("Hair outfit ",suit," segment error ",error," run trail ",travel," turn lag ",turn," standing drop ",fall," settled speed ",peak);
+    assert(fall>0.27 && travel>0.11 && turn>0.017 && peak<0.77);
+    s3d::clear_pose(key); s3d::items.pop(); drape::falls.clear();
+   }
+  } else if argv[2]=="mane" {
+   creator::zoom=1.83; creator::yaw=2.39;
+   for j in 257 {
+    creator::pace=if j<29 || j>=155 {0} else {2};
+    creator::yaw=(2.39-0.91*(0.5-0.5*cos(j as real*3.14159/257.0))) as f32;
+    pointer(0,0,0); assert(gfx::save_png(target,str("Tail",j,".png")));
+   }
+  } else if native {
    assert(s3d::width==w && s3d::height==h); print("Offscreen ",w,"x",h," fixed simulation step 1/60");
    for name,k in ["Gala","Azure"] {
     creator::change(k); creator::yaw=0.71;
@@ -38,6 +69,24 @@ fn main() {
     }
     print(name," frames ",frames," average ms ",total/frames as real," peak ms ",peak," over 1/60 s ",missed);
    }
+  } else if argv[2]=="expressions" || argv[2]=="portrait" {
+   let movie=argv[2]=="portrait"; let weights=s3d::weight_ov.len; let bones=s3d::node_ov.len; let neutral=checksum();
+   click(1203,121); assert(creator::tab==2);
+   for j in 237 {
+    if j==27 { click(1033,439); }
+    if j==47 { click(1117,397); assert(creator::mood==1); }
+    if j==95 { click(1197,399); assert(creator::mood==2); }
+    if j==139 { click(1289,399); assert(creator::mood==3); }
+    if j==173 { click(1031,399); click(1151,439); assert(creator::follow); }
+    pointer(if j<201 {227} else {773},if j<201 {337} else {453},0);
+    if j==30 { print("Close ",creator::expression.close); assert(creator::expression.close>0.93); }
+    if j==83 { assert(creator::expression.smile>0.87); }
+    if j==197 { assert(creator::expression.horizontal< -0.07); }
+    if movie || j==19 || j==30 || j==83 || j==127 || j==171 || j==197 || j==227 { assert(gfx::save_png(target,str("Face",j,".png"))); }
+    assert(s3d::weight_ov.len==weights && s3d::node_ov.len==bones);
+   }
+   click(1279,439); assert(creator::freeze); let held=creator::faceTime; pointer(17,93,0); assert(creator::faceTime==held && checksum()==neutral); creator::finish(false);
+   print("Expression, gaze, blink, pause and cleanup passed");
   } else if argv[2]=="tour" {
    creator::playhead(0);
    for x,i in [495,553,527] {

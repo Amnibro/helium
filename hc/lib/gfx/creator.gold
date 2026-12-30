@@ -12,6 +12,7 @@ import gfx.linalg;
 import gfx.sdf_font;
 import gfx.sdf_ttf;
 import gfx.visage;
+import gfx.museface;
 import gfx.shapes;
 import edit.gait;
 import edit.sunward;
@@ -22,11 +23,13 @@ var models Base[>..]=[]; var raw f32[>..]=[];
 var current=visage::original(); var saved=visage::original(); var last=visage::original();
 var touch=false; var active=false; var who= -1; var path byte[>..]=[]; var failed=false;
 var undo visage::Look[>..]=[]; var redo visage::Look[>..]=[];
-fn reset() { stage= -1; models.clear(); raw.clear(); faces.clear(); active=false; who= -1; }
+fn reset() { museface::rigs.clear(); stage= -1; models.clear(); raw.clear(); faces.clear(); active=false; who= -1; }
 fn mesh(a int,k int) gltf::Primitive { gltf::prims[gltf::meshes[gltf::assets[a].meshes.first+k].prims.first] }
 fn read3(i int) float3 { float3 {raw[i],raw[i+1],raw[i+2]} }
 fn put(i int,p float3) { gltf::verts[i]=p.x; gltf::verts[i+1]=p.y; gltf::verts[i+2]=p.z; }
 fn update(m Base,before visage::Look,v visage::Look,fast bool=false) bool {
+ if v.cut!=before.cut { drape::bind(m.asset); let ri=drape::index(m.asset); if ri>=0 { drape::rigs[ri].style=v.cut; } }
+ museface::aim(m.asset,v);
  var shape=m.pending && !fast; var skull=false; var nose=true; let untouched=visage::plain(v);
  for value,i in v.d { if i==15 || i==16 { continue; } if before.d[i]!=value || before.right[i]!=v.right[i] { shape=true; if i!=6 && i!=7 && i!=8 && i!=27 && i!=28 && i!=29 && i!=30 && i!=31 && i!=46 && i!=48 { nose=false; } if i<3 || i==17 || i==47 { skull=true; } } }
  let tie=float3 {0.000157,1.68022,-0.06493}; let shift=visage::sculpt(tie,v)-tie;
@@ -225,7 +228,9 @@ fn attach(a int) bool {
   if gltf::meshes[gltf::assets[a].meshes.first+k].prims.count<1 { return false; }
   let p=mesh(a,k); if (p.vcount!=count && !(k==0 && (p.vcount==35965 || p.vcount==38275))) || p.material<0 { return false; }
  }
- let strands=mesh(a,8); if strands.icount!=531360 || gltf::text_of(gltf::materials[mesh(a,9).material].name)=="Baked Muse" { return false; }
+ let strands=mesh(a,8); if strands.icount!=531360 { return false; }
+ museface::bind(a);
+ if gltf::text_of(gltf::materials[mesh(a,9).material].name)=="Baked Muse" { return false; }
  if models.len==0 { load(); }
  b.first=faces.len; faces.append(gltf::indices[strands.ifirst..strands.ifirst+strands.icount]);
  for k in 10 {
@@ -235,6 +240,7 @@ fn attach(a int) bool {
  }
  b.state=last; models.push(b); let _ready=update(b,visage::original(),last); true
 }
+var expression=museface::State {}; var mood=0; var follow=false; var gazeX=0.0; var gazeY=0.0; var faceTime=0.0; var wink= -1.0; var freeze=false;
 var light=0; var yaw=0.0 as f32; var zoom=1.0 as f32; var tab=0; var group=1; var drag= -1; var compare=false; var pins=true;
 var directory byte[>..]=[]; var dress=0; var stage= -1; var lost=false; var pause=false; var slow=false; var pace=2; var phase=0.0; var elapsed=0.0; var stamp=0.0; var delta=0.0; var fixed= -1.0;
 fn outfit(a int) int { if gltf::find_node(a,"Satin")>=0 {0} else {1} }
@@ -246,7 +252,9 @@ fn change(k int) {
  who=a; dress=k; stamp=gfx::time();
 }
 fn clock() {
- let now=gfx::time(); delta=if tab!=3 || pause {0.0} else {(if fixed>=0.0 {fixed} else {clamp(now-stamp,0.0,0.073)})*(if slow {0.37} else {1.0})}; stamp=now;
+ let now=gfx::time(); let frame=if fixed>=0.0 {fixed} else {clamp(now-stamp,0.0,0.073)}; stamp=now;
+ delta=if tab==3 && !pause {frame*(if slow {0.37} else {1.0})} else if tab==2 && !freeze {frame} else {0.0};
+ if tab==2 { faceTime+=delta; return; }
  if delta>0.0 { elapsed+=delta; let speed=[0.0,1.34,4.1][pace]; if pace>0 { phase=sunward::advance(phase,speed*delta,speed); } else { let u=phase+delta/4.2; phase=u-floor(u); } }
 }
 fn stride(key int) {
@@ -258,10 +266,11 @@ fn stride(key int) {
 fn playhead(tabid int) {
  if tabid==tab { return; }
  tab=tabid; yaw=if tab==1 {2.39} else if tab==3 {0.71} else {0.0}; zoom=if tab==1 {0.79} else if tab==2 {1.57} else {1.0};
- if tab==3 { pause=false; stamp=gfx::time(); }
+ if tab==3 { pause=false; } stamp=gfx::time();
 }
 fn open(folder const byte[:]="kit/") {
  if models.len==0 { return; }
+ expression=museface::State {}; mood=0; follow=false; gazeX=0.0; gazeY=0.0; faceTime=0.0; wink= -1.0; freeze=false;
  directory.clear(); directory.append(folder); who=models[0].asset; dress=outfit(who); lost=false; pace=2; phase=0.0; elapsed=0.0; stamp=gfx::time(); pause=false; slow=false; current=saved; undo.clear(); redo.clear(); failed=false; active=true; yaw=0.0; zoom=1.0; drag= -1; compare=false; tab=0; group=2; hand=0; previous= -1; pins=true; touch=gfx::fingers().len>0;
 }
 fn finish(save bool) {
@@ -301,6 +310,12 @@ fn scene(t gfx::Texture,w f32,h f32,vw f32,vh f32,span f32,cy f32) {
   let turntable=linalg::qaxis(up,yaw+atan(((w-vw)*0.5*span/(vh*dz)) as real) as f32);
   stride(key); s3d::place(key,linalg::compose(float3 {0.0,offset,0.0},turntable,float3 {1.0,1.0,1.0}));
  } else { s3d::place(key,linalg::compose(float3 {0.0,offset,0.0}+pose(w,h,vw,vh,span,cy),angle(w,h,vw,vh,span),float3 {1.0,1.0,1.0})); }
+ let acting=(running || tab==2) && !compare;
+ if acting {
+  if tab==2 && follow && inside(0.0,57.0,vw,vh-117.0) && drag<0 { gazeX=clamp(((mx-vw*0.5)/vw) as real*0.73,-0.27,0.27); gazeY=clamp(((vh*0.5-my)/vh) as real*0.53,-0.17,0.17); }
+  let track=tab==2 && follow; let time=if running {elapsed} else {faceTime};
+  museface::drive(key,who,0,expression,time,delta,if running {[0.0,1.34,4.1][pace]} else {0.0},0.0,if track {gazeX} else {0.0},if track {gazeY} else {0.0},if running {0} else {mood},if running {0.0} else {museface::blink(time-wink)},false,[0.0,0.37,-0.21][light]);
+ }
  let focus=float3 {(w-vw)*0.5*span/vh,offset+cy-(h-vh)*0.5*span/vh,if running {0.0} else {0.101*cos(yaw as real) as f32}};
  s3d::view=s3d::Camera {eye:focus+float3 {0.0,0.0,dz},target:focus,up:up,fov_y:(2.0*atan((span*h/(2.0*vh*dz)) as real)) as f32,near:0.07,far:if running {10.7} else {3.7}};
  s3d::sky.draw=false; s3d::sky.backdrop_on=true; s3d::sky.backdrop=float3 {0.039,0.057,0.081}; s3d::sky.ambient=0.77; s3d::sky.zenith=float3 {0.55,0.71,0.99}; s3d::sky.horizon=float3 {0.71,0.79,0.87}; s3d::sky.ground=float3 {0.37,0.29,0.27};
@@ -309,7 +324,12 @@ fn scene(t gfx::Texture,w f32,h f32,vw f32,vh f32,span f32,cy f32) {
  if light==2 { s3d::sun.to_sun=linalg::unit3(float3 {0.31,0.397,0.77}); s3d::sun.rgb=float3 {1.37,2.17,3.7}; s3d::sky.backdrop=float3 {0.027,0.073,0.09}; s3d::sky.ambient=0.57; }
  s3d::look.exposure=1.0; s3d::look.auto_exposure=false; s3d::look.bloom=0.07; s3d::look.ao_radius=0.037; s3d::look.letterbox=0.0; s3d::look.lens_rain=0.0; s3d::look.vignette=0.25; s3d::look.grain=0.0; s3d::look.lut=0.0;
  s3d::sea_on=false; s3d::fog_on=false; s3d::wet=0.0; s3d::gi_on=false; s3d::ssgi_on=false; s3d::ssr_on=false; s3d::sss_on=true; s3d::motion_blur=0.0; s3d::dof_aperture=0.0; s3d::temporal=0;
- s3d::render(t); if running { s3d::clear_pose(key); s3d::items.pop(); } s3d::items.pop(); s3d::env_set(world); s3d::view=cam; s3d::look=look; s3d::motion_blur=blur; s3d::dof_aperture=dof; s3d::temporal=temporal; s3d::sss_on=skin; s3d::gi_on=gi; s3d::ssgi_on=ssgi; s3d::ssr_on=ssr;
+ let portrait=tab==0 || tab==2;
+ if portrait {
+  let face=float3 {0.0,offset+1.703,0.11};
+  s3d::add_rect(face+float3 {-0.29,0.19,0.87},face,up,0.127,0.19,float3 {0.491,0.553,0.637},1.71,false);
+ }
+ s3d::render(t); if portrait { s3d::lights.pop(); } if running || acting { s3d::clear_pose(key); } if running { s3d::items.pop(); } s3d::items.pop(); s3d::env_set(world); s3d::view=cam; s3d::look=look; s3d::motion_blur=blur; s3d::dof_aperture=dof; s3d::temporal=temporal; s3d::sss_on=skin; s3d::gi_on=gi; s3d::ssgi_on=ssgi; s3d::ssr_on=ssr;
 }
 fn slider(x f32,sy f32,width f32,k int) {
    let n=dial(k); let thumb=x+(n+1.0)*0.5*width;
@@ -375,6 +395,15 @@ fn controls(x f32,y f32,width f32,small bool) {
   if !hair {
    if choice>0 { slider(x,dy+97.0,width,15); slider(x,dy+157.0,width,16); }
    else { text(x,dy+101.0,11.0,"Choose a new iris to tune pupil size.",muted); }
+   let row=dy+203.0;
+   text(x,row,11.0,"Expression preview",muted);
+   for name,i in ["Natural","Smile","Focus","Surprise"] {
+    if button(x+i as f32*(cw+4.0),row+21.0,cw,33.0,name,mood==i) { mood=i; freeze=false; }
+   }
+   if button(x,row+59.0,third,37.0,"Blink") { wink=faceTime; freeze=false; }
+   if button(x+third+4.0,row+59.0,third,37.0,"Follow",follow) { follow= !follow; freeze=false; }
+   if button(x+2.0*(third+4.0),row+59.0,third,37.0,if freeze {"Resume"} else {"Pause"},freeze) { freeze= !freeze; }
+   if !small { text(x,row+113.0,11.0,if follow {"Move the pointer over Muse to guide her eyes."} else {"Follow makes Muse look toward the pointer."},muted); }
   }
  }
 }

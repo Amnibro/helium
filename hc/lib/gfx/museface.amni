@@ -1,0 +1,168 @@
+import std;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.linalg;
+import gfx.scene3d;
+import gfx.visage;
+import edit.gait;
+namespace museface;
+let zero=float3 {0.0,0.0,0.0};
+struct Rig { asset int, node int[7], eye int[2], pivot float3[2]=[zero;2] }
+struct State { effort real=0.0, breath real=0.0, smile real=0.0, focus real=0.0, lift real=0.0, horizontal real=0.0, vertical real=0.0, close real=0.0, jaw real=0.0, pupil real=0.0 }
+var rigs Rig[>..]=[];
+fn slot(asset int) int { for rig,k in rigs { if rig.asset==asset { return k; } } -1 }
+fn pulse(p real,a real,b real) real { let u=clamp((p-a)/(b-a),0.0,1.0); u*u*(3.0-2.0*u) }
+fn blink(p real) real { pulse(p,0.0,0.077)*(1.0-pulse(p,0.103,0.251)) }
+fn eyelids(id int,t real,effort real) real {
+ let span=8.9+gait::whim(id,27); let p=t+1.37+gait::whim(id,28)*span; let c=p-floor(p/span)*span;
+ let middle=c-2.73-gait::whim(id,29)*1.17;
+ let extra=if effort>0.47 {0.83*blink(middle-0.31)} else {0.0};
+ max(max(blink(c),blink(middle)),max(extra,blink(c-5.79-gait::whim(id,30)*1.17)))
+}
+fn delta(start int,count int,k int,i int,d float3,n float3=zero) {
+ let o=(start+count*k+i)*gltf::MORPH_FLOATS;
+ gltf::morphs[o]=d.x; gltf::morphs[o+1]=d.y; gltf::morphs[o+2]=d.z;
+ gltf::morphs[o+4]=n.x; gltf::morphs[o+5]=n.y; gltf::morphs[o+6]=n.z;
+}
+fn targets(index int,k int) {
+ let pr=gltf::prims[index]; let count=[5,1,3,1,3,3,3][k]; let n=pr.vcount;
+ if pr.targets>0 { return; }
+ let start=gltf::morphs.len/gltf::MORPH_FLOATS;
+ gltf::morphs.resize((start+n*count)*gltf::MORPH_FLOATS,0.0); gltf::prims[index].mfirst=start; gltf::prims[index].targets=count;
+ for i in n {
+  let u=(pr.vfirst+i)*gltf::VERTEX_FLOATS; let px=gltf::verts[u]; let x=abs(px); let y=gltf::verts[u+1]; let z=gltf::verts[u+2]; let sign=if px<0.0 {-1.0 as f32} else {1.0 as f32};
+  if y<1.55 || y>1.771 || z<0.057 { continue; }
+  let dx=x-0.031; let dy=y-1.703;
+  if k==1 || k==3 {
+   let r=sqrt((dx*dx+dy*dy) as real) as f32;
+   let strength=0.39*visage::ease(0.0073,0.003,r)*visage::ease(0.111,0.119,z);
+   delta(start,n,0,i,float3 {sign*dx*strength,dy*strength,-r*r*strength*59.0}); continue;
+  }
+  if k==5 {
+   let root=(pr.vfirst+i/24*24)*gltf::VERTEX_FLOATS;
+   let top=(i/24)%390<300; let local=abs(gltf::verts[root])-0.031;
+   let anchor=gltf::verts[root+1]; let tip=y-anchor; let reach=z-gltf::verts[root+2];
+   let seam=1.7003+10.7*local*local;
+   let curl=visage::ease(0.017,0.005,abs(local));
+   let fall=if top {seam-anchor-0.71*tip-(0.43+0.57*curl)*reach} else {seam-anchor-0.00071};
+   delta(start,n,0,i,float3 {0.0,fall,if top {0.0011+0.57*tip-0.31*reach} else {0.00037}});
+   let curve=visage::ease(0.017,0.003,abs(local));
+   delta(start,n,1,i,float3 {0.0,if top {-0.0011*curve} else {0.0019*curve},0.00033});
+   delta(start,n,2,i,float3 {0.0,if top {0.0021*curve} else {-0.00053*curve},0.0});
+   continue;
+  }
+  let upper=visage::ease(1.701,1.705,y); let distance=abs(dx);
+  let arch=visage::ease(0.031,0.013,distance)*visage::ease(0.019,0.005,abs(y-1.725))*visage::ease(0.089,0.111,z);
+  let brow=if k==6 {1.0 as f32} else {arch};
+  let inner=visage::ease(0.049,0.015,x);
+  let frown=float3 {-sign*0.0031*inner,-0.0053*inner+0.0007,0.0011}*brow;
+  let raise=float3 {0.0,0.0057+0.0011*sign,-0.0007}*brow;
+  if k==6 {
+   delta(start,n,0,i,raise*0.19); delta(start,n,1,i,frown); delta(start,n,2,i,raise); continue;
+  }
+  let zone=visage::ease(0.021,0.011,distance)*visage::ease(0.019,0.007,abs(dy))*visage::ease(0.099,0.117,z);
+  let globe=visage::ease(0.017,0.003,distance);
+  let wet=k==2 || k==4;
+  let amount=if wet {visage::ease(0.025,0.009,distance)} else {zone};
+  let seal=1.7013+0.0013*(1.0-globe);
+  let travel=clamp(seal-y,-0.0077,0.0021);
+  let advance=max(0.0,0.1241-z-57.0*dx*dx)*0.97;
+  let lid=float3 {0.0,travel,advance}*amount;
+  let narrow=float3 {0.0,0.0019-0.0031*upper,0.00057}*amount;
+  let widen=float3 {0.0,0.0023*upper-0.00053,-0.00037}*amount;
+  let normal=float3 {0.0,0.27*upper-0.071,0.13}*amount;
+  delta(start,n,0,i,lid,normal);
+  if k!=0 { delta(start,n,1,i,narrow); delta(start,n,2,i,widen); continue; }
+  let front=visage::ease(0.071,0.119,z);
+  let cheek=visage::ease(0.035,0.009,abs(x-0.043))*visage::ease(0.037,0.009,abs(y-1.671))*front;
+  let lips=visage::ease(0.043,0.021,x)*visage::ease(0.021,0.005,abs(y-1.635))*front;
+  let edge=visage::ease(0.003,0.023,x)*lips;
+  let grin=float3 {sign*(0.0043*edge+0.0017*cheek),0.0057*edge+0.0019*lips+0.0043*cheek,0.0027*cheek-0.0019*edge};
+  delta(start,n,1,i,grin+raise*0.19,float3 {0.071*sign*edge,-0.11*cheek,0.0});
+  delta(start,n,2,i,frown+narrow);
+  delta(start,n,3,i,raise+widen);
+  let lower=visage::ease(1.637,1.633,y); let jaw=visage::ease(1.647,1.619,y)*visage::ease(0.071,0.019,x)*front;
+  let center=visage::ease(0.027,0.005,x)*lips;
+  delta(start,n,4,i,float3 {-0.0017*sign*edge,center*(0.0009-0.0031*lower)-0.0037*jaw,0.0017*center-0.0021*jaw},float3 {0.0,-0.09*jaw,0.0});
+ }
+}
+fn fibers(a int) int {
+ let node=gltf::find_node(a,"Mahogany ponytail"); if node<0 || gltf::nodes[node].mesh<0 { return -1; }
+ let index=gltf::meshes[gltf::nodes[node].mesh].prims.first; let pr=gltf::prims[index]; let n=pr.vcount;
+ if n!=183680 || pr.icount!=531360 { return -1; }
+ if pr.targets==2 { return node; }
+ if pr.targets>0 { return -1; }
+ let first=gltf::morphs.len/gltf::MORPH_FLOATS;
+ gltf::morphs.resize((first+2*n)*gltf::MORPH_FLOATS,0.0); gltf::prims[index].mfirst=first; gltf::prims[index].targets=2;
+ for g in n/56 {
+  let lock=gait::whim(g/11,93); let angle=6.283185307179586*lock+0.53*(gait::whim(g,57)-0.5);
+  let loose=if g%17==0 {1.0} else {0.23+0.43*gait::whim(g,95)};
+  for j in 19 {
+   let u=(j+1) as real/19.0; let spread=loose*u*u; let phase=angle+u*3.17;
+   let a0=float3 {(0.023*spread*cos(phase)) as f32,(0.011*spread*sin(angle)) as f32,(0.027*spread*sin(phase)) as f32};
+   let a1=float3 {(-0.021*spread*sin(phase)) as f32,(0.007*spread*cos(angle)) as f32,(0.021*spread*cos(phase)) as f32};
+   for w in 2 { let i=g*56+(j+9)*2+w; delta(first,n,0,i,a0); delta(first,n,1,i,a1); }
+  }
+ }
+ node
+}
+fn bind(a int) {
+ if slot(a)>=0 { return; }
+ var rig=Rig {asset:a,..};
+ for name,k in ["eye_l","eye_r"] { rig.eye[k]=gltf::find_node(a,name); if rig.eye[k]<0 { return; } }
+ for name,k in ["Complexion","Left iris","Left lid","Right iris","Right lid","Lashes","Brows"] {
+  let node=gltf::find_node(a,name); if node<0 || gltf::nodes[node].mesh!=gltf::assets[a].meshes.first+k { return; }
+  rig.node[k]=node;
+ }
+ for node,k in rig.node {
+  let index=gltf::meshes[gltf::nodes[node].mesh].prims.first;
+  targets(index,k);
+  if k==1 || k==3 {
+   let mat=gltf::prims[index].material;
+   let m .= gltf::materials[mat]; m.ext=false; m.shading=2; m.shade_a=gltf::shade_preset(2,0); m.shade_b=float4 {0.0,0.0,1.37,0.073}; m.shade_c=float4 {0.137,0.0013,0.37,0.37}; m.roughness=0.39;
+  }
+ }
+ rigs.push(rig);
+}
+fn aim(a int,look const visage::Look&) {
+ let r=slot(a); if r<0 { return; }
+ for node,k in rigs[r].eye {
+  let p=float3 {if k==0 {0.031 as f32} else {-0.031 as f32},1.703,0.1057};
+  rigs[r].pivot[k]=visage::sculpt(p,look)-p;
+ }
+}
+fn drive(item int,a int,id int,s State&,t real,dt real,speed real,turn real,x real=0.0,y real=0.0,mood int=0,manual real=0.0,speaking bool=false,light real=0.0) {
+ let index=slot(a); if index<0 { return; } let rig=rigs[index];
+ let h=clamp(dt,0.0,0.073); let energy=pulse(speed,0.37,4.1);
+ s.effort+=(energy-s.effort)*(1.0-exp(-h*(if energy>s.effort {1.97} else {0.51})));
+ let e=s.effort; s.breath+=h*(0.217+0.57*e); s.breath-=floor(s.breath);
+ let intake=0.5-0.5*cos(s.breath*6.283185307179586);
+ let mix=1.0-exp(-h*9.7);
+ let smile=if mood==1 {0.93} else if mood==0 {0.079+0.057*sin(t*1.37)} else {0.0};
+ let focus=if mood==2 {0.93} else {e*0.47+abs(turn)*0.011};
+ let lift=if mood==3 {0.93} else {0.039+0.031*sin(t*1.1)};
+ s.smile+=(smile-s.smile)*mix; s.focus+=(focus-s.focus)*mix; s.lift+=(lift-s.lift)*mix;
+ let word=if speaking {0.27+0.21*sin(t*21.7)+0.11*sin(t*33.7)} else {0.0};
+ s.jaw+=(clamp(word+e*(0.37+intake*0.57)+s.lift*0.33+0.037*intake,0.0,1.0)-s.jaw)*(1.0-exp(-h*21.0));
+ s.close=max(eyelids(id,t,e),manual);
+ let clock=t*0.79+gait::whim(id,37); let j=floor(clock) as int; let f=pulse(clock-floor(clock),0.0,0.057);
+ let look=(gait::whim(id,j+9)*(1.0-f)+gait::whim(id,j+10)*f-0.5)*(0.19-0.093*e);
+ let drift=(gait::whim(id,j+51)*(1.0-f)+gait::whim(id,j+52)*f-0.5)*0.097;
+ let track=1.0-exp(-h*37.0);
+ s.horizontal+=(clamp(x+look-turn*0.009,-0.31,0.31)-s.horizontal)*track;
+ s.vertical+=(clamp(y+drift-0.031*e-0.039*s.close,-0.19,0.19)-s.vertical)*track;
+ s.pupil+=((light+0.13*e+0.053*sin(t*1.7))-s.pupil)*(1.0-exp(-3.1*h));
+ for node,k in rig.eye {
+  let q=linalg::qmul(linalg::qaxis(float3 {0.0,1.0,0.0},s.horizontal as f32),linalg::qaxis(float3 {1.0,0.0,0.0},(-s.vertical) as f32));
+  let offset=rig.pivot[k];
+  s3d::set_node(item,node,gltf::nodes[node].t+offset-linalg::qrotate(q,offset),q,float3 {1.0,1.0,1.0});
+ }
+ let shut=s.close as f32; let tension=(s.focus+s.smile*0.47) as f32; let narrow=tension*(1.0-shut); let liftEye=(clamp(s.lift+s.vertical*2.1,0.0,1.0)*(1.0-s.close)) as f32;
+ for node,k in rig.node {
+  if k==0 { for w,i in [shut,s.smile as f32,narrow,liftEye,s.jaw as f32] { s3d::set_weight(item,node,i,w); } }
+  else if k==1 || k==3 { s3d::set_weight(item,node,0,s.pupil as f32); }
+  else if k==6 { for w,i in [s.smile as f32,tension,s.lift as f32] { s3d::set_weight(item,node,i,w); } }
+  else { for w,i in [shut,narrow,liftEye] { s3d::set_weight(item,node,i,w); } }
+ }
+}
