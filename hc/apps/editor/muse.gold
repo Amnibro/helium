@@ -6,15 +6,18 @@ import os;
 import math;
 import json;
 import gfx;
+import gfx.codec_png;
 import gfx.hair;
 import gfx.gltf;
 import gfx.linalg;
 let origin=float3 {0.0,0.0,0.0};
 var doc=json::Doc {};
 var src byte[>..]=[]; var root=0;
-var jaw=1.0 as f32; var cheek=1.0 as f32; var depth=1.0 as f32; var height=1.0 as f32; var nose=0.0 as f32;
+var jaw=0.0 as f32; var cheek=0.0 as f32; var depth=0.0 as f32; var height=0.0 as f32; var nose=0.0 as f32;
+var base byte[>..]=[]; var neutral=true;
+fn point(data const byte[:],i int) float3 { float3 {hair::f32_at(data,i),hair::f32_at(data,i+4),hair::f32_at(data,i+8)} }
 fn ramp(a real,b real,x real) real { let t=clamp((x-a)/(b-a),0.0,1.0); t*t*(3.0-2.0*t) }
-fn dial(key const byte[:],fallback real=1.0) f32 { clamp(gltf::num(doc,root,key,fallback),-1.0,2.0) as f32 }
+fn dial(key const byte[:],fallback real=0.0) f32 { clamp(gltf::num(doc,root,key,fallback),-1.0,2.0) as f32 }
 fn adjust(p float3) float3 {
  let face=ramp(1.53,1.617,p.y as real) as f32;
  let nape=ramp(0.007,-0.087,p.z as real) as f32;
@@ -22,7 +25,7 @@ fn adjust(p float3) float3 {
  let chin=(ramp(1.71,1.59,p.y as real)*ramp(0.037,0.11,p.z as real)) as f32;
  let front=ramp(0.073,0.15,p.z as real) as f32;
  let tip=(ramp(0.127,0.153,p.z as real)*ramp(0.039,0.0,abs(p.y as real-1.703))) as f32;
- p+float3 {p.x*(0.023*cheek+0.023*chin*jaw),0.01*chin*jaw-(0.009*high+(p.y-1.697)*0.027)*height,nape*(0.013+0.005*high)*depth-front*0.005-chin*0.004*jaw-tip*0.003*nose}*face
+ p+float3 {p.x*(0.023*cheek+0.023*chin*jaw),0.01*chin*jaw-(0.009*high+(p.y-1.697)*0.027)*height,nape*(0.013+0.005*high)*depth-front*0.005*depth-chin*0.004*jaw-tip*0.003*nose}*face
 }
 fn group(n int,key const byte[:],i int) int {
  let list=gltf::get(doc,n,key); assert(list>=0 && i>=0 && i<doc.nodes[list].count); json::element(doc,list,i)
@@ -47,66 +50,76 @@ fn put(i int,p float3) {
  var f=[p.x,p.y,p.z]; let bytes=bytes_of(f);
  for j in 12 { src[i+j]=bytes[j]; }
 }
-fn bind_pose(a int) float3 {
- let first=gltf::assets[a].nodes.first; var world=[origin;84]; var shift=origin;
+fn bind_pose() float3 {
  let skin=group(root,"skins",0); let inv=group(root,"accessors",gltf::whole(doc,skin,"inverseBindMatrices",-1));
- assert(gltf::whole(doc,inv,"count",0)==83); let base=buffer(inv,64);
- for i in 1..84 {
-  let n=gltf::nodes[first+i]; let parent=world[n.parent-first]; world[i]=parent+n.t;
-  if i==54 || i==55 || i>=80 {
-   if i==80 { shift=adjust(world[i])-world[i]; }
-   let p=if i<80 {adjust(world[i])} else {world[i]+shift};
-   if i<=80 { member(group(root,"nodes",i),"translation",p-parent); }
-   put(base+(i-1)*64+48,origin-p);
-  }
+ assert(gltf::whole(doc,inv,"count",0)==83); let start=buffer(inv,64);
+ let head=origin-point(src[..],start+22*64+48); let tie=point(base[..],24); let shift=adjust(tie)-tie;
+ for i,j in [54,55,80,81,82,83] {
+  let original=point(base[..],j*12); let p=if i<80 {adjust(original)} else {original+shift};
+  if i<=80 { member(group(root,"nodes",i),"translation",p-head); }
+  put(start+(i-1)*64+48,origin-p);
  }
  shift
 }
-fn sculpt(a int,k int,shift float3) {
- let p=gltf::prims[gltf::meshes[gltf::assets[a].meshes.first+k].prims.first];
+fn sculpt(k int,shift float3,first int) int {
  let pos=attribute(k,"POSITION"); let norm=attribute(k,"NORMAL"); let count=gltf::whole(doc,pos,"count",0);
- assert(count>=p.vcount && gltf::whole(doc,norm,"count",0)==count);
+ assert(count==[55784,6887,441,6887,441,18720,22560,65472,183680,319][k] && gltf::whole(doc,norm,"count",0)==count);
  let start=buffer(pos,12); let normals=buffer(norm,12); var low=float3 {9.0,9.0,9.0}; var high=origin-low;
+ let bones=group(root,"bufferViews",gltf::whole(doc,attribute(k,"JOINTS_0"),"bufferView",-1));
+ let ids=28+hair::u32_at(src[..],12)+gltf::whole(doc,bones,"byteOffset",0); let weights=buffer(attribute(k,"WEIGHTS_0"),16);
  for i in count {
-  let offset=start+i*12; var b=float3 {hair::f32_at(src[..],offset),hair::f32_at(src[..],offset+4),hair::f32_at(src[..],offset+8)};
-  if i<p.vcount {
-   let off=(p.vfirst+i)*gltf::VERTEX_FLOATS; let v=gltf::verts[off..off+gltf::VERTEX_FLOATS];
-   let q=float3 {v[0],v[1],v[2]}; var normal=float3 {v[3],v[4],v[5]}; var tail=0.0 as f32;
-   for j in 4 { if v[18+j]>=79.0 { tail+=v[22+j]; } }
+  let offset=start+i*12; let q=point(base[..],first+i*24); var b=q; var normal=point(base[..],first+i*24+12);
+  if !neutral && (q.y>1.53 || k==8) {
+   var tail=0.0 as f32;
+   if k==8 { for j in 4 { if src[ids+i*4+j]>=79 { tail+=hair::f32_at(src[..],weights+i*16+j*4); } } }
    b=linalg::mix3(adjust(q),q+shift,tail);
-   if q.y>1.53 && tail<1.0 {
+   if tail<1.0 {
     let e=0.0007 as f32;
     let x=linalg::mix3(adjust(q+float3 {e,0.0,0.0}),q+shift+float3 {e,0.0,0.0},tail)-b;
     let y=linalg::mix3(adjust(q+float3 {0.0,e,0.0}),q+shift+float3 {0.0,e,0.0},tail)-b;
     let z=linalg::mix3(adjust(q+float3 {0.0,0.0,e}),q+shift+float3 {0.0,0.0,e},tail)-b;
     normal=linalg::unit3((cross(y,z)*normal.x+cross(z,x)*normal.y+cross(x,y)*normal.z)*1000000.0);
    }
-   put(offset,b); put(normals+i*12,normal);
   }
+  put(offset,b); put(normals+i*12,normal);
   low=float3 {min(low.x,b.x),min(low.y,b.y),min(low.z,b.z)}; high=float3 {max(high.x,b.x),max(high.y,b.y),max(high.z,b.z)};
  }
- member(pos,"min",low); member(pos,"max",high);
+ member(pos,"min",low); member(pos,"max",high); first+count*24
 }
-fn export_look(a int,path const byte[:],dest const byte[:],red bool) {
+fn export_look(path const byte[:],dest const byte[:],pattern bool) {
  doc=json::Doc {}; src.clear(); assert(read_file(path,src) && hair::u32_at(src[..],0)==0x46546c67);
  let n=hair::u32_at(src[..],12); let top,err=json::parse(src[20..20+n],doc); assert(top>=0 && err.len==0); root=top;
- let shift=bind_pose(a); for k in 2 { sculpt(a,k,shift); }
- if red {
-  let mat=group(root,"materials",4); let pbr=gltf::get(doc,mat,"pbrMetallicRoughness");
-  let rough=json::new_num(doc,0.55); let _v=json::put_member(doc,pbr,"roughnessFactor",rough);
-  let both=json::new_bool(doc,true); let _w=json::put_member(doc,mat,"doubleSided",both);
+ if pattern {
+  for k in 10 {
+   for key in ["POSITION","NORMAL"] {
+    let acc=attribute(k,key); let start=buffer(acc,12); let n=gltf::whole(doc,acc,"count",0)*12;
+    for i in n { src[start+i]=0; }
+   }
+  }
+  assert(write_file_atomic(dest,src[..])); return;
  }
+ let shift=bind_pose(); var first=72; for k in 10 { first=sculpt(k,shift,first); } assert(first==base.len);
  var js byte[>..]=[]; let _n=json::format_node(js,doc,root);
  while js.len%4!=0 { js.push(32); }
  var out byte[>..]=[]; for v in [0x46546c67,2,src.len+js.len-n,js.len,0x4e4f534a] { hair::put_i32(out,v); }
- out.append(js[..]); out.append(src[20+n..]); assert(write_file(dest,out[..])); print("Built ",dest," ",out.len," bytes");
+ out.append(js[..]); out.append(src[20+n..]); assert(write_file_atomic(dest,out[..])); print("Built ",dest," ",out.len," bytes");
 }
 fn main() {
  let argv=args(); if argv.len!=4 { print("Muse KIT PRESET.json OUTPUT_DIRECTORY"); exit(1); }
+ if argv[2]=="--patterns" {
+  for name in ["satin","azure"] { export_look(str(argv[1],"/",name,".glb"),str(argv[3],"/",name,".fit"),true); }
+  return;
+ }
  var config byte[>..]=[]; assert(read_file(argv[2],config)); let preset,err=json::parse(config[..],doc); assert(preset>=0 && err.len==0); root=preset;
+ let source,ok=json::as_string(doc,gltf::get(doc,root,"source"));
+ if !ok || source!="Figura Muse" { print("Use a Figura Muse preset. The original Muse.json resets all five controls."); exit(1); }
  jaw=dial("chin"); cheek=dial("width"); depth=dial("depth"); height=dial("height"); nose=dial("nose",0.0);
- let original=str(argv[1],"/courier.glb"); let a=gltf::load(original[..]); assert(a>=0 && gltf::assets[a].animations.count==7 && gltf::find_node(a,"hair_0_0")==gltf::assets[a].nodes.first+80);
- export_look(a,str(argv[1],"/satin.glb"),str(argv[3],"/satin.glb"),true);
- export_look(a,original[..],str(argv[3],"/azure.glb"),false);
+ neutral=jaw==0.0 && cheek==0.0 && depth==0.0 && height==0.0 && nose==0.0;
+ if !read_file(str(argv[1],"/figura.bin"),base) || base.len!=8668656 || codec_png::crc32(base[..])!=3922027603 { print("Original Figura Muse source is missing or changed. Restore kit/figura.bin from the Muse kit."); exit(1); }
+ for name in ["satin","azure"] {
+  let template=str(argv[1],"/",name,".fit"); let fallback=str(argv[1],"/",name,".glb");
+  let path=if file_exists(template[..]) {template[..]} else {fallback[..]};
+  export_look(path,str(argv[3],"/",name,".glb"),false);
+ }
 }
 ```

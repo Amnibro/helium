@@ -6,6 +6,7 @@ import os;
 import math;
 import gfx;
 import gfx.gltf;
+import gfx.codec_png;
 import gfx.linalg;
 import gfx.motion;
 import gfx.scene3d;
@@ -29,7 +30,7 @@ fn envelope(hem gltf::Primitive,pts const float3[:],p float3) f32 {
  gap
 }
 fn clearance(a int) {
- let k=s3d::add(a); drape::bind(a); let shoes=mesh(a,2); let hem=mesh(a,4); let clip=gltf::assets[a].animations.first+2;
+ let k=s3d::add(a); drape::bind(a); let shoes=mesh(a,10); let hem=mesh(a,12); let clip=gltf::assets[a].animations.first+2;
  let dt=1.0/60.0; let span=gltf::animations[clip].duration as real; let last=round(span*60.0) as int;
  var pts float3[>..]=[]; pts.resize(hem.vcount,drape::zero); var worst=1.0 as f32; var samples=0;
  for i in last*3 {
@@ -59,25 +60,21 @@ fn main() {
  let argv=args(); assert(argv.len==2);
  let base=gltf::load(str(argv[1],"/courier.glb")); let red=gltf::load(str(argv[1],"/satin.glb")); let blue=gltf::load(str(argv[1],"/azure.glb"));
  assert(base>=0 && red>=0 && blue>=0);
- var deep=0.0 as f32; var chin=0.0 as f32; var crown=0.0 as f32; var head=0;
- for k in 2 {
-  let old=mesh(base,k); let lace=mesh(red,k); let silk=mesh(blue,k);
-  assert(old.vcount==silk.vcount && lace.vcount>=old.vcount);
-  for i in old.vcount {
-   let a=(old.vfirst+i)*gltf::VERTEX_FLOATS; let b=(lace.vfirst+i)*gltf::VERTEX_FLOATS; let c=(silk.vfirst+i)*gltf::VERTEX_FLOATS;
-   for j in 6 { assert(gltf::verts[b+j]==gltf::verts[c+j]); }
-   let y=gltf::verts[a+1]; let z=gltf::verts[a+2]; let lift=gltf::verts[b+1]-y;
-   if k==0 && y<1.53 { for j in 3 { assert(gltf::verts[a+j]==gltf::verts[b+j]); } }
-   if y>1.55 {
-    head++;
-    if z<0.0 { deep=max(deep,gltf::verts[b+2]-z); }
-    if y<1.67 && z>0.073 { chin=max(chin,lift); }
-    if y>1.77 { crown=max(crown,-lift); }
-   }
+ var source byte[>..]=[]; assert(read_file(str(argv[1],"/figura.bin"),source)); assert(codec_png::crc32(source[..])==3922027603);
+ var pose f32[>..]=[]; gfx::append_as(source[..],pose); var first=18; var head=0;
+ for name,k in ["Complexion","Left iris","Left lid","Right iris","Right lid","Lashes","Brows","Fine hair","Mahogany ponytail","Satin tie"] {
+  let lace=mesh(red,k); let silk=mesh(blue,k);
+  assert(lace.vcount==silk.vcount && gltf::text_of(gltf::materials[lace.material].name)==name && gltf::text_of(gltf::materials[silk.material].name)==name);
+  for i in lace.vcount {
+   let b=(lace.vfirst+i)*gltf::VERTEX_FLOATS; let c=(silk.vfirst+i)*gltf::VERTEX_FLOATS;
+   for j in 6 { assert(gltf::verts[b+j]==pose[first+j] && gltf::verts[c+j]==pose[first+j]); }
+   if k==0 && pose[first+1]>1.573 { head++; assert(gltf::verts[b+18]==22.0 && gltf::verts[b+22]==1.0); }
+   first+=6;
   }
+  print("PASS Figura source ",name," vertices ",lace.vcount);
  }
- print("Shared upper vertices ",head," rear reduction ",deep," chin lift ",chin," crown reduction ",crown);
- assert(head>700 && deep>0.007 && deep<0.027 && chin>0.005 && chin<0.019 && crown>0.003 && crown<0.017);
+ assert(first==pose.len && head>700 && mesh(base,0).vcount!=mesh(red,0).vcount);
+ print("Figura face and scalp vertices above the neck ",head);
  for name in ["head","hair_0_0","eye_l","eye_r","hair_0_3"] {
   let a=gltf::find_node(red,name); let b=gltf::find_node(blue,name); assert(a>=0 && b>=0 && linalg::length3(gltf::nodes[a].t-gltf::nodes[b].t)<0.000001);
  }
@@ -86,6 +83,6 @@ fn main() {
   for a in [red,blue] { let m=gltf::animations[gltf::assets[a].animations.first+k]; assert(gltf::text_of(m.name)==gltf::text_of(clip.name) && m.duration==clip.duration); }
  }
  clearance(red);
- print("PASS both outfits share the head, ponytail, eyes and all seven animation timings");
+ print("PASS both outfits match Figura Muse and all seven Sunward clip timings");
 }
 ```
