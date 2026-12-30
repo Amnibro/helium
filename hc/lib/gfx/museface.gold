@@ -6,12 +6,13 @@ import std;
 import math;
 import gfx;
 import gfx.gltf;
+import gfx.hair;
 import gfx.linalg;
 import gfx.scene3d;
 import gfx.visage;
 import edit.gait;
 let zero=float3 {0.0,0.0,0.0};
-struct Rig { asset int, node int[7], eye int[2], pivot float3[2]=[zero;2] }
+struct Rig { asset int, groom int= -1, node int[7], eye int[2], pivot float3[2]=[zero;2] }
 struct State { effort real=0.0, breath real=0.0, smile real=0.0, focus real=0.0, lift real=0.0, horizontal real=0.0, vertical real=0.0, close real=0.0, jaw real=0.0, pupil real=0.0 }
 var rigs Rig[>..]=[];
 fn slot(asset int) int { for rig,k in rigs { if rig.asset==asset { return k; } } -1 }
@@ -110,6 +111,57 @@ fn fibers(a int) int {
  }
  node
 }
+fn comb(a int,item int) int {
+ let node=gltf::find_node(a,"Mahogany ponytail"); let head=gltf::find_node(a,"head");
+ if node<0 || head<0 || gltf::nodes[node].skin<0 || !gfx::has_compute() { return -1; }
+ let index=hair::card_prim(node); if index<0 { return -1; }
+ let p=gltf::prims[index]; let skin=gltf::nodes[node].skin;
+ if p.material<0 || p.vcount<56 || p.vcount%56!=0 || p.icount!=p.vcount/56*162 { return -1; }
+ var bones int[>..]=[]; hair::card_bones(skin,hair::skin_joint(skin,head),p.vfirst,p.vcount,bones);
+ if bones.len==0 { return -1; }
+ var pts float3[>..]=[]; var axes float3[>..]=[]; var data byte[>..]=[]; var fl f32[>..]=[]; var rows i32[>..]=[];
+ let hop=if p.vcount==183680 {4} else {1}; let n=p.vcount/56/hop;
+ for i in n {
+  let vf=p.vfirst+i*hop*56; let axis=hair::ccen(vf,3)-float3 {0.0,1.71,0.031};
+  axes.push(linalg::unit3(axis));
+  let body=0.0013+gait::whim(i,57)*0.0037;
+  for k in 28 {
+   let point=hair::ccen(vf,k);
+   let skinning=visage::ease(0.0,2.0,k as f32)*visage::ease(11.0,5.0,k as f32);
+   let normal=linalg::unit3(point-float3 {0.0,1.71,0.031});
+   pts.push(point+normal*(skinning*body as f32));
+  }
+ }
+ hair::strand_out(pts[..],axes[..],hair::Style {width:0.0033,..},28,fl,rows);
+ data.append("HMG3"); hair::put_i32(data,n); hair::put_i32(data,pts.len); hair::put_i32(data,rows.len/4); data.append(bytes_of(fl)); data.append(bytes_of(rows));
+ hair::put_i32(data,bones.len); let first=gltf::skins[skin].joints.first;
+ for j in bones { hair::put_i32(data,gltf::ints[first+j]-gltf::assets[a].nodes.first); }
+ for i in n { for k in 28 { hair::put_skin(data,p.vfirst+i*hop*56,k,bones[..]); } }
+ let g=hair::load(data[..],7); if g<0 { return -1; }
+ hair::follow(g,item,head);
+ hair::grooms[g].look=hair::Look {color:float3 {0.071,0.027,0.013},roughness:0.37,spread:0.37,width:0.000137,slab:0.0037,clump:0.0031,gain:0.31,scatter:0.79,ambient:float3 {0.37,0.31,0.27},falloff:21.0,frizz:0.017,cast:0.0,..};
+ hair::grooms[g].phys=hair::Physics {tip:0.97,root:1.0,bone_tip:0.77,bone_root:0.99,bend:0.93,carry:0.97,damping:0.37,..};
+ g
+}
+fn clear() {
+ for r in rigs { if r.groom>=0 { hair::unload(r.groom); } }
+ rigs.clear();
+}
+fn groom(item int,density int) int {
+ if item<0 || item>=s3d::items.len || density<=0 || s3d::width*s3d::height>2097152 { return -1; }
+ let a=s3d::items[item].asset; let i=slot(a); if i<0 { return -1; }
+ if rigs[i].groom== -1 { let k=comb(a,item); rigs[i].groom=if k<0 {-2} else {k}; }
+ let g=rigs[i].groom; if g<0 { return -1; }
+ let mat=gltf::prims[hair::card_prim(gltf::find_node(a,"Mahogany ponytail"))].material; let c=gltf::materials[mat].base;
+ let gr .= hair::grooms[g]; gr.show=true; gr.item=item; gr.strands=density;
+ gr.look.color=float3 {c.x*1.37,c.y*1.47,c.z*1.57}; gr.look.width=if density>7 {0.000113} else {0.000149};
+ s3d::depth_wanted=true; g
+}
+fn finish(t gfx::Texture,g int,dt real) {
+ if g<0 { s3d::render(t); return; }
+ if s3d::render_begin() { hair::draw(clamp(dt,0.0,0.039) as f32); s3d::render_end(t); }
+ hair::grooms[g].show=false;
+}
 fn bind(a int) {
  if slot(a)>=0 { return; }
  var rig=Rig {asset:a,..};
@@ -121,10 +173,19 @@ fn bind(a int) {
  for node,k in rig.node {
   let index=gltf::meshes[gltf::nodes[node].mesh].prims.first;
   targets(index,k);
+  if k==0 {
+   let m .= gltf::materials[gltf::prims[index].material];
+   if m.shading==1 { m.shade_c.y=0.47; m.shade_c.z=0.17; m.shade_a.w=0.31; }
+  }
   if k==1 || k==3 {
    let mat=gltf::prims[index].material;
    let m .= gltf::materials[mat]; m.ext=false; m.shading=2; m.shade_a=gltf::shade_preset(2,0); m.shade_b=float4 {0.0,0.0,1.37,0.073}; m.shade_c=float4 {0.137,0.0013,0.37,0.37}; m.roughness=0.39;
   }
+ }
+ for name in ["Fine hair","Mahogany ponytail"] {
+  let node=gltf::find_node(a,name); if node<0 || gltf::nodes[node].mesh<0 { continue; }
+  let mat=gltf::prims[gltf::meshes[gltf::nodes[node].mesh].prims.first].material;
+  if mat>=0 { gltf::materials[mat].roughness=0.71; }
  }
  rigs.push(rig);
 }

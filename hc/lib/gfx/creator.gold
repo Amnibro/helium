@@ -7,6 +7,7 @@ import os;
 import math;
 import gfx;
 import gfx.gltf;
+import gfx.motion;
 import gfx.scene3d;
 import gfx.linalg;
 import gfx.sdf_font;
@@ -23,7 +24,7 @@ var models Base[>..]=[]; var raw f32[>..]=[];
 var current=visage::original(); var saved=visage::original(); var last=visage::original();
 var touch=false; var active=false; var who= -1; var path byte[>..]=[]; var failed=false;
 var undo visage::Look[>..]=[]; var redo visage::Look[>..]=[];
-fn reset() { museface::rigs.clear(); stage= -1; models.clear(); raw.clear(); faces.clear(); active=false; who= -1; }
+fn reset() { museface::clear(); stage= -1; models.clear(); raw.clear(); faces.clear(); active=false; who= -1; }
 fn mesh(a int,k int) gltf::Primitive { gltf::prims[gltf::meshes[gltf::assets[a].meshes.first+k].prims.first] }
 fn read3(i int) float3 { float3 {raw[i],raw[i+1],raw[i+2]} }
 fn put(i int,p float3) { gltf::verts[i]=p.x; gltf::verts[i+1]=p.y; gltf::verts[i+2]=p.z; }
@@ -193,8 +194,8 @@ fn draw(t gfx::Texture,width int,height int) {
  if button(cx-99.0,sy,77.0,37.0,"Profile") { yaw=1.37; }
  if button(cx-17.0,sy,77.0,37.0,"Back") { yaw=3.14159; if tab!=3 { zoom=0.73; } }
  if button(cx+71.0,sy,51.0,37.0,"-") { zoom=max(0.53,zoom-0.17); }
- if button(cx+127.0,sy,51.0,37.0,"+") { zoom=min(2.37,zoom+0.17); }
- if mx<vw && my<vh { zoom=clamp(zoom+gfx::mouse_wheel()*0.09,0.53,2.37); }
+ if button(cx+127.0,sy,51.0,37.0,"+") { zoom=min(if tab==3 {3.57} else {2.37},zoom+0.17); }
+ if mx<vw && my<vh { zoom=clamp(zoom+gfx::mouse_wheel()*0.09,0.53,if tab==3 {3.57} else {2.37}); }
  text(19.0,23.0,15.0,"Figura Muse",ink);
  if !small { text(19.0,51.0,10.0,if tab==0 {"Drag a feature   /   Ctrl for fine edits   /   Shift for depth"} else {"Drag to rotate   /   Scroll to zoom"},muted); }
  if tab==0 && button(vw-217.0,15.0,73.0,35.0,"Hints",pins) { pins= !pins; }
@@ -202,7 +203,7 @@ fn draw(t gfx::Texture,width int,height int) {
  let _compare=button(vw-137.0,15.0,119.0,35.0,if compare {"Original"} else {"Hold original"},compare);
  if failed || lost { box(cx-151.0,73.0,302.0,33.0,dark); mid(cx,89.0,11.0,if lost {"Outfit missing from kit"} else {"Could not save Muse.json"},ink); }
  let crown=tab==1 && (current.cut==11 || current.cut==12);
- let span=if tab==3 {(if small {2.51 as f32} else {2.43 as f32})/zoom} else {max(0.417,0.35*vh/vw)/zoom};
+ let span=if tab==3 {((if small {2.51 as f32} else {2.43 as f32})/zoom)*(1.0-0.59*visage::ease(1.37,3.57,zoom))} else {max(0.417,0.35*vh/vw)/zoom};
  let cy=if tab==3 {if zoom>1.07 {min(1.47,0.87+0.57*(zoom-1.07))} else {0.87 as f32}} else if tab==2 {1.703 as f32} else if crown {1.719 as f32} else if zoom<0.83 {1.575 as f32} else {1.677 as f32};
  grabFace(w,h,vw,vh,span,cy,small);
  if (press || gfx::mouse_pressed(3)) && drag<0 && inside(0.0,57.0,vw,sy-57.0) { drag=89; turn=yaw; x0=mx; }
@@ -301,9 +302,10 @@ fn pose(w f32,h f32,vw f32,vh f32,span f32,cy f32) float3 {
  let pivot=float3 {0.0,cy,0.101}; center(cy)-linalg::qrotate(angle(w,h,vw,vh,span),pivot)
 }
 fn scene(t gfx::Texture,w f32,h f32,vw f32,vh f32,span f32,cy f32) {
- let world=s3d::env_now(); let cam=s3d::view; let look=s3d::look; let blur=s3d::motion_blur; let dof=s3d::dof_aperture; let temporal=s3d::temporal; let skin=s3d::sss_on; let gi=s3d::gi_on; let ssr=s3d::ssr_on; let ssgi=s3d::ssgi_on;
+ let world=s3d::env_now(); let cam=s3d::view; let look=s3d::look; let blur=s3d::motion_blur; let dof=s3d::dof_aperture; let temporal=s3d::temporal; let skin=s3d::sss_on; let taps=s3d::sss_taps; let depth=s3d::depth_wanted; let gi=s3d::gi_on; let ssr=s3d::ssr_on; let ssgi=s3d::ssgi_on;
  let key=s3d::add(who); let up=float3 {0.0,1.0,0.0}; let offset=111.0 as f32;
- let running=tab==3; let dz=if running {4.71 as f32} else {1.37 as f32};
+ let running=tab==3; let close=if running {visage::ease(1.0,2.79,zoom)} else {0.0 as f32};
+ let dz=if running {4.71-3.34*visage::ease(1.73,3.57,zoom)} else {1.37 as f32};
  if running {
   if stage<0 { stage=shapes::plane(5.7,shapes::material(float3 {0.047,0.073,0.093},0.0,0.83)); }
   let floorItem=s3d::add(stage); s3d::place(floorItem,linalg::compose(float3 {0.0,offset-0.007,0.0},linalg::quat_identity(),float3 {1.0,1.0,1.0}));
@@ -316,22 +318,30 @@ fn scene(t gfx::Texture,w f32,h f32,vw f32,vh f32,span f32,cy f32) {
   let track=tab==2 && follow; let time=if running {elapsed} else {faceTime};
   museface::drive(key,who,0,expression,time,delta,if running {[0.0,1.34,4.1][pace]} else {0.0},0.0,if track {gazeX} else {0.0},if track {gazeY} else {0.0},if running {0} else {mood},if running {0.0} else {museface::blink(time-wink)},false,[0.0,0.37,-0.21][light]);
  }
- let focus=float3 {(w-vw)*0.5*span/vh,offset+cy-(h-vh)*0.5*span/vh,if running {0.0} else {0.101*cos(yaw as real) as f32}};
+ var face=float3 {0.0,offset+1.703,0.11};
+ if running {
+  let head=gltf::find_node(who,"head");
+  if head>=0 { s3d::pose(key); face=linalg::point(motion::world[head],float3 {0.0,0.029,0.057}); }
+ }
+ let framing=float3 {0.0,offset+cy,if running {0.0} else {0.101*cos(yaw as real) as f32}};
+ let target=framing+(face-framing)*close;
+ let focus=target+float3 {(w-vw)*0.5*span/vh,-(h-vh)*0.5*span/vh,0.0};
  s3d::view=s3d::Camera {eye:focus+float3 {0.0,0.0,dz},target:focus,up:up,fov_y:(2.0*atan((span*h/(2.0*vh*dz)) as real)) as f32,near:0.07,far:if running {10.7} else {3.7}};
- s3d::sky.draw=false; s3d::sky.backdrop_on=true; s3d::sky.backdrop=float3 {0.027,0.037,0.051}; s3d::sky.ambient=0.47; s3d::sky.zenith=float3 {0.55,0.71,0.99}; s3d::sky.horizon=float3 {0.71,0.79,0.87}; s3d::sky.ground=float3 {0.37,0.29,0.27};
- s3d::sun.to_sun=linalg::unit3(float3 {0.73,0.51,0.79}); s3d::sun.rgb=float3 {3.73,3.37,3.11}; s3d::sun.shadows=true; s3d::sun.shadow_far=if running {8.7} else {2.7};
+ s3d::sky.draw=false; s3d::sky.backdrop_on=true; s3d::sky.backdrop=float3 {0.027,0.037,0.051}; s3d::sky.ambient=0.77; s3d::sky.zenith=float3 {0.55,0.71,0.99}; s3d::sky.horizon=float3 {0.71,0.79,0.87}; s3d::sky.ground=float3 {0.37,0.29,0.27};
+ s3d::sun.to_sun=linalg::unit3(float3 {0.49,0.53,0.87}); s3d::sun.rgb=float3 {3.3,2.97,2.75}; s3d::sun.shadows=true; s3d::sun.shadow_far=if running {8.7} else {2.7};
  if light==1 { s3d::sun.to_sun=linalg::unit3(float3 {-0.897,0.17,0.41}); s3d::sun.rgb=float3 {5.1,2.43,1.13}; s3d::sky.backdrop=float3 {0.135,0.057,0.047}; s3d::sky.ambient=0.57; }
  if light==2 { s3d::sun.to_sun=linalg::unit3(float3 {0.31,0.397,0.77}); s3d::sun.rgb=float3 {1.37,2.17,3.7}; s3d::sky.backdrop=float3 {0.027,0.073,0.09}; s3d::sky.ambient=0.57; }
- s3d::look.exposure=1.0; s3d::look.auto_exposure=false; s3d::look.bloom=0.07; s3d::look.ao_radius=0.037; s3d::look.letterbox=0.0; s3d::look.lens_rain=0.0; s3d::look.vignette=0.25; s3d::look.grain=0.0; s3d::look.lut=0.0;
+ s3d::look.exposure=1.0; s3d::look.auto_exposure=false; s3d::look.bloom=0.07; s3d::look.ao_radius=0.037; s3d::look.letterbox=0.0; s3d::look.lens_rain=0.0; s3d::look.vignette=0.25; s3d::look.grain=0.013; s3d::look.sharpen=0.13; s3d::look.contrast=1.031; s3d::look.saturation=1.037; s3d::look.lut=0.0;
  s3d::sea_on=false; s3d::fog_on=false; s3d::wet=0.0; s3d::gi_on=false; s3d::ssgi_on=false; s3d::ssr_on=false; s3d::sss_on=true; s3d::motion_blur=0.0; s3d::dof_aperture=0.0; s3d::temporal=0;
- let rim=float3 {0.0,offset+cy,0.0};
- if !running { s3d::add_rect(rim+float3 {-0.71,0.79,-0.81},rim,up,0.37,1.37,float3 {1.37,1.17,0.97},3.17,false); }
- let portrait=tab==0 || tab==2;
- if portrait {
-  let face=float3 {0.0,offset+1.703,0.11};
-  s3d::add_rect(face+float3 {-0.29,0.19,0.87},face,up,0.127,0.19,float3 {0.491,0.553,0.637},1.71,false);
+ s3d::sss_taps=if span<0.71 {31} else {13};
+ let power=visage::ease(1.97,1.19,span);
+ if power>0.0 {
+ let rim=face-float3 {0.0,0.053,0.11};
+ s3d::add_rect(rim+float3 {-0.71,0.79,-0.81},rim,up,0.37,1.37,float3 {0.91,0.77,0.57}*power,3.17,false);
+ s3d::add_rect(face+float3 {-0.29,0.19,0.87},face,up,0.127,0.19,float3 {0.491,0.553,0.637}*power,1.71,false);
  }
- s3d::render(t); if !running { s3d::lights.pop(); } if portrait { s3d::lights.pop(); } if running || acting { s3d::clear_pose(key); } if running { s3d::items.pop(); } s3d::items.pop(); s3d::env_set(world); s3d::view=cam; s3d::look=look; s3d::motion_blur=blur; s3d::dof_aperture=dof; s3d::temporal=temporal; s3d::sss_on=skin; s3d::gi_on=gi; s3d::ssgi_on=ssgi; s3d::ssr_on=ssr;
+ let groom=if span<1.57 && (compare || current.cut==0) && (running || tab==1 || tab==2) {museface::groom(key,if span<0.81 {9} else {5})} else {-1};
+ museface::finish(t,groom,delta); s3d::depth_wanted=depth; s3d::sss_taps=taps; if power>0.0 { s3d::lights.pop(); s3d::lights.pop(); } if running || acting { s3d::clear_pose(key); } if running { s3d::items.pop(); } s3d::items.pop(); s3d::env_set(world); s3d::view=cam; s3d::look=look; s3d::motion_blur=blur; s3d::dof_aperture=dof; s3d::temporal=temporal; s3d::sss_on=skin; s3d::gi_on=gi; s3d::ssgi_on=ssgi; s3d::ssr_on=ssr;
 }
 fn slider(x f32,sy f32,width f32,k int) {
    let n=dial(k); let thumb=x+(n+1.0)*0.5*width;
@@ -371,7 +381,7 @@ fn controls(x f32,y f32,width f32,small bool) {
   box(x+width*phase as f32-4.0,line-7.0,9.0,17.0,mint);
   text(x,gy+203.0,11.0,"Drag to pause on a pose.",muted);
   if button(x,gy+237.0,half,37.0,"Full body",zoom<=1.01) { zoom=1.0; }
-  if button(x+half+5.0,gy+237.0,half,37.0,"Close up",zoom>1.01) { zoom=1.83; }
+  if button(x+half+5.0,gy+237.0,half,37.0,"Close up",zoom>1.01) { zoom=3.57; }
   if !small { text(x,gy+313.0,11.0,"Switch outfits at the same stride.",muted); }
  } else {
   let hair=tab==1;

@@ -10,6 +10,8 @@ import gfx.sdf_ttf;
 import gfx.gltf;
 import gfx.scene3d;
 import gfx.creator;
+import gfx.museface;
+import gfx.hair;
 import gfx.linalg;
 import edit.gait;
 import edit.drape;
@@ -21,15 +23,38 @@ fn pointer(x int,y int,state int) {
  gfx::MX=x as f32; gfx::MY=y as f32; gfx::BTN=if state>0 {gfx::btn(1)} else {0}; gfx::PBTN=if state==1 {gfx::btn(1)} else {0}; creator::draw(target,w,h); gfx::flush();
 }
 fn click(x int,y int) { pointer(x,y,1); if creator::active { pointer(x,y,0); } }
+fn record(name const byte[:],frame int) { let g=gfx::grab(target); let file=str(name,frame,".rgba"); assert(g.px.len==w*h*4 && !file_exists(file[..]) && write_file(file[..],g.px[..])); }
 fn checksum() u32 { codec_png::crc32(bytes_of(gltf::verts))^codec_png::crc32(bytes_of(gltf::indices)) }
 fn main() {
  let argv=args(); var out byte[>..]=[]; assert((argv.len==2 || argv.len==3) && env("FORGE_LOOK",out) && out.len>0 && !file_exists(out[..]));
- let native=argv.len==3 && argv[2]=="native"; if native { w=1920; h=1080; }
+ let live=argv.len==3 && argv[2]=="realtime"; let detail=live || argv.len==3 && argv[2]=="detail"; let native=detail || argv.len==3 && argv[2]=="native"; let proof=argv.len==3 && argv[2]=="match"; let film=argv.len==3 && argv[2]=="film"; if native || proof || film || (argv.len==3 && argv[2]=="mane") { w=1920; h=1080; }
+ if live { s3d::MSAA=1; }
  assert(gfx::open_headless(w,h)); assert(s3d::init(w,h)); assert(sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf"))); target=gfx::render_target(w,h,gfx::RGBA8);
  for name in ["satin","azure"] { let a=gltf::load(str(argv[1],"/",name,".glb")); assert(a>=0 && creator::attach(a)); }
  if argv.len==3 {
   creator::open(); creator::fixed=1.0/60.0; creator::playhead(3);
-  if argv[2]=="hair" {
+  if proof {
+   pointer(0,0,0); let before=checksum(); let lights=s3d::lights.len;
+   for name,k in ["Gala","Azure"] {
+    creator::change(k); creator::pace=0; creator::elapsed=0.0; creator::phase=0.0;
+    creator::playhead(2); creator::faceTime=0.0; creator::expression=museface::State {};
+    for j in 21 { pointer(0,0,0); }
+    assert(gfx::save_png(target,str(name,"Eyes.png")));
+    creator::playhead(3); creator::zoom=3.57; creator::yaw=0.0; creator::expression=museface::State {};
+    for j in 21 { pointer(0,0,0); }
+    assert(gfx::save_png(target,str(name,"Front.png")));
+    let ri=museface::slot(creator::who); let g=museface::rigs[ri].groom;
+    print(name," asset ",creator::who," skin ",s3d::sss_ran," depth ",s3d::nd_ran," groom ",g," guide count ",if g>=0 {hair::grooms[g].guides} else {0});
+    assert(g>=0 && hair::grooms[g].bones>0 && hair::grooms[g].drawn!=0 && s3d::sss_ran && s3d::nd_ran && !hair::grooms[g].show);
+    creator::pace=2; creator::zoom=2.17; creator::yaw=1.47;
+    for j in 51 { pointer(0,0,0); }
+    assert(gfx::save_png(target,str(name,"Tail.png")));
+    creator::zoom=3.57; creator::yaw=0.19;
+    for j in 37 { pointer(0,0,0); }
+    assert(gfx::save_png(target,str(name,"Move.png")));
+    assert(checksum()==before && lights==s3d::lights.len);
+   }
+  } else if argv[2]=="hair" {
    for suit in 2 {
     creator::change(suit); let a=creator::who; let key=s3d::add(a); let g=gait::rig(a); drape::bind(a); let r=drape::index(a); assert(g>=0 && r>=0);
     var spot=drape::zero; var peak=0.0 as f32; var travel=0.0 as f32; var fall=0.0 as f32; var error=0.0 as f32; var turn=0.0 as f32;
@@ -51,23 +76,24 @@ fn main() {
     s3d::clear_pose(key); s3d::items.pop(); drape::falls.clear();
    }
   } else if argv[2]=="mane" {
-   creator::zoom=1.83; creator::yaw=2.39;
-   for j in 257 {
-    creator::pace=if j<29 || j>=155 {0} else {2};
-    creator::yaw=(2.39-0.91*(0.5-0.5*cos(j as real*3.14159/257.0))) as f32;
-    pointer(0,0,0); assert(gfx::save_png(target,str("Tail",j,".png")));
+   for j in 347 {
+    let arc=visage::ease(31.0,157.0,j as f32);
+    creator::pace=if j<113 || j>=251 {0} else {2};
+    creator::zoom=3.57-1.39*visage::ease(15.0,117.0,j as f32);
+    creator::yaw=1.51*arc+0.91*visage::ease(149.0,331.0,j as f32);
+    pointer(0,0,0); record("Tail",j);
    }
   } else if native {
-   assert(s3d::width==w && s3d::height==h); print("Offscreen ",w,"x",h," fixed simulation step 1/60");
+   assert(s3d::width==w && s3d::height==h); print("Offscreen ",w,"x",h," samples ",s3d::MSAA," fixed simulation step 1/60");
    for name,k in ["Gala","Azure"] {
-    creator::change(k); creator::yaw=0.71;
+    creator::change(k); creator::yaw=if detail {0.0} else {0.71}; if detail { creator::zoom=if k==0 {3.57} else {2.17}; }
     for _j in 57 { pointer(0,0,0); }
-    var peak=0.0; var missed=0; var total=0.0; let frames=371;
+    var peak=0.0; var missed=0; var total=0.0; let frames=if detail {113} else {371};
     for j in frames {
      let start=gfx::time(); creator::yaw+=0.011; pointer(0,0,0); let ms=(gfx::time()-start)*1000.0;
      total+=ms; if ms>1000.0/60.0 { missed+=1; } peak=max(peak,ms);
     }
-    print(name," frames ",frames," average ms ",total/frames as real," peak ms ",peak," over 1/60 s ",missed);
+    print(name," zoom ",creator::zoom," frames ",frames," average ms ",total/frames as real," peak ms ",peak," over 1/60 s ",missed);
    }
   } else if argv[2]=="expressions" || argv[2]=="portrait" {
    let movie=argv[2]=="portrait"; let weights=s3d::weight_ov.len; let bones=s3d::node_ov.len; let neutral=checksum();
@@ -112,12 +138,16 @@ fn main() {
    creator::playhead(1);
    for name,k in visage::cuts { creator::current.cut=k; creator::zoom=if k==11 || k==12 {0.87} else {0.67}; creator::yaw=if k==9 || k==10 || k==12 {3.14159} else {2.37}; pointer(0,0,0); assert(gfx::save_png(target,str("Style",k,".png"))); print(name); }
   } else {
-   let film=argv[2]=="film";
    for name,k in ["Gala","Azure"] {
     creator::change(k); creator::phase=0.0; creator::elapsed=0.0; creator::yaw=0.71;
-    for j in (if film {179} else {25}) {
-     let frame=j-11; if film { creator::yaw=(0.71+2.51*(0.5-0.5*cos((if k==0 {max(0,frame)} else {167-max(0,frame)}) as real*3.14159/167.0))) as f32; }
-     pointer(0,0,0); if frame>=0 && (film || frame==3 || frame==13) { assert(gfx::save_png(target,str(name,frame,".png"))); }
+    for j in (if film {221} else {25}) {
+     let frame=j-11;
+     if film {
+      let u=(if k==0 {max(0,frame)} else {209-max(0,frame)}) as f32;
+      creator::yaw=1.33*visage::ease(21.0,131.0,u)+0.83*visage::ease(131.0,217.0,u);
+      creator::zoom=3.57-2.57*visage::ease(19.0,123.0,u);
+     }
+     pointer(0,0,0); if frame>=0 && film { record(name,frame); } else if frame==3 || frame==13 { assert(gfx::save_png(target,str(name,frame,".png"))); }
     }
    }
   }
