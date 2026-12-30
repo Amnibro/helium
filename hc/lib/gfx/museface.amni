@@ -9,9 +9,10 @@ import gfx.visage;
 import edit.gait;
 namespace museface;
 let zero=float3 {0.0,0.0,0.0};
-struct Rig { asset int, groom int= -1, node int[7], eye int[2], pivot float3[2]=[zero;2] }
+struct Rig { asset int, groom int= -1, refresh bool=false, start int=0, roots int=0, look visage::Look, node int[7], eye int[2], pivot float3[2]=[zero;2] }
 struct State { effort real=0.0, breath real=0.0, smile real=0.0, focus real=0.0, lift real=0.0, horizontal real=0.0, vertical real=0.0, close real=0.0, jaw real=0.0, pupil real=0.0 }
 var rigs Rig[>..]=[];
+var hairline float3[>..]=[];
 fn slot(asset int) int { for rig,k in rigs { if rig.asset==asset { return k; } } -1 }
 fn pulse(p real,a real,b real) real { let u=clamp((p-a)/(b-a),0.0,1.0); u*u*(3.0-2.0*u) }
 fn blink(p real) real { pulse(p,0.0,0.077)*(1.0-pulse(p,0.103,0.251)) }
@@ -108,10 +109,95 @@ fn fibers(a int) int {
  }
  node
 }
-fn comb(a int,item int) int {
+fn fringe(a int,pts float3[>..]&,axes float3[>..]&) {
+ let node=gltf::find_node(a,"Fine hair"); if node<0 { return; }
+ let index=hair::card_prim(node); if index<0 { return; }
+ let pr=gltf::prims[index]; if pr.vcount%24!=0 || pr.icount!=pr.vcount/24*126 { return; }
+ let ri=slot(a); let begin=pts.len;
+ let center=float3 {0.0,1.71,0.027};
+ for i in 273 {
+  let r=(i as real+gait::whim(i,51))/273.0;
+  let sweep=0.057+0.137*sin(4.17*r+0.71); let lean=0.007*gait::whim(i,75);
+  let theta=2.17*(r-0.5); let start=0.831-0.097*theta*theta-0.19*gait::whim(i,9);
+  axes.push(float3 {(sin(theta)*0.71) as f32,(cos(theta)*0.71) as f32,0.71});
+  for j in 28 {
+   let t=j as real/27.0; let phi=start-1.97*t; let u=sin(t*3.1415927);
+   let a=theta+sweep*u+0.17*sin(5.17*t+1.3)*u;
+   let radius=cos(phi)*(1.037-0.11*exp(-23.0*t)+lean);
+   pts.push(center+float3 {(0.079*sin(a)*radius) as f32,(0.103*cos(a)*radius) as f32,(0.105*sin(phi)) as f32});
+  }
+ }
+ for i in rigs[ri].roots {
+  let p=hairline[rigs[ri].start+i];
+  if p.y<1.687 || p.z<0.013 { continue; }
+  let ax=p.x as real/0.079; let ay=(p.y-center.y) as real/0.103; let az=(p.z-center.z) as real/0.103;
+  let side=atan2(ax,ay); let tilt=atan2(az,sqrt(ax*ax+ay*ay));
+  let scale=sqrt(ax*ax+ay*ay+az*az); let root=gait::whim(i,43);
+  let temple=visage::ease(1.11,1.57,abs(side) as f32) as real;
+  let height=0.013+0.029*gait::whim(i,71);
+  let sweep=0.11+0.19*gait::whim(i,19); let flow=sin(side*1.71);
+  let offset=0.11*sin(side*5.13+0.31)+0.057*(gait::whim(i,53)-0.5);
+  let length=tilt+1.39-0.33*gait::whim(i,11);
+  axes.push(linalg::unit3(p-center));
+  for k in 28 {
+   let t=k as real/27.0; let lift=visage::ease(0.0,0.17,t as f32) as real;
+   let phi=tilt-length*t-(root-0.5)*0.093;
+   let bend=sin(t*3.1415927); let roll=sin(t*5.0);
+   let angle=side+(flow*sweep+offset)*roll-0.19*bend*(1.0-0.77*temple)+0.21*side*t*t+0.029*sin(37.0*side+5.71*t)*lift+temple*side*0.017*lift;
+   let puff=height*bend+0.011*sin(side*21.0+3.0*t)*lift;
+   let radius=scale+(1.017-scale)*lift+puff-0.037*(1.0-lift)+0.035*sin(11.0*t)*(1.0-lift)-temple*0.009*lift;
+   let rim=radius*cos(phi);
+   pts.push(center+float3 {(0.079*sin(angle)*rim) as f32,(0.103*cos(angle)*rim) as f32,(0.103*radius*sin(phi)) as f32});
+  }
+ }
+ if !visage::plain(rigs[ri].look) { for k in begin..pts.len { pts[k]=visage::sculpt(pts[k],rigs[ri].look); } }
+}
+var strands f32[>..]=[];
+fn lashPoint(pr gltf::Primitive,v int,weights f32[3]) float3 {
+ let a=pr.vfirst+v; var p=(hair::cpos(a)+hair::cpos(a+1)+hair::cpos(a+2))*(1.0/3.0 as f32);
+ for w,k in weights {
+  let o=(pr.mfirst+pr.vcount*k+v)*gltf::MORPH_FLOATS;
+  p=p+float3 {gltf::morphs[o],gltf::morphs[o+1],gltf::morphs[o+2]}*w;
+ }
+ p
+}
+fn lashGuides(item int,first int,group int,rows i32[>..]&,build bool) int {
+ strands.clear(); var count=0;
+ let a=s3d::items[item].asset; let ri=slot(a);
+ for side in 2 {
+  let node=rigs[ri].node[5+side]; let p=gltf::prims[hair::card_prim(node)];
+  if p.vcount%24!=0 || p.icount!=p.vcount/24*126 || p.targets!=3 { continue; }
+  var w f32[3]=[0.0;3];
+  for o in s3d::weight_ov { if o.item==item && o.node==node && o.k>=0 && o.k<3 { w[o.k]=o.w; } }
+  let steps=if side==0 {5} else {3};
+  for i in p.vcount/24 {
+   let from=first+strands.len/12; let tag=group+count+i;
+   let thickness=if side==0 {77} else {33};
+   for j in steps {
+    let v=i*24+3*(j*7/(steps-1)); let pt=lashPoint(p,v,w);
+    let u=j as f32/(steps-1) as f32; let tangent=hair::cpos(p.vfirst+i*24+21)-hair::cpos(p.vfirst+i*24);
+    let across=if abs(tangent.x)>abs(tangent.y) {float3 {0.0,0.000071,0.0}} else {float3 {0.000071,0.0,0.0}};
+    let at=strands.len; strands.resize(at+12,0.0);
+    strands[at]=pt.x; strands[at+1]=pt.y; strands[at+2]=pt.z; strands[at+3]=0.71;
+    strands[at+4]=across.x; strands[at+5]=across.y; strands[at+7]=u; strands[at+10]=0.0001;
+    if build && j+1<steps { rows.push((from+j) as i32); rows.push(tag as i32); rows.push((1+13*256+(if side==0 && j>1 {43} else {thickness})*65536) as i32); rows.push(0); }
+   }
+  }
+  count+=p.vcount/24;
+ }
+ count
+}
+fn comb(a int,item int,prior int= -1) int {
  let node=gltf::find_node(a,"Mahogany ponytail"); let head=gltf::find_node(a,"head");
  if node<0 || head<0 || gltf::nodes[node].skin<0 || !gfx::has_compute() { return -1; }
- let index=hair::card_prim(node); if index<0 { return -1; }
+ let ms=gltf::assets[a].materials; if ms.count<9 { return -1; }
+ for name,j in ["Lashes","Brows","Fine hair","Mahogany ponytail"] {
+  let id=gltf::find_node(a,name); if id<0 { return -1; }
+  let pi=hair::card_prim(id); if pi<0 { return -1; }
+  let part=gltf::prims[pi];
+  if part.material!=ms.first+5+j || j<3 && (part.vcount<24 || part.vcount%24!=0 || part.icount!=part.vcount/24*126 || j<2 && part.targets!=3) { return -1; }
+ }
+ let index=hair::card_prim(node);
  let p=gltf::prims[index]; let skin=gltf::nodes[node].skin;
  if p.material<0 || p.vcount<56 || p.vcount%56!=0 || p.icount!=p.vcount/56*162 { return -1; }
  var bones int[>..]=[]; hair::card_bones(skin,hair::skin_joint(skin,head),p.vfirst,p.vcount,bones);
@@ -124,40 +210,81 @@ fn comb(a int,item int) int {
   let body=0.0013+gait::whim(i,57)*0.0037;
   for k in 28 {
    let point=hair::ccen(vf,k);
-   let skinning=visage::ease(0.0,2.0,k as f32)*visage::ease(11.0,5.0,k as f32);
+   let skinning=visage::ease(0.0,3.0,k as f32)*visage::ease(11.0,5.0,k as f32);
    let normal=linalg::unit3(point-float3 {0.0,1.71,0.031});
-   pts.push(point+normal*(skinning*body as f32));
+   pts.push(point+normal*(skinning*body as f32-0.023*visage::ease(5.0,0.0,k as f32)));
   }
  }
+ fringe(a,pts,axes);
  hair::strand_out(pts[..],axes[..],hair::Style {width:0.0033,..},28,fl,rows);
- data.append("HMG3"); hair::put_i32(data,n); hair::put_i32(data,pts.len); hair::put_i32(data,rows.len/4); data.append(bytes_of(fl)); data.append(bytes_of(rows));
+ for i in axes.len {
+  for k in 28 {
+   let off=(i*28+k)*12; let width=if i>=n+273 && pts[i*28].y<1.719 {0.51+0.31*visage::ease(0.0,9.0,k as f32)} else if i>=n && i<n+273 {1.79 as f32} else if i>=n {0.71+0.37*visage::ease(0.0,7.0,k as f32)} else {1.0 as f32};
+   for j in 3 { fl[off+4+j]*=width; }
+   if k<27 && i>=n+273 { let edge=visage::ease(0.0,5.0,k as f32); rows[(i*27+k)*4+2]=((3.0+51.0*edge) as i32)*65536; }
+  }
+ }
+ let count=lashGuides(item,pts.len,axes.len,rows,true); fl.append(strands[..]);
+ if prior>=0 {
+  let prev .= hair::grooms[prior]; if prev.points!=fl.len/12 { return prior; }
+  gfx::update_buffer(prev.rest,0,bytes_of(fl)); gfx::update_buffer(prev.tgt,0,bytes_of(fl)); prev.reset=true;
+  return prior;
+ }
+ data.append("HMG3"); hair::put_i32(data,axes.len+count); hair::put_i32(data,fl.len/12); hair::put_i32(data,rows.len/4); data.append(bytes_of(fl)); data.append(bytes_of(rows));
  hair::put_i32(data,bones.len); let first=gltf::skins[skin].joints.first;
  for j in bones { hair::put_i32(data,gltf::ints[first+j]-gltf::assets[a].nodes.first); }
  for i in n { for k in 28 { hair::put_skin(data,p.vfirst+i*hop*56,k,bones[..]); } }
+ data.resize(data.len+(fl.len/12-n*28)*16,0);
  let g=hair::load(data[..],7); if g<0 { return -1; }
  hair::follow(g,item,head);
- hair::grooms[g].look=hair::Look {color:float3 {0.071,0.027,0.013},roughness:0.37,spread:0.37,width:0.000137,slab:0.0037,clump:0.0031,gain:0.31,scatter:0.79,ambient:float3 {0.37,0.31,0.27},falloff:21.0,frizz:0.017,cast:0.0,..};
+ hair::grooms[g].look=hair::Look {color:float3 {0.071,0.027,0.013},roughness:0.37,spread:0.43,width:0.000137,slab:0.0037,clump:0.0031,gain:0.57,scatter:0.81,ambient:float3 {0.97,0.97,0.93},falloff:11.0,frizz:0.017,cast:0.0,..};
  hair::grooms[g].phys=hair::Physics {tip:0.97,root:1.0,bone_tip:0.77,bone_root:0.99,bend:0.93,carry:0.97,damping:0.37,..};
  g
 }
 fn clear() {
  for r in rigs { if r.groom>=0 { hair::unload(r.groom); } }
- rigs.clear();
+ rigs.clear(); hairline.clear();
 }
 fn groom(item int,density int) int {
- if item<0 || item>=s3d::items.len || density<=0 || s3d::width*s3d::height>2097152 { return -1; }
+ if item<0 || item>=s3d::items.len || !s3d::items[item].visible || density<=0 || s3d::width*s3d::height>2097152 { return -1; }
  let a=s3d::items[item].asset; let i=slot(a); if i<0 { return -1; }
- if rigs[i].groom== -1 { let k=comb(a,item); rigs[i].groom=if k<0 {-2} else {k}; }
+ if rigs[i].groom== -1 || rigs[i].refresh && rigs[i].groom>=0 { rigs[i].refresh=false; let k=comb(a,item,rigs[i].groom); rigs[i].groom=if k<0 {-2} else {k}; }
  let g=rigs[i].groom; if g<0 { return -1; }
  let mat=gltf::prims[hair::card_prim(gltf::find_node(a,"Mahogany ponytail"))].material; let c=gltf::materials[mat].base;
- let gr .= hair::grooms[g]; gr.show=true; gr.item=item; gr.strands=density;
- gr.look.color=float3 {c.x*1.37,c.y*1.47,c.z*1.57}; gr.look.width=if density>7 {0.000113} else {0.000149};
+ let gr .= hair::grooms[g]; gr.show=true; gr.item=item; gr.strands=23;
+ gr.look.color=float3 {c.x*1.47,c.y*1.97,c.z*2.57}; gr.look.width=0.00019;
  s3d::depth_wanted=true; g
 }
 fn finish(t gfx::Texture,g int,dt real) {
  if g<0 { s3d::render(t); return; }
+ let ii=hair::grooms[g].item; let a=s3d::items[ii].asset; let save=s3d::items[ii].remap; let at=s3d::remap_new(a); s3d::items[ii].remap=at;
+ if save>=0 { for k in gltf::assets[a].materials.count { s3d::item_remap[at+k]=s3d::item_remap[save+k]; } }
+ for k in 5..9 { s3d::item_remap[at+k]= -2; }
+ var rows i32[>..]=[]; lashGuides(ii,0,0,rows,false);
+ gfx::update_buffer(hair::grooms[g].tgt,hair::grooms[g].points*48-strands.len*4,bytes_of(strands));
+ let shadows=hair::light_detail; hair::light_detail=0.19;
  if s3d::render_begin() { hair::draw(clamp(dt,0.0,0.039) as f32); s3d::render_end(t); }
- hair::grooms[g].show=false;
+ hair::light_detail=shadows; s3d::items[ii].remap=save; s3d::item_remap.resize(at,0); hair::grooms[g].show=false;
+}
+fn complexion(pr gltf::Primitive) {
+ let m .= gltf::materials[pr.material]; if m.shading!=1 { return; }
+ m.shade_c.y=0.59; m.shade_c.z=0.093; m.shade_a.w=0.39; m.shade_b.x=0.57; m.shade_b.z=0.23;
+ m.shade_a.x=0.00113; m.shade_a.y=0.00057; m.shade_a.z=0.000337;
+ for j in pr.vcount {
+  let i=pr.vfirst+j; let p=hair::cpos(i); if p.y<1.53 { continue; }
+  let x=abs(p.x); let mask=visage::ease(0.039,0.093,p.z);
+  let flush=visage::ease(0.039,0.01,abs(x-0.047))*visage::ease(0.039,0.007,abs(p.y-1.677));
+  let eyelid=visage::ease(0.027,0.007,abs(x-0.031))*visage::ease(0.013,0.003,abs(p.y-1.693));
+  let nose=visage::ease(0.019,0.007,x)*visage::ease(0.021,0.003,abs(p.y-1.673));
+  let edge=visage::ease(0.013,0.003,abs(x-0.023))*visage::ease(0.009,0.001,abs(p.y-1.635));
+  let s=((p.x*197.0+p.z*117.0) as real); let t=((p.y-1.71)*217.0) as real;
+  let pigment=(0.023*sin(s+0.79*sin(t))*sin(t+0.57*sin(s))+0.011*sin(3.9*s+1.37*t)*sin(3.7*t-2.17*s)) as f32;
+  let cap=visage::ease(1.771,1.803,p.y+0.27*x)*visage::ease(0.129,0.089,p.z);
+  let warmth=mask*(0.079*flush+0.057*nose+pigment);
+  let tone=(1.0+pigment*mask-0.087*eyelid*mask-0.11*edge*mask)*(1.0-0.91*cap);
+  let u=i*gltf::VERTEX_FLOATS+gltf::AT_COL;
+  gltf::verts[u]*=tone*(1.0+0.13*warmth); gltf::verts[u+1]*=tone*(1.0-warmth-0.27*cap); gltf::verts[u+2]*=tone*(1.0-0.53*warmth-0.37*cap);
+ }
 }
 fn bind(a int) {
  if slot(a)>=0 { return; }
@@ -169,11 +296,8 @@ fn bind(a int) {
  }
  for node,k in rig.node {
   let index=gltf::meshes[gltf::nodes[node].mesh].prims.first;
-  targets(index,k);
-  if k==0 {
-   let m .= gltf::materials[gltf::prims[index].material];
-   if m.shading==1 { m.shade_c.y=0.47; m.shade_c.z=0.17; m.shade_a.w=0.31; }
-  }
+  let fresh=gltf::prims[index].targets==0; targets(index,k);
+  if fresh && k==0 && gltf::prims[index].material>=0 { complexion(gltf::prims[index]); }
   if k==1 || k==3 {
    let mat=gltf::prims[index].material;
    let m .= gltf::materials[mat]; m.ext=false; m.shading=2; m.shade_a=gltf::shade_preset(2,0); m.shade_b=float4 {0.0,0.0,1.37,0.073}; m.shade_c=float4 {0.137,0.0013,0.37,0.37}; m.roughness=0.39;
@@ -184,10 +308,20 @@ fn bind(a int) {
   let mat=gltf::prims[gltf::meshes[gltf::nodes[node].mesh].prims.first].material;
   if mat>=0 { gltf::materials[mat].roughness=0.71; }
  }
+ let node=gltf::find_node(a,"Fine hair");
+ if node>=0 {
+  let index=hair::card_prim(node);
+  if index>=0 {
+   let pr=gltf::prims[index]; let jump=if pr.vcount>40000 {4} else {2};
+   rig.start=hairline.len; rig.roots=pr.vcount/24/jump;
+   for i in rig.roots { let vf=pr.vfirst+24*i*jump; hairline.push((hair::cpos(vf)+hair::cpos(vf+1)+hair::cpos(vf+2))*(1.0/3.0 as f32)); }
+  }
+ }
  rigs.push(rig);
 }
 fn aim(a int,look const visage::Look&) {
  let r=slot(a); if r<0 { return; }
+ rigs[r].look=look;
  for node,k in rigs[r].eye {
   let p=float3 {if k==0 {0.031 as f32} else {-0.031 as f32},1.703,0.1057};
   rigs[r].pivot[k]=visage::sculpt(p,look)-p;
