@@ -12,7 +12,8 @@ import figura.pool;
 import figura.body;
 import figura.rig;
 import figura.soft;
-import figura.gait;
+import edit.courier;
+import edit.sunward;
 import figura.pin;
 import figura.cast;
 import figura.look;
@@ -66,15 +67,14 @@ fn main() {
  var path float3[>..]=[]; hairdo::tail_line(style,1.0,path); var line f32[>..]=[]; for p in path { line.append([p.x,p.y,p.z]); } assert(write_file("line",bytes_of(line)));
  fpin::standard(0); let rest=frig::Pose {..}; frig::pose(0,rest); ftail::clear(); fsoft::clear(); fsoft::take(0,fbody::give,1.0); fsoft::ready();
  let flesh=fsoft::Flesh {..}; fcloset::gala(0,fcloset::Cut {..}); fweave::hang(); ftail::tuck(s3d::cloths[fcast::actors[actor].skin].prim);
- let st=fgait::Style {stand:0.054,open:7.0,idle:1.5,..}; let legs=fgait::study(0,st); var w=fgait::Walker {..};
- fgait::begin(w,legs,float3 {0.0,0.0,0.0},0.0,st); var stand=frig::Pose {..}; fgait::pose(w,stand,st);
- var pose=frig::Pose {..}; frig::raw=true; let warm=97; let begin=warm+131; let cycle=fgait::stride(3.7);
+ var pose=frig::Pose {..}; frig::raw=true; let warm=97; let begin=warm+126; let cycle=courier::span(2); var hub=float3 {0.0,0.0,0.0};
  for i in begin+keys*2 {
   let dt=if i<begin {1.0/60.0} else {cycle/(2*keys) as real};
-  if i<warm { let u=clamp((i as real-14.0)/49.0,0.0,1.0); let t=(u*u*(3.0-2.0*u)) as f32; pose.root=rest.root+(stand.root-rest.root)*t; for j in 55 { pose.q[j]=linalg::qslerp(rest.q[j],stand.q[j],t); } }
-  else { w.want=3.7; fgait::advance(w,dt,st); fgait::pose(w,pose,st); }
+  let speed=courier::DASH*sunward::sheen((i-warm) as real/37.0); let phase=if i<begin {(i-begin) as real/(60.0*cycle)} else {(i-begin) as real/(2*keys) as real};
+  let b=sunward::cycle(phase,speed,0.0); let w=sunward::sheen((i as real-14.0)/49.0) as f32; hub.z+=(speed*dt) as f32;
+  pose.root=hub+sunward::lift(b)*w; for j in courier::BONES.len { pose.q[j+1]=linalg::qslerp(rest.q[j+1],sunward::joint(b,j),w); }
   frig::pose(0,pose); fsoft::step(0,dt,flesh); if i==67 { fweave::recut(0.8,-1,0.0); } fweave::frame(dt);
-  if i==warm-1 || i>=begin && (i-begin)%2==0 { ftail::draw(); fcast::show(actor,pose); snap(if i<warm {0} else {1+(i-begin)/2},w.pos); }
+  if i==warm-1 || i>=begin && (i-begin)%2==0 { ftail::draw(); fcast::show(actor,pose); snap(if i<warm {0} else {1+(i-begin)/2},hub); }
  }
  fpool::close();
 }

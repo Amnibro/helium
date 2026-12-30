@@ -9,6 +9,8 @@ import gfx.scene3d;
 import edit.scene;
 import edit.wake;
 import edit.gait;
+import edit.sunward;
+import edit.courier;
 import edit.tresses;
 import edit.footing;
 import edit.people;
@@ -51,9 +53,38 @@ fn mane_test(k int) {
 	pose.c3.z+=7.0; tresses::follow(k,asset,pose,1.97,1.0/60.0);
 	check(gait::mag(tresses::MANES[k].p[7]-linalg::point(pose,tresses::anchor(7)))<0.0001,"teleport resets hair");
 }
+fn courier_test(k int,index int,id int) {
+ let g=gait::RIGS[index]; check(g.count>=22,"Courier joint layout"); if g.count<22 { return; }
+ let d,step,run=sunward::stride(courier::DASH); let rate=courier::DASH; let start=0.13;
+ check(abs(d-2.87)<0.0001 && step==1.0 && run==1.0 && sunward::advance(start,0.0,rate)==start,"Courier stride follows distance and holds at rest");
+ for hz in [30,60,120] {
+  var phase=start; for j in hz*7/10 { phase=sunward::advance(phase,rate/hz as real,rate); }
+  check(abs(phase-start)<0.0001,"one stride at the authored pace");
+ }
+ let idle=sunward::cycle(0.0,0.0,0.0); let walk=sunward::cycle(0.0,courier::PACE,0.0);
+ check(idle.w==0.0 && walk.w==1.0 && gait::mag(sunward::lift(idle)-sunward::lift(walk))>0.01,"idle and walk use different hip keys");
+ let left=sunward::move(sunward::sample(3,0.27)); let right=sunward::move(sunward::sample(4,0.27));
+ check(gait::mag(left-right)>0.01,"left and right turns retain their own weight shifts");
+ for c in courier::KEYS.len {
+  let a=sunward::sample(c,0.999999); let b=sunward::sample(c,0.0); let u=sunward::turn(a,2); let v=sunward::turn(b,2);
+  check(gait::mag(sunward::move(a)-sunward::move(b))<0.001 && abs(u.x*v.x+u.y*v.y+u.z*v.z+u.w*v.w)>0.999,"continuous at clip seam");
+ }
+ var slip=0.0; var clearance=0.0;
+ for side in 2 {
+  var first=float3 {0.0,0.0,0.0};
+  for j in 70 {
+   let t=j as real/70.0; s3d::node_ov.clear(); gait::crossing(k,index,id,t+side as real*0.5,rate*g.size,0.0,t,0.0,0.0); s3d::pose(k);
+   let p=s3d::items[k].place; let at=gait::at(g.node[5+side])+float3 {p.c2.x,p.c2.y,p.c2.z}*(t*d*g.size) as f32;
+   if j==0 { first=at; } if t<0.1 { slip=max(slip,gait::mag(at-first)); }
+   clearance=max(clearance,(at.y-first.y) as real);
+  }
+ }
+ print("Courier foot shift ",slip," recovery ",clearance);
+ check(slip<0.047 && clearance>0.21,"support foot stays planted and heel lifts on recovery"); s3d::node_ov.clear();
+}
 fn feet(name const byte[:]) {
 	let i=edit::find_name(name); let id=edit::E[i].id; let k=editview::ROW[id]; let b=people::body_of(id); let index=gait::rig(editview::LIVE[k].asset); check(b>=0 && index>=0,name); if index<0 || b<0 { return; }
-	expression(k,id); let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; var high=0.0; var low=1.0; var breath=people::Breath {}; check(abs(stride/speed-88.0/120.0)<0.017,"cadence follows the captured run");
+	courier_test(k,index,id); expression(k,id); let g=gait::RIGS[index]; let speed=5.1; let stride=gait::stride(speed); let hold=gait::plant(speed,g.thigh+g.shin); var slide=0.0; var jump=0.0; var rise=0.0; var peak=0.0; var high=0.0; var low=1.0; var breath=people::Breath {}; check(abs(stride/speed-88.0/120.0)<0.017,"cadence follows the captured run");
 	for side in 2 {
 		rise=0.0; var least=179.0; var most=0.0; var change=0.0; var previous=0.0; var first=float3 {0.0,0.0,0.0}; var last=float3 {0.0,0.0,0.0};
 		for step in 241 {
@@ -133,6 +164,7 @@ fn main() {
 				let k=editview::ROW[id]; check(k>=0 && k<s3d::items.len,"Gala loads from the kit");
 				if k>=0 && k<s3d::items.len {
 					let a=s3d::items[k].asset; let figure=gltf::find_node(a,"Gala"); let head=gltf::find_node(a,"MuseHead"); let idle=editview::clip(a,"Idle"); let run=editview::clip(a,"Run");
+     check(run>=0 && abs(gltf::animations[run].duration as real-courier::span(2))<0.0001 && edit::of(edit::E[edit::idx(id)].props[..],"dash",0,0.0)==courier::DASH,"Gala uses the Courier run duration and speed");
 					check(figure>=0 && head>=0 && idle>=0 && run>=0,"the ponytail follows Muse through idle and run");
 					var lace=false; var satin=false; var tail=false; let m=gltf::assets[a].materials;
 					for j in m.count { let mat=gltf::materials[m.first+j]; let label=gltf::text_of(mat.name); if label=="Floral lace" { lace=mat.base_tex.texture>=0 && mat.alpha_mode!=0; } if label=="Satin" { satin=mat.shading==3; } if label=="Mahogany ponytail" { tail=true; } }

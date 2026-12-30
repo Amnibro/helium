@@ -1,11 +1,21 @@
 # Helium Forge
 
+Build levels, animate the cast, test your game with **F5** and choose **Export** for a desktop game or a web page. **Esc** restores your scene after play. The editor and standalone player use the same scene file.
+
+## Character motion
+
+Open [Sunbell Downs](Sunbell.forge), press **F5** and use **F4** to see the stride from the side. Change the lead with **1**, **2** or **3**. Compatible cast rigs use the Courier's idle, walk, run and pivots from Sunward Crossing. Movement advances the feet by distance. Each actor keeps its own phase. Select the character and choose **Character → Gait** to switch between `sunward` and `classic`. Add `gait:classic` to a model to use the procedural gait. Remove it or set `gait:sunward` to restore the default. Other skeletons keep their procedural motion. Explicit clip bindings and keyed poses take priority.
+
+The editor embeds [the motion data](../../lib/edit/kits/sunward.bin). To regenerate it with the original Sunward Crossing project, compile [sunpack.gold](sunpack.gold) and run `sunpack /path/to/Sunward/game/art/sunward/courier.glb hc/lib/edit/kits/sunward.bin` from the Helium root. The packer checks clip durations and extracts only the pelvis offsets and 52 local joint rotations at the authored 30 Hz. Recompile the editor and player after changing the bank.
+
+## Gala
+
 Open [Gala](Gala.forge) in Samples and press **F5** or run `./Wayfinder Gala.forge`. Muse wears the low ponytail, floral lace and red satin gown from Figura’s slow-motion reel. Use **F4** for full length, portrait, profile and chase views. In Wayfinder, **F9** hides the overlay. For a closer side view run `FORGE_CAST=2 FORGE_TURN=-83 ./Wayfinder Gala.forge`.
 
-- The standalone [Gala model](kit/gala.glb) contains Idle and Run clips. The body, boots, bodice, skirt and lace interpolate between 17 samples of Figura’s running simulation. The ponytail follows the head with seven animated joints. The cloth and hair motion play back from the file. The expression stays fixed.
-- To rebuild the model, compile [galabake.gold](galabake.gold) with the Figura library at `343c5155`. From an empty output folder, run `galabake <absolute path to tools/figura/data>` with the matching Figura inputs. Compile [galapack.gold](galapack.gold) with Forge and system zlib, then run `galapack <output folder> kit/gala.glb` from the editor folder.
+- The standalone [Gala model](kit/gala.glb) contains Idle and Run clips. The body, boots, bodice, skirt and lace interpolate between 17 samples of the Courier run with Figura cloth simulation. The scene uses `dash:4.1` to specify the run clip’s speed in meters per second at its original tempo. The ponytail follows the head with seven animated joints. The cloth and hair motion play back from the file. The expression stays fixed.
+- To rebuild the model, compile [galabake.gold](galabake.gold) with the Figura library at `343c5155`. Copy Forge’s `lib/edit/courier.amni`, `lib/edit/sunward.amni` and `lib/edit/kits/sunward.bin` into the matching folders in a temporary copy of the Figura library. From an empty output folder, run `galabake <absolute path to tools/figura/data>` with the matching Figura inputs. Compile [galapack.gold](galapack.gold) with Forge and system zlib, then run `galapack <output folder> kit/gala.glb` from the editor folder.
 
-A game editor and engine in one window. You build with the mouse, your AI agent builds with short text commands, and you both watch the same live scene. Games run on the desktop and in a browser.
+An optional agent connection lets you edit the current scene with text commands.
 
 ![An island camp built with ten lines of text](docs/camp.jpg)
 

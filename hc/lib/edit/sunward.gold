@@ -1,0 +1,42 @@
+use std
+into sunward.amni
+```amni
+namespace sunward;
+import math;
+import binary;
+import gfx;
+import gfx.linalg;
+import edit.courier;
+struct Sample { a int,b int,w f32 }
+struct Blend { a Sample,b Sample,w f32 }
+var data f32[>..]=[];
+var offsets=[0;5];
+fn load() {
+ if data.len>0 { return; }
+ let src=embed_file("kits/sunward.bin"); var count=0;
+ for n,i in courier::KEYS { offsets[i]=count; count+=n; }
+ assert(src.len==count*(3+4*courier::BONES.len)*4);
+ for j in src.len/4 { data.push(binary::f32_from_bits(binary::gather(src,j*4,4) as u32)); }
+}
+fn sample(c int,t real) Sample {
+ load(); let n=courier::KEYS[c]; let f=(t-floor(t))*n as real; let k=floor(f) as int; let size=3+4*courier::BONES.len;
+ Sample { (offsets[c]+k%n)*size,(offsets[c]+(k+1)%n)*size,(f-floor(f)) as f32 }
+}
+fn point(i int) float3 { float3 {data[i],data[i+1],data[i+2]} }
+fn rotation(i int) linalg::Quat { linalg::Quat {data[i],data[i+1],data[i+2],data[i+3]} }
+fn move(s Sample) float3 { linalg::mix3(point(s.a),point(s.b),s.w) }
+fn turn(s Sample,j int) linalg::Quat { let k=3+j*4; linalg::qslerp(rotation(s.a+k),rotation(s.b+k),s.w) }
+fn lift(b Blend) float3 { linalg::mix3(move(b.a),move(b.b),b.w) }
+fn joint(b Blend,j int) linalg::Quat { linalg::qslerp(turn(b.a,j),turn(b.b,j),b.w) }
+fn sheen(x real) real { let u=clamp(x,0.0,1.0); u*u*(3.0-2.0*u) }
+fn stride(speed real) real,real,real {
+ let step=sheen(speed/(courier::PACE*0.71)); let run=sheen((speed-courier::PACE)/(courier::DASH-courier::PACE));
+ let span=courier::PACE*courier::span(1)*max(0.31,step)*(1.0-run)+courier::DASH*courier::span(2)*run;
+ return span,step,run;
+}
+fn advance(phase real,travel real,speed real) real { let d,_step,_run_=stride(speed); let p=phase+travel/d; p-floor(p) }
+fn cycle(phase real,speed real,beat real) Blend {
+ let _d,step,run=stride(speed);
+ if run>0.0 { Blend {sample(1,phase),sample(2,phase),run as f32} } else { Blend {sample(0,beat/courier::span(0)),sample(1,phase),step as f32} }
+}
+```

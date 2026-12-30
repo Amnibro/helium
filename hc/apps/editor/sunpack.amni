@@ -1,0 +1,23 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.motion;
+import edit.courier;
+fn main() {
+ let argv=args(); assert(argv.len==3); let a=gltf::load(argv[1]); assert(a>=0);
+ var nodes int[>..]=[]; for name in courier::BONES { let i=gltf::find_node(a,name); assert(i>=0 && abs(gltf::nodes[i].r.w as real)>0.9999); nodes.push(i); }
+ var data f32[>..]=[]; let clips=gltf::assets[a].animations;
+ for name,c in courier::CLIPS {
+  var b= -1; for j in clips.count { let i=clips.first+j; if gltf::text_of(gltf::animations[i].name)==name { b=i; break; } }
+  assert(b>=0 && abs(gltf::animations[b].duration as real-courier::span(c))<0.0001);
+  for key in courier::KEYS[c] {
+   motion::rest(a); motion::apply(b,key as f32/30.0,1.0);
+   let t=motion::pose_t[nodes[0]]-gltf::nodes[nodes[0]].t; data.append([t.x,t.y,t.z]);
+   for i in nodes { let q=motion::pose_r[i]; data.append([q.x,q.y,q.z,q.w]); }
+  }
+  print(name," ",courier::KEYS[c]," keys");
+ }
+ assert(write_file(argv[2],bytes_of(data)));
+}

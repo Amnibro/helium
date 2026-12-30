@@ -18,36 +18,42 @@ import edit.play;
 var W = 1920; var H = 1080;
 var CAM = edit::Cam { eye: float3 { 9.0, 7.0, 14.0 }, target: float3 { 0.0, 0.5, 0.0 }, up: float3 { 0.0, 1.0, 0.0 }, fov_y: 0.9, w: 1280.0, h: 720.0 };
 var SAMPLE=false; var SCENE_NS=0; var SUBMIT_NS=0; var CLEAN=false; var FAST=0; var CEILING=3; var STANDARD real[>..]=[];
-fn draw(t gfx::Texture) { let begin=if SAMPLE { time_ns() } else { 0 }; var c = play::CAM; c.w = W as f32; c.h = H as f32; editview::camera(c); editview::sync(-1,-1.0,portrait::ANGLE==0); if portrait::ANGLE>0 { portrait::cast_camera(c); wake::draw(); } if SAMPLE { SCENE_NS+=time_ns()-begin; } if FAST>0 { s3d::ssgi_on=false; } portrait::render(t); if !CLEAN || play::OVER || play::TALK>=0 { play::hud(t, c); } if SAMPLE { SUBMIT_NS+=time_ns()-begin; } }
+fn draw(t gfx::Texture) { let begin=if SAMPLE { clock_ns() } else { 0 }; var c = play::CAM; c.w = W as f32; c.h = H as f32; editview::camera(c); editview::sync(-1,-1.0,portrait::ANGLE==0); if portrait::ANGLE>0 { portrait::cast_camera(c); wake::draw(); } if SAMPLE { SCENE_NS+=clock_ns()-begin; } if FAST>0 { s3d::ssgi_on=false; } portrait::render(t); if !CLEAN || play::OVER || play::TALK>=0 { play::hud(t, c); } if SAMPLE { SUBMIT_NS+=clock_ns()-begin; } }
 fn aims() bool { let m = play::mode(); m == "follow" || m == "first" }
 fn setting(key const byte[:],fallback int) int { var value byte[>..]=[]; if !env(key,value) { return fallback; } let n,ok=parse_int(value[..]); if ok { n } else { fallback } }
+let INTERVAL=1000000000/60;
+var GUARD=1300000;
 fn next_frame(deadline int) int {
-	let now=time_ns(); let step=1000000000/60; if deadline==0 || now-deadline>step { return now+step; }
-	let wait=deadline-now; if wait>1700000 { sleep((wait-1300000) as real*1.0e-9); }
-	while time_ns()<deadline {}
-	deadline+step
+ let now=clock_ns(); if deadline==0 || now-deadline>INTERVAL { return now+INTERVAL; }
+ let ms=(deadline-now-GUARD)/1000000;
+ if ms>0 {
+  sleep_ms(ms); let delay=max(0,clock_ns()-now-ms*1000000);
+  GUARD=clamp(max(GUARD-GUARD/71,delay+370000),710000,4700000);
+ }
+ while clock_ns()<deadline {}
+ deadline+INTERVAL
 }
 fn trial(t gfx::Texture,frames int) {
 	var dir byte[>..]=[]; let film=env("FORGE_FRAMES",dir) && dir.len>0; let raw=setting("FORGE_RAW",0)>0; let start=setting("FORGE_SKIP",0); let every=max(1,setting("FORGE_EVERY",1)); let angle=setting("FORGE_SIDE",0) as real*0.017453292519943295;
 	let follow=setting("FORGE_COURSE",0)>0; let swap=setting("FORGE_RELAY",0)>0; var slowest=0.0; var worst=0;
 	var times real[>..]=[]; var late=0; var total=0.0; let initial=play::MV.pos; var steps=0;
-	let paced=setting("FORGE_PACED",0)>0 && !film; var due=0; var epoch=0; var misses=0; var elapsed=0; var simulation=0; var queued=0; let overlap=setting("FORGE_QUEUE",0)>0 && !film; var peakSim=0; var peakDraw=0; var peakWait=0;
+	let paced=setting("FORGE_PACED",0)>0 && !film; var due=0; var epoch=0; var misses=0; var late_start=0; var elapsed=0; var simulation=0; var queued=0; let overlap=setting("FORGE_QUEUE",0)>0 && !film; var peakSim=0; var peakDraw=0; var peakWait=0;
 	for j in frames+47 {
-		let i=j-47; if paced && i>=0 { due=next_frame(due); } let before=time_ns(); if i==0 { epoch=before; SAMPLE=true; } play::IN_Z=if i<0 { 0.0 } else { 1.0 }; play::IN_X=0.0;
+		let i=j-47; if paced && i>=0 { due=next_frame(due); } let before=clock_ns(); if paced && i>=0 { late_start=max(late_start,before-due+INTERVAL); } if i==0 { epoch=before; SAMPLE=true; } play::IN_Z=if i<0 { 0.0 } else { 1.0 }; play::IN_X=0.0;
 		if swap && (i==57 || i==237 || i==417) { play::press(if i==57 { "2" } else if i==237 { "3" } else { "1" }); let id=edit::idx(play::ME); if id>=0 { print("lead ",edit::E[id].name[..]); } }
 		if follow && i>=0 { let n=edit::find_name(str("Flare",lang::get("score") as int)[..]); if n>=0 { let p=edit::E[n].t-play::MV.pos; play::IN_X=clamp(p.x as real/max(1.7,-p.z as real*0.51),-0.73,0.73); } }
 		play::step(play::STEP);
 		if angle!=0.0 { let delta=play::CAM.eye-play::CAM.target; play::CAM.eye=play::CAM.target+play::turned(delta,angle); }
-		let moved=time_ns(); if i>=0 { simulation+=moved-before; } draw(t); let pending=time_ns();
+		let moved=clock_ns(); if i>=0 { simulation+=moved-before; } draw(t); let pending=clock_ns();
 		if overlap && i>=0 { gfx::submit_paced(); gfx::fence_wait(gfx::HF0); gfx::HF0=0; if i+1==frames { gfx::fence_wait(gfx::HF1); gfx::HF1=0; } gfx::check(); } else { gfx::flush(); }
-		let done=time_ns(); let ms=(done-before) as real*0.000001; if i<0 { continue; } queued+=done-pending; elapsed=done-epoch; if paced && done>due { misses+=1; }
+		let done=clock_ns(); let ms=(done-before) as real*0.000001; if i<0 { continue; } queued+=done-pending; elapsed=done-epoch; if paced && done>due { misses+=1; }
 		if ms>slowest { slowest=ms; worst=i; peakSim=moved-before; peakDraw=pending-moved; peakWait=done-pending; } total+=ms; if ms>1000.0/60.0 { late+=1; } times.push(ms);
 		if film && i>=start && (i-start)%every==0 { let file=str(dir[..],"/Run-",i,if raw { ".rgba" } else { ".png" }); if file_exists(file[..]) { print("Already exists ",file[..]); exit(1); } var saved=false;
 			if raw { let g=gfx::grab(t); saved=g.px.len==W*H*4 && write_file(file[..],g.px[..]); } else { saved=gfx::save_png(t,file[..]); }
 			if !saved { print("Cannot write ",file[..]); exit(1); } }
 		if play::MV.grounded { steps+=1; } if follow && i%57==0 { print("sample ",i," x ",play::MV.pos.x," z ",play::MV.pos.z," score ",lang::get("score")); }
 	}
-	if paced { due=next_frame(due); elapsed=time_ns()-epoch; print("paced frames ",frames," elapsed ms ",elapsed as real*0.000001," rate ",frames as real*1.0e9/max(1,elapsed) as real," missed deadlines ",misses); }
+	if paced { due=next_frame(due); elapsed=clock_ns()-epoch; print("paced frames ",frames," elapsed ms ",elapsed as real*0.000001," rate ",frames as real*1.0e9/max(1,elapsed) as real," missed deadlines ",misses," worst wake delay ms ",late_start as real*0.000001); }
 	for i in times.len { var k=i; let x=times[i]; while k>0 && times[k-1]>x { times[k]=times[k-1]; k-=1; } times[k]=x; }
 	print("queued ",overlap," worst ms sim ",peakSim as real*1.0e-6," draw ",peakDraw as real*1.0e-6," wait ",peakWait as real*1.0e-6);
 	let per=1.0e-6/frames as real; print("mean ms sim ",simulation as real*per," sync ",SCENE_NS as real*per," submit ",(SUBMIT_NS-SCENE_NS) as real*per," flush ",queued as real*per);
@@ -68,9 +74,9 @@ fn main() {
 	tier::AUTO = !headless; tier::SLOW_MS = 21.0; if file_mtime("forge.web") >= 0 { editview::TOP = 2; editview::QUALITY = 2; } portrait::TURN=setting("FORGE_TURN",0) as real*0.017453292519943295; portrait::STRANDS=clamp(setting("FORGE_FIBERS",portrait::STRANDS),0,31); portrait::ANGLE=clamp(setting("FORGE_CAST",if ends_with(path[..],"Silk.forge") || ends_with(path[..],"Gala.forge") {1} else {0}),0,3); CLEAN=setting("FORGE_CLEAN",0)>0; CEILING=min(editview::TOP,clamp(setting("FORGE_QUALITY",editview::TOP),0,3)); tier::tune_load(); let limit=tier::value("px",CEILING); pace(profile,limit); play::start(CAM, path[..]);
 	if headless { let t = gfx::render_target(W, H, gfx::RGBA8); if test>0 { trial(t,test); } else { for _k in 30 { play::step(0.033); draw(t); gfx::flush(); } } let _p = gfx::save_png(t, shot[..]); print("game: picture saved to ", shot[..]); }
 	else {
-		var loose=play::free(); if aims() && !loose { let _r=gfx::set_mouse_relative(true); } var last=time_ns(); var due=0;
+		var loose=play::free(); if aims() && !loose { let _r=gfx::set_mouse_relative(true); } var last=clock_ns(); var due=0;
 		while gfx::frame() {
-			due=if FAST==3 { next_frame(due) } else { 0 }; let n = time_ns(); let dt = min((n - last) as real * 1.0e-9, 0.1); last = n; if gfx::SW != W || gfx::SH != H { W = gfx::SW; H = gfx::SH; pace(FAST,limit); }
+			let prior=due; due=if FAST==3 { next_frame(due) } else { 0 }; let n=clock_ns(); let dt=if prior>0 && due-prior==INTERVAL {play::STEP} else {min((n-last) as real*1.0e-9,0.1)}; last = n; if gfx::SW != W || gfx::SH != H { W = gfx::SW; H = gfx::SH; pace(FAST,limit); }
 			if gfx::key_pressed("Escape") { if gfx::mouse_relative() { let _r = gfx::set_mouse_relative(false); } else { break; } } else if gfx::mouse_pressed(1) && aims() && !loose && !gfx::mouse_relative() { let _r = gfx::set_mouse_relative(true); }
 			if gfx::key_pressed("F4") { portrait::next(); }
 			if gfx::key_pressed("F9") { CLEAN=!CLEAN; }
