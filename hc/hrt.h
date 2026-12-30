@@ -688,7 +688,9 @@ static bool hr_os_write_file_atomic(hsl p, hsl d) {
 #endif
 	if (sn <= 0 || p.n + sn >= 4095) return false;
 	char *tb = p.n + sn < (int64_t)sizeof sb ? sb : malloc((size_t)(p.n + sn + 1)); if (!tb) return false;
-	memcpy(tb, p.p, (size_t)p.n); memcpy(tb + p.n, sfx, (size_t)sn + 1);
+	memcpy(tb, p.p, (size_t)p.n); memcpy(tb + p.n, ".tmp~", sizeof ".tmp~"); struct stat wst;
+	if (stat(tb, &wst) == 0 && S_ISDIR(wst.st_mode)) { if (tb != sb) free(tb); return false; }
+	memcpy(tb + p.n, sfx, (size_t)sn + 1);
 	if (!hr_wfile((hsl){ (uint8_t *)tb, p.n + sn }, d, O_TRUNC)) { if (tb != sb) free(tb); return false; }
 	HR_CS(c, p);
 #ifdef _WIN32
