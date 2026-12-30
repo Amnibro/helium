@@ -47,13 +47,13 @@ fn sightline(c edit::Cam,head float3) {
 		if fade<1.0 { for j in 4 { s3d::quads[i].c[j].w*=fade; } }
 	}
 }
-fn gala() bool { let i=edit::idx(play::ME); i>=0 && edit::E[i].asset[..]=="gala.glb" }
+fn gala() bool { let i=edit::idx(play::ME); i>=0 && (edit::E[i].asset[..]=="gala.glb" || edit::E[i].asset[..]=="courier.glb") }
 fn cast_camera(c edit::Cam&) {
 	let id=play::ME; if id<0 || id>=editview::ROW.len { return; } let k=editview::ROW[id]; if k<0 || k>=s3d::items.len { return; }
 	let m=s3d::items[k].place; let forward=linalg::unit3(float3 {m.c2.x,0.0,m.c2.z}); let right=float3 {forward.z,0.0,-forward.x}; let up=float3 {0.0,1.0,0.0}; let base=float3 {m.c3.x,m.c3.y,m.c3.z};
 	if gala() {
-		let a=s3d::items[k].asset; let node=gltf::find_node(a,"MuseHead"); if node<0 { return; }
-		s3d::pose(k); let head=linalg::point(motion::world[node],float3 {0.0,1.587,0.03});
+		let a=s3d::items[k].asset; let original=gltf::find_node(a,"MuseHead"); let node=if original>=0 {original} else {gltf::find_node(a,"head")}; if node<0 { return; }
+		s3d::pose(k); let head=linalg::point(motion::world[node],if original>=0 {float3 {0.0,1.587,0.03}} else {float3 {0.0,0.031,0.043}});
 		let close=ANGLE==2; let profile=ANGLE==3; let dist=if close {1.85} else {3.97}; let turn=if profile {1.23} else {TURN};
 		c.target=if close {head-up*0.083} else {base+up*0.91}; let ray=play::turned(forward*dist as f32,turn)+up*(if close {0.035} else {0.27});
 		c.eye=c.target+ray; sightline(c,head); c.fov_y=if close {0.397} else {0.53}; editview::camera(c);

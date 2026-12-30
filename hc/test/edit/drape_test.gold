@@ -1,0 +1,72 @@
+use std
+into drape_test.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.motion;
+import gfx.linalg;
+import gfx.scene3d;
+import edit.gait;
+import edit.drape;
+import edit.kinetic;
+var failures=0;
+fn check(ok bool,name const byte[:]) { if !ok { failures+=1; } print(if ok {"PASS "} else {"FAIL "},name); }
+fn solve(k int,m gfx::mat4,t real,dt real) {
+ s3d::node_ov.clear(); s3d::place(k,m); drape::apply(k,1,s3d::items[k].asset,t,dt); s3d::pose(k);
+}
+fn test(k int,hz int,side real) float3 {
+ drape::falls.clear(); let b=drape::rigs[0]; let dt=1.0/hz as real; var p=drape::zero; let start=gltf::assets[b.asset].animations.first;
+ let axis=float3 {1.0,0.0,0.0}; let unit=kinetic::ONE;
+ var drift=0.0; var rest=drape::zero; var travel=drape::zero; var turn=drape::zero; var shift=0.0; var after=0.0; var shake=0.0;
+ var last=drape::zero; var hem=drape::zero; var hanging=drape::zero; var stop=drape::zero; var stop_skirt=drape::zero; var bounce=0.0;
+ for i in hz*7+1 {
+  let t=i as real*dt; let yaw=side*clamp((t-2.0)*2.0,0.0,1.0)*1.31;
+  let moving=t>=1.0 && t<3.0;
+  if moving { p=p+float3 {sin(yaw) as f32,0.0,cos(yaw) as f32}*(4.1*dt) as f32; }
+  let m=linalg::compose(p,linalg::qaxis(drape::up,yaw as f32),unit);
+  s3d::animate(k,if moving {start+2} else {start},if moving {((t-1.0)-floor((t-1.0)/0.7)*0.7) as f32} else {0.0 as f32});
+  s3d::bend(k,b.head,linalg::qaxis(axis,if t>=4.0 {0.53} else {0.0})); solve(k,m,t,dt);
+  let q=drape::falls[0]; let tip=q.pos[26]-q.pin[8]; let edge=q.pos[11]-q.pin[3];
+  drift=max(drift,gait::mag(gait::at(b.tip)-p-q.pos[26]));
+  for c in 9 { for j in 3 {
+   let n=c*3+j; let a=if j==0 {q.pin[c]} else {q.pos[n-1]};
+   drift=max(drift,gait::mag(gait::at(b.bones[n])-p-a));
+   drift=max(drift,abs(gait::mag(q.pos[n]-a)-gait::mag(b.arms[n])));
+  } }
+  if i==0 { check(tip.y< -0.29,"gravity preloads the standing pose before the first draw"); }
+  if i==hz-1 { rest=tip; hanging=edge; }
+  if i==hz*2-1 { travel=tip; shift=gait::mag(edge-hanging); }
+  if i==hz*2+hz/4 { turn=tip; }
+  if i==hz*3 { stop=tip; stop_skirt=edge; }
+  if t>3.0 && t<3.7 { after=max(after,gait::mag(tip-stop)); bounce=max(bounce,gait::mag(edge-stop_skirt)); }
+  if t>6.7 { shake=max(shake,gait::mag(tip-last)+gait::mag(edge-hem)); }
+  last=tip; hem=edge;
+ }
+ print("Hz ",hz," joint error ",drift," idle ",rest.y," ",rest.z," run ",travel.z," turn ",turn.x," stop ",after," hem ",bounce," settle ",shake," tilt ",last.y," ",last.z);
+ check(drift<0.0001,"all skirt and ponytail joints keep their authored lengths and follow the mesh");
+ check(travel.z<rest.z-0.037 && shift>0.001,"running carries hair and cloth backward");
+ check(after>0.037 && bounce>0.017,"hair and hem follow through after stopping");
+ check(shake<0.001 && last.y< -0.29,"gravity pulls down in world space with a tilted head and zero travel");
+ let m=linalg::compose(p,linalg::qaxis(drape::up,(side*1.31) as f32),unit);
+ let old=drape::falls[0];
+ solve(k,m,7.0,0.0); let q=drape::falls[0]; check(gait::mag(old.pos[26]-q.pos[26])+gait::mag(old.pos[8]-q.pos[8])==0.0,"paused draws do not integrate again");
+ drape::falls[0].pos[26]=old.pos[26]+float3 {0.091,0.087,0.0};
+ drape::falls[0].pos[11]=old.pos[11]+float3 {0.0,0.11,0.0};
+ for i in hz*2 { solve(k,m,7.0+(i+1) as real*dt,dt); }
+ let landed=drape::falls[0];
+ check(gait::mag(landed.pos[26]-old.pos[26])<0.013 && gait::mag(landed.pos[11]-old.pos[11])<0.017,"displaced hair and skirt fall back with actor, camera and animation held still");
+ solve(k,linalg::compose(float3 {37.0,0.0,0.0},linalg::quat_identity(),unit),9.0+dt,dt);
+ check(gait::mag(drape::falls[0].speed[26])==0.0 && drape::falls[0].pos[26].y<drape::falls[0].pin[8].y-0.29,"teleport resets directly to a hanging pose");
+ turn
+}
+fn main() {
+ let argv=args(); assert(argv.len==2); let a=gltf::load(argv[1]); assert(a>=0); drape::bind(a); drape::bind(a); assert(drape::rigs.len==1);
+ let k=s3d::add(a); let l=test(k,30,1.0); let m=test(k,60,1.0); let h=test(k,120,1.0); let r=test(k,60,-1.0);
+ check(m.x*r.x<0.0 && gait::mag(l-m)<0.073 && gait::mag(m-h)<0.073,"turns mirror across simulation rates");
+ drape::reset(); check(drape::rigs.len==0 && drape::falls.len==0,"scene unload clears drape bindings and state");
+ if failures>0 { exit(1); }
+}
+```
