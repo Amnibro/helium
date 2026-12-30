@@ -11,7 +11,7 @@ import gfx.visage;
 import edit.kinetic;
 namespace drape;
 let zero=kinetic::ZERO; let up=kinetic::UP;
-struct Rig {asset int,closed bool,style int=0,tail int= -1,bones int[27]=[-1;27],body int[9]=[-1;9],head int,tip int,pins int[9]=[-1;9],arms float3[27]=[zero;27]}
+struct Rig {asset int,closed bool,style int=0,tail int= -1,fringe int= -1,armsTop int[2]=[-1;2],fingers int[2]=[-1;2],bones int[27]=[-1;27],body int[9]=[-1;9],head int,tip int,pins int[9]=[-1;9],arms float3[27]=[zero;27]}
 struct Fall {
  item int,id int,asset int,stamp real= -1.0,scale f32=1.0,root float3=zero,velocity float3=zero,tread f32=0.0,flutter f32=0.0,swirl f32=0.0,
  pos float3[27]=[zero;27],speed float3[27]=[zero;27],aim float3[27]=[zero;27],pin float3[9]=[zero;9],body float3[9]=[zero;9]
@@ -36,7 +36,8 @@ fn bind(a int) {
  }
  let ms=gltf::assets[a].materials;
  for k in ms.count { let m .= gltf::materials[ms.first+k]; if gltf::text_of(m.name)=="skin" && m.shading!=1 { m.shading=1; m.shade_a=gltf::shade_preset(1,0); m.shade_b=gltf::shade_preset(1,1); m.shade_c=gltf::shade_preset(1,2); m.shade_c.y=0.37; } }
- b.tail=museface::fibers(a); rigs.push(b);
+ for side,k in ["l","r"] { b.armsTop[k]=gltf::find_node(a,str("upperarm_",side)[..]); b.fingers[k]=gltf::find_node(a,str("middle_02_",side)[..]); }
+ museface::bind(a); b.tail=museface::fibers(a); b.fringe=museface::tendrils(a); rigs.push(b);
 }
 fn veil(next float3[27]&,peg const float3[9]&,leg const float3[9]&,back float3,n int,open bool) {
 	let heart=leg[8];
@@ -190,6 +191,23 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,time real,dt real,cold bool,tread f
  q.body=limb; q.pin=pins; q.aim=goals; q.root=base; q.velocity=flow;
  if cold { q.speed=[zero;27]; }
 }
+fn clearance(item int,b const Rig&,m gfx::mat4) {
+ let model=linalg::inverse(m); let hip=linalg::point(model,gait::at(b.body[8]));
+ for arm,j in b.armsTop {
+  let finger=b.fingers[j]; if arm<0 || finger<0 { continue; }
+  let p=linalg::point(model,gait::at(finger)); let shoulder=linalg::point(model,gait::at(arm));
+  let side=if shoulder.x<hip.x {-1.0 as f32} else {1.0 as f32};
+  let dy=hip.y-p.y; let dz=p.z-hip.z;
+  let reach=(if b.closed {0.231 as f32} else {0.237 as f32})+clamp(dy,-0.11,0.37)*0.19;
+  let gap=clamp(reach-abs(p.x-hip.x)-1.37*dz*dz,0.0,0.117)*visage::ease(-0.29,-0.053,dy);
+  if gap<=0.0 { continue; }
+  let parent=linalg::inverse(motion::world[gltf::nodes[arm].parent]);
+  let aim=linalg::direction(parent,linalg::direction(m,p-shoulder));
+  let push=linalg::direction(parent,linalg::direction(m,float3 {side*gap,0.0,0.0}));
+  let correction=gait::arc(linalg::unit3(aim),linalg::unit3(aim+push));
+  s3d::set_node(item,arm,motion::pose_t[arm],linalg::qnorm(linalg::qmul(correction,motion::pose_r[arm])),motion::pose_s[arm]);
+ }
+}
 fn apply(item int,id int,a int,time real,dt real,tread f32=0.0) {
  let ri=index(a); if ri<0 { return; } let b=rigs[ri]; var at= -1;
  for q,i in falls { if q.item==item { at=i; break; } }
@@ -200,6 +218,7 @@ fn apply(item int,id int,a int,time real,dt real,tread f32=0.0) {
  let cold=q.stamp<0.0 || q.asset!=a || q.id!=id || time<q.stamp || time-q.stamp>0.17 || dt>0.1 || abs((scale-q.scale) as real)>0.001 || linalg::length3(base-q.root)>1.37*scale;
  if cold { q=fresh; }
  if cold || dt>0.00001 && time>q.stamp { simulate(q,b,m,time,dt,cold,tread); }
+ clearance(item,b,m);
  let hips=linalg::inverse(motion::world[b.body[8]]); let head=linalg::inverse(motion::world[b.head]);
  for c in 9 {
   var parent=linalg::quat_identity(); var start=q.pin[c];
@@ -214,6 +233,10 @@ fn apply(item int,id int,a int,time real,dt real,tread f32=0.0) {
   let style=b.style;
   let weight=if visage::pinned(style) || style==13 {0.0 as f32} else if style==3 || style==4 || style==8 || style==10 {0.31 as f32} else {1.0 as f32};
   let flutter=time*7.7+q.id as real*0.73;
+  if b.fringe>=0 {
+   s3d::set_weight(item,b.fringe,0,0.053+q.flutter*(0.87+0.19*sin(flutter+0.73) as f32));
+   s3d::set_weight(item,b.fringe,1,q.swirl*0.71+0.13*sin(time*1.73) as f32+q.flutter*0.23*cos(flutter) as f32);
+  }
   s3d::set_weight(item,b.tail,0,weight*(0.47+q.flutter*(0.37+0.33*cos(flutter) as f32)));
   s3d::set_weight(item,b.tail,1,weight*(0.11*sin(time*1.71) as f32+q.flutter*0.53*sin(flutter) as f32+q.swirl*0.37));
  }

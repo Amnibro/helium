@@ -7,6 +7,7 @@ import math;
 import json;
 import gfx;
 import gfx.codec_png;
+import gfx.codec_jpeg_enc;
 import gfx.hair;
 import gfx.gltf;
 import gfx.linalg;
@@ -15,7 +16,7 @@ let origin=float3 {0.0,0.0,0.0};
 var doc=json::Doc {};
 var src byte[>..]=[]; var root=0;
 var look=visage::original();
-var base byte[>..]=[]; var neutral=true;
+var base byte[>..]=[]; var neutral=true; var web=false;
 fn point(data const byte[:],i int) float3 { float3 {hair::f32_at(data,i),hair::f32_at(data,i+4),hair::f32_at(data,i+8)} }
 fn group(n int,key const byte[:],i int) int {
  let list=gltf::get(doc,n,key); assert(list>=0 && i>=0 && i<doc.nodes[list].count); json::element(doc,list,i)
@@ -39,6 +40,164 @@ fn buffer(acc int,width int) int {
 fn put(i int,p float3) {
  var f=[p.x,p.y,p.z]; let bytes=bytes_of(f);
  for j in 12 { src[i+j]=bytes[j]; }
+}
+fn val(o int,key const byte[:]) int { gltf::whole(doc,o,key,-1) }
+fn number(o int,key const byte[:],v real) { let child=json::new_num(doc,v); let _r=json::put_member(doc,o,key,child); }
+fn vector(o int,key const byte[:],v float4) {
+ let a=json::new_arr(doc); for f in [v.x,v.y,v.z,v.w] { let child=json::new_num(doc,f as real); let _r=json::push_element(doc,a,child); }
+ let _i=json::put_member(doc,o,key,a);
+}
+fn view_at(a int) int { group(root,"bufferViews",val(a,"bufferView")) }
+fn vstart(a int) int { 28+hair::u32_at(src[..],12)+val(view_at(a),"byteOffset") }
+fn paint(k int,c float4,r real,metal real=0.0) {
+ let mat=group(root,"materials",k); let pbr=gltf::get(doc,mat,"pbrMetallicRoughness");
+ vector(pbr,"baseColorFactor",c); number(pbr,"roughnessFactor",r); number(pbr,"metallicFactor",metal);
+}
+fn textile(k int,fuzz float4,gloss f32,weave float4) {
+ let mat=group(root,"materials",k); let extra=json::new_obj(doc); let shape=json::new_obj(doc);
+ number(shape,"model",3.0); vector(shape,"a",float4 {0.17,0.23,gloss,0.0}); vector(shape,"b",float4 {0.0,0.09,1.0,0.0}); vector(shape,"c",weave); vector(shape,"sheen",fuzz);
+ let _a=json::put_member(doc,extra,"shade",shape); let _b=json::put_member(doc,mat,"extras",extra);
+}
+fn unit(x real) real { x-floor(x) }
+fn seed(i int) real { unit(sin(i as real*73.3917+0.39)*13957.139) }
+fn channel(x real) byte { clamp(x+0.5,0.0,255.0) as byte }
+fn tint(at int,x real,y real,z real) { src[at]=channel(x); src[at+1]=channel(y); src[at+2]=channel(z); }
+fn groom(k int,i int,q float3,n float3) float3,float3 {
+ if k==9 { return float3 {q.x*1.49,1.68022+(q.y-1.68022)*1.51,-0.06493+(q.z+0.06493)*1.19},n; }
+ let g=if k==7 {i/24} else {i/56}; let r=seed(g); let s=seed(g+701); let pi=3.141592653589793;
+ if k==7 {
+  let u=(i/3%8) as real/7.0; let lead=visage::ease(1.71,1.79,q.y); let lift=(0.0013+0.0057*r)*sin(u*pi)+0.0007*u;
+  var b=q+float3 {(q.x*lift*11.0) as f32,lift as f32*lead,(lift*0.79) as f32};
+  if g%7==0 {
+   let side=if g%2==0 {1.0} else {-1.0}; let f=0.019*sin(u*3.7)+0.009*cos(u*7.1+0.7*r);
+   let x=side*(0.041+0.019*s+0.041*sin(u*2.17)+0.009*sin(u*9.3+2.7*s));
+   let y=1.771-0.027*s-(0.133+0.039*r+0.033*s)*u+0.013*sin(7.1*u);
+   let z=0.103-0.037*s-0.033*u+f+0.005*sin(11.0*u+4.1*r);
+   let w=(0.00027+0.00019*r)*(1.0-0.97*u*u); let a=(i%3) as real*2.0943951;
+   b=float3 {(x+w*cos(a)) as f32,y as f32,(z+w*sin(a)) as f32};
+   return b,linalg::unit3(float3 {(0.49*side+cos(a)) as f32,0.09,(0.51+sin(a)) as f32});
+  }
+  return b,n;
+ }
+ let j=i/2%28; let shoulder=visage::ease(1.67,1.801,q.y);
+ if j<12 {
+  let u=1.0-visage::ease(7.0,11.0,j as f32); let volume=(0.057+0.071*r) as f32*u;
+  let push=visage::ease(0.097,0.013,q.z);
+  return q+float3 {q.x*volume*0.79,shoulder*volume*0.117,(q.z-0.033)*volume*push},n;
+ }
+ let axis=[-0.0690,-0.0726,-0.0771,-0.0824,-0.0883,-0.0938,-0.0983,-0.1018,-0.1040,-0.1050,-0.1065,-0.1093,-0.1111,-0.1112,-0.1114,-0.1115];
+ let u=(j-12) as real/15.0; let rootEase=visage::ease(0.0,0.317,u as f32) as real;
+ let curl=seed(g/137); let a=2.0*pi*curl+0.23*(s-0.5); let theta=a+1.89*u+0.79*sin(9.3*u+a);
+ let radius=(0.009+0.013*seed(g/137+83)+0.003*r+(if g%23==0 {0.009} else {0.0}))*rootEase;
+ let trail=sin(10.19*u+0.71)*0.017*rootEase;
+ let body=1.0+0.23*sin(pi*u)-0.73*u*u;
+ let x=q.x as real*body+radius*cos(theta)+trail;
+ let z=axis[j-12]+(q.z as real-axis[j-12])*body+radius*sin(theta)-rootEase*(0.012+0.009*cos(u*10.3));
+ let y=q.y as real+u*u*(0.077*seed(g/137+37)-0.051+0.013*(s-0.5));
+ let gloss=float3 {cos(theta) as f32,(-0.19*sin(theta+u*3.1)) as f32,sin(theta) as f32};
+ return float3 {x as f32,y as f32,z as f32},linalg::unit3(n+gloss*(0.73*rootEase) as f32);
+}
+fn wardrobe(blue bool) {
+ paint(7,float4 {0.071,0.029,0.017,1.0},0.37); paint(8,float4 {0.099,0.035,0.017,1.0},0.31);
+ paint(9,float4 {0.83,0.41,0.107,1.0},0.29,0.79);
+ for k in [7,8] {
+  let c=vstart(attribute(k,"COLOR_0")); let groupSize=if k==7 {24} else {56};
+  for i in val(attribute(k,"POSITION"),"count") {
+   let g=i/groupSize; let u=(i%groupSize) as real/groupSize as real;
+   let light=(0.17+0.31*seed(g/19)+0.27*seed(g+711)+0.13*u)*(if g%17==0 {1.49} else {1.0});
+   tint(c+i*4,255.0*light,239.0*light,221.0*light);
+  }
+ }
+ if blue {
+  paint(10,float4 {1.07,1.05,1.03,1.0},1.0,0.17);
+  paint(11,float4 {0.85,1.07,1.33,1.0},1.0,0.43);
+  textile(10,float4 {0.137,0.121,0.103,0.59},0.41,float4 {0.31,371.0,1.0,0.0});
+  textile(11,float4 {0.039,0.073,0.157,0.47},0.49,float4 {0.29,437.0,3.0,0.0});
+ } else {
+  paint(11,float4 {1.0,1.0,1.0,1.0},0.73); paint(12,float4 {1.0,1.0,1.0,1.0},0.71);
+  textile(11,float4 {0.13,0.021,0.037,0.51},0.37,float4 {0.31,317.0,3.0,0.0});
+  textile(12,float4 {0.13,0.019,0.041,0.53},0.31,float4 {0.37,471.0,3.0,0.0});
+  textile(13,float4 {0.029,0.017,0.027,0.51},0.29,float4 {0.13,251.0,1.0,0.0});
+  for k in [11,12] {
+   let p=buffer(attribute(k,"POSITION"),12); let c=vstart(attribute(k,"COLOR_0")); let t=buffer(attribute(k,"TEXCOORD_0"),8);
+   for i in val(attribute(k,"POSITION"),"count") {
+    let q=point(src[..],p+i*12); let a=abs(atan2(q.x as real,q.z as real-0.037));
+    let y=q.y as real; let seam=if k==11 {abs(y-1.137)} else {abs(y-1.117)};
+    let pleat=sin(a*23.0+0.93*sin(y*7.3+a*7.0)); let shade=0.83+0.17*pleat;
+    if k==12 {
+     var uv=[(a/3.141592653589793) as f32,(y*0.79) as f32]; let vals=bytes_of(uv);
+     for j in 8 { src[t+8*i+j]=vals[j]; }
+     tint(c+4*i,255.0*shade,255.0*shade,255.0*shade);
+    } else { tint(c+4*i,39.0*shade,1.79,4.17); }
+    if k==11 && seam<0.007 { tint(c+4*i,173.0,99.0,31.0); }
+   }
+  }
+ }
+}
+fn silk(out byte[>..]&) {
+ let h=1024; let w=1024; var pixels byte[>..]=[]; pixels.resize(w*h*4,255);
+ for j in h {
+  let y=(j as real+0.5)/h as real; let v=y/0.79;
+  for i in w {
+   let x=(i as real+0.5)/w as real; let a=37.699111843*x; let u=cos(a);
+   let wave=0.017*u+0.007*cos(2.0*a); let d=v-0.153-wave;
+   let sprig=sin(a)*sin(d*87.0)-0.7*u;
+   let braid=max(0.0,1.0-abs(d)*227.0)+max(0.0,1.0-abs(abs(d)-0.013)*397.0);
+   let vine=if abs(d)<0.077 { max(0.0,1.0-abs(sprig)*7.9)*(1.0-abs(d)*13.0) } else {0.0};
+   let edge=if abs(v-0.071)<0.004 || abs(v-0.083)<0.0027 || abs(v-1.103)<0.004 {0.79} else {0.0};
+   let thread=clamp(braid+vine+edge,0.0,1.0)*(0.83+0.17*sin(a*17.0+v*197.0));
+   let petal=cos(a*2.0+sin(37.0*v))+sin(31.0*v+u*3.0); let silk=0.91+0.071*petal+0.031*sin(3.14159*(i+j) as real)+0.039*(seed(i+j*w)-0.5);
+   let color=(0.81+0.17*v+0.051*cos(a*4.0+2.0*v))*silk;
+   let at=(j*w+i)*4;
+   pixels[at]=channel(117.0*color+111.0*thread); pixels[at+1]=channel(15.0*color+153.0*thread); pixels[at+2]=channel(39.0*color+73.0*thread);
+  }
+ }
+ assert(codec_jpeg_enc::encode(pixels[..],w,h,95,out));
+}
+fn pack(dest const byte[:],blue bool,web bool) {
+ let views=gltf::get(doc,root,"bufferViews"); let count=doc.nodes[views].count; let data=28+hair::u32_at(src[..],12);
+ var blob byte[>..]=[]; var divisor int[>..]=[]; var stride int[>..]=[]; var images int[>..]=[];
+ divisor.resize(count,1); stride.resize(count,0); images.resize(count,-1);
+ for i in doc.nodes[gltf::get(doc,root,"images")].count { let image=group(root,"images",i); images[val(image,"bufferView")]=i; }
+ if web {
+  for k in [5,6,7,8] {
+   let factor=[3,5,3,5][k-5]; let primitive=group(group(root,"meshes",k),"primitives",0);
+   let n=if k==8 {56} else {24}; let strands=val(attribute(k,"POSITION"),"count")/n;
+   for key in ["POSITION","NORMAL","TEXCOORD_0","COLOR_0","JOINTS_0","WEIGHTS_0","indices"] {
+    let acc=if key=="indices" {group(root,"accessors",val(primitive,key))} else {attribute(k,key)};
+    let view=val(acc,"bufferView"); let size=val(view_at(acc),"byteLength"); assert(size%strands==0);
+    let total=val(acc,"count"); assert(total%strands==0);
+    number(acc,"count",(total/strands*(strands/factor)) as real);
+    divisor[view]=factor; stride[view]=if key=="indices" {0} else {size/strands};
+   }
+  }
+ }
+ for i in count {
+  let view=json::element(doc,views,i); let from=val(view,"byteOffset"); let size=val(view,"byteLength");
+  let start=data+max(0,from); let part=src[start..start+size]; let img=images[i]; let step=stride[i]; let every=divisor[i];
+  while blob.len%4!=0 { blob.push(0); }
+  let at=blob.len;
+  if img>=0 && ((!blue && img==12) || (web && img<7)) {
+   let image=group(root,"images",img); var compressed byte[>..]=[];
+   if img==12 { silk(compressed); } else {
+    var pixels byte[>..]=[]; let w,h,ok=codec_png::decode(part,pixels); assert(ok);
+    assert(codec_jpeg_enc::encode(pixels[..],w,h,if img==0 {93} else {85},compressed));
+   }
+   let tag=json::new_str(doc,"image/jpeg"); let _t=json::put_member(doc,image,"mimeType",tag); blob.append(compressed[..]);
+  } else if step>0 {
+   for j in size/step/every { let pos=j*step*every; blob.append(part[pos..pos+step]); }
+  } else if every>1 {
+   let bytes=if size==2125440 {648} else {252};
+   let used=size/bytes/every*bytes; assert(size%bytes==0); blob.append(part[0..used]);
+  } else { blob.append(part); }
+  number(view,"byteOffset",at as real); number(view,"byteLength",(blob.len-at) as real);
+ }
+ while blob.len%4!=0 { blob.push(0); }
+ number(group(root,"buffers",0),"byteLength",blob.len as real);
+ var js byte[>..]=[]; let _n=json::format_node(js,doc,root); while js.len%4!=0 { js.push(32); }
+ var out byte[>..]=[]; for v in [0x46546c67,2,28+js.len+blob.len,js.len,0x4e4f534a] { hair::put_i32(out,v); }
+ out.append(js[..]); hair::put_i32(out,blob.len); hair::put_i32(out,0x004e4942); out.append(blob[..]);
+ assert(write_file_atomic(dest,out[..])); print("Built ",dest," ",out.len," bytes");
 }
 fn bind_pose() float3 {
  let skin=group(root,"skins",0); let inv=group(root,"accessors",gltf::whole(doc,skin,"inverseBindMatrices",-1));
@@ -80,7 +239,9 @@ fn sculpt(k int,shift float3,first int) int {
  let bones=group(root,"bufferViews",gltf::whole(doc,attribute(k,"JOINTS_0"),"bufferView",-1));
  let ids=28+hair::u32_at(src[..],12)+gltf::whole(doc,bones,"byteOffset",0); let weights=buffer(attribute(k,"WEIGHTS_0"),16);
  for i in count {
-  let offset=start+i*12; let q=point(base[..],first+i*24); var b=q; var normal=point(base[..],first+i*24+12);
+  let offset=start+i*12; var q=point(base[..],first+i*24); var normal=point(base[..],first+i*24+12);
+  if k>=7 { let cell,axis=groom(k,i,q,normal); q=cell; normal=axis; }
+  var b=q;
   if colors>=0 { let c=visage::iris(q,look); for f,j in [c.x,c.y,c.z] { src[colors+i*4+j]=(clamp(f,0.0,1.0)*255.0+0.5) as byte; } }
   if (!neutral && q.y>=1.53) || (k==8 || k==9) && (look.cut>0 || !neutral) {
    var tail=0.0 as f32;
@@ -107,14 +268,12 @@ fn export_look(path const byte[:],dest const byte[:],pattern bool) {
   }
   assert(write_file_atomic(dest,src[..])); return;
  }
+ let blue=gltf::get(doc,root,"meshes"); let azure=doc.nodes[blue].count==13; wardrobe(azure);
  let shift=bind_pose(); var first=72; for k in 10 { first=sculpt(k,shift,first); } assert(first==base.len);
- var js byte[>..]=[]; let _n=json::format_node(js,doc,root);
- while js.len%4!=0 { js.push(32); }
- var out byte[>..]=[]; for v in [0x46546c67,2,src.len+js.len-n,js.len,0x4e4f534a] { hair::put_i32(out,v); }
- out.append(js[..]); out.append(src[20+n..]); assert(write_file_atomic(dest,out[..])); print("Built ",dest," ",out.len," bytes");
+ pack(dest,azure,web);
 }
 fn main() {
- let argv=args(); if argv.len!=4 { print("Muse KIT PRESET.json OUTPUT_DIRECTORY"); exit(1); }
+ let argv=args(); web=argv.len==5 && argv[4]=="--web"; if argv.len!=4 && !web { print("Muse KIT PRESET.json OUTPUT_DIRECTORY"); exit(1); }
  if argv[2]=="--patterns" {
   for name in ["satin","azure"] { export_look(str(argv[1],"/",name,".glb"),str(argv[3],"/",name,".fit"),true); }
   return;

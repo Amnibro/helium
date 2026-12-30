@@ -1,5 +1,7 @@
 # Helium Forge
 
+Gala and Azure share the original Figura face, a layered ponytail, loose strands at the temples and a gold tie. The red skirt has a woven border. Both outfits adjust the arm swing for clearance. Use `./Muse kit Muse.json output --web` for smaller browser models with fewer hair strands. Keep the full models for sculpting.
+
 Build levels, animate the cast, test your game with **F5** and choose **Export** for a desktop game or a web page. **Esc** restores your scene after play. The editor and standalone player use the same scene file.
 
 ## Character motion
