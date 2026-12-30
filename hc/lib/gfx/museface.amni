@@ -9,7 +9,7 @@ import gfx.visage;
 import edit.gait;
 namespace museface;
 let zero=float3 {0.0,0.0,0.0};
-struct Rig { asset int, groom int= -1, refresh bool=false, start int=0, roots int=0, look visage::Look, node int[7], eye int[2], pivot float3[2]=[zero;2] }
+struct Rig { asset int, groom int= -1, refresh bool=false, fine int=0, start int=0, roots int=0, look visage::Look, node int[7], eye int[2], pivot float3[2]=[zero;2] }
 struct State { effort real=0.0, breath real=0.0, smile real=0.0, focus real=0.0, lift real=0.0, horizontal real=0.0, vertical real=0.0, close real=0.0, jaw real=0.0, pupil real=0.0 }
 var rigs Rig[>..]=[];
 var hairline float3[>..]=[];
@@ -123,8 +123,8 @@ fn fringe(a int,pts float3[>..]&,axes float3[>..]&) {
   for j in 28 {
    let t=j as real/27.0; let phi=start-1.97*t; let u=sin(t*3.1415927);
    let a=theta+sweep*u+0.17*sin(5.17*t+1.3)*u;
-   let radius=cos(phi)*(1.037-0.11*exp(-23.0*t)+lean);
-   pts.push(center+float3 {(0.079*sin(a)*radius) as f32,(0.103*cos(a)*radius) as f32,(0.105*sin(phi)) as f32});
+   let radius=cos(phi)*(1.037-0.23*exp(-9.7*t)+lean);
+   pts.push(center+float3 {(0.079*sin(a)*radius) as f32,(0.103*cos(a)*radius) as f32,(0.105*sin(phi)*(1.0-0.17*exp(-11.0*t))) as f32});
   }
  }
  for i in rigs[ri].roots {
@@ -135,21 +135,47 @@ fn fringe(a int,pts float3[>..]&,axes float3[>..]&) {
   let scale=sqrt(ax*ax+ay*ay+az*az); let root=gait::whim(i,43);
   let temple=visage::ease(1.11,1.57,abs(side) as f32) as real;
   let height=0.013+0.029*gait::whim(i,71);
-  let sweep=0.11+0.19*gait::whim(i,19); let flow=sin(side*1.71);
+  let sweep=0.091+0.17*gait::whim(i,19); let flow=sin(side*1.71);
   let offset=0.11*sin(side*5.13+0.31)+0.057*(gait::whim(i,53)-0.5);
   let length=tilt+1.39-0.33*gait::whim(i,11);
   axes.push(linalg::unit3(p-center));
   for k in 28 {
    let t=k as real/27.0; let lift=visage::ease(0.0,0.17,t as f32) as real;
-   let phi=tilt-length*t-(root-0.5)*0.093;
+   let phi=tilt-length*t-(root-0.5)*0.129;
    let bend=sin(t*3.1415927); let roll=sin(t*5.0);
-   let angle=side+(flow*sweep+offset)*roll-0.19*bend*(1.0-0.77*temple)+0.21*side*t*t+0.029*sin(37.0*side+5.71*t)*lift+temple*side*0.017*lift;
+   let angle=side+(flow*sweep+offset)*roll*(1.0-0.43*temple)-0.19*bend*(1.0-0.87*temple)+0.21*side*t*t+0.029*sin(37.0*side+5.71*t)*lift+temple*side*(0.037*lift-0.021*bend);
    let puff=height*bend+0.011*sin(side*21.0+3.0*t)*lift;
    let radius=scale+(1.017-scale)*lift+puff-0.037*(1.0-lift)+0.035*sin(11.0*t)*(1.0-lift)-temple*0.009*lift;
    let rim=radius*cos(phi);
    pts.push(center+float3 {(0.079*sin(angle)*rim) as f32,(0.103*cos(angle)*rim) as f32,(0.103*radius*sin(phi)) as f32});
   }
  }
+ let fine=axes.len;
+ for i in rigs[ri].roots {
+  let p=hairline[rigs[ri].start+i]; let x=abs(p.x); if x<0.041 || p.y<1.69 || p.z<0.051 { continue; }
+  let n=linalg::unit3(float3 {1.53*p.x,p.y-1.71,p.z-0.027});
+  let dir=if p.x>0.0 {1.0 as f32} else {-1.0 as f32};
+  let side=linalg::unit3(linalg::cross3(n,float3 {0.0,1.0,0.0}))*dir;
+  let up=linalg::unit3(linalg::cross3(side,n))*dir;
+  let len=0.011+0.027*gait::whim(i,101); let arc=0.17+0.57*gait::whim(i,103);
+  let curl=0.37+0.51*gait::whim(i,107); let tilt=0.17-0.73*gait::whim(i,109);
+  let phase=gait::whim(i,111)*5.77; let shift=0.0011+0.0071*gait::whim(i,113);
+  let roll=0.0013+0.0021*gait::whim(i,115);
+  axes.push(n);
+  let layer=i%3==1 && x>0.054 && p.y<1.741;
+  for j in 28 {
+   let t=j as real/27.0; let bend=sin(t*3.1415927);
+   let run=shift-len*t*(0.73+0.27*t); let rise=tilt*len*t+arc*0.009*bend+curl*0.0011*sin(phase+5.57*t);
+   let lift=roll*(1.0-exp(-11.0*t))-0.0017-5.73*(run*run+rise*rise)+0.00053*bend*sin(phase+7.7*t);
+   if layer {
+    let a=t*(0.73+0.31*gait::whim(i,117));
+    let wave=(0.003+0.011*arc)*sin(t*3.77+0.17*phase)+0.0017*sin(3.71*t+phase);
+    let out=0.0021+roll*bend-0.0077*exp(-17.0*t)+0.085*(cos(a)-1.0);
+    pts.push(p-side*((0.081*sin(a)) as f32)+up*(wave as f32)+n*(out as f32));
+   } else { pts.push(p+side*(run as f32)+up*(rise as f32)+n*(lift as f32)); }
+  }
+ }
+ rigs[ri].fine=fine;
  if !visage::plain(rigs[ri].look) { for k in begin..pts.len { pts[k]=visage::sculpt(pts[k],rigs[ri].look); } }
 }
 var strands f32[>..]=[];
@@ -215,13 +241,20 @@ fn comb(a int,item int,prior int= -1) int {
    pts.push(point+normal*(skinning*body as f32-0.023*visage::ease(5.0,0.0,k as f32)));
   }
  }
- fringe(a,pts,axes);
+ fringe(a,pts,axes); let fine=rigs[slot(a)].fine;
  hair::strand_out(pts[..],axes[..],hair::Style {width:0.0033,..},28,fl,rows);
  for i in axes.len {
+  let cover=i>=fine && linalg::length3(pts[i*28+27]-pts[i*28])>0.047;
   for k in 28 {
-   let off=(i*28+k)*12; let width=if i>=n+273 && pts[i*28].y<1.719 {0.51+0.31*visage::ease(0.0,9.0,k as f32)} else if i>=n && i<n+273 {1.79 as f32} else if i>=n {0.71+0.37*visage::ease(0.0,7.0,k as f32)} else {1.0 as f32};
+   let off=(i*28+k)*12;
+   let width=if cover {1.13 as f32} else if i>=fine {0.17 as f32} else if i>=n+273 && pts[i*28].y<1.719 {0.51+0.31*visage::ease(0.0,9.0,k as f32)} else if i>=n && i<n+273 {1.79 as f32} else if i>=n {0.71+0.37*visage::ease(0.0,7.0,k as f32)} else {1.0 as f32};
    for j in 3 { fl[off+4+j]*=width; }
-   if k<27 && i>=n+273 { let edge=visage::ease(0.0,5.0,k as f32); rows[(i*27+k)*4+2]=((3.0+51.0*edge) as i32)*65536; }
+   if k<27 && i>=n {
+    let edge=visage::ease(0.0,5.0,k as f32);
+    if cover { rows[(i*27+k)*4+2]=11+49*256+((3.0+47.0*edge) as i32)*65536; }
+    else if i>=fine { let taper=visage::ease(27.0,5.0,k as f32); let thick=(3.0+23.0*visage::ease(0.0,3.0,k as f32)*taper) as i32; rows[(i*27+k)*4+2]=2+37*256+thick*65536; }
+    else { let start=if i<n+273 {1.0 as f32} else {3.0 as f32}; rows[(i*27+k)*4+2]=((start+53.0*edge) as i32)*65536; }
+   }
   }
  }
  let count=lashGuides(item,pts.len,axes.len,rows,true); fl.append(strands[..]);
@@ -237,8 +270,8 @@ fn comb(a int,item int,prior int= -1) int {
  data.resize(data.len+(fl.len/12-n*28)*16,0);
  let g=hair::load(data[..],7); if g<0 { return -1; }
  hair::follow(g,item,head);
- hair::grooms[g].look=hair::Look {color:float3 {0.071,0.027,0.013},roughness:0.37,spread:0.43,width:0.000137,slab:0.0037,clump:0.0031,gain:0.57,scatter:0.81,ambient:float3 {0.97,0.97,0.93},falloff:11.0,frizz:0.017,cast:0.0,..};
- hair::grooms[g].phys=hair::Physics {tip:0.97,root:1.0,bone_tip:0.77,bone_root:0.99,bend:0.93,carry:0.97,damping:0.37,..};
+ hair::grooms[g].look=hair::Look {color:float3 {0.071,0.027,0.013},roughness:0.33,spread:0.39,width:0.000137,slab:0.0037,clump:0.0021,gain:0.77,scatter:0.87,ambient:float3 {0.97,0.97,0.93},falloff:11.0,frizz:0.017,cast:0.0,..};
+ hair::grooms[g].phys=hair::Physics {tip:0.27,root:1.0,bone_tip:0.77,bone_root:0.99,bend:0.83,carry:0.85,damping:0.37,..};
  g
 }
 fn clear() {
@@ -268,7 +301,7 @@ fn finish(t gfx::Texture,g int,dt real) {
 }
 fn complexion(pr gltf::Primitive) {
  let m .= gltf::materials[pr.material]; if m.shading!=1 { return; }
- m.shade_c.y=0.59; m.shade_c.z=0.093; m.shade_a.w=0.39; m.shade_b.x=0.57; m.shade_b.z=0.23;
+ m.shade_c.y=0.53; m.shade_c.z=0.073; m.shade_c.w=0.49; m.shade_a.w=0.37; m.shade_b.x=0.71; m.shade_b.z=0.21;
  m.shade_a.x=0.00113; m.shade_a.y=0.00057; m.shade_a.z=0.000337;
  for j in pr.vcount {
   let i=pr.vfirst+j; let p=hair::cpos(i); if p.y<1.53 { continue; }
@@ -280,10 +313,13 @@ fn complexion(pr gltf::Primitive) {
   let s=((p.x*197.0+p.z*117.0) as real); let t=((p.y-1.71)*217.0) as real;
   let pigment=(0.023*sin(s+0.79*sin(t))*sin(t+0.57*sin(s))+0.011*sin(3.9*s+1.37*t)*sin(3.7*t-2.17*s)) as f32;
   let cap=visage::ease(1.771,1.803,p.y+0.27*x)*visage::ease(0.129,0.089,p.z);
-  let warmth=mask*(0.079*flush+0.057*nose+pigment);
-  let tone=(1.0+pigment*mask-0.087*eyelid*mask-0.11*edge*mask)*(1.0-0.91*cap);
+  let uv=i*gltf::VERTEX_FLOATS+gltf::AT_UV0; let across=abs(gltf::verts[uv+1]-0.517);
+  let bridge=visage::ease(0.797,0.811,gltf::verts[uv])*visage::ease(0.821,0.811,gltf::verts[uv])*visage::ease(0.073,0.003,across);
+  let brow=visage::ease(1.711,1.733,p.y)*visage::ease(1.781,1.753,p.y)*mask;
+  let warmth=mask*(0.053*flush+0.031*nose+pigment)+0.021*brow;
+  let tone=(1.0+pigment*mask-0.073*eyelid*mask-0.093*edge*mask)*(1.0-0.79*cap);
   let u=i*gltf::VERTEX_FLOATS+gltf::AT_COL;
-  gltf::verts[u]*=tone*(1.0+0.13*warmth); gltf::verts[u+1]*=tone*(1.0-warmth-0.27*cap); gltf::verts[u+2]*=tone*(1.0-0.53*warmth-0.37*cap);
+  gltf::verts[u]*=tone*(1.0+0.37*warmth-0.237*bridge); gltf::verts[u+1]*=tone*(1.0-warmth-0.27*cap-0.109*bridge); gltf::verts[u+2]*=tone*(1.0-0.53*warmth-0.37*cap-0.097*bridge);
  }
 }
 fn bind(a int) {
