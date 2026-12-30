@@ -22,18 +22,19 @@ Open [Gala](Gala.forge) for red satin and floral lace or [Azure](Azure.forge) fo
 
 Open **Creator** in the Forge toolbar or press **F3** in the editor, Gala or Azure. In a new level use **Views → Place Muse in red** or **Place Muse in blue**. Sunward has **Character creator** on the title and pause menus. F3 also works during a journey.
 
-- Drag the five markers on Muse to sculpt two dimensions at a time. Drag the background to rotate. Scroll or use **+** and **−** for zoom. **Points** hides the markers.
-- Pick a region for precise controls. Adjust the forehead and profile, eye spacing, eye size, brow height, nose bridge, length and width, lips, jaw, chin and cheeks. Try Studio, Sunset and Cool lighting on wide screens.
-- Pick a ponytail, short tail or chignon and a hair color. Choose a replacement iris to adjust iris and pupil size. **Original** restores the textured Figura eyes.
-- Hold **Space** or **Hold original** to compare. Use **Ctrl+Z**, **Ctrl+Y**, **Reset region** or **Reset all**. **Escape** discards changes. **Save look** writes the shared preset and returns to the scene.
+- In **Sculpt**, hover over the face to identify any of 22 features. Drag the feature itself. Start a drag with **Ctrl** for fine adjustments or **Shift** to change depth. In profile, horizontal drags change depth automatically. Drag the background to rotate. Scroll or use **+** and **−** to zoom.
+- Tune 50 facial controls across 12 regions. **Both** mirrors edits. Choose **Left** or **Right** to adjust paired features independently. When symmetry is off, a direct grab selects the side you touch. **Reset** clears the selected group.
+- In **Hair**, try 18 styles and select a color. In **Eyes**, choose a replacement iris to adjust iris and pupil size. **Original** restores the textured Figura eyes.
+- Open **Run** to see your current look in motion. Switch between **Gala / Red** and **Azure / Blue** at the same point in the stride. Pause, drag the stride bar, toggle slow motion or choose **Stand** or **Walk**. Switching outfits here changes the preview. The scene keeps its own costume.
+- Hold **Space** or **Hold original** to compare. Use **Ctrl+Z**, **Ctrl+Y** or **Reset all**. **Escape** discards changes. **Save look** writes the shared preset and returns to the scene.
 
-On Linux the preset lives at `$XDG_DATA_HOME/Amniscient/Helium-Forge/Muse.json` with `~/.local/share` as the usual data directory. To keep multiple characters, set `FORGE_LOOK` to the desired JSON path in an existing writable directory before launching. Each app reads that preset as it loads Muse. To share across devices, copy the file. The creator keeps the kit assets intact.
+On Linux the preset lives at `$XDG_DATA_HOME/Amniscient/Helium-Forge/Muse.json` with `~/.local/share` as the usual data directory. To keep multiple characters, set `FORGE_LOOK` to the desired JSON path in an existing writable directory before launching. Each app reads that preset as it loads Muse. To share across devices, copy the file. The creator keeps the kit assets intact. Try `FORGE_LOOK="$PWD/Braids.json" ./Wayfinder Azure.forge` from the extracted folder for twin braids and asymmetric brows. Press **F3** and choose **Run**.
 
 ### Rebuild Muse
 
 Run `./Muse kit Muse.json output` from the extracted Linux folder with an existing output directory. The tool writes `satin.glb` and `azure.glb` there. Existing files with those names are replaced. Put a model beside its matching scene and reopen the scene to use it.
 
-The default [Muse.json](Muse.json) restores the original Figura head. Pass a saved creator preset in its place to bake both outfits. Keep `source` set to `Figura Muse`. Sculpt values range from −1 to 1. The `style`, `dye` and `iris` indexes start at zero. A customized export is marked as baked so loading it beside a scene preserves its look without applying the shared preset twice. Keep a clean kit for editing.
+The default [Muse.json](Muse.json) restores the original Figura head. Pass a saved creator preset in its place to bake both outfits. Keep `source` set to `Figura Muse`. Sculpt values range from −1 to 1. The `style`, `dye` and `iris` indexes start at zero. Styles run through 17. An optional `right_` key overrides a paired feature on the right. Older presets mirror each paired value. A customized export is marked as baked so loading it beside a scene preserves its look without applying the shared preset twice. Keep a clean kit for editing.
 
 The exporter checks the original `kit/figura.bin` before it writes anything. It rebuilds each surface from those coordinates and normals on every run. Clothing, materials, joint weights and motions come from the matching wardrobe templates. The standalone Muse kit supplies `.fit` templates with the identity geometry cleared. The full editor can use the playable `.glb` files as templates. Neither path reads the Courier face.
 

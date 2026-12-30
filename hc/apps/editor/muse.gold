@@ -67,17 +67,26 @@ fn decorate(k int) int {
 fn sculpt(k int,shift float3,first int) int {
  let pos=attribute(k,"POSITION"); let norm=attribute(k,"NORMAL"); let count=gltf::whole(doc,pos,"count",0);
  assert(count==[55784,6887,441,6887,441,18720,22560,65472,183680,319][k] && gltf::whole(doc,norm,"count",0)==count);
+ if k==8 && look.cut>=2 {
+  let primitive=group(group(root,"meshes",k),"primitives",0); let acc=group(root,"accessors",gltf::whole(doc,primitive,"indices",-1)); assert(gltf::whole(doc,acc,"componentType",0)==5125);
+  let view=group(root,"bufferViews",gltf::whole(doc,acc,"bufferView",-1)); let indices=28+hair::u32_at(src[..],12)+gltf::whole(doc,view,"byteOffset",0)+gltf::whole(doc,acc,"byteOffset",0);
+  let size=gltf::whole(doc,acc,"count",0); assert(size==531360 && indices+size*4<=src.len);
+  for j in size {
+   let off=indices+4*j; let n=visage::strandIndex(look.cut,j,hair::u32_at(src[..],off));
+   for s in 4 { src[off+s]=(n>>(8*s)) as byte; }
+  }
+ }
  let colors=decorate(k); let start=buffer(pos,12); let normals=buffer(norm,12); var low=float3 {9.0,9.0,9.0}; var high=origin-low;
  let bones=group(root,"bufferViews",gltf::whole(doc,attribute(k,"JOINTS_0"),"bufferView",-1));
  let ids=28+hair::u32_at(src[..],12)+gltf::whole(doc,bones,"byteOffset",0); let weights=buffer(attribute(k,"WEIGHTS_0"),16);
  for i in count {
   let offset=start+i*12; let q=point(base[..],first+i*24); var b=q; var normal=point(base[..],first+i*24+12);
   if colors>=0 { let c=visage::iris(q,look); for f,j in [c.x,c.y,c.z] { src[colors+i*4+j]=(clamp(f,0.0,1.0)*255.0+0.5) as byte; } }
-  if (!neutral && q.y>=1.53) || k==8 && (look.cut>0 || !neutral) {
+  if (!neutral && q.y>=1.53) || (k==8 || k==9) && (look.cut>0 || !neutral) {
    var tail=0.0 as f32;
    if k==8 {
     for j in 4 { if src[ids+i*4+j]>=79 { tail+=hair::f32_at(src[..],weights+i*16+j*4); } }
-    if look.cut==2 && tail>0.0 { for j in 4 { src[ids+i*4+j]=22; } }
+    if look.cut>0 { for j in 4 { let at=ids+i*4+j; src[at]=visage::joint(look.cut,i,src[at] as int) as byte; } }
    }
    let pos1,n1=visage::deform(q,normal,k,i,tail,shift,neutral,look); b=pos1; normal=n1;
   }
@@ -111,7 +120,7 @@ fn main() {
   return;
  }
  var config byte[>..]=[]; assert(read_file(argv[2],config)); let preset,ok=visage::decode(config[..]); if !ok { print("Use a Figura Muse preset."); exit(1); }
- look=preset; for j in 15 { if look.d[j]!=0.0 { neutral=false; } }
+ look=preset; neutral=visage::plain(look);
  if !read_file(str(argv[1],"/figura.bin"),base) || base.len!=8668656 || codec_png::crc32(base[..])!=3922027603 { print("Original Figura Muse source is missing or changed. Restore kit/figura.bin from the Muse kit."); exit(1); }
  for name in ["satin","azure"] {
   let template=str(argv[1],"/",name,".fit"); let fallback=str(argv[1],"/",name,".glb");

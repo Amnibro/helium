@@ -12,51 +12,160 @@ import gfx.linalg;
 import gfx.sdf_font;
 import gfx.sdf_ttf;
 import gfx.visage;
-struct Base { asset int, offset int[10], tex gltf::TexRef[2], tint float4[2] }
+import gfx.shapes;
+import edit.gait;
+import edit.sunward;
+import edit.drape;
+var faces u32[>..]=[];
+struct Base { asset int, first int, offset int[10], pending bool, tex gltf::TexRef[2], tint float4[2], state visage::Look }
 var models Base[>..]=[]; var raw f32[>..]=[];
 var current=visage::original(); var saved=visage::original(); var last=visage::original();
 var touch=false; var active=false; var who= -1; var path byte[>..]=[]; var failed=false;
 var undo visage::Look[>..]=[]; var redo visage::Look[>..]=[];
-fn reset() { models.clear(); raw.clear(); active=false; who= -1; }
+fn reset() { stage= -1; models.clear(); raw.clear(); faces.clear(); active=false; who= -1; }
 fn mesh(a int,k int) gltf::Primitive { gltf::prims[gltf::meshes[gltf::assets[a].meshes.first+k].prims.first] }
 fn read3(i int) float3 { float3 {raw[i],raw[i+1],raw[i+2]} }
 fn put(i int,p float3) { gltf::verts[i]=p.x; gltf::verts[i+1]=p.y; gltf::verts[i+2]=p.z; }
-fn update(m Base,before visage::Look,v visage::Look) {
- var shape=false; var skull=false; var untouched=true;
- for value,i in v.d { if i>=15 { break; } if before.d[i]!=value { shape=true; if i<3 { skull=true; } } if value!=0.0 { untouched=false; } }
+fn update(m Base,before visage::Look,v visage::Look,fast bool=false) bool {
+ var shape=m.pending && !fast; var skull=false; var nose=true; let untouched=visage::plain(v);
+ for value,i in v.d { if i==15 || i==16 { continue; } if before.d[i]!=value || before.right[i]!=v.right[i] { shape=true; if i!=6 && i!=7 && i!=8 && i!=27 && i!=28 && i!=29 && i!=30 && i!=31 && i!=46 && i!=48 { nose=false; } if i<3 || i==17 || i==47 { skull=true; } } }
  let tie=float3 {0.000157,1.68022,-0.06493}; let shift=visage::sculpt(tie,v)-tie;
  for k in 10 {
   let iris=k==1 || k==3; let hair=k==8; let pr=mesh(m.asset,k); let mat=pr.material;
   if (k==7 || hair) && v.dye!=before.dye {
    let c=visage::pigments[v.dye]; gltf::materials[mat].base=if v.dye==0 {m.tint[k-7]} else {float4 {c.x,c.y,c.z,1.0}};
   }
-  let lens=iris && (v.iris!=before.iris || v.d[15]!=before.d[15] || v.d[16]!=before.d[16]); let style=hair && v.cut!=before.cut;
+  let lens=iris && (v.iris!=before.iris || v.d[15]!=before.d[15] || v.d[16]!=before.d[16]); let style=(hair || k==9) && v.cut!=before.cut;
   if lens { gltf::materials[mat].base_tex=if v.iris==0 {m.tex[k/2]} else {gltf::TexRef {-1,0}}; }
   let move=if k>=7 {skull || style} else {shape};
   if !move && !lens { continue; }
+  if style && hair {
+   for j in pr.icount { gltf::indices[pr.ifirst+j]=visage::strandIndex(v.cut,j,faces[m.first+j] as int) as u32; }
+   if s3d::uploaded_indices>=0 { s3d::uploaded_indices= -2; }
+  }
   for i in pr.vcount {
    let u=m.offset[k]+i*gltf::VERTEX_FLOATS; let o=(pr.vfirst+i)*gltf::VERTEX_FLOATS; let p=read3(u);
    if lens { put(o+14,if v.iris==0 {read3(u+14)} else {visage::iris(p,v)}); }
    if !move || (p.y<1.53 && !hair) { continue; }
+   if fast && k<7 {
+    if !skull && (p.z<0.037 || p.y>1.77 || nose && (abs(p.x)>0.027 || p.y<1.637 || p.y>1.737)) { continue; }
+    put(o,if untouched {p} else {visage::sculpt(p,v)}); continue;
+   }
    var tail=0.0 as f32; var n=read3(u+3);
    if hair {
     for j in 4 { if raw[u+18+j]>=79.0 { tail+=raw[u+22+j]; } }
-    if style { for j in 4 { gltf::verts[o+18+j]=if v.cut==2 && tail>0.0 {22.0} else {raw[u+18+j]}; } }
+    if style { for j in 4 { gltf::verts[o+18+j]=visage::joint(v.cut,i,raw[u+18+j] as int) as f32; } }
    }
    let pos,normal=visage::deform(p,n,k,i,tail,shift,untouched,v);
    put(o,pos); put(o+3,normal);
   }
   s3d::touch_verts(pr.vfirst,pr.vcount);
  }
+ fast && (shape || m.pending)
+}
+let anatomy=["","Temple","Forehead","Brow tail","Brow arch","Brow","Inner corner","Outer corner","Upper lid","Lower lid","Eye","Nose bridge","Nostril","Nose tip","Chin","Lip corner","Cupid's bow","Upper lip","Lower lip","Mouth","Jawline","Cheek hollow","Cheekbone"];
+struct Feature { part int, region int, wide int, high int, depth int, sign f32 }
+var empty=Feature {0,0,0,0,0,1.0};
+var grab=empty; var hand=0; var previous= -1; var hoverName=empty; var hoverX=0.0 as f32; var hoverY=0.0 as f32; var revision=0; var xform=0.0 as f32; var guide=0.0 as f32;
+fn region(p float3) Feature {
+ let x=abs(p.x); let y=p.y;
+ if y>1.755 || (x>0.059 && y>1.71) { return Feature {1,0,17,1,47,-1.0}; }
+ if y>1.739 { return Feature {2,0,0,1,47,-1.0}; }
+ if y>1.715 && x>0.012 {
+  if x>0.043 { return Feature {3,1,18,20,43,1.0}; }
+  if x>0.027 { return Feature {4,1,45,19,43,1.0}; }
+  return Feature {5,1,18,5,43,1.0};
+ }
+ if y>1.689 && x>0.013 && x<0.053 {
+  if x<0.021 { return Feature {6,3,3,44,26,1.0}; }
+  if x>0.041 { return Feature {7,3,23,22,26,1.0}; }
+  if y>1.707 { return Feature {8,3,23,24,26,1.0}; }
+  if y<1.699 { return Feature {9,3,23,25,26,1.0}; }
+  return Feature {10,2,3,21,26,1.0};
+ }
+ if x<0.019 && y>1.654 {
+  if y>1.681 { return Feature {11,4,27,28,6,1.0}; }
+  if x>0.008 { return Feature {12,5,46,31,7,1.0}; }
+  return Feature {13,5,8,30,7,1.0};
+ }
+ if y<1.617 && x<0.031 { return Feature {14,10,41,13,42,1.0}; }
+ if x<0.029 && y<1.654 {
+  if x>0.015 { return Feature {15,8,9,11,36,1.0}; }
+  if y>1.644 { return Feature {16,8,9,37,36,1.0}; }
+  if y>1.637 { return Feature {17,8,9,38,36,1.0}; }
+  if y<1.633 { return Feature {18,8,9,39,36,-1.0}; }
+  return Feature {19,7,9,35,36,1.0};
+ }
+ if y<1.637 || (p.z<0.051 && y<1.657) { return Feature {20,9,12,40,50,1.0}; }
+ if y<1.659 { return Feature {21,6,33,32,34,1.0}; }
+ return Feature {22,6,33,32,14,1.0};
+}
+fn vertex(i int) float3 { float3 {gltf::verts[i],gltf::verts[i+1],gltf::verts[i+2]} }
+fn pick(w f32,h f32,vw f32,vh f32,span f32,cy f32) float3 {
+ let pivot=pose(w,h,vw,vh,span,cy); let inv=gait::conj(angle(w,h,vw,vh,span));
+ let eye=linalg::qrotate(inv,float3 {(w-vw)*0.5*span/vh,cy-(h-vh)*0.5*span/vh,1.37+0.101*cos(yaw as real) as f32}-pivot);
+ let ray=linalg::qrotate(inv,float3 {(mx-w*0.5)*span/vh,(h*0.5-my)*span/vh,-1.37});
+ var nearest=3.0 as f32; var hit=float3 {0.0,0.0,0.0}; var model=0;
+ for m,i in models { if m.asset==who { model=i; break; } }
+ for k in [0,1,3] {
+  let pr=mesh(who,k); let stride=gltf::VERTEX_FLOATS; let start=pr.vfirst*stride; let base=models[model].offset[k];
+  for j in pr.icount/3 {
+   let at=pr.ifirst+j*3; let i0=gltf::indices[at] as int*stride;
+   if raw[base+i0+1]<1.53 { continue; }
+   let a=vertex(start+i0); let i1=gltf::indices[at+1] as int*stride; let i2=gltf::indices[at+2] as int*stride;
+   let u=vertex(start+i1)-a; let v=vertex(start+i2)-a; let c=linalg::cross3(ray,v); let det=linalg::dot3(u,c);
+   if abs(det)<0.0000000001 { continue; }
+   let dir=eye-a; let s=linalg::dot3(dir,c)/det; if s<0.0 || s>1.0 { continue; }
+   let q=linalg::cross3(dir,u); let t=linalg::dot3(ray,q)/det; if t<0.0 || s+t>1.0 { continue; }
+   let depth=linalg::dot3(v,q)/det; if depth<=0.0 || depth>=nearest { continue; }
+   nearest=depth; hit=read3(base+i0)*(1.0-s-t)+read3(base+i1)*s+read3(base+i2)*t;
+  }
+ }
+ hit
+}
+fn setDial(k int,n f32) { visage::write(current,k,hand,n); }
+fn dial(k int) f32 { visage::read(current,k,hand) }
+fn grabFace(w f32,h f32,vw f32,vh f32,span f32,cy f32,small bool) {
+ if tab!=0 || compare { return; }
+ if drag==93 {
+  let dx=(mx-x0)*guide; let dy=(y0-my)*guide;
+  setDial(grab.wide,visage::read(old,grab.wide,hand)+dx*xform); setDial(grab.high,visage::read(old,grab.high,hand)+dy*grab.sign);
+ } else if drag<0 && inside(0.0,57.0,vw,vh-119.0) && !gfx::mouse_down(3) {
+  if previous!=revision || hoverX!=mx || hoverY!=my || press {
+   let p=pick(w,h,vw,vh,span,cy); previous=revision; hoverX=mx; hoverY=my;
+   hoverName=if p.y>=1.577 && p.y<1.795 && p.z>0.021 && abs(p.x)<0.089 {region(p)} else {empty};
+   if press && hoverName.part>0 {
+    grab=hoverName; group=grab.region; remember(); old=current; x0=mx; y0=my; drag=93;
+    if hand!=0 { hand=if p.x<0.0 {2} else {1}; }
+    xform=if p.x< -0.003 {-1.0} else {1.0};
+    if abs(sin(yaw as real))>0.71 || gfx::key_down("Left Shift") || gfx::key_down("Right Shift") {
+     grab.wide=grab.depth; xform=if sin(yaw as real)< -0.31 {-1.0} else {1.0}; if grab.depth==7 || grab.depth==34 { xform= -xform; }
+    }
+    guide=if gfx::key_down("Left Ctrl") || gfx::key_down("Right Ctrl") {0.0031} else {0.015};
+   }
+  }
+ } else { hoverName=empty; previous= -1; }
+ let f=if drag==93 {grab} else {hoverName};
+ if pins && f.part>0 && (drag<0 || drag==93) {
+  let px=clamp(mx,11.0,vw-11.0); let py=clamp(my,59.0,vh-59.0); let r=9.0 as f32;
+  box(px-r,py-r,r*2.0,1.5,mint); box(px-r,py+r,r*2.0,1.5,mint); box(px-r,py-r,1.5,r*2.0,mint); box(px+r,py-r,1.5,r*2.0,mint);
+  let x=if px>vw*0.5 {17.0 as f32} else {vw-205.0}; let y=if small || vw<735.0 {if py>vh*0.5 {57.0 as f32} else {vh-141.0}} else {clamp(py-39.0,77.0,vh-141.0)};
+  box(x,y,187.0,75.0,dark); box(x,y,3.0,75.0,mint); text(x+13.0,y+11.0,12.0,anatomy[f.part],mint);
+  for key,j in [f.wide,f.high] {
+   let line=y+33.0+j as f32*19.0; let n=dial(key);
+   text(x+13.0,line,10.0,if j==0 {"X"} else {"Y"},muted); text(x+33.0,line,10.0,visage::labels[key],ink);
+   mid(x+171.0,line+5.0,10.0,str((n*100.0+(if n<0.0 {-0.5 as f32} else {0.5 as f32})) as int)[..],mint);
+  }
+ }
 }
 fn draw(t gfx::Texture,width int,height int) {
  let small=width<height; let ww=width as f32; let hh=height as f32; let pos=gfx::mouse_pos();
- scale=max(0.1,if small {min(ww/397.0,hh/853.0)} else {min(hh/757.0,ww/875.0)});
- let w=ww/scale; let h=hh/scale; let vw=if small {w} else {w-371.0}; let vh=if small {h-419.0} else {h};
+ scale=max(0.1,if small {min(ww/397.0,hh/939.0)} else {min(hh/757.0,ww/875.0)});
+ let w=ww/scale; let h=hh/scale; let vw=if small {w} else {w-371.0}; let vh=if small {h-523.0} else {h};
  let x=if small {(w-337.0)*0.5} else {vw+21.0}; let y=if small {vh+13.0} else {103.0}; let dw=if small {337.0 as f32} else {329.0 as f32};
  mx=pos.x/scale; my=pos.y/scale; press=gfx::mouse_pressed(1); held=gfx::mouse_down(1); vs.clear();
  if gfx::touch_first() { let fingers=gfx::fingers(); if fingers.len>0 { mx=fingers[0].x/scale; my=fingers[0].y/scale; press= !touch; held=true; touch=true; } else if touch { touch=false; held=false; press=false; } }
- if !held { drag= -1; }
+ if !held && (drag!=89 || !gfx::mouse_down(3)) { drag= -1; }
  if gfx::key_pressed("Escape") { finish(false); }
  if gfx::key_pressed("Return") { finish(true); }
  if gfx::key_down("Left Ctrl") && gfx::key_pressed("Z") { back(false); }
@@ -71,46 +180,37 @@ fn draw(t gfx::Texture,width int,height int) {
  if button(x+dw-bw,ay,bw,37.0,"Reset all") { remember(); current=visage::original(); }
  if button(x,by,bw,41.0,"Cancel") { finish(false); }
  if button(x+bw+5.0,by,dw-bw-5.0,41.0,"Save look",true) { finish(true); }
- if failed { text(x,ay-23.0,11.0,"Could not save Muse.json",ink); }
  if !small {
-  for name,i in ["Studio","Sunset","Cool"] { if button(x+i as f32*(bw+5.0),ay-137.0,bw,35.0,name,i==light) { light=i; } }
+  for name,i in ["Studio","Sunset","Cool"] { if button(x+i as f32*(bw+5.0),ay-101.0,bw,33.0,name,i==light) { light=i; } }
  }
- if !small && !failed {
-  box(x,ay-91.0,dw,1.0,tile); text(x,ay-71.0,11.0,"Shared look",mint); text(x,ay-47.0,11.0,"Forge   /   Sunward   /   Muse demos",muted);
- }
- let cx=vw*0.5; let sy=vh-55.0;
+ let half=(dw-5.0)*0.5;
+ for name,i in ["Gala   /   Red","Azure   /   Blue"] { if button(x+(half+5.0)*i as f32,ay-47.0,half,37.0,name,i==dress) { change(i); } }
+ let cx=vw*0.5; let sy=vh-53.0;
  if button(cx-181.0,sy,77.0,37.0,"Front") { yaw=0.0; zoom=1.0; }
- if button(cx-99.0,sy,77.0,37.0,"Profile") { yaw=1.31; }
- if button(cx-17.0,sy,77.0,37.0,"Back") { yaw=3.14159; zoom=0.73; }
- if button(cx+71.0,sy,51.0,37.0,"-") { zoom=max(0.37,zoom-0.21); }
- if button(cx+127.0,sy,51.0,37.0,"+") { zoom=min(1.97,zoom+0.21); }
- if mx<vw && my<vh { zoom=clamp(zoom+gfx::mouse_wheel()*0.09,0.37,1.97); }
- text(21.0,23.0,15.0,"Figura Muse",ink);
- if !small { text(21.0,51.0,10.0,if tab==0 {"Drag a marker to sculpt   /   Drag to rotate"} else {"Drag to rotate   /   Scroll to zoom"},muted); }
- if tab==0 && button(vw-217.0,15.0,73.0,35.0,"Points",pins) { pins= !pins; }
+ if button(cx-99.0,sy,77.0,37.0,"Profile") { yaw=1.37; }
+ if button(cx-17.0,sy,77.0,37.0,"Back") { yaw=3.14159; if tab!=3 { zoom=0.73; } }
+ if button(cx+71.0,sy,51.0,37.0,"-") { zoom=max(0.53,zoom-0.17); }
+ if button(cx+127.0,sy,51.0,37.0,"+") { zoom=min(2.37,zoom+0.17); }
+ if mx<vw && my<vh { zoom=clamp(zoom+gfx::mouse_wheel()*0.09,0.53,2.37); }
+ text(19.0,23.0,15.0,"Figura Muse",ink);
+ if !small { text(19.0,51.0,10.0,if tab==0 {"Drag a feature   /   Ctrl for fine edits   /   Shift for depth"} else {"Drag to rotate   /   Scroll to zoom"},muted); }
+ if tab==0 && button(vw-217.0,15.0,73.0,35.0,"Hints",pins) { pins= !pins; }
  compare=(held && inside(vw-137.0,15.0,119.0,35.0) && drag<0) || gfx::key_down("Space");
  let _compare=button(vw-137.0,15.0,119.0,35.0,if compare {"Original"} else {"Hold original"},compare);
- let span=max(0.417,0.35*vh/vw)/zoom; let cy=if tab==2 {1.703 as f32} else if zoom<0.83 {1.575 as f32} else {1.677 as f32};
- if abs(yaw)<0.05 && tab==0 && pins && !compare {
-  for pin,j in [float3 {-0.059,1.751,0.081},float3 {0.045,1.71,0.117},float3 {0.0,1.671,0.151},float3 {-0.017,1.635,0.13},float3 {0.031,1.609,0.097}] {
-   let p=linalg::qrotate(angle(w,h,vw,vh,span),visage::sculpt(pin,current))+pose(w,h,vw,vh,span,cy); let mag=vh/span*1.37/(1.471-p.z); let px=cx+mag*p.x; let py=vh*0.5-mag*(p.y-cy); if py<71.0 || py>sy-9.0 { continue; }
-   let hit=inside(px-15.0,py-15.0,30.0,30.0);
-   if hit && press { remember(); drag=21+j; group=j; x0=mx; y0=my; old=current; }
-   let c=if j==group || hit {mint} else {ink};
-   box(px-5.0,py-5.0,10.0,10.0,dark); box(px-3.5,py-3.5,7.0,7.0,c);
-   if hit || group==j { box(px-9.0,py-9.0,18.0,1.0,c); box(px-9.0,py+8.0,18.0,1.0,c); box(px-9.0,py-9.0,1.0,18.0,c); box(px+8.0,py-9.0,1.0,18.0,c); }
-   if drag==21+j {
-    let a=[0,3,8,9,12][j]; let b=[1,4,7,11,13][j];
-    current.d[a]=clamp(old.d[a]+(mx-x0)*(if pin.x<0.0 {-1.0 as f32} else {1.0 as f32})/87.0,-1.0,1.0);
-    current.d[b]=clamp(old.d[b]+(y0-my)*(if j==0 {-1.0 as f32} else {1.0 as f32})/87.0,-1.0,1.0);
-   }
-  }
- }
- if press && drag<0 && inside(0.0,57.0,vw,sy-57.0) { drag=19; turn=yaw; x0=mx; }
- if drag==19 { yaw=turn+(mx-x0)*0.009; }
- apply(if compare {visage::original()} else {current}); scene(t,w,h,vw,vh,span,cy); sdf_draw(t,width,height,vs);
+ if failed || lost { box(cx-151.0,73.0,302.0,33.0,dark); mid(cx,89.0,11.0,if lost {"Outfit missing from kit"} else {"Could not save Muse.json"},ink); }
+ let crown=tab==1 && (current.cut==11 || current.cut==12);
+ let span=if tab==3 {(if small {2.51 as f32} else {2.43 as f32})/zoom} else {max(0.417,0.35*vh/vw)/zoom};
+ let cy=if tab==3 {if zoom>1.07 {min(1.47,0.87+0.57*(zoom-1.07))} else {0.87 as f32}} else if tab==2 {1.703 as f32} else if crown {1.719 as f32} else if zoom<0.83 {1.575 as f32} else {1.677 as f32};
+ grabFace(w,h,vw,vh,span,cy,small);
+ if (press || gfx::mouse_pressed(3)) && drag<0 && inside(0.0,57.0,vw,sy-57.0) { drag=89; turn=yaw; x0=mx; }
+ if drag==89 { yaw=turn+(mx-x0)*0.009; }
+ if press || drag>=0 || gfx::mouse_wheel()!=0.0 { revision+=1; }
+ clock(); apply(if compare {visage::original()} else {current},true); scene(t,w,h,vw,vh,span,cy); sdf_draw(t,width,height,vs);
 }
-fn apply(v visage::Look) { for m in models { update(m,last,v); } last=v; }
+fn apply(v visage::Look,preview bool=false) {
+ let fast=preview && !compare && held && (drag==93 || (drag>=0 && drag<visage::keys.len));
+ for m,i in models { if !preview || who==m.asset { models[i].pending=update(m,m.state,v,fast); models[i].state=v; } } last=v;
+}
 fn load() {
  if path.len==0 && (!env("FORGE_LOOK",path) || path.len==0) { path.append(gfx::pref_path("Amniscient","Helium-Forge")[..]); path.append("Muse.json"); }
  saved=visage::original(); var buf byte[>..]=[];
@@ -123,25 +223,50 @@ fn attach(a int) bool {
  var b=Base {asset:a,..};
  for count,k in [55784,6887,441,6887,441,18720,22560,65472,183680,319] {
   if gltf::meshes[gltf::assets[a].meshes.first+k].prims.count<1 { return false; }
-  let p=mesh(a,k); if (p.vcount!=count && !(k==0 && p.vcount==35965)) || p.material<0 { return false; }
+  let p=mesh(a,k); if (p.vcount!=count && !(k==0 && (p.vcount==35965 || p.vcount==38275))) || p.material<0 { return false; }
  }
- if gltf::text_of(gltf::materials[mesh(a,9).material].name)=="Baked Muse" { return false; }
+ let strands=mesh(a,8); if strands.icount!=531360 || gltf::text_of(gltf::materials[mesh(a,9).material].name)=="Baked Muse" { return false; }
  if models.len==0 { load(); }
+ b.first=faces.len; faces.append(gltf::indices[strands.ifirst..strands.ifirst+strands.icount]);
  for k in 10 {
   let p=mesh(a,k); let off=p.vfirst*gltf::VERTEX_FLOATS; b.offset[k]=raw.len; raw.append(gltf::verts[off..off+p.vcount*gltf::VERTEX_FLOATS]);
   if k==1 || k==3 { b.tex[k/2]=gltf::materials[p.material].base_tex; }
   if k==7 || k==8 { b.tint[k-7]=gltf::materials[p.material].base; }
  }
- models.push(b); update(b,visage::original(),last); true
+ b.state=last; models.push(b); let _ready=update(b,visage::original(),last); true
 }
 var light=0; var yaw=0.0 as f32; var zoom=1.0 as f32; var tab=0; var group=1; var drag= -1; var compare=false; var pins=true;
-fn open() {
+var directory byte[>..]=[]; var dress=0; var stage= -1; var lost=false; var pause=false; var slow=false; var pace=2; var phase=0.0; var elapsed=0.0; var stamp=0.0; var delta=0.0; var fixed= -1.0;
+fn outfit(a int) int { if gltf::find_node(a,"Satin")>=0 {0} else {1} }
+fn change(k int) {
+ lost=false;
+ for m in models { if outfit(m.asset)==k { who=m.asset; dress=k; return; } }
+ let file=str(directory[..],if k==0 {"satin.glb"} else {"azure.glb"}); let a=gltf::load(file[..]);
+ if !attach(a) { lost=true; return; }
+ who=a; dress=k; stamp=gfx::time();
+}
+fn clock() {
+ let now=gfx::time(); delta=if tab!=3 || pause {0.0} else {(if fixed>=0.0 {fixed} else {clamp(now-stamp,0.0,0.073)})*(if slow {0.37} else {1.0})}; stamp=now;
+ if delta>0.0 { elapsed+=delta; let speed=[0.0,1.34,4.1][pace]; if pace>0 { phase=sunward::advance(phase,speed*delta,speed); } else { let u=phase+delta/4.2; phase=u-floor(u); } }
+}
+fn stride(key int) {
+ let rig=gait::rig(who); let speed=[0.0,1.34,4.1][pace];
+ if rig>=0 && gait::RIGS[rig].count>=22 { gait::crossing(key,rig,0,phase,speed*gait::RIGS[rig].size,0.0,phase*4.2,0.0,0.0); }
+ else { let clip=gltf::find_animation(who,["idle","walk","run"][pace]); if clip>=0 { s3d::animate(key,clip,phase as f32*gltf::animations[clip].duration); } }
+ drape::bind(who); if drag==91 && drape::falls.len>0 && drape::falls[drape::falls.len-1].id== -179 { drape::falls.pop(); } drape::apply(key,-179,who,elapsed,delta,speed as f32);
+}
+fn playhead(tabid int) {
+ if tabid==tab { return; }
+ tab=tabid; yaw=if tab==1 {2.39} else if tab==3 {0.71} else {0.0}; zoom=if tab==1 {0.79} else if tab==2 {1.57} else {1.0};
+ if tab==3 { pause=false; stamp=gfx::time(); }
+}
+fn open(folder const byte[:]="kit/") {
  if models.len==0 { return; }
- who=models[0].asset; current=saved; undo.clear(); redo.clear(); failed=false; active=true; yaw=0.0; zoom=1.0; drag= -1; compare=false; tab=0; group=1; pins=true; touch=gfx::fingers().len>0;
+ directory.clear(); directory.append(folder); who=models[0].asset; dress=outfit(who); lost=false; pace=2; phase=0.0; elapsed=0.0; stamp=gfx::time(); pause=false; slow=false; current=saved; undo.clear(); redo.clear(); failed=false; active=true; yaw=0.0; zoom=1.0; drag= -1; compare=false; tab=0; group=2; hand=0; previous= -1; pins=true; touch=gfx::fingers().len>0;
 }
 fn finish(save bool) {
  if save { let data=visage::encode(current); if !write_file_atomic(path[..],data[..]) { failed=true; return; } saved=current; }
- current=saved; apply(saved); active=false; drag= -1; s3d::temporal_reset=true;
+ current=saved; apply(saved); if drape::falls.len>0 && drape::falls[drape::falls.len-1].id== -179 { drape::falls.pop(); } active=false; drag= -1; s3d::temporal_reset=true;
 }
 fn remember() { undo.push(current); redo.clear(); failed=false; }
 fn back(forward bool) {
@@ -169,42 +294,74 @@ fn pose(w f32,h f32,vw f32,vh f32,span f32,cy f32) float3 {
 fn scene(t gfx::Texture,w f32,h f32,vw f32,vh f32,span f32,cy f32) {
  let world=s3d::env_now(); let cam=s3d::view; let look=s3d::look; let blur=s3d::motion_blur; let dof=s3d::dof_aperture; let temporal=s3d::temporal; let skin=s3d::sss_on; let gi=s3d::gi_on; let ssr=s3d::ssr_on; let ssgi=s3d::ssgi_on;
  let key=s3d::add(who); let up=float3 {0.0,1.0,0.0}; let offset=111.0 as f32;
- s3d::place(key,linalg::compose(float3 {0.0,offset,0.0}+pose(w,h,vw,vh,span,cy),angle(w,h,vw,vh,span),float3 {1.0,1.0,1.0}));
- let dz=1.37 as f32; let focus=float3 {(w-vw)*0.5*span/vh,offset+cy-(h-vh)*0.5*span/vh,0.101*cos(yaw as real) as f32};
- s3d::view=s3d::Camera {eye:focus+float3 {0.0,0.0,dz},target:focus,up:up,fov_y:(2.0*atan((span*h/(2.0*vh*dz)) as real)) as f32,near:0.07,far:3.7};
+ let running=tab==3; let dz=if running {4.71 as f32} else {1.37 as f32};
+ if running {
+  if stage<0 { stage=shapes::plane(5.7,shapes::material(float3 {0.047,0.073,0.093},0.0,0.83)); }
+  let floorItem=s3d::add(stage); s3d::place(floorItem,linalg::compose(float3 {0.0,offset-0.007,0.0},linalg::quat_identity(),float3 {1.0,1.0,1.0}));
+  let turntable=linalg::qaxis(up,yaw+atan(((w-vw)*0.5*span/(vh*dz)) as real) as f32);
+  stride(key); s3d::place(key,linalg::compose(float3 {0.0,offset,0.0},turntable,float3 {1.0,1.0,1.0}));
+ } else { s3d::place(key,linalg::compose(float3 {0.0,offset,0.0}+pose(w,h,vw,vh,span,cy),angle(w,h,vw,vh,span),float3 {1.0,1.0,1.0})); }
+ let focus=float3 {(w-vw)*0.5*span/vh,offset+cy-(h-vh)*0.5*span/vh,if running {0.0} else {0.101*cos(yaw as real) as f32}};
+ s3d::view=s3d::Camera {eye:focus+float3 {0.0,0.0,dz},target:focus,up:up,fov_y:(2.0*atan((span*h/(2.0*vh*dz)) as real)) as f32,near:0.07,far:if running {10.7} else {3.7}};
  s3d::sky.draw=false; s3d::sky.backdrop_on=true; s3d::sky.backdrop=float3 {0.039,0.057,0.081}; s3d::sky.ambient=0.77; s3d::sky.zenith=float3 {0.55,0.71,0.99}; s3d::sky.horizon=float3 {0.71,0.79,0.87}; s3d::sky.ground=float3 {0.37,0.29,0.27};
- s3d::sun.to_sun=linalg::unit3(float3 {0.49,0.53,0.87}); s3d::sun.rgb=float3 {3.3,2.97,2.75}; s3d::sun.shadows=true; s3d::sun.shadow_far=2.7;
+ s3d::sun.to_sun=linalg::unit3(float3 {0.49,0.53,0.87}); s3d::sun.rgb=float3 {3.3,2.97,2.75}; s3d::sun.shadows=true; s3d::sun.shadow_far=if running {8.7} else {2.7};
  if light==1 { s3d::sun.to_sun=linalg::unit3(float3 {-0.897,0.17,0.41}); s3d::sun.rgb=float3 {5.1,2.43,1.13}; s3d::sky.backdrop=float3 {0.135,0.057,0.047}; s3d::sky.ambient=0.57; }
  if light==2 { s3d::sun.to_sun=linalg::unit3(float3 {0.31,0.397,0.77}); s3d::sun.rgb=float3 {1.37,2.17,3.7}; s3d::sky.backdrop=float3 {0.027,0.073,0.09}; s3d::sky.ambient=0.57; }
  s3d::look.exposure=1.0; s3d::look.auto_exposure=false; s3d::look.bloom=0.07; s3d::look.ao_radius=0.037; s3d::look.letterbox=0.0; s3d::look.lens_rain=0.0; s3d::look.vignette=0.25; s3d::look.grain=0.0; s3d::look.lut=0.0;
  s3d::sea_on=false; s3d::fog_on=false; s3d::wet=0.0; s3d::gi_on=false; s3d::ssgi_on=false; s3d::ssr_on=false; s3d::sss_on=true; s3d::motion_blur=0.0; s3d::dof_aperture=0.0; s3d::temporal=0;
- s3d::render(t); s3d::items.pop(); s3d::env_set(world); s3d::view=cam; s3d::look=look; s3d::motion_blur=blur; s3d::dof_aperture=dof; s3d::temporal=temporal; s3d::sss_on=skin; s3d::gi_on=gi; s3d::ssgi_on=ssgi; s3d::ssr_on=ssr;
+ s3d::render(t); if running { s3d::clear_pose(key); s3d::items.pop(); } s3d::items.pop(); s3d::env_set(world); s3d::view=cam; s3d::look=look; s3d::motion_blur=blur; s3d::dof_aperture=dof; s3d::temporal=temporal; s3d::sss_on=skin; s3d::gi_on=gi; s3d::ssgi_on=ssgi; s3d::ssr_on=ssr;
 }
 fn slider(x f32,sy f32,width f32,k int) {
-   let n=current.d[k]; let thumb=x+(n+1.0)*0.5*width;
+   let n=dial(k); let thumb=x+(n+1.0)*0.5*width;
    text(x,sy,11.0,visage::labels[k],ink); mid(x+width-17.0,sy+5.0,11.0,str((n*100.0+(if n<0.0 {-0.5 as f32} else {0.5 as f32})) as int)[..],mint);
-   let ty=sy+31.0; let hit=inside(x-7.0,ty-15.0,width+14.0,31.0); box(x,ty,width,3.0,hover); box(x+width*0.5-1.0,ty-5.0,2.0,13.0,muted); box(min(thumb,x+width*0.5),ty,abs(thumb-x-width*0.5),3.0,mint); box(thumb-5.0,ty-7.0,10.0,17.0,if hit || drag==k {mint} else {ink});
+   let ty=sy+23.0; let hit=inside(x-7.0,ty-11.0,width+14.0,23.0); box(x,ty,width,3.0,hover); box(x+width*0.5-1.0,ty-5.0,2.0,13.0,muted); box(min(thumb,x+width*0.5),ty,abs(thumb-x-width*0.5),3.0,mint); box(thumb-5.0,ty-7.0,10.0,17.0,if hit || drag==k {mint} else {ink});
    if hit && press { remember(); drag=k; }
-   if drag==k && (held || press) { current.d[k]=clamp((mx-x)*2.0/width-1.0,-1.0,1.0); }
+   if drag==k && (held || press) { setDial(k,(mx-x)*2.0/width-1.0); }
   }
 fn controls(x f32,y f32,width f32,small bool) {
- let gap=if small {51.0 as f32} else {73.0 as f32}; let cw=(width-10.0)/3.0;
- for name,i in ["Sculpt","Hair","Eyes"] {
-  if button(x+i as f32*(cw+5.0),y,cw,39.0,name,i==tab) { tab=i; yaw=if i==1 {2.43} else {0.0}; zoom=if i==1 {0.73} else if i==2 {1.57} else {1.0}; }
+ let cw=(width-12.0)/4.0;
+ for name,i in ["Sculpt","Hair","Eyes","Run"] {
+  if button(x+i as f32*(cw+4.0),y,cw,39.0,name,i==tab) { playhead(i); }
  }
- let gy=y+(if small {53.0 as f32} else {77.0 as f32});
+ let gy=y+(if small {49.0 as f32} else {57.0 as f32});
+ let third=(width-8.0)/3.0; let half=(width-5.0)*0.5;
  if tab==0 {
-  let bw=(width-12.0)/5.0;
-  for name,i in visage::groups { if button(x+i as f32*(bw+3.0),gy,bw,35.0,name,i==group) { group=i; yaw=0.0; zoom=1.0; } }
-  for i in 3 { slider(x,gy+gap+i as f32*gap,width,group*3+i); }
-  if !small && button(x,gy+gap*4.0,width,37.0,"Reset region") { remember(); for j in 3 { current.d[group*3+j]=0.0; } }
+  let bh=if small {31.0 as f32} else {35.0 as f32};
+  for name,k in visage::groups {
+   if button(x+(k%4) as f32*(cw+4.0),gy+(k/4) as f32*bh,cw,bh-3.0,name,k==group) { group=k; }
+  }
+  let row=gy+bh*3.0+5.0;
+  for name,k in ["Both","Left","Right"] {
+   if button(x+k as f32*(cw+4.0),row,cw,29.0,name,k==hand) { hand=k; }
+  }
+  if button(x+width-cw,row,cw,29.0,"Reset") { remember(); for k in visage::fields[group] { setDial(k,0.0); } }
+  for k,i in visage::fields[group] { slider(x,row+39.0+i as f32*(if small {35.0 as f32} else {45.0 as f32}),width,k); }
+ } else if tab==3 {
+  text(x,gy+3.0,11.0,"Movement",muted);
+  for name,k in ["Stand","Walk","Run"] { if button(x+k as f32*(third+4.0),gy+25.0,third,37.0,name,k==pace) { pace=k; pause=false; } }
+  if button(x,gy+71.0,half,37.0,if pause {"Resume"} else {"Pause"},pause) { pause= !pause; }
+  if button(x+half+5.0,gy+71.0,half,37.0,"Slow motion",slow) { slow= !slow; }
+  let line=gy+173.0; text(x,line-39.0,11.0,"Stride",muted); mid(x+width-23.0,line-33.0,11.0,str((phase*100.0) as int,"%")[..],mint);
+  if press && inside(x-5.0,line-17.0,width+10.0,37.0) { drag=91; pause=true; }
+  if drag==91 { phase=clamp(((mx-x)/width) as real,0.0,0.9999); elapsed=phase*0.71; }
+  box(x,line,width,3.0,hover); box(x,line,width*phase as f32,3.0,mint);
+  for j in 5 { box(x+width*j as f32*0.25,line-3.0,1.0,9.0,ink); }
+  box(x+width*phase as f32-4.0,line-7.0,9.0,17.0,mint);
+  text(x,gy+203.0,11.0,"Drag to pause on a pose.",muted);
+  if button(x,gy+237.0,half,37.0,"Full body",zoom<=1.01) { zoom=1.0; }
+  if button(x+half+5.0,gy+237.0,half,37.0,"Close up",zoom>1.01) { zoom=1.83; }
+  if !small { text(x,gy+313.0,11.0,"Switch outfits at the same stride.",muted); }
  } else {
   let hair=tab==1;
   if hair {
-   text(x,gy,11.0,"Style",muted);
-   for name,k in visage::cuts { if button(x+k as f32*(cw+5.0),gy+21.0,cw,41.0,name,k==current.cut) { remember(); current.cut=k; yaw=2.43; } }
+   let row=if small {35.0 as f32} else {43.0 as f32};
+   for name,k in visage::cuts {
+    if button(x+(k%3) as f32*(third+4.0),gy+(k/3) as f32*row,third,row-4.0,name,k==current.cut) {
+     remember(); current.cut=k; zoom=if k==11 || k==12 {0.89} else if k==15 {0.59} else {0.73}; yaw=if k==9 || k==10 || k==12 {3.14159} else {2.39};
+    }
+   }
   }
-  let dy=gy+(if hair {87.0 as f32} else {0.0 as f32});
+  let dy=gy+(if hair {if small {219.0 as f32} else {273.0 as f32}} else {0.0 as f32});
   let choice=if hair {current.dye} else {current.iris}; let names=if hair {visage::shades} else {visage::eyes};
   text(x,dy,11.0,if hair {"Hair color"} else {"Iris set"},muted); text(x+89.0,dy,11.0,names[choice],ink);
   let sw=(width-20.0)/5.0;
@@ -216,7 +373,7 @@ fn controls(x f32,y f32,width f32,small bool) {
    if hit && press { remember(); if hair { current.dye=k; } else { current.iris=k; } }
   }
   if !hair {
-   if choice>0 { slider(x,dy+97.0,width,15); slider(x,dy+97.0+gap,width,16); }
+   if choice>0 { slider(x,dy+97.0,width,15); slider(x,dy+157.0,width,16); }
    else { text(x,dy+101.0,11.0,"Choose a new iris to tune pupil size.",muted); }
   }
  }

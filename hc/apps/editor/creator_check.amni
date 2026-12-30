@@ -9,34 +9,94 @@ import gfx.scene3d;
 import gfx.creator;
 import gfx.visage;
 import gfx.codec_png;
-let w=1347; let h=757;
+var w=1347; var h=757;
 var target gfx::Texture;
 fn pointer(x int,y int,state int) {
  gfx::MX=x as f32; gfx::MY=y as f32; gfx::BTN=if state>0 {gfx::btn(1)} else {0}; gfx::PBTN=if state==1 {gfx::btn(1)} else {0}; creator::draw(target,w,h); gfx::flush();
 }
 fn click(x int,y int) { pointer(x,y,1); if creator::active { pointer(x,y,0); } }
-fn checksum() u32 { codec_png::crc32(bytes_of(gltf::verts)) }
+fn checksum() u32 { codec_png::crc32(bytes_of(gltf::verts))^codec_png::crc32(bytes_of(gltf::indices)) }
 fn main() {
- let argv=args(); var out byte[>..]=[]; assert(argv.len==2 && env("FORGE_LOOK",out) && out.len>0 && !file_exists(out[..]));
+ let argv=args(); var out byte[>..]=[]; assert((argv.len==2 || argv.len==3) && env("FORGE_LOOK",out) && out.len>0 && !file_exists(out[..]));
+ let native=argv.len==3 && argv[2]=="native"; if native { w=1920; h=1080; }
  assert(gfx::open_headless(w,h)); assert(s3d::init(w,h)); assert(sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf"))); target=gfx::render_target(w,h,gfx::RGBA8);
  for name in ["satin","azure"] { let a=gltf::load(str(argv[1],"/",name,".glb")); assert(a>=0 && creator::attach(a)); }
- let original=checksum(); creator::open(); assert(creator::active && creator::models.len==2);
- pointer(495,389,1); assert(creator::group==2);
- pointer(535,425,2); pointer(535,425,0); assert(creator::current.d[8]>0.4 && creator::current.d[7]< -0.3);
+ if argv.len==3 {
+  creator::open(); creator::fixed=1.0/60.0; creator::playhead(3);
+  if native {
+   assert(s3d::width==w && s3d::height==h); print("Offscreen ",w,"x",h," fixed simulation step 1/60");
+   for name,k in ["Gala","Azure"] {
+    creator::change(k); creator::yaw=0.71;
+    for _j in 57 { pointer(0,0,0); }
+    var peak=0.0; var missed=0; var total=0.0; let frames=371;
+    for j in frames {
+     let start=gfx::time(); creator::yaw+=0.011; pointer(0,0,0); let ms=(gfx::time()-start)*1000.0;
+     total+=ms; if ms>1000.0/60.0 { missed+=1; } peak=max(peak,ms);
+    }
+    print(name," frames ",frames," average ms ",total/frames as real," peak ms ",peak," over 1/60 s ",missed);
+   }
+  } else if argv[2]=="tour" {
+   creator::playhead(0);
+   for x,i in [495,553,527] {
+    if i==1 { click(1117,281); }
+    let y=[389,289,473][i];
+    for j in 47 {
+     let u=clamp((j-9) as real/30.0,0.0,1.0); let t=0.5-0.5*cos(u*3.14159);
+     pointer(x+(t*[43.0,15.0,21.0][i]) as int,y+(t*[29.0,-51.0,-43.0][i]) as int,if j==9 {1} else if j>9 && j<=39 {2} else {0});
+     if j==9 { print("Direct drag ",creator::anatomy[creator::grab.part]); assert(creator::drag==93); }
+     assert(gfx::save_png(target,str("Grab",i*47+j,".png")));
+    }
+   }
+   assert(creator::current.d[19]>0.5 && creator::current.right[19]==0.0);
+  } else if argv[2]=="profile" {
+   creator::playhead(0); pointer(495,389,1);
+   let begin=gfx::time();
+   for j in 59 { pointer(495+j,389-j,2); }
+   print("Drag ms per frame ",(gfx::time()-begin)*1000.0/59.0); pointer(495,389,0);
+   let stamp=gfx::time();
+   for j in 59 { pointer(495+j,389-j,0); }
+   print("Hover ms per frame ",(gfx::time()-stamp)*1000.0/59.0);
+  } else if argv[2]=="gallery" {
+   creator::playhead(1);
+   for name,k in visage::cuts { creator::current.cut=k; creator::zoom=if k==11 || k==12 {0.87} else {0.67}; creator::yaw=if k==9 || k==10 || k==12 {3.14159} else {2.37}; pointer(0,0,0); assert(gfx::save_png(target,str("Style",k,".png"))); print(name); }
+  } else {
+   let film=argv[2]=="film";
+   for name,k in ["Gala","Azure"] {
+    creator::change(k); creator::phase=0.0; creator::elapsed=0.0; creator::yaw=0.71;
+    for j in (if film {179} else {25}) {
+     let frame=j-11; if film { creator::yaw=(0.71+2.51*(0.5-0.5*cos((if k==0 {max(0,frame)} else {167-max(0,frame)}) as real*3.14159/167.0))) as f32; }
+     pointer(0,0,0); if frame>=0 && (film || frame==3 || frame==13) { assert(gfx::save_png(target,str(name,frame,".png"))); }
+    }
+   }
+  }
+  gfx::close(); return;
+ }
+ let original=checksum(); creator::open(); creator::fixed=1.0/60.0; assert(creator::active && creator::models.len==2);
+ pointer(495,389,1); print("Grab ",creator::anatomy[creator::grab.part]); assert(creator::group==5);
+ pointer(529,411,2); pointer(529,411,0); assert(creator::current.d[8]>0.4 && creator::current.d[30]< -0.3);
  click(1037,671); assert(creator::current.d[8]==0.0 && checksum()==original);
  click(1157,671); assert(creator::current.d[8]>0.4);
  click(1297,671); assert(checksum()==original);
- click(1091,191); click(1201,285); click(1233,357); click(1221,431); assert(creator::current.d[3]>0.19 && creator::current.d[4]>0.37 && creator::current.d[5]>0.3);
- click(1231,191); click(1241,357); click(1277,431);
- click(1157,121); click(1271,221); click(1161,313); assert(creator::current.cut==2 && creator::current.dye==2);
+ click(1117,281); pointer(553,289,1); print("Grab ",creator::anatomy[creator::grab.part]); assert(creator::group==1);
+ pointer(571,271,2); pointer(571,271,0); assert(creator::current.d[19]>0.1 && creator::current.right[19]==0.0);
+ click(1037,281); click(1201,177); click(1191,332); click(1187,377); click(1203,422); assert(creator::current.d[3]>0.1 && creator::current.d[4]>0.19 && creator::current.d[21]>0.09);
+ click(1281,213); click(1211,422); click(1031,241); click(1213,467);
+ pointer(493,387,0); assert(gfx::save_png(target,"Sculpt.png"));
+ click(1117,119); click(1157,307); click(1161,477); assert(creator::current.cut==10 && creator::current.dye==2);
  assert(gfx::save_png(target,"Hair.png"));
- click(1271,127); click(1223,227); click(1181,309); click(1191,381); assert(creator::current.iris==3 && creator::current.d[15]>0.01 && creator::current.d[16]>0.01);
+ click(1197,127); click(1223,207); click(1181,281); click(1191,341); assert(creator::current.iris==3 && creator::current.d[15]>0.01 && creator::current.d[16]>0.01);
  assert(gfx::save_png(target,"Eyes.png"));
  pointer(901,31,1); assert(checksum()==original); pointer(901,31,0);
- let changed=checksum(); assert(changed!=original); click(1197,717); assert(!creator::active && file_exists(out[..]));
- creator::open(); click(1297,671); assert(checksum()==original); click(1037,717); assert(!creator::active && checksum()==changed);
+ click(1197,717); assert(!creator::active && file_exists(out[..])); let changed=checksum(); assert(changed!=original);
+ creator::open(); click(1297,671); assert(creator::current.cut==0); click(1037,717); assert(!creator::active && checksum()==changed);
  creator::apply(visage::original()); assert(checksum()==original); creator::reset();
  for a in 2 { assert(creator::attach(a)); }
- assert(checksum()==changed); creator::open(); pointer(0,0,0); assert(gfx::save_png(target,"Sculpt.png")); creator::finish(false);
- print("Figura Muse. Pointer sculpt, undo, redo, reset, switches, comparison, cancel and profile reload passed for both outfits."); gfx::close();
+ assert(checksum()==changed); creator::open(); assert(creator::current.d[19]>0.1 && creator::current.right[19]==0.0);
+ let poses=s3d::node_ov.len; let items=s3d::items.len;
+ click(1291,123); let start=creator::phase; pointer(0,0,0); assert(creator::phase!=start && creator::tab==3); click(1027,249); let stopped=creator::phase;
+ click(1211,621); assert(creator::dress==1 && creator::pause && creator::phase==stopped);
+ click(1091,337); assert(creator::phase>0.21 && creator::phase<0.33);
+ click(1027,621); assert(creator::dress==0 && creator::pause); click(1027,249); assert(!creator::pause);
+ assert(s3d::items.len==items && s3d::node_ov.len==poses); creator::finish(false);
+ print("Figura Muse. Direct triangle grabs, independent brow, symmetry, preset reload, both outfits, run, pause and stride scrub passed."); gfx::close();
 }

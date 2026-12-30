@@ -8,25 +8,34 @@ import json;
 import gfx;
 import gfx.gltf;
 import gfx.linalg;
-let keys=["width","height","depth","spacing","size","brows","bridge","nose","nostrils","mouth","fullness","smile","jaw","chin","cheeks","irisSize","pupil"];
-let labels=["Face width","Forehead","Profile depth","Eye spacing","Eye size","Brow height","Bridge height","Nose length","Nose width","Mouth width","Lip fullness","Lip corners","Jaw width","Chin height","Cheekbones","Iris size","Pupil size"];
-let groups=["Head","Eyes","Nose","Lips","Jaw"];
-let cuts=["Ponytail","Short tail","Chignon"];
+let keys=["width","height","depth","spacing","size","brows","bridge","nose","nostrils","mouth","fullness","smile","jaw","chin","cheeks","irisSize","pupil","temples","browSpan","arch","browTail","eyeLevel","tilt","eyeWidth","upperLid","lowerLid","eyeDepth","bridgeWidth","bridgeLevel","tipTurn","tipHeight","alarLift","cheekHeight","cheekWidth","hollows","lipHeight","lipDepth","bow","upperLip","lowerLip","jawLevel","chinWidth","chinDepth","browDepth","innerEye","browPeak","alarSpan","forehead","rootDepth","lipSlope","jawDepth","cheekSweep"];
+let labels=["Face width","Crown height","Profile depth","Eye spacing","Eye size","Brow height","Bridge depth","Nose length","Tip width","Mouth width","Fullness","Lip corners","Jaw width","Chin height","Cheek volume","Iris size","Pupil size","Temple width","Brow span","Brow arch","Brow tail","Eye height","Eye tilt","Eye width","Upper lid","Lower lid","Eye depth","Bridge width","Bridge height","Tip rotation","Tip height","Nostril lift","Cheek height","Cheek width","Hollows","Mouth height","Lip projection","Cupid's bow","Upper lip","Lower lip","Jaw height","Chin width","Chin projection","Brow depth","Inner corner","Arch position","Nostril width","Forehead","Nose root","Lip tilt","Jaw depth","Cheek sweep"];
+let groups=["Head","Brow","Eye","Lids","Bridge","Tip","Cheek","Mouth","Lips","Jaw","Chin","Profile"];
+let fields=[[0,1,2,17,47],[18,5,19,20,45],[3,21,4,22,26],[23,24,25,44,22],[27,28,6,48,29],[8,30,7,31,46],[33,32,14,34,51],[9,35,10,36,49],[37,38,39,11,49],[12,40,50,34,41],[41,13,42,12,40],[2,47,43,48,36]];
+let cuts=["Ponytail","Short tail","Chignon","Plait","Rope twist","Bubbles","Waves","Spirals","Side braid","Twin tails","Twin braids","Topknot","Twin buns","Bob","Loose waves","Long layers","Low loop","Fan bun"];
 let shades=["Mahogany","Espresso","Copper","Honey","Silver"];
 let eyes=["Original","Lagoon","Hazel","Glacier","Amber"];
 let pigments=[float3 {0.049,0.015,0.009},float3 {0.009,0.005,0.004},float3 {0.217,0.043,0.017},float3 {0.37,0.185,0.071},float3 {0.37,0.39,0.43}];
 let lenses=[float3 {0.07,0.035,0.017},float3 {0.031,0.25,0.215},float3 {0.17,0.157,0.049},float3 {0.127,0.27,0.41},float3 {0.37,0.133,0.027}];
-struct Look { d f32[17], cut int, dye int, iris int }
-fn original() Look { Look { [0.0 as f32;17],0,0,0 } }
+struct Look { d f32[52], right f32[52], cut int, dye int, iris int }
+fn original() Look { Look { [0.0 as f32;52],[0.0 as f32;52],0,0,0 } }
+fn paired(k int) bool { k==3 || k==4 || k==5 || k==11 || k==12 || k==14 || (k>=17 && k<=26) || (k>=31 && k<=34) || k==40 || k==43 || k==44 || k==45 || k==46 || k==50 || k==51 }
+fn read(v const Look&,k int,side int) f32 { if side==2 && paired(k) {v.right[k]} else {v.d[k]} }
+fn write(v Look&,k int,side int,value f32) {
+ let n=clamp(value,-1.0,1.0);
+ if side!=2 || !paired(k) { v.d[k]=n; }
+ if side!=1 || !paired(k) { v.right[k]=n; }
+}
+fn plain(v const Look&) bool { for k in keys.len { if k!=15 && k!=16 && (v.d[k]!=0.0 || v.right[k]!=0.0) { return false; } } true }
 fn decode(data const byte[:]) Look,bool {
  var doc=json::Doc {}; let root,err=json::parse(data,doc); var v=original();
  if root<0 || err.len>0 { return v,false; }
  let name,ok=json::as_string(doc,gltf::get(doc,root,"source")); if !ok || name!="Figura Muse" { return v,false; }
- for key,i in keys { v.d[i]=clamp(gltf::num(doc,root,key,0.0),-1.0,1.0) as f32; }
+ for key,i in keys { v.d[i]=clamp(gltf::num(doc,root,key,0.0),-1.0,1.0) as f32; v.right[i]=if paired(i) {clamp(gltf::num(doc,root,str("right_",key)[..],v.d[i] as real),-1.0,1.0) as f32} else {v.d[i]}; }
  v.cut=clamp(gltf::whole(doc,root,"style",0),0,cuts.len-1); v.dye=clamp(gltf::whole(doc,root,"dye",0),0,shades.len-1); v.iris=clamp(gltf::whole(doc,root,"iris",0),0,eyes.len-1);
  return v,true;
 }
-fn deform(p float3,n0 float3,k int,i int,tail f32,shift float3,untouched bool,v Look) float3,float3 {
+fn deform(p float3,n0 float3,k int,i int,tail f32,shift float3,untouched bool,v const Look&) float3,float3 {
  var n=n0;
    var b=p;
    if !untouched {
@@ -36,16 +45,22 @@ fn deform(p float3,n0 float3,k int,i int,tail f32,shift float3,untouched bool,v 
      n=linalg::unit3((linalg::cross3(y,z)*n.x+linalg::cross3(z,x)*n.y+linalg::cross3(x,y)*n.z)*1000000.0);
     }
    }
-   if v.cut>0 && k==8 && tail>0.0 { let q,normal=hair(p,n,i,v.cut); b=linalg::mix3(b,q+shift,tail); n=normal; }
+   if k==9 && unbound(v.cut) { return float3 {0.0,1.71,0.0},n; }
+   if v.cut>0 && k==8 && (tail>0.0 || v.cut>=3) {
+    let q,normal=hair(p,n,i,v.cut);
+    if v.cut>=13 && v.cut<=15 { b=if untouched {q} else {sculpt(q,v)}; } else { b=linalg::mix3(b,q+shift,if v.cut>=3 && i/2%28>=9 {1.0} else {tail}); }
+    n=normal;
+   }
  return b,n;
 }
 fn encode(v Look) byte[>..] {
  var buf=str("{\"source\":\"Figura Muse\",\"style\":",v.cut,",\"dye\":",v.dye,",\"iris\":",v.iris);
- for key,i in keys { buf.append(str(",\"",key,"\":",v.d[i])); } buf.push(125); buf
+ for key,i in keys { buf.append(str(",\"",key,"\":",v.d[i])); if paired(i) && v.d[i]!=v.right[i] { buf.append(str(",\"right_",key,"\":",v.right[i])); } } buf.push(125); buf
 }
 fn ease(a f32,b f32,x f32) f32 { let t=clamp((x-a)/(b-a),0.0,1.0); t*t*(3.0-2.0*t) }
-fn sculpt(p float3,v Look) float3 {
- let d=v.d; let x=abs(p.x); let y=p.y; let z=p.z; let sign=if p.x<0.0 {-1.0 as f32} else {1.0 as f32};
+fn sculpt(p float3,v const Look&) float3 {
+ var d=if p.x<0.0 {v.right} else {v.d}; let x=abs(p.x); let y=p.y; let z=p.z; let sign=if p.x<0.0 {-1.0 as f32} else {1.0 as f32};
+ if x<0.009 { let t=ease(-0.009,0.009,p.x); for j in keys.len { if d[j]!=v.right[j] || d[j]!=v.d[j] { d[j]=v.right[j]*(1.0-t)+v.d[j]*t; } } }
  let face=ease(1.53,1.617,y); let nape=ease(0.007,-0.087,z); let high=ease(1.71,1.837,y);
  let chin=ease(1.71,1.59,y)*ease(0.037,0.11,z); let front=ease(0.073,0.15,z);
  var b=p+float3 {p.x*(0.053*d[0]+0.023*chin*d[13]),0.01*chin*d[13]-(0.009*high+(y-1.697)*0.027)*d[1],nape*(0.013+0.005*high)*d[2]-front*0.005*d[2]-chin*0.004*d[13]}*face;
@@ -57,20 +72,94 @@ fn sculpt(p float3,v Look) float3 {
  let lips=ease(0.043,0.019,x)*ease(0.024,0.005,abs(y-1.635))*front;
  let jaw=ease(0.055,0.009,abs(y-1.625))*ease(0.009,0.049,x)*mask;
  let cheek=ease(0.035,0.009,abs(y-1.673))*ease(0.037,0.013,abs(x-0.049))*mask;
+ let edge=ease(0.031,0.0,abs(y-1.705))*ease(0.031,0.011,abs(x-0.031))*mask;
+ let outer=ease(0.013,0.05,x); let inner=ease(0.029,0.014,x);
+ let arch=ease(0.019,0.001,abs(x-0.037)); let wings=ease(0.013,0.003,abs(x-0.013))*ease(0.013,0.003,abs(y-1.664))*front;
+ let mouth=ease(0.041,0.017,x)*ease(0.024,0.009,abs(y-1.635))*mask;
+ let jawline=ease(0.041,0.013,abs(y-1.613))*ease(0.027,0.051,x)*mask;
+ let point=ease(0.041,0.015,x)*ease(0.029,0.011,abs(y-1.599))*mask;
+ let archway=ease(0.023,0.007,x)*ease(0.037,0.011,abs(y-1.691))*mask;
+ let soft=ease(0.031,0.007,abs(x-0.043))*ease(0.027,0.007,abs(y-1.647))*mask;
+ b.x+=sign*(0.005*d[17]*ease(0.043,0.009,abs(y-1.727))*ease(0.037,0.071,x)*mask+brow*(0.005*d[18]*outer+0.003*d[45]*arch)+0.005*d[33]*cheek+0.003*d[46]*wings)+p.x*(0.19*d[27]*archway+0.17*d[41]*point)+(p.x-sign*0.031)*0.179*d[23]*edge;
+ b.y+=brow*(0.004*d[19]*arch+0.005*d[20]*outer)+edge*(0.004*d[21]+0.0037*d[22]*(outer*2.0-1.0)+0.0017*d[44]*inner)+orbit*(0.0021*d[24]*ease(-0.001,0.005,y-1.703)+0.0019*d[25]*ease(0.001,-0.005,y-1.703));
+ b.z+=orbit*0.0041*d[26]+0.0035*d[43]*brow+d[47]*0.004*ease(0.053,0.015,abs(y-1.757))*mask+0.0037*d[48]*archway*ease(1.68,1.708,y);
+ b.y+=0.0037*d[28]*archway+0.0037*d[30]*tip+0.0027*d[31]*wings+(z-0.127)*0.17*d[29]*tip+0.005*d[32]*cheek+0.005*d[40]*jawline+0.003*d[51]*outer*cheek;
+ b.z+=0.007*d[42]*point-0.005*d[34]*soft+0.005*d[50]*jawline-(y-1.671)*0.17*d[29]*tip;
+ let bow=ease(0.007,0.001,abs(x-0.007))*ease(0.009,0.003,abs(y-1.641));
+ let upper=ease(1.634,1.641,y); let lower=ease(1.636,1.63,y);
+ b.y+=mouth*(0.005*d[35]+0.002*d[37]*bow+0.0027*d[38]*upper-0.003*d[39]*lower+0.003*d[49]*ease(0.0,0.021,x));
+ b.z+=mouth*(0.004*d[36]+0.0017*(upper*d[38]+lower*d[39]));
  b.x+=sign*((d[3]*0.005+(x-0.031)*0.15*d[4])*orbit+0.007*d[12]*jaw+0.004*d[14]*cheek)+p.x*(0.33*d[8]*tip+0.23*d[9]*lips);
  b.y+=(y-1.703)*0.19*d[4]*orbit+0.005*d[5]*brow+((y-1.635)*0.43*d[10]+0.005*d[11]*ease(0.005,0.023,x))*lips;
  b.z+=0.005*d[6]*ridge-0.009*d[7]*tip+0.003*d[10]*lips+0.005*d[14]*cheek; b
 }
+fn strandIndex(style int,j int,original int) int {
+ let area=j/6; let loose=style>=13 && style<=15;
+ if style<2 || !loose && area%27<9 { return original; }
+ let start=area/27*56+area%27*2;
+ start+(if loose {[0,1,2,1,3,2][j%6]} else {[0,2,1,1,2,3][j%6]})
+}
+fn pinned(style int) bool { style==2 || style==11 || style==12 || style==16 || style==17 }
+fn unbound(style int) bool { style>=11 && style<=15 }
+fn joint(style int,i int,j int) int {
+ if j<79 { return j; }
+ let step=i/2%28;
+ if pinned(style) || style==13 || ((style==14 || style==15) && step<19) { return 22; }
+ if style==1 || style==14 { return min(80,j); }
+ if style==15 { return min(81,j); }
+ j
+}
 fn hair(p float3,n float3,i int,style int) float3,float3 {
  let step=i/2%28; let g=(i/56) as real; let side=if i%2==0 {-1.0 as f32} else {1.0 as f32};
+ let seed=g*2.39997; let split=if (i/56)%2==0 {-1.0} else {1.0};
  if style==1 { let fall=max(0.0 as f32,1.68-p.y); return float3 {p.x*(1.0+fall*0.57),p.y+fall*0.47,p.z+0.009*fall},n; }
+ if style>=13 && style<=15 {
+  let k=step as real/27.0; let part=g*0.6180339887498949; let angle=4.37*(part-floor(part)-0.5)+0.071*sin(g*1.37);
+  let phi=min(1.57,k*4.87); let sweep=max(0.0,(k-0.31)/0.69); let layer=0.53*sin(g*1.417)+0.47*sin(7.0*angle);
+  let wave=if style==14 {0.013*sin(sweep*14.7+angle*3.3+0.47*layer)} else {0.0027*sin(sweep*5.7+angle*3.1)};
+  let volume=sin(phi)*(1.0+0.053*layer+0.079*sweep)+wave*13.0*sweep;
+  let length=if style==13 {0.123+0.017*layer+0.011*abs(angle)} else if style==14 {0.303+0.047*layer-0.013*angle*angle} else {0.51+0.091*layer-0.039*angle*angle};
+  let curl=if style==14 {0.19*sin(13.0*sweep+angle*1.71+0.21*layer)} else {0.047*sin(5.7*sweep+angle*2.17)};
+  let a=angle+0.053*sin(k*9.1+seed)+sweep*(0.117*sin(angle*3.0)+curl);
+  let width=side*(0.00097*(1.0-0.83*pow(k,7.0))) as f32;
+  let pull=if style==13 {0.009*pow(sweep,5.0)} else {0.137*pow(sweep,1.7)};
+  let bottom=1.719+0.113*cos(phi)-length*sweep+0.0017*cos(seed)*sweep;
+  let q=float3 {((0.089+0.017*sweep)*volume*sin(a)) as f32+width*cos(a) as f32,bottom as f32,(0.031-0.105*volume*cos(a)-pull-0.011*sweep) as f32+width*sin(a) as f32};
+  let normal=linalg::unit3(float3 {(sin(phi)*sin(a)) as f32+0.17*side,(cos(phi)+0.095*sin(seed)) as f32,(-sin(phi)*cos(a)) as f32}); return q,normal;
+ }
  if step<9 { return p,n; }
- let f=(step-8) as real/19.0; let a=g*2.39997+2.71*f+0.17*sin(g*0.317+f*3.7); let arc=f*3.27;
- let r=(sin(arc)*(0.037+0.0037*cos(g*0.579)+0.0017*sin(a*7.0+f*9.0))) as f32;
- let cx=cos(a) as f32; let cy=sin(a) as f32; let nz=cos(arc) as f32; let w=side*0.00071;
- let q=float3 {r*cx-w*cy,1.689+r*cy+w*cx,-0.091+0.027*nz};
- let normal=linalg::unit3(float3 {cx*r*23.0-cy*side*0.13,cy*r*23.0+cx*side*0.13,nz});
- return q,normal;
+ let f=(step-8) as real/19.0; let start=min(1.0,f*7.0); let twist=g*0.37; let strand=sin(g*0.739);
+ if pinned(style) {
+  let high=style==11 || style==12; let twin=style==12; let crown=if twin {0.119} else {0.147};
+  let size=if twin {0.029} else if style==17 {0.049} else {0.037}; let a=seed+2.71*f+0.17*sin(g*0.317+f*3.7); let arc=f*3.27;
+  let r=(sin(arc)*(size+0.0037*cos(g*0.579)+0.0017*sin(a*7.0+f*9.0))) as f32;
+  let cx=cos(a) as f32; let cy=sin(a) as f32; let nz=cos(arc) as f32; let w=side*0.00071;
+  var q=float3 {r*cx-w*cy,1.689+r*cy+w*cx,-0.091+0.027*nz};
+  if high {
+   let u=min(1.0,f*5.0); let arm=if twin {0.051*split} else {0.0};
+   q=float3 {(arm*u) as f32+r*cx-w*cy,(1.68+(crown+0.017)*u) as f32-0.035*nz,(-0.071+0.079*u) as f32+r*cy+w*cx};
+   return q,linalg::unit3(float3 {cx*r*27.0-cy*side*0.13,-nz,cy*r*27.0+cx*side*0.13});
+  }
+  if style==16 { q.y=1.677-(0.043*(1.0-cos(2.0*arc))) as f32+r*cy*0.33; q.z= -0.089-(0.029*sin(arc*2.0)) as f32+w; }
+  if style==17 { q.y=1.703+0.53*r*cy; q.x*=1.17; }
+  return q,linalg::unit3(float3 {cx*r*23.0-cy*side*0.13,cy*r*23.0+cx*side*0.13,nz});
+ }
+ let braid=style==3 || style==8 || style==10; let rope=style==4; let bunch=if rope {2} else if braid {3} else if style==7 {17} else {7};
+ let section=((i/56)%bunch) as real*6.283185307179586/bunch as real;
+ let twin=style==9 || style==10; let travel=if twin {0.077*split} else if style==8 {-0.111} else {0.0};
+ let lift=if style==7 {0.271} else if twin {0.317} else {0.371};
+ let a=seed+0.37*sin(twist+f*3.1)+1.71*f;
+ let spin=section+f*(if rope {23.1} else {17.3});
+ let width=(if twin {0.71} else {1.0})*(1.0-0.57*f)*start;
+ var drift=0.0; var deep=0.0; var size=0.023;
+ if braid || rope { drift=0.017*sin(spin); deep=0.011*cos(if rope {spin} else {2.0*spin}); size=0.011; }
+ if style==5 { size=0.009+0.023*abs(sin(f*13.0)); }
+ if style==7 { drift=0.019*sin(section)+0.011*cos(spin*1.71); deep=0.019*cos(section)+0.011*sin(spin*1.71); size=0.007; }
+ if style==6 || style==9 { drift=0.019*sin(f*11.0+0.39*section); deep=0.013*cos(f*11.0+0.39*section); size=0.021; }
+ let radius=size*(0.83+0.21*strand);
+ let dx=width*(drift+radius*sin(a)); let dz=width*(deep+radius*cos(a)); let edge=side*(0.00083*(1.0-0.77*pow(f,7.0))) as f32;
+ let xx=dx+travel*min(1.0,f*3.37); let yy=1.68-(lift+0.011*strand)*pow(f,1.21); let zz= -0.065+dz-0.057*(1.0-exp(-f*7.1));
+ return float3 {xx as f32+edge*cos(a) as f32,yy as f32,zz as f32-edge*sin(a) as f32},linalg::unit3(float3 {sin(a) as f32+side*0.21,0.11,cos(a) as f32});
 }
 fn iris(p float3,v Look) float3 {
  let x=abs(p.x)-0.031; let y=p.y-1.703; let r=(sqrt((x*x+y*y) as real)/0.0071) as f32/(1.0+0.19*v.d[15]);
