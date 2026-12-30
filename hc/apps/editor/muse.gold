@@ -10,23 +10,13 @@ import gfx.codec_png;
 import gfx.hair;
 import gfx.gltf;
 import gfx.linalg;
+import gfx.visage;
 let origin=float3 {0.0,0.0,0.0};
 var doc=json::Doc {};
 var src byte[>..]=[]; var root=0;
-var jaw=0.0 as f32; var cheek=0.0 as f32; var depth=0.0 as f32; var height=0.0 as f32; var nose=0.0 as f32;
+var look=visage::original();
 var base byte[>..]=[]; var neutral=true;
 fn point(data const byte[:],i int) float3 { float3 {hair::f32_at(data,i),hair::f32_at(data,i+4),hair::f32_at(data,i+8)} }
-fn ramp(a real,b real,x real) real { let t=clamp((x-a)/(b-a),0.0,1.0); t*t*(3.0-2.0*t) }
-fn dial(key const byte[:],fallback real=0.0) f32 { clamp(gltf::num(doc,root,key,fallback),-1.0,2.0) as f32 }
-fn adjust(p float3) float3 {
- let face=ramp(1.53,1.617,p.y as real) as f32;
- let nape=ramp(0.007,-0.087,p.z as real) as f32;
- let high=ramp(1.71,1.837,p.y as real) as f32;
- let chin=(ramp(1.71,1.59,p.y as real)*ramp(0.037,0.11,p.z as real)) as f32;
- let front=ramp(0.073,0.15,p.z as real) as f32;
- let tip=(ramp(0.127,0.153,p.z as real)*ramp(0.039,0.0,abs(p.y as real-1.703))) as f32;
- p+float3 {p.x*(0.023*cheek+0.023*chin*jaw),0.01*chin*jaw-(0.009*high+(p.y-1.697)*0.027)*height,nape*(0.013+0.005*high)*depth-front*0.005*depth-chin*0.004*jaw-tip*0.003*nose}*face
-}
 fn group(n int,key const byte[:],i int) int {
  let list=gltf::get(doc,n,key); assert(list>=0 && i>=0 && i<doc.nodes[list].count); json::element(doc,list,i)
 }
@@ -53,33 +43,43 @@ fn put(i int,p float3) {
 fn bind_pose() float3 {
  let skin=group(root,"skins",0); let inv=group(root,"accessors",gltf::whole(doc,skin,"inverseBindMatrices",-1));
  assert(gltf::whole(doc,inv,"count",0)==83); let start=buffer(inv,64);
- let head=origin-point(src[..],start+22*64+48); let tie=point(base[..],24); let shift=adjust(tie)-tie;
+ let head=origin-point(src[..],start+22*64+48); let tie=point(base[..],24); let shift=visage::sculpt(tie,look)-tie;
  for i,j in [54,55,80,81,82,83] {
-  let original=point(base[..],j*12); let p=if i<80 {adjust(original)} else {original+shift};
+  let original=point(base[..],j*12); let p=if i<80 {visage::sculpt(original,look)} else {original+shift};
   if i<=80 { member(group(root,"nodes",i),"translation",p-head); }
   put(start+(i-1)*64+48,origin-p);
  }
  shift
 }
+fn decorate(k int) int {
+ let material=group(root,"materials",k); let pbr=gltf::get(doc,material,"pbrMetallicRoughness");
+ if k==9 && (!neutral || look.iris>0 || look.cut>0 || look.dye>0) { let label=json::new_str(doc,"Baked Muse"); let _name=json::put_member(doc,material,"name",label); }
+ if (k==7 || k==8) && look.dye>0 {
+  let c=visage::pigments[look.dye]; let a=json::new_arr(doc); for f in [c.x,c.y,c.z,1.0] { let child=json::new_num(doc,f as real); let _j=json::push_element(doc,a,child); }
+  let _base=json::put_member(doc,pbr,"baseColorFactor",a);
+ }
+ if (k==1 || k==3) && look.iris>0 {
+  let _lens=json::drop_member(doc,pbr,"baseColorTexture"); let acc=attribute(k,"COLOR_0"); assert(gltf::whole(doc,acc,"componentType",0)==5121);
+  let view=group(root,"bufferViews",gltf::whole(doc,acc,"bufferView",-1)); return 28+hair::u32_at(src[..],12)+gltf::whole(doc,view,"byteOffset",0)+gltf::whole(doc,acc,"byteOffset",0);
+ }
+ -1
+}
 fn sculpt(k int,shift float3,first int) int {
  let pos=attribute(k,"POSITION"); let norm=attribute(k,"NORMAL"); let count=gltf::whole(doc,pos,"count",0);
  assert(count==[55784,6887,441,6887,441,18720,22560,65472,183680,319][k] && gltf::whole(doc,norm,"count",0)==count);
- let start=buffer(pos,12); let normals=buffer(norm,12); var low=float3 {9.0,9.0,9.0}; var high=origin-low;
+ let colors=decorate(k); let start=buffer(pos,12); let normals=buffer(norm,12); var low=float3 {9.0,9.0,9.0}; var high=origin-low;
  let bones=group(root,"bufferViews",gltf::whole(doc,attribute(k,"JOINTS_0"),"bufferView",-1));
  let ids=28+hair::u32_at(src[..],12)+gltf::whole(doc,bones,"byteOffset",0); let weights=buffer(attribute(k,"WEIGHTS_0"),16);
  for i in count {
   let offset=start+i*12; let q=point(base[..],first+i*24); var b=q; var normal=point(base[..],first+i*24+12);
-  if !neutral && (q.y>1.53 || k==8) {
+  if colors>=0 { let c=visage::iris(q,look); for f,j in [c.x,c.y,c.z] { src[colors+i*4+j]=(clamp(f,0.0,1.0)*255.0+0.5) as byte; } }
+  if (!neutral && q.y>=1.53) || k==8 && (look.cut>0 || !neutral) {
    var tail=0.0 as f32;
-   if k==8 { for j in 4 { if src[ids+i*4+j]>=79 { tail+=hair::f32_at(src[..],weights+i*16+j*4); } } }
-   b=linalg::mix3(adjust(q),q+shift,tail);
-   if tail<1.0 {
-    let e=0.0007 as f32;
-    let x=linalg::mix3(adjust(q+float3 {e,0.0,0.0}),q+shift+float3 {e,0.0,0.0},tail)-b;
-    let y=linalg::mix3(adjust(q+float3 {0.0,e,0.0}),q+shift+float3 {0.0,e,0.0},tail)-b;
-    let z=linalg::mix3(adjust(q+float3 {0.0,0.0,e}),q+shift+float3 {0.0,0.0,e},tail)-b;
-    normal=linalg::unit3((cross(y,z)*normal.x+cross(z,x)*normal.y+cross(x,y)*normal.z)*1000000.0);
+   if k==8 {
+    for j in 4 { if src[ids+i*4+j]>=79 { tail+=hair::f32_at(src[..],weights+i*16+j*4); } }
+    if look.cut==2 && tail>0.0 { for j in 4 { src[ids+i*4+j]=22; } }
    }
+   let pos1,n1=visage::deform(q,normal,k,i,tail,shift,neutral,look); b=pos1; normal=n1;
   }
   put(offset,b); put(normals+i*12,normal);
   low=float3 {min(low.x,b.x),min(low.y,b.y),min(low.z,b.z)}; high=float3 {max(high.x,b.x),max(high.y,b.y),max(high.z,b.z)};
@@ -110,11 +110,8 @@ fn main() {
   for name in ["satin","azure"] { export_look(str(argv[1],"/",name,".glb"),str(argv[3],"/",name,".fit"),true); }
   return;
  }
- var config byte[>..]=[]; assert(read_file(argv[2],config)); let preset,err=json::parse(config[..],doc); assert(preset>=0 && err.len==0); root=preset;
- let source,ok=json::as_string(doc,gltf::get(doc,root,"source"));
- if !ok || source!="Figura Muse" { print("Use a Figura Muse preset. The original Muse.json resets all five controls."); exit(1); }
- jaw=dial("chin"); cheek=dial("width"); depth=dial("depth"); height=dial("height"); nose=dial("nose",0.0);
- neutral=jaw==0.0 && cheek==0.0 && depth==0.0 && height==0.0 && nose==0.0;
+ var config byte[>..]=[]; assert(read_file(argv[2],config)); let preset,ok=visage::decode(config[..]); if !ok { print("Use a Figura Muse preset."); exit(1); }
+ look=preset; for j in 15 { if look.d[j]!=0.0 { neutral=false; } }
  if !read_file(str(argv[1],"/figura.bin"),base) || base.len!=8668656 || codec_png::crc32(base[..])!=3922027603 { print("Original Figura Muse source is missing or changed. Restore kit/figura.bin from the Muse kit."); exit(1); }
  for name in ["satin","azure"] {
   let template=str(argv[1],"/",name,".fit"); let fallback=str(argv[1],"/",name,".glb");

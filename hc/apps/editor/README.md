@@ -18,11 +18,22 @@ Open [Gala](Gala.forge) for red satin and floral lace or [Azure](Azure.forge) fo
 - On Linux with multiple distinct Radeon GPUs, Forge checks load and available video memory before opening the editor or the Native 60 player. It can select the less busy GPU through Mesa. Set `FORGE_GPU=default` to skip automatic selection. Explicit `DRI_PRIME` and `MESA_VK_DEVICE_SELECT` settings take priority.
 - To rebuild the legacy Figura gown, compile [galabake.gold](galabake.gold) with the Figura library at `343c5155`. Copy Forge’s `lib/edit/courier.amni`, `lib/edit/sunward.amni` and `lib/edit/kits/sunward.bin` into the matching folders in a temporary copy of the Figura library. From an empty output folder, run `galabake <absolute path to tools/figura/data>` with the matching Figura inputs. Compile [galapack.gold](galapack.gold) with Forge and system zlib, then run `galapack <output folder> kit/gala.glb` from the editor folder.
 
+### Character creator
+
+Open **Creator** in the Forge toolbar or press **F3** in the editor, Gala or Azure. In a new level use **Views → Place Muse in red** or **Place Muse in blue**. Sunward has **Character creator** on the title and pause menus. F3 also works during a journey.
+
+- Drag the five markers on Muse to sculpt two dimensions at a time. Drag the background to rotate. Scroll or use **+** and **−** for zoom. **Points** hides the markers.
+- Pick a region for precise controls. Adjust the forehead and profile, eye spacing, eye size, brow height, nose bridge, length and width, lips, jaw, chin and cheeks. Try Studio, Sunset and Cool lighting on wide screens.
+- Pick a ponytail, short tail or chignon and a hair color. Choose a replacement iris to adjust iris and pupil size. **Original** restores the textured Figura eyes.
+- Hold **Space** or **Hold original** to compare. Use **Ctrl+Z**, **Ctrl+Y**, **Reset region** or **Reset all**. **Escape** discards changes. **Save look** writes the shared preset and returns to the scene.
+
+On Linux the preset lives at `$XDG_DATA_HOME/Amniscient/Helium-Forge/Muse.json` with `~/.local/share` as the usual data directory. To keep multiple characters, set `FORGE_LOOK` to the desired JSON path in an existing writable directory before launching. Each app reads that preset as it loads Muse. To share across devices, copy the file. The creator keeps the kit assets intact.
+
 ### Rebuild Muse
 
 Run `./Muse kit Muse.json output` from the extracted Linux folder with an existing output directory. The tool writes `satin.glb` and `azure.glb` there. Existing files with those names are replaced. Put a model beside its matching scene and reopen the scene to use it.
 
-The default [Muse.json](Muse.json) uses the original Figura surface with all five adjustments at zero. To customize a copy, keep `source` set to `Figura Muse` and change a control between −1 and 2. Positive `chin` lifts the jaw, `width` broadens the face, `depth` shortens the skull, `height` lowers the crown and `nose` reduces tip projection. Run the same command with your copy as the second argument.
+The default [Muse.json](Muse.json) restores the original Figura head. Pass a saved creator preset in its place to bake both outfits. Keep `source` set to `Figura Muse`. Sculpt values range from −1 to 1. The `style`, `dye` and `iris` indexes start at zero. A customized export is marked as baked so loading it beside a scene preserves its look without applying the shared preset twice. Keep a clean kit for editing.
 
 The exporter checks the original `kit/figura.bin` before it writes anything. It rebuilds each surface from those coordinates and normals on every run. Clothing, materials, joint weights and motions come from the matching wardrobe templates. The standalone Muse kit supplies `.fit` templates with the identity geometry cleared. The full editor can use the playable `.glb` files as templates. Neither path reads the Courier face.
 

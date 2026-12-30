@@ -1,0 +1,46 @@
+use std
+into creator_check.amni
+```amni
+import std;
+import os;
+import math;
+import gfx;
+import gfx.sdf_font;
+import gfx.sdf_ttf;
+import gfx.gltf;
+import gfx.scene3d;
+import gfx.creator;
+import gfx.visage;
+import gfx.codec_png;
+let w=1347; let h=757;
+var target gfx::Texture;
+fn pointer(x int,y int,state int) {
+ gfx::MX=x as f32; gfx::MY=y as f32; gfx::BTN=if state>0 {gfx::btn(1)} else {0}; gfx::PBTN=if state==1 {gfx::btn(1)} else {0}; creator::draw(target,w,h); gfx::flush();
+}
+fn click(x int,y int) { pointer(x,y,1); if creator::active { pointer(x,y,0); } }
+fn checksum() u32 { codec_png::crc32(bytes_of(gltf::verts)) }
+fn main() {
+ let argv=args(); var out byte[>..]=[]; assert(argv.len==2 && env("FORGE_LOOK",out) && out.len>0 && !file_exists(out[..]));
+ assert(gfx::open_headless(w,h)); assert(s3d::init(w,h)); assert(sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf"))); target=gfx::render_target(w,h,gfx::RGBA8);
+ for name in ["satin","azure"] { let a=gltf::load(str(argv[1],"/",name,".glb")); assert(a>=0 && creator::attach(a)); }
+ let original=checksum(); creator::open(); assert(creator::active && creator::models.len==2);
+ pointer(495,389,1); assert(creator::group==2);
+ pointer(535,425,2); pointer(535,425,0); assert(creator::current.d[8]>0.4 && creator::current.d[7]< -0.3);
+ click(1037,671); assert(creator::current.d[8]==0.0 && checksum()==original);
+ click(1157,671); assert(creator::current.d[8]>0.4);
+ click(1297,671); assert(checksum()==original);
+ click(1091,191); click(1201,285); click(1233,357); click(1221,431); assert(creator::current.d[3]>0.19 && creator::current.d[4]>0.37 && creator::current.d[5]>0.3);
+ click(1231,191); click(1241,357); click(1277,431);
+ click(1157,121); click(1271,221); click(1161,313); assert(creator::current.cut==2 && creator::current.dye==2);
+ assert(gfx::save_png(target,"Hair.png"));
+ click(1271,127); click(1223,227); click(1181,309); click(1191,381); assert(creator::current.iris==3 && creator::current.d[15]>0.01 && creator::current.d[16]>0.01);
+ assert(gfx::save_png(target,"Eyes.png"));
+ pointer(901,31,1); assert(checksum()==original); pointer(901,31,0);
+ let changed=checksum(); assert(changed!=original); click(1197,717); assert(!creator::active && file_exists(out[..]));
+ creator::open(); click(1297,671); assert(checksum()==original); click(1037,717); assert(!creator::active && checksum()==changed);
+ creator::apply(visage::original()); assert(checksum()==original); creator::reset();
+ for a in 2 { assert(creator::attach(a)); }
+ assert(checksum()==changed); creator::open(); pointer(0,0,0); assert(gfx::save_png(target,"Sculpt.png")); creator::finish(false);
+ print("Figura Muse. Pointer sculpt, undo, redo, reset, switches, comparison, cancel and profile reload passed for both outfits."); gfx::close();
+}
+```

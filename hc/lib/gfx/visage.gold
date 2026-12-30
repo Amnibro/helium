@@ -1,0 +1,82 @@
+use std
+into visage.amni
+```amni
+namespace visage;
+import std;
+import math;
+import json;
+import gfx;
+import gfx.gltf;
+import gfx.linalg;
+let keys=["width","height","depth","spacing","size","brows","bridge","nose","nostrils","mouth","fullness","smile","jaw","chin","cheeks","irisSize","pupil"];
+let labels=["Face width","Forehead","Profile depth","Eye spacing","Eye size","Brow height","Bridge height","Nose length","Nose width","Mouth width","Lip fullness","Lip corners","Jaw width","Chin height","Cheekbones","Iris size","Pupil size"];
+let groups=["Head","Eyes","Nose","Lips","Jaw"];
+let cuts=["Ponytail","Short tail","Chignon"];
+let shades=["Mahogany","Espresso","Copper","Honey","Silver"];
+let eyes=["Original","Lagoon","Hazel","Glacier","Amber"];
+let pigments=[float3 {0.049,0.015,0.009},float3 {0.009,0.005,0.004},float3 {0.217,0.043,0.017},float3 {0.37,0.185,0.071},float3 {0.37,0.39,0.43}];
+let lenses=[float3 {0.07,0.035,0.017},float3 {0.031,0.25,0.215},float3 {0.17,0.157,0.049},float3 {0.127,0.27,0.41},float3 {0.37,0.133,0.027}];
+struct Look { d f32[17], cut int, dye int, iris int }
+fn original() Look { Look { [0.0 as f32;17],0,0,0 } }
+fn decode(data const byte[:]) Look,bool {
+ var doc=json::Doc {}; let root,err=json::parse(data,doc); var v=original();
+ if root<0 || err.len>0 { return v,false; }
+ let name,ok=json::as_string(doc,gltf::get(doc,root,"source")); if !ok || name!="Figura Muse" { return v,false; }
+ for key,i in keys { v.d[i]=clamp(gltf::num(doc,root,key,0.0),-1.0,1.0) as f32; }
+ v.cut=clamp(gltf::whole(doc,root,"style",0),0,cuts.len-1); v.dye=clamp(gltf::whole(doc,root,"dye",0),0,shades.len-1); v.iris=clamp(gltf::whole(doc,root,"iris",0),0,eyes.len-1);
+ return v,true;
+}
+fn deform(p float3,n0 float3,k int,i int,tail f32,shift float3,untouched bool,v Look) float3,float3 {
+ var n=n0;
+   var b=p;
+   if !untouched {
+    b=linalg::mix3(sculpt(p,v),p+shift,tail);
+    if tail<1.0 && k<7 {
+     let e=0.0007 as f32; let x=sculpt(p+float3 {e,0.0,0.0},v)-b; let y=sculpt(p+float3 {0.0,e,0.0},v)-b; let z=sculpt(p+float3 {0.0,0.0,e},v)-b;
+     n=linalg::unit3((linalg::cross3(y,z)*n.x+linalg::cross3(z,x)*n.y+linalg::cross3(x,y)*n.z)*1000000.0);
+    }
+   }
+   if v.cut>0 && k==8 && tail>0.0 { let q,normal=hair(p,n,i,v.cut); b=linalg::mix3(b,q+shift,tail); n=normal; }
+ return b,n;
+}
+fn encode(v Look) byte[>..] {
+ var buf=str("{\"source\":\"Figura Muse\",\"style\":",v.cut,",\"dye\":",v.dye,",\"iris\":",v.iris);
+ for key,i in keys { buf.append(str(",\"",key,"\":",v.d[i])); } buf.push(125); buf
+}
+fn ease(a f32,b f32,x f32) f32 { let t=clamp((x-a)/(b-a),0.0,1.0); t*t*(3.0-2.0*t) }
+fn sculpt(p float3,v Look) float3 {
+ let d=v.d; let x=abs(p.x); let y=p.y; let z=p.z; let sign=if p.x<0.0 {-1.0 as f32} else {1.0 as f32};
+ let face=ease(1.53,1.617,y); let nape=ease(0.007,-0.087,z); let high=ease(1.71,1.837,y);
+ let chin=ease(1.71,1.59,y)*ease(0.037,0.11,z); let front=ease(0.073,0.15,z);
+ var b=p+float3 {p.x*(0.053*d[0]+0.023*chin*d[13]),0.01*chin*d[13]-(0.009*high+(y-1.697)*0.027)*d[1],nape*(0.013+0.005*high)*d[2]-front*0.005*d[2]-chin*0.004*d[13]}*face;
+ if z<0.037 || y<1.55 || y>1.77 { return b; }
+ let mask=ease(0.037,0.093,z); let orbit=ease(0.031,0.015,abs(x-0.031))*ease(0.027,0.011,abs(y-1.703))*mask;
+ let brow=ease(0.019,0.005,abs(y-1.727))*ease(0.039,0.017,abs(x-0.033))*mask;
+ let ridge=ease(0.025,0.005,x)*ease(0.039,0.01,abs(y-1.687))*front;
+ let tip=ease(0.025,0.007,x)*ease(0.027,0.007,abs(y-1.671))*front;
+ let lips=ease(0.043,0.019,x)*ease(0.024,0.005,abs(y-1.635))*front;
+ let jaw=ease(0.055,0.009,abs(y-1.625))*ease(0.009,0.049,x)*mask;
+ let cheek=ease(0.035,0.009,abs(y-1.673))*ease(0.037,0.013,abs(x-0.049))*mask;
+ b.x+=sign*((d[3]*0.005+(x-0.031)*0.15*d[4])*orbit+0.007*d[12]*jaw+0.004*d[14]*cheek)+p.x*(0.33*d[8]*tip+0.23*d[9]*lips);
+ b.y+=(y-1.703)*0.19*d[4]*orbit+0.005*d[5]*brow+((y-1.635)*0.43*d[10]+0.005*d[11]*ease(0.005,0.023,x))*lips;
+ b.z+=0.005*d[6]*ridge-0.009*d[7]*tip+0.003*d[10]*lips+0.005*d[14]*cheek; b
+}
+fn hair(p float3,n float3,i int,style int) float3,float3 {
+ let step=i/2%28; let g=(i/56) as real; let side=if i%2==0 {-1.0 as f32} else {1.0 as f32};
+ if style==1 { let fall=max(0.0 as f32,1.68-p.y); return float3 {p.x*(1.0+fall*0.57),p.y+fall*0.47,p.z+0.009*fall},n; }
+ if step<9 { return p,n; }
+ let f=(step-8) as real/19.0; let a=g*2.39997+2.71*f+0.17*sin(g*0.317+f*3.7); let arc=f*3.27;
+ let r=(sin(arc)*(0.037+0.0037*cos(g*0.579)+0.0017*sin(a*7.0+f*9.0))) as f32;
+ let cx=cos(a) as f32; let cy=sin(a) as f32; let nz=cos(arc) as f32; let w=side*0.00071;
+ let q=float3 {r*cx-w*cy,1.689+r*cy+w*cx,-0.091+0.027*nz};
+ let normal=linalg::unit3(float3 {cx*r*23.0-cy*side*0.13,cy*r*23.0+cx*side*0.13,nz});
+ return q,normal;
+}
+fn iris(p float3,v Look) float3 {
+ let x=abs(p.x)-0.031; let y=p.y-1.703; let r=(sqrt((x*x+y*y) as real)/0.0071) as f32/(1.0+0.19*v.d[15]);
+ let white=float3 {0.73,0.71,0.67}; if r>1.13 || p.z<0.103 { return white; }
+ let a=atan2(y as real,x as real); let grain=(0.87+0.23*sin(a*31.0+r as real*5.0)+0.17*cos(a*53.0)) as f32;
+ let pupil=0.39+v.d[16]*0.21; let c=lenses[v.iris]*(grain*ease(1.05,0.77,r)*ease(pupil-0.07,pupil+0.07,r))+float3 {0.005,0.004,0.003};
+ linalg::mix3(c,white,ease(0.97,1.13,r))
+}
+```
