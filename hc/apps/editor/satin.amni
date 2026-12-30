@@ -1,0 +1,168 @@
+import std;
+import os;
+import math;
+import json;
+import vec;
+import gfx;
+import gfx.hair;
+import gfx.gltf;
+import gfx.linalg;
+import atelier.form;
+import atelier.mill;
+import atelier.flesh;
+import atelier.crate;
+import figura.body;
+import figura.rig;
+import figura.weave;
+import figura.cast;
+import figura.pool;
+let origin=float3 {0.0,0.0,0.0};
+var doc=json::Doc {};
+var garment=json::Doc {};
+var src byte[>..]=[]; var cloth byte[>..]=[];
+var nodes byte[>..]=[];
+var bind float3[84]=[origin;84];
+var root=0; var outfit=0;
+fn load(path const byte[:],d json::Doc&,data byte[>..]&) int {
+ assert(read_file(path,data) && hair::u32_at(data[..],0)==0x46546c67);
+ let n=hair::u32_at(data[..],12); let a,err=json::parse(data[20..20+n],d); assert(a>=0 && err.len==0); a
+}
+fn raw(d json::Doc&,a int,key const byte[:],index int) int { let group=gltf::get(d,a,key); assert(group>=0 && index>=0 && index<d.nodes[group].count); json::element(d,group,index) }
+fn entry(key const byte[:],index int) int { raw(doc,root,key,index) }
+fn emit(out byte[>..]&,d json::Doc&,node int) { crate::comma(out); let _n=json::format_node(out,d,node); }
+fn field(d json::Doc&,index int,key const byte[:],x int) { let n=json::new_int(d,x); let _i=json::put_member(d,index,key,n); }
+fn copy_view(d json::Doc&,data const byte[:],a int,node int) int {
+ let i=gltf::whole(d,node,"bufferView",-1); let v=raw(d,a,"bufferViews",i);
+ let at=28+hair::u32_at(data,12)+gltf::whole(d,v,"byteOffset",0); let n=gltf::whole(d,v,"byteLength",0);
+ let id=crate::view(data[at..at+n],0); field(d,node,"bufferView",id); id
+}
+fn remap(n int) {
+ if n<0 { return; }
+ let i=gltf::whole(garment,n,"index",-1);
+ if i>=0 { assert(i>=7 && i<16); field(garment,n,"index",i-1); }
+ var c=garment.nodes[n].first;
+ while c>=0 { remap(c); c=garment.nodes[c].next; }
+}
+fn fabric() {
+ for i in 6 {
+  let im=entry("images",i); let _v=copy_view(doc,src[..],root,im);
+  emit(crate::sheets,doc,im); emit(crate::looks,doc,entry("textures",i));
+ }
+ for i in 2 { emit(crate::paints,doc,entry("materials",i)); }
+ for i in 7..16 {
+  let im=raw(garment,outfit,"images",i); let _v=copy_view(garment,cloth[..],outfit,im);
+  emit(crate::sheets,garment,im); crate::comma(crate::looks); crate::looks.append(str("{\"source\":",i-1,"}"));
+ }
+ for i in 8..12 {
+  let n=raw(garment,outfit,"materials",i); remap(n); emit(crate::paints,garment,n);
+ }
+}
+fn triple(d json::Doc&,v int) float3 {
+ if v<0 { return origin; }
+ float3 {gltf::item_num(d,v,0,0.0) as f32,gltf::item_num(d,v,1,0.0) as f32,gltf::item_num(d,v,2,0.0) as f32}
+}
+fn translate(n int,p float3) {
+ let a=json::new_arr(doc);
+ for f in [p.x,p.y,p.z] { let child=json::new_num(doc,f as real); let _i=json::push_element(doc,a,child); }
+ let _t=json::put_member(doc,n,"translation",a);
+}
+fn rig() {
+ let ib=gltf::whole(doc,entry("skins",0),"inverseBindMatrices",-1); assert(ib>0);
+ for i in ib {
+  let acc=entry("accessors",i); let _v=copy_view(doc,src[..],root,acc);
+  emit(crate::slots,doc,acc); crate::nslots++;
+ }
+ var inv f32[>..]=[]; var up=[0;84];
+ for i in 84 {
+  let n=entry("nodes",i); let kids=gltf::get(doc,n,"children");
+  if kids>=0 { for k in doc.nodes[kids].count { let j=gltf::item_num(doc,kids,k,0.0) as int; if j<84 { up[j]=i; } } }
+  if i==0 {
+   let values=json::new_arr(doc); for k in [1,84,85,86,87,88,89] { let v=json::new_int(doc,k); let _i=json::push_element(doc,values,v); }
+   let _c=json::put_member(doc,n,"children",values);
+  }
+  let t=triple(doc,gltf::get(doc,n,"translation")); bind[i]=bind[up[i]]+t;
+  if i>=56 && i<80 {
+   let sector=(i-56)/3; let layer=(i-56)%3; let angle= -mill::PI*sector as real*0.25;
+   let p=[0.119 as f32,0.211,0.297][layer]; let h=[1.14 as f32,0.773,0.407][layer];
+   bind[i]=float3 {sin(angle) as f32*p,h,0.047+cos(angle) as f32*p};
+  }
+  if i>=56 && i<80 { translate(n,bind[i]-bind[up[i]]); }
+  if i>0 { let b=bind[i]; inv.append([1.0 as f32,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,-b.x,-b.y,-b.z,1.0]); }
+  emit(nodes,doc,n);
+ }
+ assert(crate::floats(inv,"MAT4",16,0,false)==ib);
+}
+fn fill(m mill::Mesh&) {
+ var keep=flesh::seen(63);
+ for f in fbody::groups[1] {
+  var hid=0;
+  for k in 4 { let v=fbody::quads[f*4+k]; if v<13380 { let l=fweave::limb(v); if (l==3 || l==4) && flesh::tucked(v,l==3) { hid++; } } }
+  if hid!=4 { keep[f]=0; }
+ }
+ var sleeve=flesh::skin(keep,float3 {0.97,0.97,0.97}); mill::mend(sleeve); mill::fuse(m,sleeve);
+}
+fn player(a int) {
+ for k in 2 {
+  let name=if k==0 {"skin"} else {"hair"};
+  let p=gltf::prims[gltf::meshes[gltf::assets[a].meshes.first+k].prims.first];
+  var m=mill::Mesh {name:str(name),mat:k,..};
+  for i in p.vcount {
+   let off=(p.vfirst+i)*gltf::VERTEX_FLOATS; let v=gltf::verts[off..off+gltf::VERTEX_FLOATS];
+   var t=mill::Tie {};
+   for j in 4 { t.b[j]=v[18+j] as int; t.w[j]=v[22+j]; }
+   let _v=mill::vert(m,mill::at(v,0),mill::at(v,1),v[6],v[7],float4 {v[14],v[15],v[16],v[17]},t,v[8],v[9]);
+  }
+  for i in p.icount { m.t.push(gltf::indices[p.ifirst+i] as int); }
+  if k==0 { fill(m); }
+  crate::part(m);
+ }
+}
+fn train(p float3) mill::Tie {
+ let phase=(1.0-atan2(p.x as real,p.z as real-0.047)/(2.0*mill::PI))*8.0;
+ let sector=floor(phase) as int; let u=(phase-sector as real) as f32;
+ let h=clamp((1.14-p.y)/0.367,0.0,2.0);
+ let j=min(1,h as int); let v=h-j as f32;
+ let a=55+(sector%8)*3+j; let b=55+((sector+1)%8)*3+j;
+ let tie=mill::Tie {b:[a,b,a+1,b+1],w:[(1.0-u)*(1.0-v),u*(1.0-v),(1.0-u)*v,u*v]};
+ if p.y>0.997 { mill::blend(tie,mill::cling(p,7),mill::ramp(0.997,1.113,p.y as real) as f32) } else { tie }
+}
+fn read_block(path const byte[:]) f32[>..] {
+ var bytes byte[>..]=[]; assert(read_file(path,bytes)); var f f32[>..]=[]; gfx::append_as(bytes[..],f); f
+}
+fn dress(dir const byte[:]) {
+ let data=read_block(str(dir,"/geometry")); let pose=read_block(str(dir,"/pose0"));
+ var first=7; var pos=0;
+ for k in 12 {
+  let count=data[pos] as int; let refs=data[pos+1] as int; pos+=54;
+  if k>=8 {
+   let name=["Shoes","Bodice","Satin","Floral lace"][k-8]; var m=mill::Mesh {name:str(name),mat:k-6,..};
+   for j in refs { m.t.push(data[pos+j] as int); }
+   for i in count {
+    let e=first+i*6; let v=pose[e..e+6]; let q=mill::at(v,0); let norm=mill::at(v,1);
+    let at=pos+refs+i*12; let uv=data[at..at+12];
+    let t=if k==10 {train(q)} else {mill::cling(q,if k==8 {6} else if k==9 {1} else {57})};
+    let _v=mill::vert(m,q,norm,uv[0],uv[1],float4 {uv[8],uv[9],uv[10],uv[11]},t,uv[2],uv[3]);
+   }
+   crate::part(m); print(name," ",count," vertices ",refs/3," faces");
+  }
+  pos+=refs+count*12; first+=count*6;
+ }
+ assert(first==pose.len && pos==data.len);
+}
+fn save(path const byte[:]) {
+ var js=str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Helium Forge\"},\"extensionsUsed\":[\"EXT_texture_webp\",\"KHR_texture_transform\"],\"extensionsRequired\":[\"EXT_texture_webp\"],\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[",nodes[..],",",crate::shows[..],"],\"meshes\":[",crate::solids[..],"],\"materials\":[",crate::paints[..],"],\"textures\":[",crate::looks[..],"],\"images\":[",crate::sheets[..],"]");
+ for key in ["animations","samplers","skins"] { js.append(str(",\"",key,"\":")); let _n=json::format_node(js,doc,gltf::get(doc,root,key)); }
+ while crate::bin.len%4!=0 { crate::bin.push(0); }
+ js.append(str(",\"accessors\":[",crate::slots[..],"],\"bufferViews\":[",crate::views[..],"],\"buffers\":[{\"byteLength\":",crate::bin.len,"}]}"));
+ while js.len%4!=0 { js.push(32); }
+ var out byte[>..]=[]; for v in [0x46546c67,2,28+js.len+crate::bin.len,js.len,0x4e4f534a] { hair::put_i32(out,v); }
+ out.append(js[..]); hair::put_i32(out,crate::bin.len); hair::put_i32(out,0x004e4942); out.append(crate::bin[..]); assert(write_file(path,out[..]));
+}
+fn main() {
+ let a=args(); assert(a.len==6);
+ var shape=fcast::muse(); shape.heel=0.055; shape.plat=0.012;
+ assert(form::make(a[1],fcast::Look {smile:0.8,over:0.007,shape:shape,marks:str(a[1],"/marks.txt"),sheet:str(a[1],"/real.txt"),hair:"low bun",shade:"mahogany",bare:true,neck:0.12}));
+ let body=gltf::load(a[2]); assert(body>=0);
+ root=load(a[2],doc,src); outfit=load(a[3],garment,cloth);
+ crate::begin(); fabric(); rig(); player(body); dress(a[4]); save(a[5]); fpool::close();
+}

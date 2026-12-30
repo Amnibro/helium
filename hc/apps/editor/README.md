@@ -10,13 +10,21 @@ The editor embeds [the motion data](../../lib/edit/kits/sunward.bin). To regener
 
 ## Gala
 
-Open [Gala](Gala.forge) in Samples and press **F5** or run `./Wayfinder Gala.forge`. Muse now uses the playable [Courier](kit/courier.glb) from Sunward Crossing, including the original face, ponytail, clothing, textures and skeleton. **F4** cycles through full length, portrait, profile and chase views. **F9** hides the overlay in Wayfinder. For a close view run `FORGE_CAST=2 FORGE_TURN=-83 ./Wayfinder Gala.forge`.
+Open [Gala](Gala.forge) for the fitted floral mesh and red satin gown or [Azure](Azure.forge) for the white bodice and blue skirt. Both use the same sculpt of Sunward Crossing’s playable Courier. Press **F5** to play a sample. In Wayfinder, **F4** cycles through full length, portrait, profile and chase views.
 
 - The Courier’s native `idle`, `walk` and `run` clips blend by speed. On a character model use `anim:idle walk:walk pace:1.34 run:run dash:4.1` to set the clips and their authored speeds in meters per second. The walk and run share a stride phase.
-- Gravity acts on the ponytail and the eight skirt panels while standing, running and turning. Forge settles the pose before the first draw and after a teleport. The head anchors the hair and the waist anchors the skirt. Pausing preserves the current pose. Previously saved scenes using `gala.glb` retain the Figura gown and its separate rig.
+- Gravity and a light breeze act on the ponytail and eight skirt panels even at rest. The red gown wraps around both legs. The blue skirt keeps its open front. Forge settles the pose before the first draw and after a teleport. The head anchors the hair and the waist anchors the skirt. Pausing preserves the current pose. Previously saved scenes using `gala.glb` retain the Figura gown and its separate rig.
 - Press **F4** for the side view and release **W** mid-stride. For a repeatable run, two turns and a stop, use `FORGE_FAST=3 FORGE_HEIGHT=1080 FORGE_CAST=3 FORGE_TURNS=1 FORGE_TRIAL=317 FORGE_PACED=1 FORGE_SHOT=Gala.png ./Wayfinder Gala.forge`. The test waits for GPU completion every frame. Add `FORGE_QUEUE=1` for the player’s one-frame overlap. The final frame drains the queue.
 - On Linux with multiple distinct Radeon GPUs, Forge checks load and available video memory before opening the editor or the Native 60 player. It can select the less busy GPU through Mesa. Set `FORGE_GPU=default` to skip automatic selection. Explicit `DRI_PRIME` and `MESA_VK_DEVICE_SELECT` settings take priority.
 - To rebuild the legacy Figura gown, compile [galabake.gold](galabake.gold) with the Figura library at `343c5155`. Copy Forge’s `lib/edit/courier.amni`, `lib/edit/sunward.amni` and `lib/edit/kits/sunward.bin` into the matching folders in a temporary copy of the Figura library. From an empty output folder, run `galabake <absolute path to tools/figura/data>` with the matching Figura inputs. Compile [galapack.gold](galapack.gold) with Forge and system zlib, then run `galapack <output folder> kit/gala.glb` from the editor folder.
+
+### Rebuild Muse
+
+From the Linux bundle run `./Muse kit Muse.json output` with an existing empty output folder. To try a different shape, copy [Muse.json](Muse.json), edit the copy and pass its path as the second argument. Each run reads the original head from `kit/courier.glb` and the fitted garment from `kit/satin.glb`. It writes `satin.glb` and `azure.glb` with the same skin and hair positions, eye anchors and seven motion clips. Place either file beside its matching scene and reopen it. Existing files with those names in the output folder are replaced.
+
+Each control accepts a multiplier from −1 to 2. A positive `chin` lifts and rounds the jaw. Increasing `width` broadens the face, `depth` shortens the back of the skull, `height` lowers the crown and `nose` reduces the forward projection of the tip. Keep the default preset to reproduce the bundled pair.
+
+Compile [muse.gold](muse.gold) with Forge for the standalone preset tool. To re-fit the garment from the original Figura sources, follow the legacy instructions through the galabake build. Append `bind` after the Figura data path when running galabake. Build [satin.gold](satin.gold) against Sunward’s `studio/cast/fig/hc/lib` at revision `1e1b7a1`. Run `satin <studio/cast/fig/tools/figura/data> kit/courier.glb kit/gala.glb <neutral output folder> <staging folder>/satin.glb`. Put the original `courier.glb` in the staging folder too. Use that folder as the first argument to Muse.
 
 An optional agent connection lets you edit the current scene with text commands.
 

@@ -1,0 +1,112 @@
+use std
+into muse.amni
+```amni
+import std;
+import os;
+import math;
+import json;
+import gfx;
+import gfx.hair;
+import gfx.gltf;
+import gfx.linalg;
+let origin=float3 {0.0,0.0,0.0};
+var doc=json::Doc {};
+var src byte[>..]=[]; var root=0;
+var jaw=1.0 as f32; var cheek=1.0 as f32; var depth=1.0 as f32; var height=1.0 as f32; var nose=0.0 as f32;
+fn ramp(a real,b real,x real) real { let t=clamp((x-a)/(b-a),0.0,1.0); t*t*(3.0-2.0*t) }
+fn dial(key const byte[:],fallback real=1.0) f32 { clamp(gltf::num(doc,root,key,fallback),-1.0,2.0) as f32 }
+fn adjust(p float3) float3 {
+ let face=ramp(1.53,1.617,p.y as real) as f32;
+ let nape=ramp(0.007,-0.087,p.z as real) as f32;
+ let high=ramp(1.71,1.837,p.y as real) as f32;
+ let chin=(ramp(1.71,1.59,p.y as real)*ramp(0.037,0.11,p.z as real)) as f32;
+ let front=ramp(0.073,0.15,p.z as real) as f32;
+ let tip=(ramp(0.127,0.153,p.z as real)*ramp(0.039,0.0,abs(p.y as real-1.703))) as f32;
+ p+float3 {p.x*(0.023*cheek+0.023*chin*jaw),0.01*chin*jaw-(0.009*high+(p.y-1.697)*0.027)*height,nape*(0.013+0.005*high)*depth-front*0.005-chin*0.004*jaw-tip*0.003*nose}*face
+}
+fn group(n int,key const byte[:],i int) int {
+ let list=gltf::get(doc,n,key); assert(list>=0 && i>=0 && i<doc.nodes[list].count); json::element(doc,list,i)
+}
+fn member(n int,key const byte[:],p float3) {
+ let a=json::new_arr(doc);
+ for f in [p.x,p.y,p.z] { let child=json::new_num(doc,f as real); let _i=json::push_element(doc,a,child); }
+ let _t=json::put_member(doc,n,key,a);
+}
+fn attribute(i int,key const byte[:]) int {
+ let m=group(root,"meshes",i); let p=group(m,"primitives",0); let a=gltf::get(doc,p,"attributes");
+ group(root,"accessors",gltf::whole(doc,a,key,-1))
+}
+fn buffer(acc int,width int) int {
+ assert(gltf::whole(doc,acc,"componentType",0)==5126);
+ let v=group(root,"bufferViews",gltf::whole(doc,acc,"bufferView",-1));
+ assert(gltf::whole(doc,v,"byteStride",width)==width);
+ let begin=28+hair::u32_at(src[..],12)+gltf::whole(doc,v,"byteOffset",0)+gltf::whole(doc,acc,"byteOffset",0);
+ assert(begin>=28 && begin+gltf::whole(doc,acc,"count",0)*width<=src.len); begin
+}
+fn put(i int,p float3) {
+ var f=[p.x,p.y,p.z]; let bytes=bytes_of(f);
+ for j in 12 { src[i+j]=bytes[j]; }
+}
+fn bind_pose(a int) float3 {
+ let first=gltf::assets[a].nodes.first; var world=[origin;84]; var shift=origin;
+ let skin=group(root,"skins",0); let inv=group(root,"accessors",gltf::whole(doc,skin,"inverseBindMatrices",-1));
+ assert(gltf::whole(doc,inv,"count",0)==83); let base=buffer(inv,64);
+ for i in 1..84 {
+  let n=gltf::nodes[first+i]; let parent=world[n.parent-first]; world[i]=parent+n.t;
+  if i==54 || i==55 || i>=80 {
+   if i==80 { shift=adjust(world[i])-world[i]; }
+   let p=if i<80 {adjust(world[i])} else {world[i]+shift};
+   if i<=80 { member(group(root,"nodes",i),"translation",p-parent); }
+   put(base+(i-1)*64+48,origin-p);
+  }
+ }
+ shift
+}
+fn sculpt(a int,k int,shift float3) {
+ let p=gltf::prims[gltf::meshes[gltf::assets[a].meshes.first+k].prims.first];
+ let pos=attribute(k,"POSITION"); let norm=attribute(k,"NORMAL"); let count=gltf::whole(doc,pos,"count",0);
+ assert(count>=p.vcount && gltf::whole(doc,norm,"count",0)==count);
+ let start=buffer(pos,12); let normals=buffer(norm,12); var low=float3 {9.0,9.0,9.0}; var high=origin-low;
+ for i in count {
+  let offset=start+i*12; var b=float3 {hair::f32_at(src[..],offset),hair::f32_at(src[..],offset+4),hair::f32_at(src[..],offset+8)};
+  if i<p.vcount {
+   let off=(p.vfirst+i)*gltf::VERTEX_FLOATS; let v=gltf::verts[off..off+gltf::VERTEX_FLOATS];
+   let q=float3 {v[0],v[1],v[2]}; var normal=float3 {v[3],v[4],v[5]}; var tail=0.0 as f32;
+   for j in 4 { if v[18+j]>=79.0 { tail+=v[22+j]; } }
+   b=linalg::mix3(adjust(q),q+shift,tail);
+   if q.y>1.53 && tail<1.0 {
+    let e=0.0007 as f32;
+    let x=linalg::mix3(adjust(q+float3 {e,0.0,0.0}),q+shift+float3 {e,0.0,0.0},tail)-b;
+    let y=linalg::mix3(adjust(q+float3 {0.0,e,0.0}),q+shift+float3 {0.0,e,0.0},tail)-b;
+    let z=linalg::mix3(adjust(q+float3 {0.0,0.0,e}),q+shift+float3 {0.0,0.0,e},tail)-b;
+    normal=linalg::unit3((cross(y,z)*normal.x+cross(z,x)*normal.y+cross(x,y)*normal.z)*1000000.0);
+   }
+   put(offset,b); put(normals+i*12,normal);
+  }
+  low=float3 {min(low.x,b.x),min(low.y,b.y),min(low.z,b.z)}; high=float3 {max(high.x,b.x),max(high.y,b.y),max(high.z,b.z)};
+ }
+ member(pos,"min",low); member(pos,"max",high);
+}
+fn export_look(a int,path const byte[:],dest const byte[:],red bool) {
+ doc=json::Doc {}; src.clear(); assert(read_file(path,src) && hair::u32_at(src[..],0)==0x46546c67);
+ let n=hair::u32_at(src[..],12); let top,err=json::parse(src[20..20+n],doc); assert(top>=0 && err.len==0); root=top;
+ let shift=bind_pose(a); for k in 2 { sculpt(a,k,shift); }
+ if red {
+  let mat=group(root,"materials",4); let pbr=gltf::get(doc,mat,"pbrMetallicRoughness");
+  let rough=json::new_num(doc,0.55); let _v=json::put_member(doc,pbr,"roughnessFactor",rough);
+  let both=json::new_bool(doc,true); let _w=json::put_member(doc,mat,"doubleSided",both);
+ }
+ var js byte[>..]=[]; let _n=json::format_node(js,doc,root);
+ while js.len%4!=0 { js.push(32); }
+ var out byte[>..]=[]; for v in [0x46546c67,2,src.len+js.len-n,js.len,0x4e4f534a] { hair::put_i32(out,v); }
+ out.append(js[..]); out.append(src[20+n..]); assert(write_file(dest,out[..])); print("Built ",dest," ",out.len," bytes");
+}
+fn main() {
+ let argv=args(); if argv.len!=4 { print("Muse KIT PRESET.json OUTPUT_DIRECTORY"); exit(1); }
+ var config byte[>..]=[]; assert(read_file(argv[2],config)); let preset,err=json::parse(config[..],doc); assert(preset>=0 && err.len==0); root=preset;
+ jaw=dial("chin"); cheek=dial("width"); depth=dial("depth"); height=dial("height"); nose=dial("nose",0.0);
+ let original=str(argv[1],"/courier.glb"); let a=gltf::load(original[..]); assert(a>=0 && gltf::assets[a].animations.count==7 && gltf::find_node(a,"hair_0_0")==gltf::assets[a].nodes.first+80);
+ export_look(a,str(argv[1],"/satin.glb"),str(argv[3],"/satin.glb"),true);
+ export_look(a,original[..],str(argv[3],"/azure.glb"),false);
+}
+```

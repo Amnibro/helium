@@ -1,0 +1,39 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.linalg;
+fn mesh(a int,k int) gltf::Primitive { gltf::prims[gltf::meshes[gltf::assets[a].meshes.first+k].prims.first] }
+fn main() {
+ let argv=args(); assert(argv.len==2);
+ let base=gltf::load(str(argv[1],"/courier.glb")); let red=gltf::load(str(argv[1],"/satin.glb")); let blue=gltf::load(str(argv[1],"/azure.glb"));
+ assert(base>=0 && red>=0 && blue>=0);
+ var deep=0.0 as f32; var chin=0.0 as f32; var crown=0.0 as f32; var head=0;
+ for k in 2 {
+  let old=mesh(base,k); let lace=mesh(red,k); let silk=mesh(blue,k);
+  assert(old.vcount==silk.vcount && lace.vcount>=old.vcount);
+  for i in old.vcount {
+   let a=(old.vfirst+i)*gltf::VERTEX_FLOATS; let b=(lace.vfirst+i)*gltf::VERTEX_FLOATS; let c=(silk.vfirst+i)*gltf::VERTEX_FLOATS;
+   for j in 6 { assert(gltf::verts[b+j]==gltf::verts[c+j]); }
+   let y=gltf::verts[a+1]; let z=gltf::verts[a+2]; let lift=gltf::verts[b+1]-y;
+   if k==0 && y<1.53 { for j in 3 { assert(gltf::verts[a+j]==gltf::verts[b+j]); } }
+   if y>1.55 {
+    head++;
+    if z<0.0 { deep=max(deep,gltf::verts[b+2]-z); }
+    if y<1.67 && z>0.073 { chin=max(chin,lift); }
+    if y>1.77 { crown=max(crown,-lift); }
+   }
+  }
+ }
+ print("Shared upper vertices ",head," rear reduction ",deep," chin lift ",chin," crown reduction ",crown);
+ assert(head>700 && deep>0.007 && deep<0.027 && chin>0.005 && chin<0.019 && crown>0.003 && crown<0.017);
+ for name in ["head","hair_0_0","eye_l","eye_r","hair_0_3"] {
+  let a=gltf::find_node(red,name); let b=gltf::find_node(blue,name); assert(a>=0 && b>=0 && linalg::length3(gltf::nodes[a].t-gltf::nodes[b].t)<0.000001);
+ }
+ for k in 7 {
+  let clip=gltf::animations[gltf::assets[base].animations.first+k];
+  for a in [red,blue] { let m=gltf::animations[gltf::assets[a].animations.first+k]; assert(gltf::text_of(m.name)==gltf::text_of(clip.name) && m.duration==clip.duration); }
+ }
+ print("PASS both outfits share the head, ponytail, eyes and all seven animation timings");
+}

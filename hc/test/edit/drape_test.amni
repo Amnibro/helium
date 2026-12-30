@@ -50,11 +50,19 @@ fn test(k int,hz int,side real) float3 {
  let m=linalg::compose(p,linalg::qaxis(drape::up,(side*1.31) as f32),unit);
  let old=drape::falls[0];
  solve(k,m,7.0,0.0); let q=drape::falls[0]; check(gait::mag(old.pos[26]-q.pos[26])+gait::mag(old.pos[8]-q.pos[8])==0.0,"paused draws do not integrate again");
+ var sway=0.0; var billow=0.0;
+ for i in hz*2 {
+  solve(k,m,7.0+(i+1) as real*dt,dt); let still=drape::falls[0];
+  sway=max(sway,gait::mag(still.pos[26]-old.pos[26])); billow=max(billow,gait::mag(still.pos[11]-old.pos[11]));
+ }
+ let target=drape::falls[0]; drape::falls[0]=old;
+ print("idle sway ",sway," skirt ",billow);
+ check(sway>0.003 && sway<0.081 && billow>0.003 && billow<0.09,"still air movement is subtle and continuous with animation frozen");
  drape::falls[0].pos[26]=old.pos[26]+float3 {0.091,0.087,0.0};
  drape::falls[0].pos[11]=old.pos[11]+float3 {0.0,0.11,0.0};
  for i in hz*2 { solve(k,m,7.0+(i+1) as real*dt,dt); }
  let landed=drape::falls[0];
- check(gait::mag(landed.pos[26]-old.pos[26])<0.013 && gait::mag(landed.pos[11]-old.pos[11])<0.017,"displaced hair and skirt fall back with actor, camera and animation held still");
+ check(gait::mag(landed.pos[26]-target.pos[26])<0.013 && gait::mag(landed.pos[11]-target.pos[11])<0.017,"displaced hair and skirt fall back with actor, camera and animation held still");
  solve(k,linalg::compose(float3 {37.0,0.0,0.0},linalg::quat_identity(),unit),9.0+dt,dt);
  check(gait::mag(drape::falls[0].speed[26])==0.0 && drape::falls[0].pos[26].y<drape::falls[0].pin[8].y-0.29,"teleport resets directly to a hanging pose");
  turn

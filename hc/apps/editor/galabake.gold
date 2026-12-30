@@ -59,7 +59,7 @@ fn snap(step int,hub float3) {
  assert(write_file(str("pose",step),bytes_of(frame))); print("sample ",step," floats ",frame.len);
 }
 fn main() {
- let a=args(); assert(a.len==2 && fbody::load(str(a[1],"/body.bin")));
+ let a=args(); let fitting=a.len==3 && a[2]=="bind"; assert((a.len==2 || fitting) && fbody::load(str(a[1],"/body.bin")));
  frig::reserve(1); fpaint::reserve(2048); fpool::open(11); frig::learn(); flook::sub=1; assert(flook::open(171,257));
  var shape=fcast::muse(); shape.heel=0.055; shape.plat=0.012;
  let marks=str(a[1],"/marks.txt"); let sheet=str(a[1],"/real.txt"); let look=fcast::Look {smile:0.8,over:0.007,shape:shape,marks:marks[..],sheet:sheet[..],hair:"low ponytail",shade:"mahogany",bare:true,neck:0.12,..};
@@ -68,10 +68,10 @@ fn main() {
  fpin::standard(0); let rest=frig::Pose {..}; frig::pose(0,rest); ftail::clear(); fsoft::clear(); fsoft::take(0,fbody::give,1.0); fsoft::ready();
  let flesh=fsoft::Flesh {..}; fcloset::gala(0,fcloset::Cut {..}); fweave::hang(); ftail::tuck(s3d::cloths[fcast::actors[actor].skin].prim);
  var pose=frig::Pose {..}; frig::raw=true; let warm=97; let begin=warm+126; let cycle=courier::span(2); var hub=float3 {0.0,0.0,0.0};
- for i in begin+keys*2 {
+ for i in if fitting {warm} else {begin+keys*2} {
   let dt=if i<begin {1.0/60.0} else {cycle/(2*keys) as real};
   let speed=courier::DASH*sunward::sheen((i-warm) as real/37.0); let phase=if i<begin {(i-begin) as real/(60.0*cycle)} else {(i-begin) as real/(2*keys) as real};
-  let b=sunward::cycle(phase,speed,0.0); let w=sunward::sheen((i as real-14.0)/49.0) as f32; hub.z+=(speed*dt) as f32;
+  let b=sunward::cycle(phase,speed,0.0); let w=if fitting {0.0 as f32} else {sunward::sheen((i as real-14.0)/49.0) as f32}; hub.z+=(speed*dt) as f32;
   pose.root=hub+sunward::lift(b)*w; for j in courier::BONES.len { pose.q[j+1]=linalg::qslerp(rest.q[j+1],sunward::joint(b,j),w); }
   frig::pose(0,pose); fsoft::step(0,dt,flesh); if i==67 { fweave::recut(0.8,-1,0.0); } fweave::frame(dt);
   if i==warm-1 || i>=begin && (i-begin)%2==0 { ftail::draw(); fcast::show(actor,pose); snap(if i<warm {0} else {1+(i-begin)/2},hub); }

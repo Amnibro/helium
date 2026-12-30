@@ -11,8 +11,8 @@ import gfx.linalg;
 import gfx.scene3d;
 import edit.gait;
 import edit.kinetic;
-let zero=kinetic::ZERO; let up=kinetic::UP; let pi=3.1415927 as f32;
-struct Rig {asset int,bones int[27]=[-1;27],body int[9]=[-1;9],head int,tip int,pins int[9]=[-1;9],arms float3[27]=[zero;27]}
+let zero=kinetic::ZERO; let up=kinetic::UP;
+struct Rig {asset int,closed bool,bones int[27]=[-1;27],body int[9]=[-1;9],head int,tip int,pins int[9]=[-1;9],arms float3[27]=[zero;27]}
 struct Fall {
  item int,id int,asset int,stamp real= -1.0,scale f32=1.0,root float3=zero,velocity float3=zero,
  pos float3[27]=[zero;27],speed float3[27]=[zero;27],aim float3[27]=[zero;27],pin float3[9]=[zero;9],body float3[9]=[zero;9]
@@ -22,7 +22,7 @@ fn reset() { rigs.clear(); falls.clear(); }
 fn index(a int) int { for b,i in rigs { if b.asset==a { return i; } } -1 }
 fn bind(a int) {
  let hair=gltf::find_node(a,"hair_0_0"); if hair<0 || gltf::assets[a].skins.count==0 || index(a)>=0 { return; }
- var b=Rig {asset:a,head:gltf::find_node(a,"head"),tip:gltf::find_node(a,"hair_0_3")};
+ var b=Rig {asset:a,closed:gltf::find_node(a,"Satin")>=0,head:gltf::find_node(a,"head"),tip:gltf::find_node(a,"hair_0_3")};
  if b.head<0 || b.tip<0 { return; }
  for name,i in ["thigh_l","calf_l","foot_l","thigh_r","calf_r","foot_r","neck","spine_03","pelvis"] { b.body[i]=gltf::find_node(a,name); if b.body[i]<0 { return; } }
  for c in 9 {
@@ -39,15 +39,14 @@ fn bind(a int) {
  for k in ms.count { let m .= gltf::materials[ms.first+k]; if gltf::text_of(m.name)=="skin" && m.shading!=1 { m.shading=1; m.shade_a=gltf::shade_preset(1,0); m.shade_b=gltf::shade_preset(1,1); m.shade_c=gltf::shade_preset(1,2); m.shade_c.y=0.37; } }
  rigs.push(b);
 }
-fn veil(next float3[27]&,peg const float3[9]&,aim const float3[27]&,leg const float3[9]&,n int,open bool) {
+fn veil(next float3[27]&,peg const float3[9]&,leg const float3[9]&,n int,open bool) {
 	let heart=leg[8];
 	for s in 2 {
 		let hip=leg[s*3];let knee=leg[s*3+1];let ankle=leg[s*3+2];
 		for part in 7 {
 			let o=if part<3 { linalg::mix3(hip,knee,[0.61 as f32,0.83,1.0][part]) } else { linalg::mix3(knee,ankle,[0.27 as f32,0.57,1.0,1.17][part-3]) };
 			let r=[0.087 as f32,0.083,0.083,0.087,0.083,0.074,0.061][part];
-			let bearing=atan2((o.x-heart.x) as real,(o.z-heart.z) as real) as f32;
-			let out=float3 { sin(bearing as real) as f32,0.0,cos(bearing as real) as f32 };
+			let out=linalg::unit3(float3 {o.x-heart.x,0.0,o.z-heart.z+0.00001});
 			for c in if open { [0,n-1] } else { [n,n] } { for k in if c<n { 3 } else { 0 } {
 				let a=if k==0 { peg[c] } else { next[c*3+k-1] };let b=next[c*3+k];
 				if o.y>a.y || o.y<b.y-(if k==2 { 0.071 as f32 } else { 0.0 as f32 }) { continue; }
@@ -67,10 +66,11 @@ fn veil(next float3[27]&,peg const float3[9]&,aim const float3[27]&,leg const fl
 					let y0=(a.y+d.y)*0.5;let y1=(b.y+f.y)*0.5;
 					if o.y>y0 || o.y<y1-(if k==2 { 0.071 as f32 } else { 0.0 as f32 }) { continue; }
 					let v=clamp((y0-o.y)/max(y0-y1,0.001),0.0,1.0);
-					let g0=swerve(linalg::mix3(a,b,v)-heart,bearing);let g1=swerve(linalg::mix3(d,f,v)-heart,bearing);
-					if g0*g1>0.0 || abs(g0)>1.57 || abs(g1)>1.57 { continue; }
+					let ca=linalg::mix3(a,b,v)-heart;let ce=linalg::mix3(d,f,v)-heart;
+					let g0=ca.x*out.z-ca.z*out.x;let g1=ce.x*out.z-ce.z*out.x;
+					if g0*g1>0.0 || linalg::dot3(ca,out)<0.0 || linalg::dot3(ce,out)<0.0 { continue; }
 					let u=clamp(abs(g0)/max(abs(g0)+abs(g1),0.001),0.0,1.0);
-					let hit=linalg::mix3(linalg::mix3(a,b,v),linalg::mix3(d,f,v),u);
+					let hit=heart+linalg::mix3(ca,ce,u);
 					let gap=min(linalg::dot3(o-hit,out)+r,0.17);
 					if gap<=0.0 { continue; }
 					let share=[(1.0-u)*(1.0-v),(1.0-u)*v,u*(1.0-v),u*v];
@@ -84,11 +84,7 @@ fn veil(next float3[27]&,peg const float3[9]&,aim const float3[27]&,leg const fl
 		}
 	}
 }
-fn swerve(d float3,bearing f32) f32 {
-	let a=atan2(d.x as real,d.z as real) as f32-bearing;
-	if a>pi { a-2.0*pi } else if a< -pi { a+2.0*pi } else { a }
-}
-fn simulate(q Fall&,b const Rig&,m gfx::mat4,dt real,cold bool) {
+fn simulate(q Fall&,b const Rig&,m gfx::mat4,time real,dt real,cold bool) {
  let ticks=if cold {37} else {clamp(ceil(dt*120.0-0.00001) as int,1,13)};
  let h=if cold {0.013 as f32} else {(dt/ticks as real) as f32};
  let base=linalg::point(m,zero); let inv=1.0/q.scale; let back=linalg::unit3(float3 {-m.c2.x,0.0,-m.c2.z});
@@ -109,6 +105,8 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,dt real,cold bool) {
  }
  if cold { q.pin=pins; q.aim=goals; q.pos=goals; q.body=limb; }
  var next=[zero;27]; var aim=[zero;27]; var peg=[zero;9]; var leg=[zero;9]; var lag=[zero;27];
+ let phase=time+q.id as real*0.73;
+ let breeze=float3 {(0.73*sin(phase*1.73)+0.37*sin(phase*3.11)) as f32,0.0,(0.47*cos(phase*1.37)+0.21*sin(phase*2.73)) as f32}*(1.0-run*0.73);
  let drift=delta*(1.0/ticks as f32);
  for tick in ticks {
   let w=(tick+1) as f32/ticks as f32;
@@ -120,14 +118,14 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,dt real,cold bool) {
     let spring=if braid { [83.0 as f32,9.0,3.0][k] } else { [93.0 as f32,57.0,33.0][k] };
     let calm=if cold {17.0 as f32} else if braid {11.7-run*3.7} else {13.0-deep-run*2.1};
     let wind=(if braid {1.17 as f32} else {0.37 as f32})*deep*0.33*run;
-    let a=(aim[i]-q.pos[i])*spring-(v-flow)*calm-flow*(wind*speed)-up*9.81;
+    let a=(aim[i]-q.pos[i])*spring-(v-flow)*calm-flow*(wind*speed)-up*9.81+breeze*(deep*(if braid {0.27 as f32} else if b.closed {0.91 as f32} else {0.47 as f32}));
     next[i]=q.pos[i]+(v+a*h)*h-drift;
    }
   }
   for pass in 3 {
    for i in 24 { lag[i]=next[i]-aim[i]; }
    for c in 8 { for k in 3 {
-    let i=c*3+k; let l=max(0,c-1)*3+k; let r=min(7,c+1)*3+k;
+    let i=c*3+k; let l=(if b.closed {(c+7)%8} else {max(0,c-1)})*3+k; let r=(if b.closed {(c+1)%8} else {min(7,c+1)})*3+k;
     next[i]=next[i]+((lag[l]+lag[r])*0.5-lag[i])*0.071;
    } }
    for c in 8 { for k in 2 {
@@ -135,7 +133,7 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,dt real,cold bool) {
     let tuck=(linalg::mix3(hi,next[i+1],0.5)+aim[i]-linalg::mix3(hr,aim[i+1],0.5)-next[i])*0.21;
     next[i]=next[i]+tuck; next[i+1]=next[i+1]-tuck*0.5;
    } }
-   veil(next,peg,aim,leg,8,true);
+   veil(next,peg,leg,8,!b.closed);
    for c in 9 {
     var from=peg[c]; var prior=linalg::unit3(back-up);
     for k in 3 {
@@ -157,6 +155,10 @@ fn simulate(q Fall&,b const Rig&,m gfx::mat4,dt real,cold bool) {
      }
      prior=linalg::unit3(s-from);
      if c==8 && prior.y>0.17 { prior=linalg::unit3(float3 {prior.x,0.17,prior.z}+back*0.13); }
+     if b.closed && c<8 && k==2 && from.y+prior.y*span[i]<0.035 {
+      let bottom=clamp((0.035-from.y)/span[i],-1.0,1.0);
+      prior=linalg::unit3(float3 {prior.x,0.0,prior.z}+outs[c]*0.001)*(sqrt((1.0-bottom*bottom) as real) as f32)+up*bottom;
+     }
      s=from+prior*span[i];
      next[i]=s; from=s;
     }
@@ -179,7 +181,7 @@ fn apply(item int,id int,a int,time real,dt real) {
  var q=falls[at]; s3d::pose(item);
  let cold=q.stamp<0.0 || q.asset!=a || q.id!=id || time<q.stamp || time-q.stamp>0.17 || dt>0.1 || abs((scale-q.scale) as real)>0.001 || linalg::length3(base-q.root)>1.37*scale;
  if cold { q=fresh; }
- if cold || dt>0.00001 && time>q.stamp { simulate(q,b,m,dt,cold); }
+ if cold || dt>0.00001 && time>q.stamp { simulate(q,b,m,time,dt,cold); }
  let hips=linalg::inverse(motion::world[b.body[8]]); let head=linalg::inverse(motion::world[b.head]);
  for c in 9 {
   var parent=linalg::quat_identity(); var start=q.pin[c];
