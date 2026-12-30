@@ -39,6 +39,7 @@ fn next_frame(deadline int) int {
 }
 var launch=0;
 let settling=7;
+var BUFFERED=true;
 fn prepare(t gfx::Texture) { for j in settling { draw(t); gfx::flush(); } }
 struct Cadence { sleep int=0, start int=0, count int=0, misses int=0, wake int=0, worst int=0, delay int=0 }
 fn deliver(c Cadence&,strict bool) {
@@ -52,8 +53,10 @@ fn deliver(c Cadence&,strict bool) {
 }
 fn submit_frame(window bool,last bool,c Cadence&,pipeline bool) {
  if window { gfx::present(); }
+ let ahead=pipeline && c.start!=0 && BUFFERED; let retire=ahead && gfx::HF0!=0;
  gfx::submit_paced();
- if gfx::HF0!=0 { gfx::fence_wait(gfx::HF0); gfx::HF0=0; if pipeline { deliver(c,!window); } }
+ if retire { deliver(c,!window); }
+ if gfx::HF0!=0 && (!ahead || last) { gfx::fence_wait(gfx::HF0); gfx::HF0=0; if pipeline { deliver(c,!window); } }
  if last { gfx::fence_wait(gfx::HF1); gfx::HF1=0; if pipeline { deliver(c,true); } }
  gfx::check();
 }
@@ -84,7 +87,7 @@ fn trial(t gfx::Texture,frames int) {
 	if paced {
   if pipeline {
    assert(cadence.count==frames); elapsed=clock_ns()-cadence.start; misses=cadence.misses; late_start=cadence.wake;
-   print("startup through first world frame ms ",(cadence.start-launch) as real*1.0e-6," preparation draws ",settling," initial frames ",warm," completed ",cadence.count," worst late frame ",cadence.worst," late ms ",cadence.delay as real*1.0e-6);
+   print("startup through first world frame ms ",(cadence.start-launch) as real*1.0e-6," queued frames ",if BUFFERED {2} else {1}," preparation draws ",settling," initial frames ",warm," completed ",cadence.count," worst late frame ",cadence.worst," late ms ",cadence.delay as real*1.0e-6);
   } else { due=next_frame(due); elapsed=clock_ns()-epoch; }
   print("paced frames ",frames," elapsed ms ",elapsed as real*0.000001," rate ",frames as real*1.0e9/max(1,elapsed) as real," missed deadlines ",misses," worst wake delay ms ",late_start as real*0.000001); }
 	for i in times.len { var k=i; let x=times[i]; while k>0 && times[k-1]>x { times[k]=times[k-1]; k-=1; } times[k]=x; }
@@ -101,7 +104,7 @@ fn pace(mode int,limit real) {
 	let cap=if mode==2 { 700000.0 } else { 1280.0*720.0 }; tier::fix("px",if native || full { 0.0 } else if mode==0 { limit } else if limit>0.0 { min(limit,cap) } else { cap }); editview::size(W,H); editview::TOP=editview::QUALITY;
 }
 fn main() {
- launch=clock_ns();
+ launch=clock_ns(); BUFFERED=setting("FORGE_QUEUE",2)>1;
 	var exe byte[>..] = []; if arg_count() > 0 { arg(0, exe); } var dir = edit::folder(exe[..]); var path byte[>..] = []; if arg_count() > 1 { arg(1, path); } else { path.append(str(dir[..], "/scene.forge")); if file_mtime(path[..]) < 0 { path.clear(); path.append("scene.forge"); } }
 	var name = edit::leaf(exe[..]); var shot byte[>..] = []; let headless = env("FORGE_SHOT", shot); let test=clamp(setting("FORGE_TRIAL",0),0,9700); let profile=clamp(setting("FORGE_FAST",0),0,3); H=clamp(setting("FORGE_HEIGHT",if profile==3 || !headless && profile==0 { H } else { 720 }),270,2170); W=H*16/9; if profile==3 || !headless && profile==0 { adapter::prefer(); } if headless { if !gfx::open_headless(64, 64) { print("game: no GPU device"); exit(1); } play::SHUT = true; } else if !gfx::open(if name.len > 0 && !contains(name[..], ".") { name[..] } else { "Game" }, W, H) { print("game: cannot open a window: ", gfx::error()[..]); exit(1); }
 	if arg_count() > 2 { var k byte[>..] = []; arg(2, k); editview::KIT = k[..min(k.len, 240)]; } editview::BASE.clear(); var base = edit::folder(path[..]); editview::BASE.append(base[..]); editview::sky(); let _f = sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf")); if _f && (profile==3 || profile==0) { var warm TextVtx[>..]=[]; sdf_text(warm,0.0,0.0,57.0,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 /!",[255,255,255,255],1,false); } if !lang::load_file(path[..]) { print("game: cannot read ", path[..], " ", lang::ERR[..]); exit(1); }
