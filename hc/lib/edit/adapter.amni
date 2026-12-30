@@ -1,0 +1,32 @@
+import std;
+import os;
+import proc;
+namespace adapter;
+fn number(root const byte[:],name const byte[:]) int {
+ var raw byte[>..]=[]; if !read_file(str(root,name),raw) { return -1; }
+ let n,ok=parse_int(trim(raw[..])); if ok {n} else {-1}
+}
+fn slot(card const byte[:]) byte[>..] {
+ var raw byte[>..]=[]; var pci byte[>..]=[];
+ if read_file(str(card,"uevent"),raw) {
+  for s in split(raw[..],10) { if starts_with(s,"PCI_ID=1002:") { for c in s[7..] { pci.push(lower(c)); } break; } }
+ }
+ pci
+}
+fn prefer() {
+ var nodes byte[>..]=[]; if !list_dir("/dev/dri",nodes) { return; }
+ for key in ["DRI_PRIME","MESA_VK_DEVICE_SELECT","VK_DRIVER_FILES","VK_ICD_FILENAMES","SDL_GPU_DRIVER","FORGE_GPU"] { var arg byte[>..]=[]; if env(key,arg) { return; } }
+ var best=101; var peak=0; var pick byte[>..]=[]; var ids byte[>..]=[];
+ for n in split(nodes[..],10) {
+  if !starts_with(n,"renderD") { continue; }
+  let path=str("/sys/class/drm/",n,"/device/"); let vram=number(path[..],"mem_info_vram_total"); if vram<4000000000 { continue; }
+  let busy=number(path[..],"gpu_busy_percent"); if busy<0 || busy>100 { continue; }
+  let loc=slot(path[..]); if loc.len!="1002:0000".len { continue; } if contains(ids[..],loc[..]) { return; } ids.append(loc[..]); ids.push(32);
+  peak=max(peak,busy); let used=number(path[..],"mem_info_vram_used");
+  if busy>=best || used<0 || vram-used<2100000000 { continue; }
+  best=busy; pick.clear(); pick.append(loc[..]);
+ }
+ if peak-best>=37 && best<47 {
+  pick.push(33); if proc::set_env("MESA_VK_DEVICE_SELECT",pick[..],false) { print("Forge GPU ",pick[..]," busy ",best,"% vs ",peak,"%"); }
+ }
+}

@@ -1,0 +1,172 @@
+use std
+into kinetic.amni
+```amni
+namespace kinetic;
+import math;
+import gfx;
+import gfx.gltf;
+import gfx.motion;
+import gfx.linalg;
+import gfx.scene3d;
+import edit.gait;
+let ZERO=float3 {0.0,0.0,0.0}; let ONE=float3 {1.0,1.0,1.0}; let UP=float3 {0.0,1.0,0.0};
+let TAU=6.283185307179586; let PANELS=12; let ROWS=3; let LINKS=7;
+struct Binding { asset int,body int,head int,first int,belt int,edge float3[7]=[ZERO;7],ray float3[12]=[ZERO;12] }
+struct State {
+ item int,asset int,id int,stamp real= -1.0,root float3=ZERO,face float3=ZERO,velocity float3=ZERO,spin f32=0.0,
+ hair float3[8]=[ZERO;8],flow float3[8]=[ZERO;8],hem float3[36]=[ZERO;36],rate float3[36]=[ZERO;36]
+}
+var SUITS Binding[>..]=[]; var ACTIVE State[>..]=[];
+fn reset() { SUITS.clear(); ACTIVE.clear(); }
+fn bind(a int) {
+ let asset=gltf::assets[a]; if asset.nodes.count!=10 || asset.skins.count!=1 || asset.nodes.first+asset.nodes.count!=gltf::nodes.len { return; }
+ let body=gltf::find_node(a,"Gala"); let head=gltf::find_node(a,"MuseHead"); let first=gltf::find_node(a,"Tail1");
+ if body<0 || head<0 || first<0 || first+LINKS!=gltf::nodes.len || gltf::nodes[first].parent!=head || gltf::nodes[body].mesh<0 || gltf::nodes[body].skin>=0 { return; }
+ let ps=gltf::meshes[gltf::nodes[body].mesh].prims; let skin=gltf::skins[asset.skins.first]; let count=skin.joints.count;
+ if count!=LINKS+1 || skin.inverse_binds.count!=count { return; }
+ var skirt= -1; for j in ps.count { let p=gltf::prims[ps.first+j]; if p.material>=0 && gltf::text_of(gltf::materials[p.material].name)=="Satin" { skirt=ps.first+j; } }
+ if skirt<0 { return; }
+ var b=Binding {asset:a,body:body,head:head,first:first,belt:gltf::nodes.len};
+ for j in LINKS { if j>0 && gltf::nodes[first+j].parent!=first+j-1 { return; } b.edge[j]=gltf::nodes[min(first+j+1,first+LINKS-1)].t; }
+ for j in PANELS { let t=TAU*j as real/PANELS as real; b.ray[j]=float3 {sin(t) as f32,0.0,cos(t) as f32}; }
+ let joints=gltf::ints.len; let ib=gltf::matrices.len;
+ for j in count { let n=gltf::ints[skin.joints.first+j]; let m=gltf::matrices[skin.inverse_binds.first+j]; gltf::ints.push(n); gltf::matrices.push(m); }
+ let extra=1+ROWS*PANELS;
+ for j in extra {
+  let row=max(0,j-1)/PANELS; let u=(row+1) as f32/ROWS as f32; let dir=b.ray[max(0,j-1)%PANELS];
+  let pivot=if j==0 {ZERO} else {float3 {-0.039,0.97-0.93*u,0.031}+dir*(0.171+0.15*u)};
+  var bone=gltf::nodes[body]; bone.mesh= -1; bone.skin= -1; bone.parent= -1; bone.weights.count=0; bone.children.count=0; bone.name.count=0; bone.t=pivot; bone.r=linalg::quat_identity(); bone.s=ONE; bone.has_matrix=false;
+  gltf::ints.push(gltf::nodes.len); gltf::nodes.push(bone); gltf::matrices.push(gfx::translate(pivot*(-1.0)));
+ }
+ let roots=gltf::ints.len; for j in asset.roots.count { let r=gltf::ints[asset.roots.first+j]; gltf::ints.push(r); }
+ for j in extra { gltf::ints.push(b.belt+j); }
+ gltf::assets[a].roots=gltf::Span {roots,asset.roots.count+extra}; gltf::assets[a].nodes.count+=extra;
+ gltf::skins[asset.skins.first].joints=gltf::Span {joints,count+extra}; gltf::skins[asset.skins.first].inverse_binds=gltf::Span {ib,count+extra};
+ gltf::nodes[body].skin=asset.skins.first;
+ for k in ps.count {
+  let pi=ps.first+k; let p=gltf::prims[pi]; gltf::prims[pi].skinned=true;
+  for i in p.vcount {
+   let v=(p.vfirst+i)*gltf::VERTEX_FLOATS; let o=v+gltf::AT_JOINT; let w=v+gltf::AT_WEIGHT;
+   for j in 4 { gltf::verts[o+j]=count as f32; gltf::verts[w+j]=if j==0 {1.0} else {0.0}; }
+   if pi!=skirt { continue; }
+   let x=gltf::verts[v]+0.039; let y=gltf::verts[v+1]; let z=gltf::verts[v+2]-0.031;
+   let depth=clamp((0.97-y)/0.93,0.0,1.0)*ROWS as f32; if depth<=0.0 { continue; }
+   let layer=min(ROWS-1,depth as int); let h=depth-layer as f32; let phase=(atan2(x as real,z as real)/TAU+1.0)*PANELS as real; let col=floor(phase) as int; let u=(phase-col as real) as f32;
+   for j in 4 {
+    let row=layer+j/2; let side=(col+j%2)%PANELS;
+    gltf::verts[o+j]=(if row==0 {count} else {count+1+(row-1)*PANELS+side}) as f32;
+    gltf::verts[w+j]=(if j<2 {1.0-h} else {h})*(if j%2==0 {1.0-u} else {u});
+   }
+  }
+ }
+ SUITS.push(b);
+}
+fn limit(v float3,bound f32) float3 { let n=linalg::length3(v); if n>bound {v*(bound/n)} else {v} }
+fn strand(q State&,b const Binding&,head gfx::mat4,inv gfx::mat4,scale f32,tie float3,steps int,h f32) {
+ var rest=[ZERO;7]; var len=[0.0 as f32;7]; let pin=q.hair[0]; let motion=clamp(linalg::length3(q.velocity)/scale*0.31,0.0,1.0);
+ let air=q.velocity*(-3.7*motion); let bend=h*h*173.0;
+ let drag=exp(-(11.7-8.7*motion as real)*h as real) as f32;
+ for j in LINKS {
+  rest[j]=linalg::direction(head,b.edge[j]); len[j]=linalg::length3(rest[j]);
+  if q.stamp<0.0 { q.hair[j+1]=q.hair[j]+rest[j]; }
+ }
+ let passes=if q.stamp<0.0 {1} else {steps};
+ for sub in passes {
+  let old=q.hair; q.hair[0]=linalg::mix3(pin,tie,(sub+1) as f32/passes as f32);
+  for j in LINKS {
+   let t=j as f32/LINKS as f32; let k=j+1;
+   let spring=37.0+557.0*(1.0-t)*(1.0-t); let target=old[j]+rest[j];
+   let pull=(target-old[k])*spring-UP*(9.81*scale)+air*(0.7+0.7*t);
+   q.hair[k]=old[k]+q.flow[k]*(h*drag)+pull*(h*h);
+  }
+  for pass in 5 {
+   let arc=q.hair;
+   for j in 1..LINKS {
+    let chord=linalg::mix3(arc[j-1],arc[j+1],len[j-1]/max(0.00001,len[j-1]+len[j]));
+    q.hair[j]=linalg::mix3(arc[j],chord,bend);
+   }
+   for j in LINKS {
+    let diff=q.hair[j+1]-q.hair[j]; let correction=diff*(1.0-len[j]/max(0.00001,linalg::length3(diff)));
+    let split=if j==0 {0.0 as f32} else {0.43 as f32};
+    q.hair[j]=q.hair[j]+correction*split; q.hair[j+1]=q.hair[j+1]-correction*(1.0-split);
+   }
+   for j in LINKS {
+    let prior=if j==0 {rest[j]} else {q.hair[j]-q.hair[j-1]};
+    let guide=linalg::unit3(linalg::unit3(prior)*0.83+linalg::unit3(rest[j])*0.17);
+    let aim=linalg::unit3(q.hair[j+1]-q.hair[j]); let diff=limit(aim-guide,if j==0 {0.43} else {0.39});
+    var dir=linalg::unit3(guide+diff); let back=linalg::unit3(linalg::direction(inv,dir));
+    let lead=linalg::direction(inv,q.hair[j]-q.hair[0]); let edge= -min(0.117,(j+1) as f32*0.025);
+    if lead.z+back.z*len[j]/scale>edge {
+     let z=clamp((edge-lead.z)*scale/max(0.00001,len[j]),-0.93,0.91);
+     let out=linalg::unit3(float3 {back.x,min(back.y,-0.013),0.0})*sqrt((1.0-z*z) as real) as f32+float3 {0.0,0.0,z};
+     dir=linalg::unit3(linalg::direction(head,out));
+    }
+    q.hair[j+1]=q.hair[j]+dir*len[j];
+   }
+  }
+  if steps>0 { for j in LINKS { let k=j+1; q.flow[k]=limit((q.hair[k]-old[k])*(1.0/h),11.0*scale); } }
+ }
+ var parent=linalg::quat_identity();
+ for j in LINKS {
+  let local=linalg::unit3(linalg::direction(inv,q.hair[j+1]-q.hair[j]));
+  let r=gait::arc(linalg::unit3(b.edge[j]),local); let n=b.first+j;
+  s3d::set_node(q.item,n,gltf::nodes[n].t,linalg::qmul(gait::conj(parent),r),ONE); parent=r;
+ }
+}
+fn drape(q State&,b const Binding&,accel float3,wind float3,spin f32,torque f32,steps int,h f32) {
+ let speed=min(7.0,linalg::length3(wind));
+ for step in steps {
+  let old=q.hem;
+  for row in ROWS {
+   let t=(row+1) as f32/ROWS as f32; let length=0.93*t;
+   let mass=t*t; let radius=0.171+0.15*t; let stiffness=9.81/length+43.0+173.0*(1.0-t);
+   let drag=9.1+7.0*(1.0-t);
+   for j in PANELS {
+    let i=row*PANELS+j; let normal=b.ray[j]; let tangent=linalg::cross3(UP,normal); let a=old[i];
+    let left=old[row*PANELS+(j+PANELS-1)%PANELS]; let right=old[row*PANELS+(j+1)%PANELS];
+    let upper=if row==0 {ZERO} else {old[i-PANELS]}; let lower=if row+1==ROWS {a} else {old[i+PANELS]};
+    let tension=(upper+lower-a*2.0)*37.0+(left+right-a*2.0)*73.0;
+    let pressure=clamp(0.73-linalg::dot3(normal,wind)*0.117,0.13,1.37);
+    let slip=(wind*(-0.39*speed*pressure)-accel*0.49+normal*(min(17.0,spin*spin)*radius*0.47)-tangent*(radius*(torque*0.37+spin*3.7)))*mass;
+    let lift=clamp((a.x*a.x+a.z*a.z)/(2.0*length)+speed*speed*0.0013*pressure*mass,0.0,0.073);
+    let force=slip+tension-a*stiffness-q.rate[i]*drag+UP*(lift*stiffness);
+    q.rate[i]=limit(q.rate[i]+force*h,2.7*t);
+    var value=a+q.rate[i]*h; value.y=clamp(value.y,0.0,0.093*mass);
+    let inward=min(0.0,linalg::dot3(value,normal)+0.037*mass); value=value-normal*inward;
+    let span=0.157*mass; let bounded=limit(value,span);
+    if linalg::length3(value)>span { q.rate[i]=q.rate[i]*0.51; }
+    q.hem[i]=bounded;
+   }
+  }
+ }
+ for j in q.hem.len {
+  let n=b.belt+1+j; let shift=q.hem[j]; let outward=b.ray[j%PANELS]; let tangent=linalg::cross3(UP,outward);
+  let tilt=linalg::qaxis(UP,linalg::dot3(tangent,shift)*1.17);
+  let fold=gait::arc(UP*(-1.0),linalg::unit3(shift-UP*(0.43+0.21*(j/PANELS) as f32)));
+  s3d::set_node(q.item,n,gltf::nodes[n].t+shift,linalg::qmul(tilt,fold),ONE);
+ }
+}
+fn apply(item int,id int,a int,time real,dt real) {
+ var binding= -1; for b,k in SUITS { if b.asset==a { binding=k; break; } } if binding<0 { return; }
+ let b=SUITS[binding]; var at= -1; for q,j in ACTIVE { if q.item==item { at=j; break; } }
+ let fresh=State {item:item,asset:a,id:id};
+ if at<0 { at=ACTIVE.len; ACTIVE.push(fresh); }
+ var q=ACTIVE[at]; let m=s3d::items[item].place; let root=linalg::point(m,ZERO);
+ let scale=max(0.01,linalg::length3(linalg::direction(m,UP))); let face=linalg::unit3(float3 {m.c2.x,0.0,m.c2.z});
+ s3d::pose(item); let head=motion::world[b.head]; let tie=gait::at(b.first); let dx=root-q.root;
+ let reset=q.asset!=a || q.id!=id || q.stamp<0.0 || time<q.stamp || time-q.stamp>0.17 || dt>0.1 || linalg::length3(dx)>1.37*scale || linalg::length3(tie-q.hair[0])>1.37*scale;
+ if reset { q=fresh; q.hair[0]=tie; }
+ let steps=if reset || time==q.stamp || dt<=0.00001 {0} else {clamp(ceil(dt*180.0-0.00001) as int,1,19)};
+ let h=if steps>0 {(dt/steps as real) as f32} else {0.0 as f32};
+ var accel=ZERO; var torque=0.0 as f32; let inv=linalg::inverse(m);
+ if steps>0 {
+  let elapsed=dt as f32; let vel=limit(float3 {dx.x,0.0,dx.z}*(1.0/elapsed),9.1*scale);
+  let spin=clamp(atan2((face.x*q.face.z-face.z*q.face.x) as real,linalg::dot3(face,q.face) as real)/dt,-7.0,7.0) as f32;
+  accel=limit(linalg::direction(inv,vel-q.velocity)*(1.0/elapsed),57.0); torque=clamp((spin-q.spin)/elapsed,-97.0,97.0);
+  q.velocity=vel; q.spin=spin;
+ } else if !reset { let shift=tie-q.hair[0]; for i in LINKS+1 { q.hair[i]=q.hair[i]+shift; } }
+ strand(q,b,head,linalg::inverse(head),scale,tie,steps,h);
+ drape(q,b,accel,linalg::direction(inv,q.velocity),q.spin,torque,steps,h);
+ q.stamp=time; q.root=root; q.face=face; ACTIVE[at]=q;
+}
+```

@@ -1,0 +1,75 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.gltf;
+import gfx.motion;
+import gfx.scene3d;
+import edit.gait;
+import edit.kinetic;
+var failures=0;
+fn check(ok bool,name const byte[:]) { if !ok { failures+=1; } print(if ok {"PASS "} else {"FAIL "},name); }
+fn solve(k int,b const kinetic::Binding&,pos float3,yaw real,t real,dt real) {
+ s3d::node_ov.clear(); let m=linalg::compose(pos,linalg::qaxis(kinetic::UP,yaw as f32),kinetic::ONE);
+ s3d::place(k,m); kinetic::apply(k,1,b.asset,t,dt); s3d::pose(k);
+}
+fn sample(k int,b const kinetic::Binding&,hz int,side real) float3 {
+ kinetic::ACTIVE.clear(); let dt=1.0/hz as real; var pos=kinetic::ZERO; let a=gltf::assets[b.asset].animations.first; var error=0.0; var clearance=1.0; var bend=1.0;
+ var initial=kinetic::ZERO; var run=kinetic::ZERO; var drift=0.0; var still=0.0; var sway=0.0; var max_hem=0.0;
+ var stop=kinetic::ZERO; var stop_tip=kinetic::ZERO; var overshoot=0.0; var rebound=0.0; var turn=kinetic::ZERO;
+ for i in hz*7+1 {
+  let t=i as real*dt; let yaw=side*clamp((t-2.0)*2.0,0.0,1.0)*1.31;
+  let moving=t>=1.0 && t<3.0; let phase=(t-1.0)/0.7;
+  if moving { pos=pos+float3 {sin(yaw) as f32,0.0,cos(yaw) as f32}*(4.1*dt) as f32; }
+  let blend=clamp(min((t-1.0)*7.0,(3.21-t)*4.7),0.0,1.0);
+  s3d::crossfade(k,a,0.0,a+1,((phase-floor(phase))*0.7) as f32,blend as f32);
+  solve(k,b,pos,yaw,t,dt); let q=kinetic::ACTIVE[0]; let tip=q.hair[7]-q.hair[0]; let hem=q.hem[24];
+  let inv=linalg::inverse(motion::world[b.head]);
+  for j in kinetic::LINKS {
+   if j>=4 { clearance=min(clearance,-linalg::direction(inv,q.hair[j+1]-q.hair[0]).z as real); }
+   if j>0 { bend=min(bend,linalg::dot3(linalg::unit3(q.hair[j+1]-q.hair[j]),linalg::unit3(q.hair[j]-q.hair[j-1])) as real); }
+   error=max(error,abs((linalg::length3(q.hair[j+1]-q.hair[j])-linalg::length3(b.edge[j])) as real));
+   drift=max(drift,gait::mag(gait::at(b.first+j)-q.hair[j]));
+  }
+  for h in q.hem { max_hem=max(max_hem,gait::mag(h)); }
+  if i==hz-1 { initial=tip; }
+  if i==hz*2-1 { run=tip; }
+  if i==hz*2+hz/4 { turn=hem; }
+  if t>=2.0 && t<2.5 { sway=max(sway,abs(hem.x as real)); }
+  if i==hz*3 { stop=hem; stop_tip=tip; }
+  if t>3.0 && t<3.7 { overshoot=max(overshoot,gait::mag(hem-stop)); rebound=max(rebound,gait::mag(tip-stop_tip)); }
+  if t>6.9 { still=max(still,gait::mag(hem)+gait::mag(q.flow[7])); }
+ }
+ print("Hz ",hz," drift ",drift," rest ",initial.z," run ",run.z," turn ",turn.x," peak ",max_hem," stop ",overshoot," tip ",rebound," settled ",still);
+ print("clearance ",clearance," minimum joint cosine ",bend);
+ check(clearance>0.11 && bend>0.7,"lower links stay behind the collar without a sharp fold");
+ check(drift<0.0001 && error<0.0001,"tail joints follow the pinned chain without stretching");
+ check(run.z<initial.z-0.031 && sway>0.023,"speed lifts hair and turns pull the hem sideways");
+ check(max_hem<=0.158 && overshoot>0.023 && rebound>0.047 && still<0.013,"stop carries through then settles under gravity");
+ let prior=kinetic::ACTIVE[0]; solve(k,b,pos,side*1.31,7.0,0.0); let q=kinetic::ACTIVE[0];
+ check(gait::mag(q.hair[7]-prior.hair[7])+gait::mag(q.hem[24]-prior.hem[24])<0.0001,"second render does not advance simulation");
+ solve(k,b,float3 {73.0,1.0,0.0},0.0,7.0+dt,dt);
+ check(gait::mag(kinetic::ACTIVE[0].hem[24])==0.0 && gait::mag(kinetic::ACTIVE[0].hair[0]-gait::at(b.first))<0.001,"teleport clears inertia");
+ turn
+}
+fn main() {
+ let argv=args(); assert(argv.len==2); let a=gltf::load(argv[1]); assert(a>=0); kinetic::bind(a); assert(kinetic::SUITS.len==1);
+ let b=kinetic::SUITS[0]; let k=s3d::add(a); let ps=gltf::meshes[gltf::nodes[b.body].mesh].prims; var okay=true; var loose=0;
+ for j in ps.count {
+  let p=gltf::prims[ps.first+j]; let satin=gltf::text_of(gltf::materials[p.material].name)=="Satin";
+  for v in p.vcount {
+   let off=(p.vfirst+v)*gltf::VERTEX_FLOATS; var sum=0.0;
+   for l in 4 {
+    let bone=gltf::verts[off+gltf::AT_JOINT+l] as int; let w=gltf::verts[off+gltf::AT_WEIGHT+l]; sum+=w as real;
+    if w>0.0 && bone!=8 { loose+=1; okay=okay && satin && gltf::verts[off+1]<0.971 && bone>=9 && bone<45; }
+   }
+   okay=okay && abs(sum-1.0)<0.0001;
+  }
+ }
+ check(okay && loose>17000,"normalized skirt weights leave the waist, lace, shoes and skin fixed");
+ let x=sample(k,b,30,1.0); let y=sample(k,b,60,1.0); let z=sample(k,b,120,1.0); let other=sample(k,b,60,-1.0);
+ check(y.x*other.x<0.0 && gait::mag(x-y)<0.057 && gait::mag(y-z)<0.057,"opposite turns reverse lag at consistent frame rates");
+ kinetic::reset(); check(kinetic::ACTIVE.len==0 && kinetic::SUITS.len==0,"scene reset clears simulation");
+ if failures>0 { exit(1); }
+}
