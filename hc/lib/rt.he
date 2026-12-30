@@ -19,7 +19,7 @@ var RT_DLT int; var RT_DLG int; var RT_DLR int; var RT_DLB int
 rt_esz(p int): q ~= p; while mld1(q) != 0: if RT_EN < 512 { RT_EB[RT_EN] = mld1(q) as! byte; RT_EN += 1 } q += 1
 rt_dlx(): rt_es("\n"); rt_flush(); rt_write(2, RT_EB[..RT_EN]); sys3(231, 1, 0, 0);
 var RT_DLM int
-rt_dlmiss() int: if RT_DLM == 0 { p := sys6(9, 0, 4096, 3, 0x22, -1, 0); mst(p, -0x3C000000003F38B8); sys3(10, p, 4096, 5); RT_DLM = p } RT_DLM
+rt_dlmiss() int: if RT_DLM == 0 { p := sys6(9, 0, 4 << 14, 3, 0x22, -1, 0); mst(p, -0x3C000000003F38B8); sys3(10, p, 4 << 14, 5); RT_DLM = p } RT_DLM
 rt_dlopt(nm int) bool: n ~= 0; while mld1(nm + n) != 0 { n += 1 } n > 0 && mld1(nm + n - 1) == 63
 rt_dlhere(g int, sp int, sub bool) int:
 	n := sys3(89, rt_path("/proc/self/exe", RT_PB), ptr(RT_PB2[..]), 4000); k ~= if n > 0 { n } else { 0 }
@@ -119,7 +119,7 @@ rt_gen(va int, b int, w int, u int) int:
 	if rt_ffit(z) < 0 && RT_TEND + z + 131072 > rt_tmx() { z = wr }
 	nb := rt_take(z); if mld(nb - 8) - z >= (1 << 20) && RT_NFREE < 4000 && RT_NRG < 4096 { rt_cut(nb, z) }
 	mst(nb - 16, 0); rt_soft(nb, w); mcopy(nb, b, u); mst(nb - 24, b); mst(nb - 32, u); mst(va, nb); nb
-rt_gv1(b int, used int): if b == 0 { return } if RT_MV != 0 && b & 65535 != 0 { rt_mfree(b); return } if RT_TIER != 0 { mst(b - 16, mld(b - 8)) } if RT_DBG > 0 { for q RT_NFREE { if RT_FREE[q] == b { rt_es("helium runtime error: a region was released twice"); rt_dlx() } } } if RT_NFREE >= 4096 { rt_unmap(b); return } u ~= if used > 1 << 20 { min(used, rt_lim(b)) } else { 0 }; if u >= 1 << 23 { sys3(28, b + (1 << 22), u - (1 << 22) + 4095 & -4096, 4); u = 1 << 22 } RT_FREE[RT_NFREE] = b; RT_FUS[RT_NFREE] = u; RT_NFREE += 1; RT_FR += u; while RT_FR > 1 << 27 && RT_FLO < RT_NFREE { v := RT_FUS[RT_FLO]; if v > 0 { sys3(28, RT_FREE[RT_FLO] + 65536, v - 65536 + 4095 & -4096, 4); RT_FR -= v; RT_FUS[RT_FLO] = 0 } RT_FLO += 1 }
+rt_gv1(b int, used int): if b == 0 { return } if RT_MV != 0 && b & 65535 != 0 { rt_mfree(b); return } if RT_TIER != 0 { mst(b - 16, mld(b - 8)) } if RT_DBG > 0 { for q RT_NFREE { if RT_FREE[q] == b { rt_es("helium runtime error: a region was released twice"); rt_dlx() } } } if RT_NFREE >= 4096 { rt_unmap(b); return } u ~= if used > 1 << 20 { min(used, rt_lim(b)) } else { 0 }; if u >= 1 << 23 { sys3(28, b + (1 << 22), u - (1 << 22) + ((4 << 14) - 1) & -(4 << 14), 4); u = 1 << 22 } RT_FREE[RT_NFREE] = b; RT_FUS[RT_NFREE] = u; RT_NFREE += 1; RT_FR += u; while RT_FR > 1 << 27 && RT_FLO < RT_NFREE { v := RT_FUS[RT_FLO]; if v > 0 { sys3(28, RT_FREE[RT_FLO] + 65536, v - 65536 + ((4 << 14) - 1) & -(4 << 14), 4); RT_FR -= v; RT_FUS[RT_FLO] = 0 } RT_FLO += 1 }
 var RT_MV int; var RT_MVP int; var RT_MC int[16]; var RT_MA int; var RT_ME int
 rt_mvq(va int) bool: RT_MV != 0 && mld(va + 40) & 3 == 0 && va != vptr(RT_DS) && va != vptr(RT_OUT)
 rt_mcl(w int) int: c ~= 0; while (64 << c) - 16 < w { c += 1 } c
@@ -307,12 +307,12 @@ extern mld1(a int) int = "!ld1"
 rt_strcmp(a const byte[:], b const byte[:]) int: n := if a.len < b.len { a.len } else { b.len }; pa := ptr(a); pb := ptr(b); i ~= 0; while i < n { x := mld1(pa + i); y := mld1(pb + i); if x != y { return x - y } i += 1 } a.len - b.len
 extern mst1(a int, v int) = "!st1"
 var RT_SP int
-var RT_PB byte[4096]; var RT_PB2 byte[4096]; var RT_ST byte[144]; var RT_TS int[2]
+var RT_PB byte[4096]; var RT_PB2 byte[4096]; var RT_ST byte[144]; var RT_TS int[2]; var RT_WSEQ int
 var RT_IB byte[65536]; var RT_IP int; var RT_IN int
 var RT_SGL int; var RT_SGH int; var RT_ALT int; var RT_OSS int
 rt_sovf(): rt_es("helium runtime error: native call stack overflow\n"); if RT_PD > 0 && RT_PLS <= RT_OUT.n { RT_OUT.n = RT_PLS } rt_flush(); rt_write(2, RT_EB[..RT_EN]); sys3(231, 1, 0, 0)
 rt_segv(sig int, info int, ctx int): a := mld(info + 16); if a >= RT_SGL && a < RT_SGH { rt_sovf() } mst(RT_ALT, 0); sys6(13, 11, RT_ALT, 0, 8, 0, 0); sys3(62, sys3(39, 0, 0, 0), 11, 0);
-rt_start(sp int, h int) int: RT_SP = sp; if RT_RSZ == 0 { RT_RSZ = 1 << 31 } if RT_SBUD == 0 { RT_SBUD = 1 << 46 } if RT_OSS != 0 { return sp } sz := (1 << 30) + (1 << 21); st := sys6(9, 0, sz, 3, 0x4022, -1, 0); if st < 0 && st > -4096 { return sp } sys3(10, st, 1 << 24, 0); RT_SGL = st; RT_SGH = st + (1 << 24); top := (st + sz & -(1 << 21)) - (1 << 12); sys3(11, top, st + sz - top, 0); sys3(28, RT_SGH, top - RT_SGH, 15); al := sys6(9, 0, 1 << 17, 3, 0x22, -1, 0); if al > 0 { RT_ALT = al; mst(al, al + 4096); mst(al + 8, 0); mst(al + 16, (1 << 17) - 4096); sys3(131, al, 0, 0); mst(al, h); mst(al + 8, 0x4C000004); mst(al + 16, h); mst(al + 24, 0); sys6(13, 11, al, 0, 8, 0, 0) } top - 32 * 2
+rt_start(sp int, h int) int: RT_SP = sp; if RT_RSZ == 0 { RT_RSZ = 1 << 31 } if RT_SBUD == 0 { RT_SBUD = 1 << 46 } if RT_OSS != 0 { return sp } sz := (1 << 30) + (1 << 21); st := sys6(9, 0, sz, 3, 0x4022, -1, 0); if st < 0 && st > -4096 { return sp } sys3(10, st, 1 << 24, 0); RT_SGL = st; RT_SGH = st + (1 << 24); top := (st + sz & -(1 << 21)) - (4 << 14); sys3(11, top, st + sz - top, 0); sys3(28, RT_SGH, top - RT_SGH, 15); al := sys6(9, 0, 1 << 18, 3, 0x22, -1, 0); if al > 0 { RT_ALT = al; mst(al, al + (4 << 14)); mst(al + 8, 0); mst(al + 16, (1 << 18) - (4 << 14)); sys3(131, al, 0, 0); mst(al, h); mst(al + 8, 0x4C000004); mst(al + 16, h); mst(al + 24, 0); sys6(13, 11, al, 0, 8, 0, 0) } top - 32 * 2
 rt_cstr(p int) int: n ~= 0; while mld1(p + n) != 0 { n += 1 } n
 rt_appto(va int, p int, n int): if n > 0: d := rt_grow(va, n, 1); mcopy(d, p, n);
 rt_path(s const byte[:], b byte[4096]&) int: if s.len >= 4095 { return 0 } for i s.len { if s[i] == 0 { return 0 } b[i] = s[i] } b[s.len] = 0; ptr(b[..])
@@ -328,33 +328,38 @@ rt_os_getenv(name const byte[:], out int) bool:
 	while mld(e) != 0: p := mld(e); ok ~= true; for i name.len { if ok && mld1(p + i) != name[i] as int { ok = false } } if ok && mld1(p + name.len) == 61 { v := p + name.len + 1; rt_appto(out, v, rt_cstr(v)); return true } e += 8
 	false
 rt_os_read_file(path const byte[:], out int) bool:
-	c := rt_path(path, RT_PB); if c == 0 { return false } fd := sys3(2, c, 0, 0); if fd < 0: return false
-	if sys3(5, fd, ptr(RT_ST[..]), 0) == 0 && RT_ST[25] & 0xF0 == 0x40: sys3(3, fd, 0, 0); return false
-	ch ~= if RT_TIER != 0 && sys3(5, fd, ptr(RT_ST[..]), 0) == 0 { mld(ptr(RT_ST[48..])) + 65536 } else { 1 << 20 }
+	var pb byte[4096]; var st byte[144]; c := rt_path(path, pb); if c == 0 { return false } fd := sys3(2, c, 0, 0); if fd < 0: return false
+	if sys3(5, fd, ptr(st[..]), 0) == 0 && st[25] & 0xF0 == 0x40: sys3(3, fd, 0, 0); return false
+	ch ~= if RT_TIER != 0 && sys3(5, fd, ptr(st[..]), 0) == 0 { mld(ptr(st[48..])) + 65536 } else { 1 << 20 }
 	loop: d := rt_grow(out, ch, 1); r := sys3(0, fd, d, ch); mst(out + 8, mld(out + 8) - ch + max(r, 0)); if r < 0 { sys3(3, fd, 0, 0); return false } if r == 0 { break } if RT_TIER != 0 { ch = 4096 }
 	sys3(3, fd, 0, 0); true
 rt_os_read_file_range(path const byte[:], off int, n int, out int) bool:
-	c := rt_path(path, RT_PB); if c == 0 || off < 0 || n < 0 { return false } fd := sys3(2, c, 0, 0); if fd < 0: return false
+	var pb byte[4096]; c := rt_path(path, pb); if c == 0 || off < 0 || n < 0 { return false } fd := sys3(2, c, 0, 0); if fd < 0: return false
 	if sys3(8, fd, off, 0) < 0: sys3(3, fd, 0, 0); return false
 	left ~= n; ok ~= true
 	while left > 0: d := rt_grow(out, left, 1); r := sys3(0, fd, d, left); mst(out + 8, mld(out + 8) - left + max(r, 0)); if r < 0 { ok = false } if r <= 0 { break } left -= r
 	sys3(3, fd, 0, 0); ok
 rt_wfile(c int, data const byte[:], flags int) bool: if c == 0 { return false } fd := sys3(2, c, 0x41 | flags, 420); if fd < 0 { return false } o ~= 0; while o < data.len { w := sys3(1, fd, ptr(data[o..]), data.len - o); if w <= 0 { sys3(3, fd, 0, 0); return false } o += w } sys3(3, fd, 0, 0) == 0
-rt_os_write_file(p const byte[:], d const byte[:]) bool: rt_wfile(rt_path(p, RT_PB), d, 0x200)
-rt_os_append_file(p const byte[:], d const byte[:]) bool: rt_wfile(rt_path(p, RT_PB), d, 0x400)
-rt_os_make_exec(p const byte[:]) bool: c := rt_path(p, RT_PB); c != 0 && sys3(90, c, 493, 0) == 0
-rt_os_write_file_atomic(p const byte[:], d const byte[:]) bool: if p.len > 500 { return rt_os_write_file(p, d) } c := rt_path(p, RT_PB); if c == 0 { return false } for i 5 { RT_PB2[i] = 0 } for i p.len { RT_PB2[i] = p[i] } tl := ".tmp~"; for i 5 { RT_PB2[p.len + i] = tl[i] } RT_PB2[p.len + 5] = 0; if !rt_wfile(ptr(RT_PB2[..]), d, 0x200) { return false } if sys3(82, ptr(RT_PB2[..]), c, 0) == 0 { return true } sys3(87, ptr(RT_PB2[..]), 0, 0); false
-rt_stat(p const byte[:]) int: c := rt_path(p, RT_PB); if c == 0 { return -1 } if sys3(4, c, ptr(RT_ST[..]), 0) != 0 { return -1 } (RT_ST[25] & 0xF0) as int
+rt_os_write_file(p const byte[:], d const byte[:]) bool: var pb byte[4096]; rt_wfile(rt_path(p, pb), d, 0x200)
+rt_os_append_file(p const byte[:], d const byte[:]) bool: var pb byte[4096]; rt_wfile(rt_path(p, pb), d, 0x400)
+rt_os_make_exec(p const byte[:]) bool: var pb byte[4096]; c := rt_path(p, pb); c != 0 && sys3(90, c, 493, 0) == 0
+rt_os_write_file_atomic(p const byte[:], d const byte[:]) bool:
+	if p.len <= 0 || p.len >= 4040 { return false } var pb byte[4096]; var tb byte[4096]; var dg byte[24]; c := rt_path(p, pb); if c == 0 { return false }
+	RT_WSEQ += 1; u := ((sys3(39, 0, 0, 0) as! u64) << 32) ^ (rt_os_clock_ns() as! u64) ^ (RT_WSEQ as! u64); di := rt_digits(dg, u); k ~= p.len
+	for i p.len { tb[i] = p[i] } tl := ".tmp."; for i 5 { tb[k + i] = tl[i] } k += 5; for i 24 - di { tb[k + i] = dg[di + i] } k += 24 - di; tb[k] = '~'; tb[k + 1] = 0
+	if !rt_wfile(ptr(tb[..]), d, 0x200) { return false } if sys3(82, ptr(tb[..]), c, 0) == 0 { return true } sys3(87, ptr(tb[..]), 0, 0); false
+rt_stat_buf(p const byte[:], st byte[144]&) int: var pb byte[4096]; c := rt_path(p, pb); if c == 0 { return -1 } if sys3(4, c, ptr(st[..]), 0) != 0 { return -1 } (st[25] & 0xF0) as int
+rt_stat(p const byte[:]) int: var st byte[144]; rt_stat_buf(p, st)
 rt_os_file_exists(p const byte[:]) bool: m := rt_stat(p); m >= 0 && m != 0x40
 rt_os_is_dir(p const byte[:]) bool: rt_stat(p) == 0x40
-rt_os_file_mtime(p const byte[:]) int: if rt_stat(p) < 0 { return -1 } mld(ptr(RT_ST[88..]))
-rt_os_remove_file(p const byte[:]) bool: c := rt_path(p, RT_PB); c != 0 && sys3(87, c, 0, 0) == 0
-rt_os_remove_dir(p const byte[:]) bool: c := rt_path(p, RT_PB); c != 0 && sys3(84, c, 0, 0) == 0
-rt_os_rename_file(a const byte[:], b const byte[:]) bool: x := rt_path(a, RT_PB); y := rt_path(b, RT_PB2); x != 0 && y != 0 && sys3(82, x, y, 0) == 0
-rt_os_make_dir(p const byte[:]) bool: c := rt_path(p, RT_PB); if c == 0 { return false } r := sys3(83, c, 493, 0); r == 0 || r == -17 && rt_os_is_dir(p)
+rt_os_file_mtime(p const byte[:]) int: var st byte[144]; if rt_stat_buf(p, st) < 0 { return -1 } mld(ptr(st[88..]))
+rt_os_remove_file(p const byte[:]) bool: var pb byte[4096]; c := rt_path(p, pb); c != 0 && sys3(87, c, 0, 0) == 0
+rt_os_remove_dir(p const byte[:]) bool: var pb byte[4096]; c := rt_path(p, pb); c != 0 && sys3(84, c, 0, 0) == 0
+rt_os_rename_file(a const byte[:], b const byte[:]) bool: var pa byte[4096]; var pb byte[4096]; x := rt_path(a, pa); y := rt_path(b, pb); x != 0 && y != 0 && sys3(82, x, y, 0) == 0
+rt_os_make_dir(p const byte[:]) bool: var pb byte[4096]; c := rt_path(p, pb); if c == 0 { return false } r := sys3(83, c, 493, 0); r == 0 || r == -17 && rt_os_is_dir(p)
 rt_nlin(s const byte[:]) bool: for ch s { if ch == 10 { return true } } false
 rt_os_list_dir(p const byte[:], out int) bool:
-	c := rt_path(p, RT_PB); if c == 0 { return false } fd := sys3(2, c, 0x10000, 0); if fd < 0: return false
+	var pb byte[4096]; c := rt_path(p, pb); if c == 0 { return false } fd := sys3(2, c, 0x10000, 0); if fd < 0: return false
 	nb byte[>..] ~= []; offs int[>..] ~= []; var buf byte[32768]
 	loop: r := sys3(217, fd, ptr(buf[..]), 32768); if r <= 0 { break } o ~= 0; while o < r: rl := buf[o + 16] as int | (buf[o + 17] as int) << 8; np := ptr(buf[o + 19..]); ln := rt_cstr(np); nm := buf[o + 19..o + 19 + ln]; if !(nm == "." || nm == ".." || rt_nlin(nm)) { offs.push(nb.len); offs.push(ln); nb.append(nm) } o += rl
 	sys3(3, fd, 0, 0)
@@ -440,10 +445,10 @@ rt_os_utc_offset(t int) int:
 	r := rt_tzfile(rt_tzload("/etc/localtime"), t); if r > -1000000 { r } else { 0 }
 rt_os_clock_ns() int: sys3(228, 1, iptr(RT_TS[..]), 0); RT_TS[0] * 1000000000 + RT_TS[1]
 rt_os_sleep_ms(ms int): RT_TS[0] = ms / 1000; RT_TS[1] = ms % 1000 * 1000000; sys3(35, iptr(RT_TS[..]), 0, 0);
-rt_os_random_u64() u64: var b u64[1]; if sys3(318, uptr(b[..]), 8, 0) != 8 { return rt_os_time_ns() as! u64 } b[0]
+rt_os_random_u64() u64: var b u64[1]; if sys3(318, uptr(b[..]), 8, 0) != 8 { return (rt_os_time_ns() as! u64) ^ ((rt_os_clock_ns() as! u64) << 13) } b[0]
 rt_trim_memory() bool: true
 rt_os_kind() int: 0
-rt_os_resource_dir(out int) bool: c := rt_path("/proc/self/exe", RT_PB); n := sys3(89, c, ptr(RT_PB2[..]), 4096); if n <= 0 { return false } k ~= n; while k > 1 && RT_PB2[k - 1] != '/' { k -= 1 } rt_appto(out, ptr(RT_PB2[..]), k - 1); true
+rt_os_resource_dir(out int) bool: var pb byte[4096]; var pb2 byte[4096]; c := rt_path("/proc/self/exe", pb); n := sys3(89, c, ptr(pb2[..]), 4096); if n <= 0 { return false } k ~= n; while k > 1 && pb2[k - 1] != '/' { k -= 1 } rt_appto(out, ptr(pb2[..]), k - 1); true
 rt_fmod(xb u64, yb u64) u64:
 	ex ~= (xb >> 52 & 0x7FF) as int; ey ~= (yb >> 52 & 0x7FF) as int; sx := xb >> 63; ux ~= xb; uy ~= yb
 	xnan := ex == 0x7FF && xb << 12 != 0; ynan := ey == 0x7FF && yb << 12 != 0
@@ -560,10 +565,10 @@ rt_spawn(fnp int, tmain int, pkt int, blk int, contained int, pmain int) int:
 	rt_lock(RT_SH + 8); id := mld(RT_SH + 16); mst(RT_SH + 16, id + 1); rt_unlock(RT_SH + 8)
 	r := mld(RT_SH + 24) + id * 128
 	mst(r + 40, fnp); mst(r + 48, pkt); mst(r + 56, contained); mst(r + 72, blk); mst(r + 80, mld(blk + 8)); mst(r + 32, 1)
-	ss := rt_tss(); st := sys6(9, 0, ss, 3, 0x24022, -1, 0); sys3(10, st, 4096, 0); mst(r + 64, st); mst(r + 104, ss); if RT_TIER != 0 { RT_TEND = max(RT_TEND, st + ss) }
+	ss := max(rt_tss(), 1 << 21); st := sys6(9, 0, ss, 3, 0x24022, -1, 0); sys3(10, st, 4 << 14, 0); mst(r + 64, st); mst(r + 104, ss); if RT_TIER != 0 { RT_TEND = max(RT_TEND, st + ss) }
 	sp := st + ss - 16; mst(sp, tmain); mst(sp + 8, r)
 	mst(r + 112, 0); mst(r + 120, tmain)
-	if RT_PTC != 0: ccall2(RT_PTI, iptr(RT_PTA[..]), 0); ccall3(RT_PTS, iptr(RT_PTA[..]), st + 4096, ss - 4096); if ccall4(RT_PTC, r + 112, iptr(RT_PTA[..]), pmain, r) & 0xFFFFFFFF != 0: rt_abort("could not start a worker", "thread_spawn")
+	if RT_PTC != 0: ccall2(RT_PTI, iptr(RT_PTA[..]), 0); ccall3(RT_PTS, iptr(RT_PTA[..]), st + (4 << 14), ss - (4 << 14)); if ccall4(RT_PTC, r + 112, iptr(RT_PTA[..]), pmain, r) & 0xFFFFFFFF != 0: rt_abort("could not start a worker", "thread_spawn")
 	else if sysclone(0x250F00, sp, 0, r + 32, blk) < 0: rt_abort("could not start a worker", "thread_spawn")
 	while mld(r + 96) == 0: rt_swait(r + 96, 0)
 	id

@@ -2,9 +2,35 @@
 #include <jni.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 extern void *SDL_GetAndroidJNIEnv(void);
+__attribute__((weak)) void *SDL_GetAndroidActivity(void);
+static jclass he_find_class(JNIEnv *env, const char *cls_name) {
+	jclass cls = (*env)->FindClass(env, cls_name);
+	if (cls && !(*env)->ExceptionCheck(env)) return cls;
+	(*env)->ExceptionClear(env);
+	if (!SDL_GetAndroidActivity) return 0;
+	jobject act = (jobject)SDL_GetAndroidActivity();
+	if (!act || (*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return 0; }
+	jclass acls = (*env)->GetObjectClass(env, act);
+	jmethodID gcl = acls ? (*env)->GetMethodID(env, acls, "getClassLoader", "()Ljava/lang/ClassLoader;") : 0;
+	jobject ldr = gcl && !(*env)->ExceptionCheck(env) ? (*env)->CallObjectMethod(env, acls, gcl) : 0;
+	(*env)->DeleteLocalRef(env, act);
+	if (acls) (*env)->DeleteLocalRef(env, acls);
+	if (!ldr || (*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return 0; }
+	jclass lcls = (*env)->GetObjectClass(env, ldr);
+	jmethodID lc = lcls ? (*env)->GetMethodID(env, lcls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : 0;
+	char dot[512]; size_t i = 0; for (; cls_name[i] && i < sizeof dot - 1; i++) dot[i] = cls_name[i] == '/' ? '.' : cls_name[i]; dot[i] = 0;
+	jstring jn = (*env)->NewStringUTF(env, dot);
+	jclass out = lc && jn && !(*env)->ExceptionCheck(env) ? (jclass)(*env)->CallObjectMethod(env, ldr, lc, jn) : 0;
+	if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); out = 0; }
+	if (jn) (*env)->DeleteLocalRef(env, jn);
+	if (lcls) (*env)->DeleteLocalRef(env, lcls);
+	(*env)->DeleteLocalRef(env, ldr);
+	return out;
+}
 static int he_pfd[2];
 static void *he_pump(void *a) {
 	char buf[1024], line[2048];
@@ -21,8 +47,8 @@ __attribute__((visibility("default"))) int he_plat_jni_static_str(const char *cl
 	JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
 	if (!env || !out || cap <= 0) return -1;
 	out[0] = 0;
-	jclass cls = (*env)->FindClass(env, cls_name);
-	if (!cls) { (*env)->ExceptionClear(env); return -2; }
+	jclass cls = he_find_class(env, cls_name);
+	if (!cls) return -2;
 	jmethodID mid = (*env)->GetStaticMethodID(env, cls, method, "(Ljava/lang/String;)Ljava/lang/String;");
 	if (!mid) { (*env)->ExceptionClear(env); (*env)->DeleteLocalRef(env, cls); return -3; }
 	jstring jarg = (*env)->NewStringUTF(env, arg ? arg : "");
@@ -44,8 +70,8 @@ __attribute__((visibility("default"))) int he_plat_call(const char *service, con
 	JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
 	if (!env || !out || cap <= 0) return -1;
 	out[0] = 0;
-	jclass cls = (*env)->FindClass(env, "org/amniscient/helium/HeliumActivity");
-	if (!cls) { (*env)->ExceptionClear(env); return -2; }
+	jclass cls = he_find_class(env, "org/amniscient/helium/HeliumActivity");
+	if (!cls) return -2;
 	jmethodID mid = (*env)->GetStaticMethodID(env, cls, "platDispatch", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
 	if (!mid) { (*env)->ExceptionClear(env); (*env)->DeleteLocalRef(env, cls); return -3; }
 	jstring js = (*env)->NewStringUTF(env, service ? service : "");
@@ -68,6 +94,8 @@ __attribute__((visibility("default"))) int he_plat_poll_event(char *out, int cap
 	return he_plat_jni_static_str("org/amniscient/helium/HeliumActivity", "pollPlatEvent", "", out, cap);
 }
 __attribute__((constructor)) static void he_log_init(void) {
+	const char *const *k; const char *keys[] = { "SDL_JOYSTICK_HIDAPI", "SDL_AUTO_UPDATE_JOYSTICKS", "SDL_AUTO_UPDATE_SENSORS", "SDL_ACCELEROMETER_AS_JOYSTICK", "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", 0 };
+	for (k = keys; *k; k++) setenv(*k, "0", 0);
 	pthread_t t;
 	setvbuf(stdout, 0, _IOLBF, 0);
 	setvbuf(stderr, 0, _IONBF, 0);

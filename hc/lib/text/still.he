@@ -32,17 +32,24 @@ setup(f ttf::Info&, axes const Axis[:]) Var:
 	v.at = gv; v.tuples = gv+ttf::ru32(d,gv+8); v.ng = ttf::ru16(d,gv+12); v.wide = ttf::ru16(d,gv+14) & 1 != 0; v.data = gv+ttf::ru32(d,gv+16)
 	v
 points(d const byte[:], q0 int, out int[>..]&) int:
+	if q0 < 0 || q0 >= d.len: return d.len
 	q ~= q0; n ~= d[q] as int; q += 1; at ~= 0
-	if n & 128 != 0: n = (n & 127) << 8 | d[q] as int; q += 1
-	while out.len < n:
+	if n & 128 != 0:
+		if q >= d.len: return d.len
+		n = (n & 127) << 8 | d[q] as int; q += 1
+	while out.len < n && q < d.len:
 		c := d[q] as int; q += 1
-		for z (c & 127)+1: if c & 128 != 0 { at += ttf::ru16(d,q); q += 2 } else { at += d[q] as int; q += 1 } out.push(at)
+		for z (c & 127)+1:
+			if c & 128 != 0 { if q+2 > d.len { return d.len }; at += ttf::ru16(d,q); q += 2 } else { if q >= d.len { return d.len }; at += d[q] as int; q += 1 }
+			out.push(at)
 	q
 deltas(d const byte[:], q0 int, n int, out real[>..]&) int:
+	if q0 < 0 || q0 >= d.len: return d.len
 	q ~= q0
-	while out.len < n:
+	while out.len < n && q < d.len:
 		c := d[q] as int; q += 1
-		for z (c & 63)+1: if c & 128 != 0 { out.push(0.0) } else if c & 64 != 0 { out.push(ttf::rs16(d,q) as real); q += 2 } else { b := d[q] as int; out.push((if b > 127 { b-256 } else { b }) as real); q += 1 }
+		for z (c & 63)+1:
+			if c & 128 != 0 { out.push(0.0) } else if c & 64 != 0 { if q+2 > d.len { return d.len }; out.push(ttf::rs16(d,q) as real); q += 2 } else { if q >= d.len { return d.len }; b := d[q] as int; out.push((if b > 127 { b-256 } else { b }) as real); q += 1 }
 	q
 weight(d const byte[:], v Var&, peak int, inner int) real:
 	n := v.co.len; s ~= 1.0
@@ -61,6 +68,7 @@ between(p real, p1 real, p2 real, d1 real, d2 real) real:
 smooth(ds real[>..]&, hit const bool[:], was const real[:], ends const int[:]):
 	s ~= 0
 	for e ends:
+		if e < s || e >= hit.len || e >= was.len || e >= ds.len: return
 		n := e-s+1; seen int[>..] ~= []
 		for i n: if hit[s+i] { seen.push(i) }
 		for k seen.len:
@@ -85,10 +93,10 @@ bend(d const byte[:], v Var&, g int, xs real[>..]&, ys real[>..]&, ends const in
 		else: own = copy(shared)
 		m := if own.len == 0 { n } else { own.len }; dx real[>..] ~= []; dy real[>..] ~= []; q = deltas(d,q,m,dx); deltas(d,q,m,dy)
 		if own.len == 0:
-			for i n: xs[i] += dx[i]*s; ys[i] += dy[i]*s
+			if dx.len >= n && dy.len >= n: for i n { xs[i] += dx[i]*s; ys[i] += dy[i]*s }
 			continue
 		fx real[>..] ~= []; fy real[>..] ~= []; hit bool[>..] ~= []; fx.resize(n,0.0); fy.resize(n,0.0); hit.resize(n,false)
-		for i, k own: if i < n { fx[i] = dx[k]; fy[i] = dy[k]; hit[i] = true }
+		for i, k own: if i >= 0 && i < n && k < dx.len && k < dy.len { fx[i] = dx[k]; fy[i] = dy[k]; hit[i] = true }
 		smooth(fx,hit[..],wx[..],ends); smooth(fy,hit[..],wy[..],ends)
 		for i n: xs[i] += fx[i]*s; ys[i] += fy[i]*s
 glyph(f ttf::Info&, v Var&, g int, deep int = 0) Shape:
@@ -166,14 +174,15 @@ face(data const byte[:], axes const Axis[:], ranges const u32[:]) byte[>..]:
 	p32(cmap,12); p16(cmap,12); p16(cmap,0); p32(cmap,16+runs.len*4); p32(cmap,0); p32(cmap,runs.len/3); for q runs: p32(cmap,q)
 	keys int[>..] ~= []
 	for a 94:
-		ga := ttf::glyph_index(f,33+a); if ga <= 0 { continue }
+		ga := ttf::glyph_index(f,33+a); if ga <= 0 || ga >= f.ngl || to[ga] < 0 { continue }
 		for b 94:
-			gb := ttf::glyph_index(f,33+b); if gb <= 0 { continue }
+			gb := ttf::glyph_index(f,33+b); if gb <= 0 || gb >= f.ngl || to[gb] < 0 { continue }
 			k := ttf::kern_raw(f,ga,gb); if k != 0 { keys.push((to[ga]*0x10000+to[gb])*0x10000+(k & 0xFFFF)) }
 	sort(keys[..]); kern byte[>..] ~= []; for q [0,1,0,14+keys.len*6,1,keys.len,0,0,0]: p16(kern,q)
 	last ~= -1; pairs ~= 0
 	for k keys: if k >> 16 != last { last = k >> 16; p32(kern,last); p16(kern,k & 0xFFFF); pairs += 1 }
 	kern[10] = (pairs >> 8) as byte; kern[11] = (pairs & 255) as byte
+	if f.head < 0 || f.head+54 > d.len || f.hhea < 0 || f.hhea+36 > d.len: return out
 	head byte[>..] ~= []; head.append(d[f.head..f.head+54]); head[50] = 0; head[51] = 1; hhea byte[>..] ~= []; hhea.append(d[f.hhea..f.hhea+36])
 	hhea[10] = (wide >> 8) as byte; hhea[11] = (wide & 255) as byte; hhea[34] = (from.len >> 8) as byte; hhea[35] = (from.len & 255) as byte
 	maxp byte[>..] ~= []; p32(maxp,0x10000); p16(maxp,from.len); maxp.resize(32,0)

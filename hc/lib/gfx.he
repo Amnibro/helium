@@ -78,6 +78,10 @@ extern "libSDL3.so.0" {
 	s_ghint(n uint) uint = "SDL_GetHint";
 	s_err() uint = "SDL_GetError";
 	s_mkdev(f u32, dbg bool, name uint) uint = "SDL_CreateGPUDevice";
+	s_props() u32 = "SDL_CreateProperties";
+	s_flag(p u32, n uint, v bool) bool = "SDL_SetBooleanProperty";
+	s_unprops(p u32) = "SDL_DestroyProperties";
+	s_devprops(p u32) uint = "SDL_CreateGPUDeviceWithProperties";
 	s_fmts(d uint) u32 = "SDL_GetGPUShaderFormats";
 	s_drv(d uint) uint = "SDL_GetGPUDeviceDriver";
 	s_rmdev(d uint) = "SDL_DestroyGPUDevice";
@@ -447,6 +451,8 @@ start(win0 bool, title const byte[:], width int, height int, flags int) bool:
 	ml byte[>..] ~= []; MEMLOG = env("HELIUM_GFX_MEMLOG", ml); FLOG = env("HELIUM_GFX_FRAMELOG", ml); TOUCHF = env("HELIUM_GFX_TOUCH", ml); FL_N = 0; FL_SUM = 0.0; FL_MAX = 0.0; FL_SLOW = 0; FL_HITCH = 0
 	if env("HELIUM_GFX_DEBUG", dv) || env("GOOSE_GFX_DEBUG", dv): debug = atoi(dv[..]) != 0
 	DEV = s_mkdev(18, debug, 0)
+	if DEV == 0: DEV = lean_device(debug, 1)
+	if DEV == 0: DEV = lean_device(debug, 2)
 	if DEV == 0: fail(str("no GPU device: ", sdlerr())); close_raw(); return false
 	have := s_fmts(DEV); SHF = if have & 2 != 0 { 2 } else { if have & 4 != 0 { 4 } else { if have & 64 != 0 { 64 } else { 16 } } }
 	pw ~= width; ph ~= height; WW = 1; WH = 1; WPW = 1; WPH = 1
@@ -462,7 +468,13 @@ start(win0 bool, title const byte[:], width int, height int, flags int) bool:
 	START = s_ns(); LAST = START; INJEV = s_regev(1); OPENS += 1; true
 open(title const byte[:], width int, height int, flags int = 0) bool: start(true, title, width, height, flags)
 open_headless(width int, height int, flags int = 0) bool: start(false, "", width, height, flags)
+LEAN ~= 0
+lean_device(debug bool, tier int) uint:
+	p := s_props() as u32; s_flag(p, ffi::ptr("SDL.gpu.device.create.shaders.spirv\0"), true); s_flag(p, ffi::ptr("SDL.gpu.device.create.debugmode\0"), debug)
+	s_flag(p, ffi::ptr("SDL.gpu.device.create.feature.clip_distance\0"), false); s_flag(p, ffi::ptr("SDL.gpu.device.create.feature.depth_clamping\0"), false); s_flag(p, ffi::ptr("SDL.gpu.device.create.feature.indirect_draw_first_instance\0"), false); s_flag(p, ffi::ptr("SDL.gpu.device.create.feature.anisotropy\0"), tier < 2)
+	d := s_devprops(p); s_unprops(p); if d != 0 { LEAN = tier }; d
 close_raw():
+	LEAN = 0
 	if DEV != 0:
 		if PASS != 0 { s_epass(PASS) } if CPASS != 0 { s_ecomp(CPASS) } PASS = 0; CPASS = 0; submit(); s_idle(DEV); fence_wait(HF0); fence_wait(HF1); HF0 = 0; HF1 = 0; release_pipelines(); release_resources()
 		if WIN != 0 { s_unclaim(DEV, WIN) } s_rmdev(DEV)
@@ -923,7 +935,8 @@ create_sampler(d SamplerDesc) Sampler:
 	h ~= Sampler{0}
 	if !need("sampler"): return h
 	if (d.min_filter as u32) > 1 || (d.mag_filter as u32) > 1 || (d.mip_filter as u32) > 1 || (d.wrap_u as u32) > 2 || (d.wrap_v as u32) > 2 || (d.wrap_w as u32) > 2 || (d.compare as u32) > 8: misuse("a sampler with filters, wraps or a compare that are not gfx's constants"); return h
-	ci ~= CSmp{d.min_filter, d.mag_filter, d.mip_filter, d.wrap_u, d.wrap_v, d.wrap_w, 0.0, d.max_anisotropy, d.compare, 0.0, 1000.0, d.max_anisotropy > 1.0, d.compare != 0, 0}; s := s_mksmp(DEV, pp(ci))
+	an := if LEAN > 1 { 1.0 as f32 } else { d.max_anisotropy }
+	ci ~= CSmp{d.min_filter, d.mag_filter, d.mip_filter, d.wrap_u, d.wrap_v, d.wrap_w, 0.0, an, d.compare, 0.0, 1000.0, LEAN <= 1 && d.max_anisotropy > 1.0, d.compare != 0, 0}; s := s_mksmp(DEV, pp(ci))
 	if s == 0: sdl_fail("creating a sampler"); return h
 	h.id = tadd(TSMP); put(SMPS, ix(h.id), s); h
 sampler(desc SamplerDesc) Sampler: create_sampler(desc)

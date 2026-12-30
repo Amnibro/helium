@@ -23,20 +23,21 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory("$GFX" pkg EXCLUDE_FROM_ALL)
 add_library(main SHARED $SRCS)
 target_include_directories(main PRIVATE "$C")
-target_compile_options(main PRIVATE -w -O3 -fwrapv -Dmain=SDL_main)
+target_compile_options(main PRIVATE -w -O3 -fwrapv -Dmain=SDL_main -DHR_ALIAS=1 -DHR_LOGCAT=1)
+target_link_options(main PRIVATE -Wl,-z,max-page-size=16384)
 target_link_libraries(main PRIVATE SDL3::SDL3-static android log m dl)
 EOW
 IFS=, read -ra AL <<<"$ABIS"
 for a in "${AL[@]}"; do
 	B="$C/$a"; mkdir -p "$B" "$P/app/src/main/jniLibs/$a"
-	cmake -S "$C/wrap" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=$a -DANDROID_PLATFORM=android-$API -DANDROID_STL=c++_static >"$B/cmake.log" 2>&1 || { tail -30 "$B/cmake.log"; exit 1; }
+	cmake -S "$C/wrap" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=$a -DANDROID_PLATFORM=android-$API -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON >"$B/cmake.log" 2>&1 || { tail -30 "$B/cmake.log"; exit 1; }
 	nice -n 10 cmake --build "$B" --target main >>"$B/cmake.log" 2>&1 || { tail -30 "$B/cmake.log"; exit 1; }
 	cp "$B/libmain.so" "$P/app/src/main/jniLibs/$a/libmain.so"
 	"$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "$P/app/src/main/jniLibs/$a/libmain.so"
 done
 echo "sdk.dir=$SDK" >"$P/local.properties"
 TASK=assembleDebug; KIND=debug
-if [ -n "$PROPS" ]; then TASK="assembleRelease bundleRelease"; KIND=release; printf '\nandroid { signingConfigs { create("rel") { val p = java.util.Properties().apply { file("%s").inputStream().use { load(it) } }; storeFile = file(p.getProperty("storeFile")); storePassword = p.getProperty("storePassword"); keyAlias = p.getProperty("keyAlias"); keyPassword = p.getProperty("keyPassword") } }; buildTypes { release { signingConfig = signingConfigs.getByName("rel"); isMinifyEnabled = false } } }\n' "$PROPS" >>"$P/app/build.gradle.kts"; fi
+if [ -n "$PROPS" ]; then TASK="assembleRelease bundleRelease"; KIND=release; sed -i '1i import java.util.Properties' "$P/app/build.gradle.kts"; printf '\nandroid { signingConfigs { create("rel") { val p = Properties().apply { file("%s").inputStream().use { load(it) } }; storeFile = file(p.getProperty("storeFile")); storePassword = p.getProperty("storePassword"); keyAlias = p.getProperty("keyAlias"); keyPassword = p.getProperty("keyPassword") } }; buildTypes { release { signingConfig = signingConfigs.getByName("rel"); isMinifyEnabled = false } } }\n' "$PROPS" >>"$P/app/build.gradle.kts"; fi
 (cd "$P" && chmod +x gradlew && ./gradlew -q --no-daemon -Phe.pkg="$PKG" -Phe.name="$NAME" -Phe.sdl="$GFX/third_party/SDL/android-project/app/src/main/java" -Phe.abis="$ABIS" -Phe.ver="$VER" -Phe.code="$CODE" -Phe.orient="$ORIENT" $TASK)
 SAFE=$(echo "$NAME" | tr -c 'A-Za-z0-9._-' '-' | sed 's/-*$//')
 cp "$(find "$P/app/build/outputs/apk/$KIND" -name '*.apk' | head -1)" "$OUT/$SAFE-$VER.apk"
