@@ -59,52 +59,7 @@ fn unit(x real) real { x-floor(x) }
 fn seed(i int) real { unit(sin(i as real*73.3917+0.39)*13957.139) }
 fn channel(x real) byte { clamp(x+0.5,0.0,255.0) as byte }
 fn tint(at int,x real,y real,z real) { src[at]=channel(x); src[at+1]=channel(y); src[at+2]=channel(z); }
-fn groom(k int,i int,q float3,n float3) float3,float3 {
- if k==9 { return float3 {q.x*1.49,1.68022+(q.y-1.68022)*1.51,-0.06493+(q.z+0.06493)*1.19},n; }
- let g=if k==7 {i/24} else {i/56}; let r=seed(g); let s=seed(g+701); let pi=3.141592653589793;
- if k==7 {
-  let u=(i/3%8) as real/7.0; let lead=visage::ease(1.71,1.79,q.y); let lift=(0.0013+0.0057*r)*sin(u*pi)+0.0007*u;
-  var b=q+float3 {(q.x*lift*11.0) as f32,lift as f32*lead,(lift*0.79) as f32};
-  if g%7==0 {
-   let side=if g%2==0 {1.0} else {-1.0}; let f=0.019*sin(u*3.7)+0.009*cos(u*7.1+0.7*r);
-   let x=side*(0.041+0.019*s+0.041*sin(u*2.17)+0.009*sin(u*9.3+2.7*s));
-   let y=1.771-0.027*s-(0.133+0.039*r+0.033*s)*u+0.013*sin(7.1*u);
-   let z=0.103-0.037*s-0.033*u+f+0.005*sin(11.0*u+4.1*r);
-   let w=(0.00027+0.00019*r)*(1.0-0.97*u*u); let a=(i%3) as real*2.0943951;
-   b=float3 {(x+w*cos(a)) as f32,y as f32,(z+w*sin(a)) as f32};
-   return b,linalg::unit3(float3 {(0.49*side+cos(a)) as f32,0.09,(0.51+sin(a)) as f32});
-  }
-  return b,n;
- }
- let j=i/2%28; let shoulder=visage::ease(1.67,1.801,q.y);
- if j<12 {
-  let u=1.0-visage::ease(7.0,11.0,j as f32); let volume=(0.057+0.071*r) as f32*u;
-  let push=visage::ease(0.097,0.013,q.z);
-  return q+float3 {q.x*volume*0.79,shoulder*volume*0.117,(q.z-0.033)*volume*push},n;
- }
- let axis=[-0.0690,-0.0726,-0.0771,-0.0824,-0.0883,-0.0938,-0.0983,-0.1018,-0.1040,-0.1050,-0.1065,-0.1093,-0.1111,-0.1112,-0.1114,-0.1115];
- let u=(j-12) as real/15.0; let rootEase=visage::ease(0.0,0.317,u as f32) as real;
- let curl=seed(g/137); let a=2.0*pi*curl+0.23*(s-0.5); let theta=a+1.89*u+0.79*sin(9.3*u+a);
- let radius=(0.009+0.013*seed(g/137+83)+0.003*r+(if g%23==0 {0.009} else {0.0}))*rootEase;
- let trail=sin(10.19*u+0.71)*0.017*rootEase;
- let body=1.0+0.23*sin(pi*u)-0.73*u*u;
- let x=q.x as real*body+radius*cos(theta)+trail;
- let z=axis[j-12]+(q.z as real-axis[j-12])*body+radius*sin(theta)-rootEase*(0.012+0.009*cos(u*10.3));
- let y=q.y as real+u*u*(0.077*seed(g/137+37)-0.051+0.013*(s-0.5));
- let gloss=float3 {cos(theta) as f32,(-0.19*sin(theta+u*3.1)) as f32,sin(theta) as f32};
- return float3 {x as f32,y as f32,z as f32},linalg::unit3(n+gloss*(0.73*rootEase) as f32);
-}
 fn wardrobe(blue bool) {
- paint(7,float4 {0.071,0.029,0.017,1.0},0.37); paint(8,float4 {0.099,0.035,0.017,1.0},0.31);
- paint(9,float4 {0.83,0.41,0.107,1.0},0.29,0.79);
- for k in [7,8] {
-  let c=vstart(attribute(k,"COLOR_0")); let groupSize=if k==7 {24} else {56};
-  for i in val(attribute(k,"POSITION"),"count") {
-   let g=i/groupSize; let u=(i%groupSize) as real/groupSize as real;
-   let light=(0.17+0.31*seed(g/19)+0.27*seed(g+711)+0.13*u)*(if g%17==0 {1.49} else {1.0});
-   tint(c+i*4,255.0*light,239.0*light,221.0*light);
-  }
- }
  if blue {
   paint(10,float4 {1.07,1.05,1.03,1.0},1.0,0.17);
   paint(11,float4 {0.85,1.07,1.33,1.0},1.0,0.43);
@@ -158,7 +113,7 @@ fn pack(dest const byte[:],blue bool,web bool) {
  for i in doc.nodes[gltf::get(doc,root,"images")].count { let image=group(root,"images",i); images[val(image,"bufferView")]=i; }
  if web {
   for k in [5,6,7,8] {
-   let factor=[3,5,3,5][k-5]; let primitive=group(group(root,"meshes",k),"primitives",0);
+   let factor=[3,5,2,3][k-5]; let primitive=group(group(root,"meshes",k),"primitives",0);
    let n=if k==8 {56} else {24}; let strands=val(attribute(k,"POSITION"),"count")/n;
    for key in ["POSITION","NORMAL","TEXCOORD_0","COLOR_0","JOINTS_0","WEIGHTS_0","indices"] {
     let acc=if key=="indices" {group(root,"accessors",val(primitive,key))} else {attribute(k,key)};
@@ -236,8 +191,7 @@ fn sculpt(k int,shift float3,first int) int {
  let bones=group(root,"bufferViews",gltf::whole(doc,attribute(k,"JOINTS_0"),"bufferView",-1));
  let ids=28+hair::u32_at(src[..],12)+gltf::whole(doc,bones,"byteOffset",0); let weights=buffer(attribute(k,"WEIGHTS_0"),16);
  for i in count {
-  let offset=start+i*12; var q=point(base[..],first+i*24); var normal=point(base[..],first+i*24+12);
-  if k>=7 { let cell,axis=groom(k,i,q,normal); q=cell; normal=axis; }
+  let offset=start+i*12; let q=point(base[..],first+i*24); var normal=point(base[..],first+i*24+12);
   var b=q;
   if colors>=0 { let c=visage::iris(q,look); for f,j in [c.x,c.y,c.z] { src[colors+i*4+j]=(clamp(f,0.0,1.0)*255.0+0.5) as byte; } }
   if (!neutral && q.y>=1.53) || (k==8 || k==9) && (look.cut>0 || !neutral) {
