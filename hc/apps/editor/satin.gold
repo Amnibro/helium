@@ -132,6 +132,11 @@ fn train(p float3) mill::Tie {
 fn read_block(path const byte[:]) f32[>..] {
  var bytes byte[>..]=[]; assert(read_file(path,bytes)); var f f32[>..]=[]; gfx::append_as(bytes[..],f); f
 }
+fn train_back(p float3) float3 {
+ let side=mill::ramp(0.337,0.107,abs(p.x as real)); let low=mill::ramp(1.07,0.57,p.y as real);
+ let weight=side*low*mill::ramp(0.013,-0.117,p.z as real);
+ float3 {p.x,p.y,p.z-0.117*weight as f32}
+}
 fn dress(dir const byte[:]) {
  let data=read_block(str(dir,"/geometry")); let pose=read_block(str(dir,"/pose0"));
  var first=7; var pos=0;
@@ -141,10 +146,16 @@ fn dress(dir const byte[:]) {
    let name=["Shoes","Bodice","Satin","Floral lace"][k-8]; var m=mill::Mesh {name:str(name),mat:k-6,..};
    for j in refs { m.t.push(data[pos+j] as int); }
    for i in count {
-    let e=first+i*6; let v=pose[e..e+6]; let q=mill::at(v,0); let norm=mill::at(v,1);
+    let e=first+i*6; let v=pose[e..e+6]; let q=mill::at(v,0); var norm=mill::at(v,1);
     let at=pos+refs+i*12; let uv=data[at..at+12];
     let t=if k==10 {train(q)} else {mill::cling(q,if k==8 {6} else if k==9 {1} else {57})};
-    let _v=mill::vert(m,q,norm,uv[0],uv[1],float4 {uv[8],uv[9],uv[10],uv[11]},t,uv[2],uv[3]);
+    var p=q;
+    if k==10 {
+     p=train_back(q); let e=0.0007 as f32;
+     let x=train_back(q+float3 {e,0.0,0.0})-p; let y=train_back(q+float3 {0.0,e,0.0})-p; let z=train_back(q+float3 {0.0,0.0,e})-p;
+     norm=mill::unit((cross(y,z)*norm.x+cross(z,x)*norm.y+cross(x,y)*norm.z)*1000000.0);
+    }
+    let _v=mill::vert(m,p,norm,uv[0],uv[1],float4 {uv[8],uv[9],uv[10],uv[11]},t,uv[2],uv[3]);
    }
    crate::part(m); print(name," ",count," vertices ",refs/3," faces");
   }

@@ -7,7 +7,54 @@ import math;
 import gfx;
 import gfx.gltf;
 import gfx.linalg;
+import gfx.motion;
+import gfx.scene3d;
+import edit.drape;
 fn mesh(a int,k int) gltf::Primitive { gltf::prims[gltf::meshes[gltf::assets[a].meshes.first+k].prims.first] }
+var joints gfx::mat4[>..]=[];
+fn skinned(i int) float3 {
+ let off=i*gltf::VERTEX_FLOATS; let v=gltf::verts[off..off+gltf::VERTEX_FLOATS]; let p=float3 {v[0],v[1],v[2]}; var hit=drape::zero;
+ for j in 4 { if v[22+j]>0.0 { hit=hit+linalg::point(joints[v[18+j] as int],p)*v[22+j]; } }
+ hit
+}
+fn envelope(hem gltf::Primitive,pts const float3[:],p float3) f32 {
+ var gap= -9.0 as f32;
+ for j in hem.icount/3 {
+  let i=hem.ifirst+j*3; let a=pts[gltf::indices[i] as int]; let b=pts[gltf::indices[i+1] as int]; let c=pts[gltf::indices[i+2] as int];
+  if p.x<min(a.x,min(b.x,c.x)) || p.x>max(a.x,max(b.x,c.x)) || p.y<min(a.y,min(b.y,c.y)) || p.y>max(a.y,max(b.y,c.y)) { continue; }
+  let x=b-a; let y=c-a; let t=p-a; let det=x.x*y.y-x.y*y.x; if abs(det)<0.00000001 { continue; }
+  let u=(t.x*y.y-t.y*y.x)/det; let v=(t.y*x.x-t.x*x.y)/det;
+  if u>=0.0 && v>=0.0 && u+v<=1.0 { gap=max(gap,t.z-x.z*u-y.z*v); }
+ }
+ gap
+}
+fn clearance(a int) {
+ let k=s3d::add(a); drape::bind(a); let shoes=mesh(a,2); let hem=mesh(a,4); let clip=gltf::assets[a].animations.first+2;
+ let dt=1.0/60.0; let span=gltf::animations[clip].duration as real; let last=round(span*60.0) as int;
+ var pts float3[>..]=[]; pts.resize(hem.vcount,drape::zero); var worst=1.0 as f32; var samples=0;
+ for i in last*3 {
+  let t=i as real*dt; let p=float3 {0.0,0.0,(4.1*t) as f32};
+  s3d::node_ov.clear(); s3d::place(k,linalg::compose(p,linalg::quat_identity(),float3 {1.0,1.0,1.0}));
+  s3d::animate(k,clip,(t-floor(t/span)*span) as f32); drape::apply(k,1,a,t,dt); s3d::pose(k);
+  if i<last*2 { continue; }
+  motion::joints(gltf::assets[a].skins.first,joints);
+  var cloud=[p;35];
+  for j in shoes.vcount {
+   let hit=skinned(shoes.vfirst+j); if hit.y<=0.21 || hit.z>p.z-0.21 { continue; }
+   let cell=clamp(((hit.x+0.133)*27.0) as int,0,6)+7*clamp(((hit.y-0.21)*17.0) as int,0,4);
+   if hit.z<cloud[cell].z { cloud[cell]=hit; }
+  }
+  for j in hem.vcount { pts[j]=skinned(hem.vfirst+j); }
+  for heel in cloud {
+   if heel.z==p.z { continue; }
+   let gap=envelope(hem,pts[..],heel);
+   if heel.z-gap>=p.z { continue; }
+   samples++; worst=min(worst,gap);
+  }
+ }
+ print("Raised heel samples ",samples," minimum back clearance ",worst);
+ assert(samples>317 && worst>0.0);
+}
 fn main() {
  let argv=args(); assert(argv.len==2);
  let base=gltf::load(str(argv[1],"/courier.glb")); let red=gltf::load(str(argv[1],"/satin.glb")); let blue=gltf::load(str(argv[1],"/azure.glb"));
@@ -38,6 +85,7 @@ fn main() {
   let clip=gltf::animations[gltf::assets[base].animations.first+k];
   for a in [red,blue] { let m=gltf::animations[gltf::assets[a].animations.first+k]; assert(gltf::text_of(m.name)==gltf::text_of(clip.name) && m.duration==clip.duration); }
  }
+ clearance(red);
  print("PASS both outfits share the head, ponytail, eyes and all seven animation timings");
 }
 ```
