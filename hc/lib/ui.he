@@ -712,11 +712,14 @@ layout(h Font, t const byte[:]) Slip[>..]:
 nk_text_width(a Atl&, f AF&, height f32, t const byte[:], strong bool = false) f32:
 	if t.len == 0: return 0.0
 	if outside_font(a, f, t): o Slip[>..] ~= []; return lay(a, f, strong, t, false, o) * height / f.height
-	sc := height / f.height; u ~= 0; tl ~= utf_decode(t, 0, t.len, u); gl ~= tl; w ~= 0.0 as f32; pi ~= -1
-	if gl == 0: return 0.0
-	while tl <= t.len && gl != 0:
-		if u == 0xFFFD: break
-		gi := find_in(a, f, u as u32); w += (a.gl[gi].xadvance + kadj(a, pi, gi)) * sc; pi = gi; gl = utf_decode(t, tl, t.len - tl, u); tl += gl
+	sc := height / f.height; tl ~= 0; w ~= 0.0 as f32; pi ~= -1; u ~= 0
+	while tl < t.len:
+		b := t[tl] as int; gl ~= 1
+		if b < 128: u = b
+		else:
+			gl = utf_decode(t, tl, t.len - tl, u)
+			if gl == 0 || u == 0xFFFD: break
+		gi := find_in(a, f, u as u32); w += (a.gl[gi].xadvance + kadj(a, pi, gi)) * sc; pi = gi; tl += gl
 	w
 text_width(h Font, text const byte[:]) f32:
 	k := baked_font(h, "ui::text_width"); if k < 0: return 0.0
@@ -1710,7 +1713,7 @@ command_text_into(c Context, out byte[:]) int:
 	np ~= 0; nt ~= 0; walk(CT[k], [], [], out, np, nt); nt
 struct CF { r f32, g f32, b f32, a f32 }
 struct DLC { n u32, clip Rect, tex u32, flip f32 }
-struct DLS { cfg ConvertConfig, null_tex u32, nuv float2, clip Rect, flip f32, cmds DLC[>..], path float2[>..], circ float2[12] }
+struct DLS { cfg ConvertConfig, null_tex u32, nuv float2, clip Rect, flip f32, cmds DLC[>..], path float2[>..], nm float2[>..], tp float2[>..], circ float2[12] }
 var DL = DLS{..}
 nk_sin(x f32) f32: S0 + x * (S1 + x * (S2 + x * (S3 + x * (S4 + x * (S5 + x * (S6 + x * S7))))))
 nk_cos(x f32) f32: C0 + x * (C1 + x * (C2 + x * (C3 + x * (C4 + x * (C5 + x * (C6 + x * (C7 + x * C8)))))))
@@ -1719,6 +1722,7 @@ sat(x f32) f32: m := if 1.0 < x { 1.0 as f32 } else { x }; if 0.0 < m { m } else
 cfv(c Color) CF: CF{c.r as f32 * INV255, c.g as f32 * INV255, c.b as f32 * INV255, c.a as f32 * INV255}
 cb8(x f32) byte: (sat(sat(x)) * 255.0) as! u8
 vtx(u UC&, p float2, uv float2, c CF): u.vx.push(Vertex{p, uv, Color{cb8(c.r), cb8(c.g), cb8(c.b), cb8(c.a)}})
+vtxc(u UC&, p float2, uv float2, c Color): u.vx.push(Vertex{p, uv, c})
 galpha(a byte) byte: (a as f32 * DL.cfg.global_alpha) as! u8
 dl_push_cmd(clip Rect, tex u32): DL.cmds.push(DLC{0, clip, tex, DL.flip}); DL.clip = clip
 dl_add_clip(r Rect):
@@ -1750,10 +1754,10 @@ dmf(a float2, b float2) float2:
 stroke_poly(u UC&, pts const float2[:], col0 Color, closed bool, th f32, aa bool):
 	pc := pts.len; if pc < 2: return
 	c0 ~= col0; c0.a = galpha(c0.a); cnt := if closed { pc } else { pc - 1 }; thick := th > 1.0
-	c0.a = galpha(c0.a); col := cfv(c0); ct := CF{col.r, col.g, col.b, 0.0}; uv := DL.nuv
+	c0.a = galpha(c0.a); col := cfv(c0); ct := CF{col.r, col.g, col.b, 0.0}; uv := DL.nuv; i0s := u.ixs.len
 	if aa:
-		ix := u.vx.len; ids u32[>..] ~= []
-		nm float2[>..] ~= []; nm.resize(pc, float2{0.0, 0.0}); tp float2[>..] ~= []; tp.resize(pc * (if thick { 4 } else { 2 }), float2{0.0, 0.0})
+		ix := u.vx.len
+		let nm .= DL.nm; nm.clear(); nm.resize(pc, float2{0.0, 0.0}); let tp .= DL.tp; tp.clear(); tp.resize(pc * (if thick { 4 } else { 2 }), float2{0.0, 0.0})
 		for i1 cnt: i2 := if i1 + 1 == pc { 0 } else { i1 + 1 }; d := nrm(vsub(pts[i2], pts[i1])); nm[i1] = float2{d.y, -d.x}
 		if !closed: nm[pc - 1] = nm[pc - 2]
 		if !thick:
@@ -1765,7 +1769,7 @@ stroke_poly(u UC&, pts const float2[:], col0 Color, closed bool, th f32, aa bool
 				i2 := if i1 + 1 == pc { 0 } else { i1 + 1 }; x2 := if i1 + 1 == pc { ix } else { x1 + 3 }
 				dm := vmul(dmf(nm[i1], nm[i2]), 1.0)
 				tp[i2 * 2] = vadd(pts[i2], dm); tp[i2 * 2 + 1] = vsub(pts[i2], dm)
-				for v [x2, x1, x1 + 2, x1 + 2, x2 + 2, x2, x2 + 1, x1 + 1, x1, x1, x2, x2 + 1]: ids.push(v as! u32)
+				for v [x2, x1, x1 + 2, x1 + 2, x2 + 2, x2, x2 + 1, x1 + 1, x1, x1, x2, x2 + 1]: u.ixs.push(v as! u32)
 				x1 = x2
 			for i pc: vtx(u, pts[i], uv, col); vtx(u, tp[i * 2], uv, ct); vtx(u, tp[i * 2 + 1], uv, ct)
 		else:
@@ -1780,27 +1784,27 @@ stroke_poly(u UC&, pts const float2[:], col0 Color, closed bool, th f32, aa bool
 				i2 := if i1 + 1 == pc { 0 } else { i1 + 1 }; x2 := if i1 + 1 == pc { ix } else { x1 + 4 }
 				dm := dmf(nm[i1], nm[i2]); dmo := vmul(dm, hi + 1.0); dmi := vmul(dm, hi)
 				tp[i2 * 4] = vadd(pts[i2], dmo); tp[i2 * 4 + 1] = vadd(pts[i2], dmi); tp[i2 * 4 + 2] = vsub(pts[i2], dmi); tp[i2 * 4 + 3] = vsub(pts[i2], dmo)
-				for v [x2 + 1, x1 + 1, x1 + 2, x1 + 2, x2 + 2, x2 + 1, x2 + 1, x1 + 1, x1, x1, x2, x2 + 1, x2 + 2, x1 + 2, x1 + 3, x1 + 3, x2 + 3, x2 + 2]: ids.push(v as! u32)
+				for v [x2 + 1, x1 + 1, x1 + 2, x1 + 2, x2 + 2, x2 + 1, x2 + 1, x1 + 1, x1, x1, x2, x2 + 1, x2 + 2, x1 + 2, x1 + 3, x1 + 3, x2 + 3, x2 + 2]: u.ixs.push(v as! u32)
 				x1 = x2
 			for i pc: vtx(u, tp[i * 4], uv, ct); vtx(u, tp[i * 4 + 1], uv, col); vtx(u, tp[i * 4 + 2], uv, col); vtx(u, tp[i * 4 + 3], uv, ct)
-		dl_elems(u, ids[..])
+		DL.cmds[DL.cmds.len - 1].n += (u.ixs.len - i0s) as! u32
 	else:
-		ix ~= u.vx.len; ids u32[>..] ~= []
+		ix ~= u.vx.len
 		for i1 cnt:
 			i2 := if i1 + 1 == pc { 0 } else { i1 + 1 }; p1 := pts[i1]; p2 := pts[i2]; d := nrm(vsub(p2, p1))
 			dx := d.x * (th * 0.5); dy := d.y * (th * 0.5)
 			vtx(u, float2{p1.x + dy, p1.y - dx}, uv, col); vtx(u, float2{p2.x + dy, p2.y - dx}, uv, col); vtx(u, float2{p2.x - dy, p2.y + dx}, uv, col); vtx(u, float2{p1.x - dy, p1.y + dx}, uv, col)
-			for v [ix, ix + 1, ix + 2, ix, ix + 2, ix + 3]: ids.push(v as! u32)
+			for v [ix, ix + 1, ix + 2, ix, ix + 2, ix + 3]: u.ixs.push(v as! u32)
 			ix += 4
-		dl_elems(u, ids[..])
+		DL.cmds[DL.cmds.len - 1].n += (u.ixs.len - i0s) as! u32
 fill_poly(u UC&, pts const float2[:], col0 Color, aa bool):
 	pc := pts.len; if pc < 3: return
 	c0 ~= col0; c0.a = galpha(c0.a); col := cfv(c0); ct := CF{col.r, col.g, col.b, 0.0}; uv := DL.nuv
-	ix := u.vx.len; ids u32[>..] ~= []
+	ix := u.vx.len; i0s := u.ixs.len
 	if aa:
 		vin := ix; vout := ix + 1
-		for i 2..pc: ids.push(vin as! u32); ids.push((vin + ((i - 1) << 1)) as! u32); ids.push((vin + (i << 1)) as! u32)
-		nm float2[>..] ~= []; nm.resize(pc, float2{0.0, 0.0}); i0 ~= pc - 1
+		for i 2..pc: u.ixs.push(vin as! u32); u.ixs.push((vin + ((i - 1) << 1)) as! u32); u.ixs.push((vin + (i << 1)) as! u32)
+		let nm .= DL.nm; nm.clear(); nm.resize(pc, float2{0.0, 0.0}); i0 ~= pc - 1
 		for i1 pc: d := nrm(vsub(pts[i1], pts[i0])); nm[i0] = float2{d.y, -d.x}; i0 = i1
 		i0 = pc - 1
 		for i1 pc:
@@ -1808,12 +1812,12 @@ fill_poly(u UC&, pts const float2[:], col0 Color, aa bool):
 			if d2 > EPS6: sc := mn(1.0 / d2, 100.0); dm0 = vmul(dm0, sc)
 			dm := vmul(dm0, 0.5)
 			vtx(u, vsub(pts[i1], dm), uv, col); vtx(u, vadd(pts[i1], dm), uv, ct)
-			for v [vin + (i1 << 1), vin + (i0 << 1), vout + (i0 << 1), vout + (i0 << 1), vout + (i1 << 1), vin + (i1 << 1)]: ids.push(v as! u32)
+			for v [vin + (i1 << 1), vin + (i0 << 1), vout + (i0 << 1), vout + (i0 << 1), vout + (i1 << 1), vin + (i1 << 1)]: u.ixs.push(v as! u32)
 			i0 = i1
 	else:
 		for p pts: vtx(u, p, uv, col)
-		for i 2..pc: ids.push(ix as! u32); ids.push((ix + i - 1) as! u32); ids.push((ix + i) as! u32)
-	dl_elems(u, ids[..])
+		for i 2..pc: u.ixs.push(ix as! u32); u.ixs.push((ix + i - 1) as! u32); u.ixs.push((ix + i) as! u32)
+	DL.cmds[DL.cmds.len - 1].n += (u.ixs.len - i0s) as! u32
 add_mesh(u UC&, first int, count int, at int, ids int):
 	if DL.cmds.len == 0: dl_add_clip(NULL_RECT)
 	if DL.cmds[DL.cmds.len - 1].tex != DL.null_tex: dl_push_image(DL.null_tex)
@@ -1844,25 +1848,24 @@ curve_to(p2 float2, p3 float2, p4 float2, ns0 int):
 		t := ts * i as f32; w := 1.0 - t; w1 := w * w * w; w2 := 3.0 * w * w * t; w3 := 3.0 * w * t * t; w4 := t * t * t
 		line_to(float2{w1 * p1.x + w2 * p2.x + w3 * p3.x + w4 * p4.x, w1 * p1.y + w2 * p2.y + w3 * p3.y + w4 * p4.y})
 rect_uv(u UC&, a float2, c float2, uva float2, uvc float2, col0 Color):
-	col := cfv(col0); ix := u.vx.len
-	dl_elems(u, [ix as! u32, (ix + 1) as! u32, (ix + 2) as! u32, ix as! u32, (ix + 2) as! u32, (ix + 3) as! u32])
-	vtx(u, a, uva, col); vtx(u, float2{c.x, a.y}, float2{uvc.x, uva.y}, col); vtx(u, c, uvc, col); vtx(u, float2{a.x, c.y}, float2{uva.x, uvc.y}, col)
+	ix := u.vx.len as! u32; u.ixs.push(ix); u.ixs.push(ix + 1); u.ixs.push(ix + 2); u.ixs.push(ix); u.ixs.push(ix + 2); u.ixs.push(ix + 3); DL.cmds[DL.cmds.len - 1].n += 6
+	vtxc(u, a, uva, col0); vtxc(u, float2{c.x, a.y}, float2{uvc.x, uva.y}, col0); vtxc(u, c, uvc, col0); vtxc(u, float2{a.x, c.y}, float2{uva.x, uvc.y}, col0)
 add_text(u UC&, fid u32, r Rect, t const byte[:], fh f32, fg0 Color):
 	if t.len == 0 || !risect(r, DL.clip): return
 	k := fidx(fid); let a .= ATL[gfx::ix(FNT[k].atl)]; let f .= a.af[FNT[k].fi]
 	dl_push_image(a.tex)
 	if outside_font(a, f, t): add_borrowed(u, a, f, FNT[k].strong, r, t, fh / f.height, fg0); return
-	tb byte[>..] ~= []; tb.append(t); tb.push(0)
-	x ~= r.x; tl ~= 0; cp ~= 0; nx ~= 0; gl ~= utf_decode(tb[..], 0, t.len, cp)
-	if gl == 0: return
-	fg ~= fg0; fg.a = galpha(fg.a); sc := fh / f.height; pi ~= -1
-	while tl < t.len && gl != 0:
-		if cp == 0xFFFD: break
-		ng := utf_decode(tb[..], tl + gl, min(t.len - tl, tb.len - tl - gl), nx)
+	x ~= r.x; tl ~= 0; cp ~= 0; fg ~= fg0; fg.a = galpha(fg.a); sc := fh / f.height; pi ~= -1
+	while tl < t.len:
+		b := t[tl] as int; gl ~= 1
+		if b < 128: cp = b
+		else:
+			gl = utf_decode(t, tl, t.len - tl, cp)
+			if gl == 0 || cp == 0xFFFD: break
 		gi := find_in(a, f, cp as u32); ink(a, gi); g := a.gl[gi]; x += kadj(a, pi, gi) * sc; pi = gi
 		gx := x + g.x0 * sc; gy := r.y + g.y0 * sc
 		rect_uv(u, float2{gx, gy}, float2{gx + (g.x1 - g.x0) * sc, gy + (g.y1 - g.y0) * sc}, float2{g.u0, g.v0}, float2{g.u1, g.v1}, fg)
-		tl += gl; x += g.xadvance * sc; gl = ng; cp = nx
+		tl += gl; x += g.xadvance * sc
 add_borrowed(u UC&, a Atl&, f AF&, strong bool, r Rect, t const byte[:], sc f32, fg0 Color):
 	o Slip[>..] ~= []; lay(a, f, strong, t, true, o); fg ~= fg0; fg.a = galpha(fg.a)
 	for s o: if s.gi >= 0 { ink(a, s.gi); g := a.gl[s.gi]; gx := r.x + (s.x + g.x0) * sc; gy := r.y + g.y0 * sc; rect_uv(u, float2{gx, gy}, float2{gx + (g.x1 - g.x0) * sc, gy + (g.y1 - g.y0) * sc}, float2{g.u0, g.v0}, float2{g.u1, g.v1}, fg) }
@@ -1907,10 +1910,17 @@ convert_cmds(u UC&):
 		else if ki == COMMAND_RECT || ki == COMMAND_RECT_FILLED:
 			if m.color.a != 0:
 				r := cxy(m)
-				if cg.line_aa: rect_to(float2{r.x, r.y}, float2{r.x + r.w, r.y + r.h}, m.rounding as f32, u.scale)
-				else: rect_to(float2{r.x - 0.5, r.y - 0.5}, float2{r.x + r.w, r.y + r.h}, m.rounding as f32, u.scale)
-				if ki == COMMAND_RECT: path_stroke(u, m.color, true, m.line_thickness as f32)
-				else: path_fill(u, m.color)
+				if ki == COMMAND_RECT_FILLED && m.rounding == 0.0:
+					c0 ~= m.color; c0.a = galpha(c0.a)
+					if c0.a != 0 && r.w != 0.0 && r.h != 0.0:
+						if DL.cmds.len == 0: dl_add_clip(NULL_RECT)
+						if DL.cmds[DL.cmds.len - 1].tex != DL.null_tex: dl_push_image(DL.null_tex)
+						d := if cg.line_aa { 0.0 as f32 } else { 0.5 as f32 }; rect_uv(u, float2{r.x - d, r.y - d}, float2{r.x + r.w, r.y + r.h}, DL.nuv, DL.nuv, c0)
+				else:
+					if cg.line_aa: rect_to(float2{r.x, r.y}, float2{r.x + r.w, r.y + r.h}, m.rounding as f32, u.scale)
+					else: rect_to(float2{r.x - 0.5, r.y - 0.5}, float2{r.x + r.w, r.y + r.h}, m.rounding as f32, u.scale)
+					if ki == COMMAND_RECT: path_stroke(u, m.color, true, m.line_thickness as f32)
+					else: path_fill(u, m.color)
 		else if ki == COMMAND_RECT_MULTI_COLOR:
 			r := cxy(m); l := cfv(m.left); rt := cfv(m.right); tp := cfv(m.top); bt := cfv(m.bottom)
 			dl_push_image(DL.null_tex); ix := u.vx.len
@@ -1950,7 +1960,7 @@ convert_raw(c Context, config const ConvertConfig&) int:
 	if !(g.global_alpha >= 0.0 && g.global_alpha <= 1.0) || g.circle_segment_count < 3 || g.arc_segment_count < 3 || g.curve_segment_count < 3 || g.circle_segment_count > 1024 || g.arc_segment_count > 1024 || g.curve_segment_count > 1024:
 		misuse(str("ui::convert: a global alpha of ", pg(g.global_alpha as real), " (0 to 1) and segment counts of ", g.circle_segment_count, ", ", g.arc_segment_count, ", ", g.curve_segment_count, " (3 to 1024)")); return CONVERT_INVALID_PARAM
 	ai := gfx::tfind(TATL, u.atlas)
-	DL.cfg = g; DL.null_tex = ATL[ai].tex; DL.nuv = ATL[ai].nuv; DL.clip = NULL_RECT; DL.flip = u.flip; DL.cmds.clear(); DL.path.clear(); circle_init()
+	DL.cfg = g; DL.null_tex = ATL[ai].tex; DL.nuv = ATL[ai].nuv; DL.clip = NULL_RECT; DL.flip = u.flip; DL.cmds.clear(); DL.path.clear(); if DL.circ[0].x == 0.0 { circle_init() }
 	u.vx.clear(); u.ixs.clear(); u.dc.clear()
 	convert_cmds(u)
 	if u.scale != 1.0: for i u.vx.len { u.vx[i].pos = float2{u.vx[i].pos.x * u.scale, u.vx[i].pos.y * u.scale} }
@@ -4319,14 +4329,15 @@ render(c Context, target gfx::Texture, config ConvertConfig):
 	convert(c, config)
 	for k 7 { if !regrow() { break } upload_atlases(); convert(c, config) }
 	ink_atlases()
-	draws := draw_commands(c)
-	if draws.len == 0: return
-	verts := vertices(c)
-	idx := indices(c)
+	k := ctx_get(c, "ui::render")
+	if k < 0 || !CT[k].converted || CT[k].dc.len == 0: return
+	draws := CT[k].dc[..]
+	verts := CT[k].vx[..]
+	idx := CT[k].ixs[..]
 	ensure_buffer(renderer.vertex_buffer, renderer.vertex_capacity, gfx::BUFFER_VERTEX, bytes_of(verts).len)
 	ensure_buffer(renderer.index_buffer, renderer.index_capacity, gfx::BUFFER_INDEX, bytes_of(idx).len)
-	gfx::update_buffer(renderer.vertex_buffer, bytes_of(verts))
-	gfx::update_buffer(renderer.index_buffer, bytes_of(idx))
+	gfx::update_buffer(renderer.vertex_buffer, bytes_of(verts), true)
+	gfx::update_buffer(renderer.index_buffer, bytes_of(idx), true)
 	info := gfx::texture_info(target)
 	pass ~= gfx::PassDesc{clear_color: false, clear_depth: false}
 	pass.color[0] = target

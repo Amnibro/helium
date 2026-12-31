@@ -265,6 +265,9 @@ var DROPS byte[>..][>..] = []
 var START uint = 0
 var LAST uint = 0
 var BREATH uint = 0
+var IS_WEB = false
+var TBUF_UP uint = 0
+var TBUF_SZ = 0
 var DELTA real = 0.0
 var FRAMES = 0
 var OPENS = 0
@@ -313,7 +316,7 @@ hint(name const byte[:], value const byte[:]): CZ2.clear(); CZ2.append(value[..m
 hint_of(name const byte[:]) byte[>..]: p := s_ghint(cz(name, 128)); if p != 0 { ffi::cstr(p) } else { [] }
 loading(key const byte[:], label const byte[:]): hint("HELIUM_LOADING_LABEL", label); hint("HELIUM_LOADING", key)
 loading_busy() bool: hint_of("HELIUM_FETCHING").len > 0
-breathe(): if DEV != 0 && s_ns() - BREATH > 70000000 { s_idle(DEV); BREATH = s_ns() }
+breathe(): if IS_WEB && DEV != 0 && s_ns() - BREATH > 70000000 { s_idle(DEV); BREATH = s_ns() }
 ieq(a const byte[:], b const byte[:]) bool:
 	if a.len != b.len: return false
 	for i a.len: x := if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] }; y := if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] }; if x != y { return false }
@@ -351,7 +354,7 @@ tclear(t Tab&, what const byte[:]): t.what.clear(); t.what.append(what); t.gens.
 tslot(t Texture) int: tget(TTEX, t.id)
 bslot(b Buffer) int: tget(TBUF, b.id)
 reset():
-	DEV = 0; WIN = 0; VIDI = false; SHF = 0; FLAGS = 0; SCR = Texture{0}; SCRD = Texture{0}; SW = 0; SH = 0; CMD = 0; PASS = 0; CPASS = 0; TG = Tg{0, [0; 4], 0, false, 0}; PIPE = -1; COMP = -1
+	DEV = 0; WIN = 0; VIDI = false; IS_WEB = false; TBUF_UP = 0; TBUF_SZ = 0; SHF = 0; FLAGS = 0; SCR = Texture{0}; SCRD = Texture{0}; SW = 0; SH = 0; CMD = 0; PASS = 0; CPASS = 0; TG = Tg{0, [0; 4], 0, false, 0}; PIPE = -1; COMP = -1
 	for k 3 { SB[k] = 0; TB[k] = 0; BB[k] = 0; UP[k] = 0 } VBB = 0; IXB = false; CRT = 0; CRB = 0; QUIT = false; BTN = 0; PBTN = 0; RBTN = 0
 	KEYS.clear(); PK.clear(); RK.clear(); KEYS.resize(512, false); PK.resize(512, false); RK.resize(512, false); PADX.clear(); PADX.resize(6, 0.0); PADB.clear(); PADB.resize(16, false); PADP.clear(); PADP.resize(16, false); CLK.clear(); CLK.resize(32, 0)
 	MX = 0.0; MY = 0.0; MDX = 0.0; MDY = 0.0; WHEEL = 0.0; MIN = false; FOC = false; MREL = false; CURV = false; WW = 0; WH = 0; WPW = 0; WPH = 0
@@ -447,7 +450,7 @@ start(win0 bool, title const byte[:], width int, height int, flags int) bool:
 		if windowed: return sdl_fail("initializing SDL video")
 		s_hint(ffi::ptr("SDL_VIDEO_DRIVER\0"), ffi::ptr("offscreen\0")); ok := s_init(32); s_rhint(ffi::ptr("SDL_VIDEO_DRIVER\0"))
 		if !ok: return sdl_fail("initializing SDL video")
-	VIDI = true; s_init(0x2000); debug ~= flags & 32 != 0; dv byte[>..] ~= []
+	VIDI = true; s_init(0x2000); wp := ffi::cstr(s_platform()); IS_WEB = wp == "Web" || wp == "WebTouch" || wp == "Emscripten"; debug ~= flags & 32 != 0; dv byte[>..] ~= []
 	ml byte[>..] ~= []; MEMLOG = env("HELIUM_GFX_MEMLOG", ml); FLOG = env("HELIUM_GFX_FRAMELOG", ml); TOUCHF = env("HELIUM_GFX_TOUCH", ml); FL_N = 0; FL_SUM = 0.0; FL_MAX = 0.0; FL_SLOW = 0; FL_HITCH = 0
 	if env("HELIUM_GFX_DEBUG", dv) || env("GOOSE_GFX_DEBUG", dv): debug = atoi(dv[..]) != 0
 	DEV = s_mkdev(18, debug, 0)
@@ -476,7 +479,7 @@ lean_device(debug bool, tier int) uint:
 close_raw():
 	LEAN = 0
 	if DEV != 0:
-		if PASS != 0 { s_epass(PASS) } if CPASS != 0 { s_ecomp(CPASS) } PASS = 0; CPASS = 0; submit(); s_idle(DEV); fence_wait(HF0); fence_wait(HF1); HF0 = 0; HF1 = 0; release_pipelines(); release_resources()
+		if PASS != 0 { s_epass(PASS) } if CPASS != 0 { s_ecomp(CPASS) } PASS = 0; CPASS = 0; submit(); s_idle(DEV); fence_wait(HF0); fence_wait(HF1); HF0 = 0; HF1 = 0; if TBUF_UP != 0 { s_rmtb(DEV, TBUF_UP); TBUF_UP = 0; TBUF_SZ = 0 } release_pipelines(); release_resources()
 		if WIN != 0 { s_unclaim(DEV, WIN) } s_rmdev(DEV)
 	if WIN != 0: s_relm(WIN, false); s_showc(); s_rmwin(WIN)
 	if VIDI: s_quit(32)
@@ -695,6 +698,13 @@ transfer(size int, up bool) uint:
 	ci ~= CInfo3{if up { 0 } else { 1 }, size as u32, 0}; tb := s_mktb(DEV, pp(ci))
 	if tb == 0: sdl_fail("creating a transfer buffer")
 	tb
+up_transfer(size int) uint:
+	if TBUF_UP != 0 && size <= TBUF_SZ: return TBUF_UP
+	old := TBUF_SZ
+	if TBUF_UP != 0: s_rmtb(DEV, TBUF_UP); TBUF_UP = 0; TBUF_SZ = 0
+	sz := max(size, max(old * 2, 131072)); tb := transfer(sz, true)
+	if tb != 0: TBUF_UP = tb; TBUF_SZ = sz
+	tb
 copy_cmd(fresh bool, what const byte[:]) uint:
 	if fresh: c := s_acq(DEV); if c == 0 { sdl_fail("acquiring a command buffer") } return c
 	if PASS != 0 || CPASS != 0: misuse(str(what, " inside a ", pname(), " pass: copies happen between passes")); return 0
@@ -705,11 +715,11 @@ upload_buffer(buf uint, off int, data const byte[:], zeros int, fresh bool, cyc 
 	if total == 0: return true
 	c := copy_cmd(fresh, what)
 	if c == 0: return false
-	tb := transfer(total, true)
+	tb := if fresh { transfer(total, true) } else { up_transfer(total) }
 	if tb == 0: if fresh { s_cancel(c) } return false
-	p := s_map(DEV, tb, false); ffi::write(p, data)
+	p := s_map(DEV, tb, !fresh); ffi::write(p, data)
 	if zeros > 0: z byte[>..] ~= []; z.resize(min(zeros, 1 << 20), 0); o ~= 0; while o < zeros { k := min(zeros - o, z.len); ffi::write(p + (data.len + o) as uint, z[..k]); o += k }
-	s_unmap(DEV, tb); cp := s_bcopy(c); src ~= CLoc{tb, 0}; dst ~= CBReg{buf, off as u32, total as u32}; s_upb(cp, pp(src), pp(dst), cyc); s_ecopy(cp); s_rmtb(DEV, tb); copy_done(c, fresh)
+	s_unmap(DEV, tb); cp := s_bcopy(c); src ~= CLoc{tb, 0}; dst ~= CBReg{buf, off as u32, total as u32}; s_upb(cp, pp(src), pp(dst), cyc); s_ecopy(cp); if fresh { s_rmtb(DEV, tb) } copy_done(c, fresh)
 buffer(usage int, size int, data const byte[:]) Buffer:
 	h ~= Buffer{0}
 	if !need("buffer"): return h
@@ -725,14 +735,14 @@ buffer(usage int, size int, data const byte[:]) Buffer:
 buffer(usage int, data const byte[:]) Buffer: buffer(usage, data.len, data)
 vertex_buffer(data const byte[:]) Buffer: buffer(1, data.len, data)
 index_buffer(data const byte[:]) Buffer: buffer(2, data.len, data)
-update_buffer(b Buffer, offset int, data const byte[:]) bool:
+update_buffer(b Buffer, offset int, data const byte[:], cycle bool = false) bool:
 	if !need("update_buffer"): return false
 	i := bslot(b)
 	if i < 0: return false
 	s := BUFS[i]
 	if offset < 0 || offset + data.len > s.size: return misuse(str("update_buffer: ", data.len, " bytes at ", offset, " do not fit a buffer of ", s.size))
-	upload_buffer(s.buf, offset, data, 0, false, offset == 0 && data.len == s.size, "update_buffer")
-update_buffer(b Buffer, data const byte[:]) bool: update_buffer(b, 0, data)
+	upload_buffer(s.buf, offset, data, 0, false, cycle || offset == 0 && data.len == s.size, "update_buffer")
+update_buffer(b Buffer, data const byte[:], cycle bool = false) bool: update_buffer(b, 0, data, cycle)
 read_buffer_into(b Buffer, offset int, out byte[:]) bool:
 	if !need("read_buffer"): return false
 	i := bslot(b)
@@ -814,9 +824,9 @@ texbytes(s TexS&, o CTReg&, n int, what const byte[:]) bool:
 upload_texture(o CTReg&, data const byte[:], fresh bool, blk bool, what const byte[:]) bool:
 	c := copy_cmd(fresh, what)
 	if c == 0: return false
-	tb := transfer(data.len, true)
+	tb := if fresh { transfer(data.len, true) } else { up_transfer(data.len) }
 	if tb == 0: if fresh { s_cancel(c) } return false
-	p := s_map(DEV, tb, false); ffi::write(p, data); s_unmap(DEV, tb); cp := s_bcopy(c); src ~= CTTI{tb, 0, if blk { 0 as u32 } else { o.w }, if blk { 0 as u32 } else { o.h }}; s_upt(cp, pp(src), pp(o), false); s_ecopy(cp); s_rmtb(DEV, tb); copy_done(c, fresh)
+	p := s_map(DEV, tb, !fresh); ffi::write(p, data); s_unmap(DEV, tb); cp := s_bcopy(c); src ~= CTTI{tb, 0, if blk { 0 as u32 } else { o.w }, if blk { 0 as u32 } else { o.h }}; s_upt(cp, pp(src), pp(o), false); s_ecopy(cp); if fresh { s_rmtb(DEV, tb) } copy_done(c, fresh)
 update_texture_region(t Texture, rg const Region&, data const byte[:]) bool:
 	if !need("update_texture"): return false
 	i := tslot(t)
@@ -841,11 +851,11 @@ update_texture_regions(t Texture, rgs const Region[:], data const byte[:]) bool:
 		os.push(o); at.push(off); off += n
 	c := copy_cmd(false, "update_texture")
 	if c == 0: return false
-	tb := transfer(data.len, true)
+	tb := up_transfer(data.len)
 	if tb == 0: return false
-	p := s_map(DEV, tb, false); ffi::write(p, data); s_unmap(DEV, tb); cp := s_bcopy(c)
+	p := s_map(DEV, tb, true); ffi::write(p, data); s_unmap(DEV, tb); cp := s_bcopy(c)
 	for k os.len: src ~= CTTI{tb, at[k] as u32, os[k].w, os[k].h}; s_upt(cp, pp(src), pp(os[k]), false)
-	s_ecopy(cp); s_rmtb(DEV, tb); true
+	s_ecopy(cp); true
 update_texture(t Texture, data const byte[:]) bool: update_texture(t, Region{}, data)
 download_texture(o CTReg&, out byte[:], what const byte[:]) bool:
 	c := copy_cmd(false, what)
