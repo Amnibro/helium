@@ -23,7 +23,7 @@ fn capture(ids const int[:],out edit::Ent[>..]&) bool {
 		let before=pending;
 		for a,i in edit::E {
 			if !mask[a.id] || map[a.id]>0 { continue; } let root=a.parent<0 || !mask[a.parent]; if !root && map[a.parent]==0 { continue; }
-			var e=a; let key=a.kind==edit::RULE && edit::has(a.props[..],"pose") && layout::in_set(roots[..],a.parent);
+			var e=a; if edit::has(e.props[..],"pkey") { let _a=edit::put(e,"pkey",""); let _b=edit::put(e,"pkeep",""); } let key=a.kind==edit::RULE && edit::has(a.props[..],"pose") && layout::in_set(roots[..],a.parent);
 			if root || key {
 				let owner=if root { i } else { edit::idx(a.parent) }; let w=gfx::mul(edit::world(edit::E[owner].parent),edit::local(i)); let b,ok=layout::expressed(a,-1,w);
 				if !ok { return false; } e=b; e.t=e.t-center;
@@ -81,14 +81,51 @@ fn rewrite(p const byte[:],data const edit::Ent[:],placed const edit::Ent[:]) by
 		}
 	} out
 }
-fn place(data const edit::Ent[:],source const byte[:],name const byte[:],at float3) int {
+fn linked(root int,data const edit::Ent[:],out edit::Ent[>..]&) bool {
+ out.clear();
+ for e in data {
+  let parent=if e.parent<0 {root} else {out[e.parent-1].id}; var pick= -1;
+  for m,i in edit::E { if m.parent==parent && edit::val(m.props[..],"pkey")[..]==e.name[..] { if pick>=0 || e.kind!=m.kind { return false; } pick=i; } }
+  if pick<0 { return false; } out.push(edit::E[pick]);
+ }
+ true
+}
+fn complete(root int,targets const edit::Ent[:]) bool {
+ for e in edit::E {
+  if !edit::has(e.props[..],"pkey") || e.id==root || !edit::under(e.id,root) { continue; }
+  var known=false; for t in targets { if t.id==e.id { known=true; break; } } if !known { return false; }
+ }
+ true
+}
+fn sync(root int,data const edit::Ent[:],family bool) int {
+ let index=edit::idx(root); if index<0 || !valid(data) { return -1; }
+ let source=edit::val(edit::E[index].props[..],"prefab"); if !file(source[..]) { return -1; }
+ var pending edit::Ent[>..]=[]; var copies=0;
+ for group in edit::E {
+  if group.id!=root && (!family || edit::val(group.props[..],"prefab")[..]!=source[..]) { continue; }
+  var targets edit::Ent[>..]=[]; if !linked(group.id,data,targets) || !complete(group.id,targets[..]) { return -1; }
+  for old,j in targets {
+   let keep=edit::of(old.props[..],"pkeep",0,0.0) as int; var e=data[j]; let key=e.name; e.id=old.id; e.parent=old.parent; e.name=old.name;
+   if keep & 1 > 0 { e.t=old.t; e.r=old.r; e.s=old.s; }
+   if keep & 2 > 0 { e.asset=old.asset; e.color=old.color; }
+   if keep & 4 > 0 { e.props=old.props; } else {
+    let p=rewrite(e.props[..],data,targets[..]); if p.len>480 { return -1; } e.props=p[..];
+    if !edit::put(e,"pkey",str("pkey:",key[..])[..]) || !edit::putn(e,"pkeep",keep as real,0.0) { return -1; }
+   }
+   pending.push(e);
+  }
+  copies+=1;
+ }
+ edit::begin(); for e in pending { edit::set(e); } edit::commit(); copies
+}
+fn place(data const edit::Ent[:],source const byte[:],name const byte[:],at float3,linked_ bool=false) int {
 	if !valid(data) || !file(source) || name.len==0 { return -1; }
 	let size=edit::E.len; let id=edit::NEXT; let title=edit::unique(name[..min(57,name.len)]); var root=edit::ent(edit::GROUP,title[..]); root.t=at; root.id=id;
 	if !edit::put(root,"prefab",str("prefab:",source)[..]) { return -1; }
 	edit::E.push(root); var made edit::Ent[>..]=[];
 	for old in data { var e=old; let nm=edit::unique(old.name[..]); e.name=nm[..]; e.id=id+old.id; e.parent=if old.parent<0 { id } else { id+old.parent }; edit::E.push(e); made.push(e); }
 	while edit::E.len>size { edit::E.pop(); }
-	for i in made.len { let p=rewrite(data[i].props[..],data,made[..]); if p.len>480 { return -1; } made[i].props=p[..]; }
+	for i in made.len { let p=rewrite(data[i].props[..],data,made[..]); if p.len>480 { return -1; } made[i].props=p[..]; if linked_ && !edit::put(made[i],"pkey",str("pkey:",data[i].name[..])[..]) { return -1; } }
 	edit::begin(); let _g=edit::add(root); for e in made { let _child=edit::add(e); } edit::commit(); id
 }
 ```

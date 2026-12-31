@@ -13,6 +13,7 @@ import edit.thanks;
 import edit.projects;
 import edit.hub;
 import edit.prefab;
+import proc;
 import edit.catalog;
 import edit.turntable;
 import edit.browser;
@@ -72,6 +73,7 @@ import edit.widgets;
 import edit.view;
 import edit.lang;
 import edit.play;
+import edit.playlab;
 import edit.portrait;
 import edit.story;
 import edit.kits;
@@ -100,9 +102,9 @@ fn left_() int { ui::TEXT_LEFT as int }
 fn row(c ui::Context, h real, n int) { ui::layout_row_dynamic(c, h as f32, n); }
 fn say(c ui::Context, t const byte[:]) { ui::label(c, t, left_()); }
 fn cmd(t const byte[:]) { forge::run(t, -1, "", CAM, SEL); }
-fn capture(on bool) { let m = play::mode(); LOOSE = play::free(); let _r = gfx::set_mouse_relative(on && !LOOSE && (m == "follow" || m == "first")); }
+fn capture(on bool) { let m = play::mode(); LOOSE = play::free(); let _r = gfx::set_mouse_relative(on && !playlab::OPEN && !LOOSE && (m == "follow" || m == "first")); }
 var FROZEN=false; var INSPECT=false; var SCOUT edit::Cam; var SUBJECT= -1; var SPEED=0; var FLOATING=false;
-fn toggle_play() { if desk::PAGE==desk::AUDIO { soundstage::leave(); } if desk::PAGE==desk::ROUTES { guides::leave(); } if desk::PAGE==desk::PHYSICS { lab::leave(); } mixer::settle(true); mixer::PREVIEW= -1.0; mixer::AIM= -1; modeling::stop(); rigging::stop(); rigging::RUN=false; designer::cancel(); landscape::stop(); FROZEN=false; INSPECT=false; FLOATING=false; SPEED=0; if play::ON { capture(false); play::stop(); if edit::idx(SEL) < 0 { SEL = -1; } } else { play::watch(if desk::PAGE==desk::LOGIC { SEL } else { -1 },desk::EVENT[..]); play::start(CAM, forge::DOC[..]); portrait::ANGLE=if portrait::active() {1} else {0}; capture(true); } }
+fn toggle_play() { playlab::session(play::ON); if desk::PAGE==desk::AUDIO { soundstage::leave(); } if desk::PAGE==desk::ROUTES { guides::leave(); } if desk::PAGE==desk::PHYSICS { lab::leave(); } mixer::settle(true); mixer::PREVIEW= -1.0; mixer::AIM= -1; modeling::stop(); rigging::stop(); rigging::RUN=false; designer::cancel(); landscape::stop(); FROZEN=false; INSPECT=false; FLOATING=false; SPEED=0; if play::ON { capture(false); play::stop(); if edit::idx(SEL) < 0 { SEL = -1; } } else { play::watch(if desk::PAGE==desk::LOGIC { SEL } else { -1 },desk::EVENT[..]); play::start(CAM, forge::DOC[..]); let doc=forge::DOC[..]; portrait::ANGLE=if portrait::active() && (!portrait::gala() || ends_with(doc,"Gala.forge") || ends_with(doc,"Azure.forge") || ends_with(doc,"Silk.forge")) {1} else {0}; capture(true); } }
 fn inform(t const byte[:]) { STATUS.clear(); STATUS.append(t); UNTIL = gfx::time() + 4.0; }
 fn put_new(line const byte[:], at float3 = float3 { 0.0, 0.0, 0.0 }, drop bool = false) {
 	edit::begin(); let was = SEL; let n = edit::E.len; cmd(line); let i = edit::idx(SEL);
@@ -517,7 +519,22 @@ fn details(c ui::Context) {
 	if movable(e) && ui::button_label(c, "Save as template") { cmd(str("template ", e.name[..], " ", e.name[..])[..]); }
 	if desk::PAGE==desk::LEVEL {
 		let group=edit::val(e.props[..],"prefab"); let skin=edit::val(e.props[..],"tex"); let key=if group.len>0 { group[..] } else if lang::is_file(e.asset[..]) { e.asset[..] } else { skin[..] };
-		if lang::is_file(key) || ends_with(key,".prefab") { row(c,25.0,1); studio::label(c,"",edit::leaf(key)[..],studio::SOFT); row(c,29.0,1); if studio::tool(c,"folder","Browse source") { open_browser(key); return; } }
+		if group.len>0 && prefab::file(group[..]) {
+   row(c,29.0,2);
+   for name,j in ["Refresh copy","Refresh family"] {
+    if studio::tool(c,"turn",name,false,"Read linked actors from the prefab. Undo with Ctrl + Z.") {
+     let base=proc::realpath(forge::ROOT[..]); let path=str(base[..],"/",group[..]); var data edit::Ent[>..]=[];
+     let n=if base.len>1 && proc::realpath(path[..])[..]==path[..] && ends_with(path[..],".prefab") && prefab::read(path[..],data) { prefab::sync(e.id,data[..],j>0) } else { -1 };
+     if n<0 { inform("Check the source and linked hierarchy. No changes made."); } else { forge::DIRTY=true; VISITED= -2; inform(str("Refreshed ",n," prefab copies    /    Ctrl + Z to undo")[..]); } return;
+    }
+   }
+  }
+  if edit::has(e.props[..],"pkey") {
+   row(c,25.0,1); studio::label(c,"","Keep local on refresh",studio::TEAL);
+   row(c,29.0,3); let keep=edit::of(e.props[..],"pkeep",0,0.0) as int;
+   for name,j in ["Pose","Model + tint","Properties"] { let bit=1<<j; if studio::tool(c,"",name,keep & bit > 0) { if edit::putn(e,"pkeep",(keep ^ bit) as real,0.0) { hit=true; VISITED= -2; } else { inform("No property space left"); } } }
+  }
+  if lang::is_file(key) || ends_with(key,".prefab") { row(c,25.0,1); studio::label(c,"",edit::leaf(key)[..],studio::SOFT); row(c,29.0,1); if studio::tool(c,"folder","Browse source") { open_browser(key); return; } }
 	}
 	if edit::idx(e.parent) >= 0 && ui::button_label(c, "Detach") { if layout::link([e.id],-1) { forge::DIRTY=true; } return; }
 	} else if studio::section(c,"Viewport controls",OPEN[8]) { for t in ["Right drag     Orbit","Middle drag   Pan","Wheel            Zoom","W   E   R         Move, rotate, scale","F                    Focus selection","F5                  Play or stop"] { row(c,19.0,1); studio::label(c,"",t,studio::SOFT); } }
@@ -550,7 +567,7 @@ fn place(k int,drop bool,x real,y real) {
 	let title=clean_name(file);
 	if kind==catalog::PREFAB {
 		var data edit::Ent[>..]=[]; if !prefab::read(catalog::project(file)[..],data) { inform("Invalid prefab. No changes made."); return; }
-		let root=prefab::place(data[..],file,title[..],point); if root<0 { inform("Could not insert this prefab"); return; }
+		let root=prefab::place(data[..],file,title[..],point,true); if root<0 { inform("Could not insert this prefab"); return; }
 		only(root); forge::DIRTY=true; inform(str("Added ",data.len," actors in ",title[..],"   /   Ctrl + Z to undo")[..]);
 	} else if kind==catalog::MODEL || kind==catalog::AUDIO { put_new(str(if kind==catalog::MODEL { "+ model " } else { "+ sound " },title[..]," ",file)[..],point,true); }
 }
@@ -725,10 +742,10 @@ fn bar(c ui::Context) {
 		var header=ui::style(c); header.combo.button_padding=float2 { -7.0,5.0 }; header.combo.button.padding=float2 { 7.0,9.0 }; header.combo.content_padding.x=11.0; let themed=ui::push_style(c,header);
 		if menu(c, "Add", 277.0, 480.0) { var last byte[>..] = []; for k in kits::ADD { if k.group != last[..] { last.clear(); last.append(k.group); row(c, 24.0, 1); ui::label_colored(c, k.group, left_(), ui::Color { 120, 190, 255, 255 }); row(c, 24.0, 2); } if ui::combo_item_label(c, k.name, left_()) { put_new(k.line); } } row(c, 24.0, 1); ui::label_colored(c, "People", left_(), ui::Color { 120, 190, 255, 255 }); row(c, 24.0, 2); var all byte[>..] = []; kits::casts(all); for n in split(all[..], 32) { let who = proper(n); if ui::combo_item_label(c, who[..], left_()) { put_new(str("+ person ", who[..])[..]); } } ui::combo_end(c); }
 		if mid { views(c); }
-		if menu(c, "Export", 230.0, 160.0) { row(c, 24.0, 1); if ui::combo_item_label(c, "Run in its own window", left_()) { cmd("run"); } if ui::combo_item_label(c, "Desktop game", left_()) { cmd("ship"); } if ui::combo_item_label(c, "Web page", left_()) { cmd("ship web"); } if ui::combo_item_label(c, "Write main.amni for code", left_()) { cmd("code"); } ui::combo_end(c); }
+		if menu(c, "Export", 257.0, 317.0) { row(c, 24.0, 1); if ui::combo_item_label(c,"Check scene",left_()) { var report byte[>..]=[]; let _count=forge::audit(report); let parts=split(report[..],10); for line in parts { if line.len>0 { forge::note(line); } } inform(if _count>0 && parts.len>1 { parts[1] } else { parts[0] }); } if ui::combo_item_label(c,"Play Lab     F6",left_()) { toggle_play(); open_lab(); } if ui::combo_item_label(c, "Run in its own window", left_()) { cmd("run"); } if ui::combo_item_label(c,"Desktop   /   Native max",left_()) { cmd("ship"); } if ui::combo_item_label(c,"Desktop   /   Native 60",left_()) { cmd("ship native"); } if ui::combo_item_label(c,"Desktop   /   Performance",left_()) { cmd("ship fast"); } if ui::combo_item_label(c, "Web page", left_()) { cmd("ship web"); } if ui::combo_item_label(c, "Write main.amni for code", left_()) { cmd("code"); } ui::combo_end(c); }
 		if themed { let _pop=ui::pop_style(c); }
 		if studio::tool(c,"check",if mid { "Test" } else { "" },false) { cmd("auto 60x3"); choose_page(5); REQUEST=desk::LEVEL; }
-		if studio::tool(c,"play","Play",false) { toggle_play(); }
+		if studio::tool(c,"play","Play",false,"Play   F5    /    Play Lab   F6") { toggle_play(); }
 	} ui::end(c);
 }
 fn survey_tools(c ui::Context) {
@@ -963,7 +980,8 @@ fn control_game() {
 	if INSPECT || FROZEN || FLOATING { play::IN_X=0.0; play::IN_Z=0.0; play::IN_RUN=false; play::IN_JUMP=false; }
 	capture(!INSPECT && !FROZEN && !FLOATING);
 }
-fn freeze(single bool) { FROZEN=single || !FROZEN; control_game(); if single { play::step(0.0,true); } }
+fn open_lab() { playlab::OPEN= !playlab::OPEN; playlab::LAST=0; control_game(); }
+fn freeze(single bool) { if play::HALT>=0 { play::proceed(single); FROZEN=single || play::HALT>=0; control_game(); return; } FROZEN=single || !FROZEN; control_game(); if single { play::step(0.0,true); } }
 fn inspect_game() {
 	INSPECT= !INSPECT; if INSPECT { SCOUT=forge::view_cam(CAM); SUBJECT=if edit::idx(play::ME)>=0 { play::ME } else { SEL }; if play::mode()=="first" && SUBJECT>=0 { lang::frame_on(SCOUT,SUBJECT); } }
 	control_game();
@@ -984,11 +1002,14 @@ fn game_input(over bool) {
 	let r=play_frame(); let p=gfx::mouse_pos(); play::MOUSE= !over && widgets::inside(r,p.x,p.y) || gfx::mouse_relative(); if gfx::mouse_pressed(1) && play::MOUSE || play::free()!=LOOSE { capture(true); } play::poll(r.w as int,r.h as int,float2 { r.x,r.y });
 }
 fn advance(dt real) {
+ if play::ON && playlab::OPEN { playlab::begin(); }
  if creator::active { return; }
 	if workbench::PAGE>=0 || quick::OPEN || hub::OPEN || reel::BUSY { return; }
 	if vault::OPEN && turntable::SPIN { turntable::PAN+=dt*0.87; turntable::DIRTY=true; }
 	if !play::ON { FROZEN=false; INSPECT=false; FLOATING=false; SPEED=0; editview::tick(dt); desk::advance(dt); if desk::PAGE==desk::AUDIO { soundstage::advance(CAM,dt); } if desk::PAGE==desk::ROUTES { routes::advance(dt); } if desk::PAGE==desk::PHYSICS { kinetics::advance(dt); } if desk::PAGE==desk::SEQUENCE && reel::DIRECT { director::advance(dt); } if desk::PAGE==desk::LIGHTING { mixer::cycle(dt); } if desk::PAGE==desk::RIG { rigging::advance(dt); } }
 	else if !play::HELD && !FROZEN { play::step(if SPEED==1 { dt*0.5 } else if SPEED==2 { dt*0.25 } else { dt }); }
+ if play::ON && play::HALT>=0 && !FROZEN { FROZEN=true; playlab::OPEN=true; playlab::PAGE=1; control_game(); }
+ if play::ON && playlab::OPEN { playlab::logic(); }
 }
 fn play_frame() widgets::Rect { designer::device(W,H,if play::ON && !INSPECT && desk::PAGE==desk::HUD { designer::DEVICE } else { 0 }) }
 fn transport(c ui::Context,side bool) {
@@ -1021,7 +1042,13 @@ fn bindings(c ui::Context,r widgets::Rect) {
 fn monitor(c ui::Context) {
 	studio::TIP.clear(); studio::LOCK=false;
 	let r=play_frame();
-	if r.x>=255.0 && !play::HELD && H>391 {
+	if playlab::OPEN && !play::HELD {
+  let width=min(397,W-27); let x=if playlab::SIDE { W-width-13 } else { 13 };
+  if dock(c,"Play Lab",x,13,width,min(479,H-101),true) {
+   let command=playlab::panel(c,FROZEN); if command>0 { freeze(command==1); } if !playlab::OPEN { control_game(); }
+  } ui::end(c);
+ }
+ if !playlab::OPEN && r.x>=255.0 && !play::HELD && H>391 {
 		let width=min(313,r.x as int-31); let margin=(r.x as int-width)/2;
 		if dock(c,"Device",margin,23,width,339,false) {
 			row(c,33.0,1); studio::label(c,"frame",str(designer::DEVICES[designer::DEVICE],"     ",r.w as int," x ",r.h as int)[..],studio::BLUE);
@@ -1034,7 +1061,7 @@ fn monitor(c ui::Context) {
 	}
 	if !FROZEN && !INSPECT && !FLOATING && !play::HELD && widgets::cursor() { return; }
 	if gfx::mouse_relative() {
-		if dock(c,"Game keys",W-353,H-43,343,33,false) { row(c,21.0,1); studio::label(c,"",if projects::TRIAL { "Esc   Library      F7   Pause      Shift + F1   Cursor" } else { "F7   Pause      F8   Inspect      Shift + F1   Cursor" },studio::SOFT); } ui::end(c); return;
+		if dock(c,"Game keys",W-353,H-43,343,33,false) { row(c,21.0,1); studio::label(c,"",if projects::TRIAL { "Esc   Library      F7   Pause      Shift + F1   Cursor" } else { "F6   Lab     F7   Pause     F8   Inspect     Shift + F1" },studio::SOFT); } ui::end(c); return;
 	}
 	let busy=play::HELD; let wide=if busy { 301 } else { min(W-20,775) };
 	if dock(c,"Playing",(W-wide)/2,H-71,wide,51,false) {
@@ -1817,7 +1844,7 @@ fn handle_input(c ui::Context,dx int,dy int) {
 	if CARRY >= 0 { if gfx::key_pressed("Escape") || play::ON { CARRY = -1; FROM_BROWSER=false; } else if !gfx::mouse_down(1) { let k = CARRY; CARRY = -1; if !over && !STORY && mx >= 0.0 && mx < VW as real && my >= 0.0 && my < VH as real { let old=edit::steps(); place(k,true,mx,my); if FROM_BROWSER && edit::steps()>old { let _recent=catalog::remember(k,false); } } else if !FROM_BROWSER && ui::input_is_mouse_hovering_rect(c,TILE) { place(k,false,0.0,0.0); } FROM_BROWSER=false; } return; }
 	if level() && ctrl && gfx::key_pressed("J") && !gfx::mouse_down(1) && edit::TX==0 { matrix_toggle(); return; }
 	if !play::ON && !TYPING && !EDITING { if gfx::key_pressed("F11") { FOCUS = !FOCUS; } if ctrl && gfx::key_pressed("Space") { let closed=finder::PANELS[desk::LEVEL].hidden&4>0; if closed { finder::PANELS[desk::LEVEL].hidden&= ~4; quick::save(); } FOCUS=false; if desk::PAGE!=desk::LEVEL { REQUEST=desk::LEVEL; COLLAPSE=false; } else { COLLAPSE= !closed && !COLLAPSE; } } }
-	if MODE == SHAPE && (edit::idx(SEL) < 0 || !people::is(edit::E[edit::idx(SEL)])) { MODE = MOVE; } if gfx::key_pressed("F5") { toggle_play(); return; }
+	if MODE == SHAPE && (edit::idx(SEL) < 0 || !people::is(edit::E[edit::idx(SEL)])) { MODE = MOVE; } if gfx::key_pressed("F6") && !play::HELD && !EDITING && !TYPING { if !play::ON { toggle_play(); } open_lab(); return; } if gfx::key_pressed("F5") { toggle_play(); return; }
 	if play::ON { game_input(over); return; }
 	if desk::PAGE==desk::AUDIO && AXIS<0 {
 		MODE=MOVE;
@@ -2264,10 +2291,10 @@ fn compose(c ui::Context, target gfx::Texture, live bool) {
 	if !play::ON && desk::PAGE==desk::VFX && !plumes::PAGE { plumes::enter(true); } arrange(); panels(c); let playing = play::ON; if !playing && desk::PAGE==desk::LOGIC { ui::render(c,target); guide(target); return; } let designing= !playing && desk::PAGE==desk::HUD; let view=play_frame(); let framed=playing && (view.w as int!=W || view.h as int!=H); let w_=if playing { view.w as int } else if designing { designer::FRAME.area.w as int } else { max(1,W-LEFT-RIGHT) }; let h_=if playing { view.h as int } else if designing { designer::FRAME.area.h as int } else { max(1,H-TOP-LOW) };
 	let framing= !playing && desk::PAGE==desk::SEQUENCE && reel::OPEN; var w,h=ports::dimensions(w_,h_,level());
 	if framing { let a,b=reel::fit(w_,h_); w=a; h=b; desk::PREVIEW=true; }
-	stage(w,h,!playing || framed); if framing && reel::DIRECT { storyboard(); }
+	let prof=playing && playlab::OPEN && !play::HELD; let mark_time=if prof { clock_ns() } else { 0 }; stage(w,h,!playing || framed); if framing && reel::DIRECT { storyboard(); }
 	if !playing && desk::PAGE==desk::LIGHTING { lighting::audition(true); } if !playing && desk::PAGE==desk::MODEL { modeling::bind(CAM); } var cam = forge::view_cam(CAM); if playing && INSPECT { SCOUT.w=cam.w; SCOUT.h=cam.h; cam=SCOUT; } if !playing { takes::DISPLAY=if desk::PAGE==desk::SEQUENCE && desk::PREVIEW { desk::NOW } else { -1.0 }; if takes::DISPLAY>=0.0 { sample_camera(cam,desk::NOW); if reel::DIRECT && director::ready() { cam=director::framing(cam); if director::REHEARSE { takes::DISPLAY=desk::NOW+director::LENGTH*director::PHASE; } } } else if PREV_SHOT>=0.0 { PREV_SHOT= -1.0; editview::camera_cut(); } } editview::camera(cam); let original=editview::SELF; if playing && INSPECT { editview::SELF= -1; } if !playing && desk::PAGE==desk::PHYSICS { kinetics::bind(); } if !playing && desk::PAGE==desk::ROUTES { routes::bind(); } editview::sync(if !playing && desk::PAGE==desk::MODEL && modeling::SOLO { SEL } else if !playing && desk::PAGE==desk::RIG && rigging::SOLO { SEL } else if !playing && desk::PAGE==desk::TERRAIN && landscape::SOLO { landscape::TARGET } else if !playing && desk::PAGE==desk::MATERIAL && foundry::SOLO { SEL } else { -1 },if !playing && desk::PAGE==desk::LIGHTING { mixer::PREVIEW } else { -1.0 }); editview::SELF=original; if framing && reel::GLASS && reel::DIRECT && glass::pulling() { editview::set_lens(optics::resolved(glass::DRAFT,cam,desk::NOW)); } else if framing && glass::ready() { glass::audition(cam); } if !playing && desk::PAGE==desk::ROUTES { routes::restore(); } if !playing && desk::PAGE==desk::PHYSICS { kinetics::restore(); } if !playing && desk::PAGE==desk::LIGHTING { lighting::audition(false); } if !playing && desk::PAGE==desk::RIG { rigging::bind(CAM); cam=CAM; editview::camera(cam); } if shaping() && !playing { people::hold(editview::ROW[SEL],people::body_of(SEL),CAM.eye); }
 	if level() { viewports(c,target,live); } else {
-	let scene = if playing && !framed { target } else { STAGE }; let keep=s3d::items.len; duplicates(); if playing && !INSPECT { if gfx::key_pressed("F4") { portrait::next(); } if portrait::ANGLE>0 { portrait::cast_camera(cam); } portrait::render(scene); } else { s3d::render(scene); } while s3d::items.len>keep { s3d::items.pop(); } if playing && INSPECT { var vs TextVtx[>..]=[]; mark(cam,vs,SUBJECT); if vs.len>0 { sdf_draw(scene,w,h,vs); } } else if playing || SHOW_HUD || designing { play::hud(scene,cam,designing,float2 { view.x,view.y }); }
+	let scene = if playing && !framed { target } else { STAGE }; let keep=s3d::items.len; duplicates(); if playing && !INSPECT { if gfx::key_pressed("F4") { portrait::next(); } if portrait::ANGLE>0 { portrait::cast_camera(cam); } portrait::render(scene); } else { s3d::render(scene); } while s3d::items.len>keep { s3d::items.pop(); } if playing && INSPECT { var vs TextVtx[>..]=[]; mark(cam,vs,SUBJECT); if vs.len>0 { sdf_draw(scene,w,h,vs); } } else if playing || SHOW_HUD || designing { play::hud(scene,cam,designing,float2 { view.x,view.y }); } if prof { playlab::end(mark_time); }
 	if framing { if glass::ready() { studio_light(scene,live,true); } matte(target,screen_x(),screen_y(),w,h,false); if reel::DIRECT && reel::GLASS { glass::overlay(target,cam,W,H,screen_x() as f32,screen_y() as f32); } } else if framed { screen_view(target,scene,cam); } else if !playing { if designing { screen_view(target,scene,cam); } else if STORY { story_map(target); } else { if takes::DISPLAY<0.0 && (desk::PAGE==desk::TERRAIN || desk::PAGE==desk::GROVE) { ground_overlay(scene); } else if desk::PAGE==desk::AUDIO { sound_view(scene); } else if desk::PAGE==desk::ROUTES { route_view(scene); } else if desk::PAGE==desk::PHYSICS { physics_view(scene); } else if desk::PAGE==desk::LIGHTING { studio_light(scene,live); } else if desk::PAGE==desk::MODEL { if modeling::LIVE { draw_model(scene,modeling::VIEW); } else { draw_model(scene,modeling::MESH); } } else if desk::PAGE==desk::RIG { draw_rig(scene); } else if takes::DISPLAY<0.0 && desk::PAGE!=desk::MATERIAL && desk::PAGE==desk::VFX && effects::MOVE { let mp=gfx::mouse_pos(); draw_gizmo(scene,hover_axis((mp.x-LEFT as f32) as real,(mp.y-TOP as f32) as real)); } else if takes::DISPLAY<0.0 && desk::PAGE!=desk::MATERIAL && desk::PAGE!=desk::VFX { adorn(scene,live,0,0); } composite(target,STAGE,LEFT as f32,TOP as f32,w as f32,h as f32,-1); } }
 	}
 	if !playing { record_save(); } ui::render(c,target); if !playing { guide(target); }

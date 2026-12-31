@@ -1,0 +1,141 @@
+use std
+into playlab.amni
+```amni
+namespace playlab;
+import std;
+import math;
+import os;
+import gfx;
+import gfx.scene3d;
+import gfx.linalg;
+import ui;
+import net.snap;
+import edit.scene;
+import edit.studio;
+import edit.lang;
+import edit.desk;
+import edit.pins;
+import edit.portrait;
+import edit.view;
+import edit.play;
+let SIZE=257;
+let BUDGET=1000.0/60.0;
+struct Sample { tick int, frame real, logic real, draw real, wait real, actors int, batches int, packets int, drift real }
+struct Packet { due int, bytes byte[>..]=[] }
+var HISTORY Sample[SIZE]; var N=0; var CUR= -1; var PAUSED=false; var OPEN=false; var PAGE=0; var SYNC=false; var SIDE=true;
+var LAST=0; var LOGIC=0; var PENDING Sample; var HAVE=false; var TURN=0.0; var STRANDS=3; var NOTICE byte[>..]=[];
+var TX= -1; var RX= -1; var SERIAL=0; var ACK= -1; var PREV= -1; var DELAY=3; var LOSS=0; var SENT=0; var LOST=0; var BYTES=0; var ERROR=0.0;
+var INBOX Packet[>..]=[]; var ROW i32[>..]=[];
+fn clear_link() { ACK= -1; PREV= -1; SENT=0; LOST=0; BYTES=0; ERROR=0.0; INBOX.clear(); }
+fn reset() { N=0; CUR= -1; PAUSED=false; LAST=0; LOGIC=0; HAVE=false; NOTICE.clear(); clear_link(); }
+fn link(tick int,pos float3) {
+ if tick==PREV { return; }
+ if tick<PREV { clear_link(); }
+ PREV=tick;
+ if TX<0 { TX=net::store_new(3,1); RX=net::store_new(3,1); }
+ SERIAL+=1; SENT+=1; net::set(TX,1,[net::quant(pos.x),net::quant(pos.y),net::quant(pos.z)]); net::commit(TX,SERIAL);
+ var pkt=Packet { due:tick+DELAY }; let ok=net::encode(TX,SERIAL,ACK,pkt.bytes);
+ if !ok || LOSS>0 && SENT%LOSS==0 { LOST+=1; } else { BYTES+=pkt.bytes.len; INBOX.push(copy(pkt)); }
+ while INBOX.len>0 && INBOX[0].due<=tick {
+  let seq=net::decode(RX,INBOX[0].bytes[..]); if seq>=0 { ACK=seq; } else { LOST+=1; }
+  for i in 1..INBOX.len { INBOX[i-1]=copy(INBOX[i]); } INBOX.pop();
+ }
+ if ACK>=0 && net::get(RX,ACK,1,ROW) { ERROR=play::mag(pos-float3 {net::dequant(ROW[0]),net::dequant(ROW[1]),net::dequant(ROW[2])}); }
+}
+fn begin() {
+ let now=clock_ns();
+ if LAST>0 && HAVE && !PAUSED { PENDING.frame=(now-LAST) as real*1.0e-6; HISTORY[N%SIZE]=PENDING; N+=1; }
+ HAVE=false; LAST=now;
+}
+fn logic() { LOGIC=clock_ns()-LAST; }
+fn end(draw int) {
+ let submitted=clock_ns(); if SYNC { let _ok=gfx::finish(); }
+ let waited=if SYNC { clock_ns()-submitted } else {0};
+ if PAUSED || LAST==0 { LAST=0; return; }
+ if play::ME>=0 { link(play::TICK,play::MV.pos); }
+ HAVE=true; PENDING=Sample { play::TICK,0.0,LOGIC as real*1.0e-6,(submitted-draw) as real*1.0e-6,waited as real*1.0e-6,play::ACTS.len,s3d::batch.len,BYTES,ERROR };
+}
+fn export_trace(base const byte[:]) bool {
+ if N==0 || base.len==0 { return false; }
+ var out=str("tick,frame_ms,update_ms,scene_cpu_ms,fence_wait_ms,actors,batches,snapshot_bytes,replica_error_m\n");
+ for k in max(0,N-SIZE)..N { let s=HISTORY[k%SIZE]; out.append(str(s.tick,",",s.frame,",",s.logic,",",s.draw,",",s.wait,",",s.actors,",",s.batches,",",s.packets,",",s.drift,"\n")); }
+ for j in 1000 { let path=str(base,"/Trace-",j+1,".csv"); if file_mtime(path[..])<0 { if !write_file(path[..],out[..]) { return false; } NOTICE=str("Saved Trace-",j+1,".csv"); return true; } }
+ false
+}
+fn pair(c ui::Context,a const byte[:],b const byte[:],col int=studio::TEXT) { studio::layout(c,23.0,[137,0]); studio::label(c,"",a,studio::SOFT); studio::label(c,"",b,col); }
+fn ms(v real) byte[>..] { var s byte[>..]=[]; edit::short(s,round(v*100.0)*0.01); s.append(" ms"); s }
+fn chart(c ui::Context) {
+ var over=0; let count=min(SIZE,N); let start=N-count; var times real[SIZE];
+ for k in start..N { let t=HISTORY[k%SIZE].frame; if t>BUDGET { over+=1; } var j=k-start; while j>0 && times[j-1]>t { times[j]=times[j-1]; j-=1; } times[j]=t; }
+ desk::row(c,117.0,1); let state,r=ui::widget(c); if state==0 { return; }
+ studio::solid(c,r,5.0,0x101720); let base=r.y+r.h-9.0; let columns=max(37,count); let w=(r.w-18.0)/columns as f32;
+ let y=base-37.0; studio::solid(c,studio::box(r.x+9.0,y,r.w-18.0,1.0),0.0,studio::SOFT);
+ if count>0 && state==1 && gfx::mouse_down(1) && !gfx::mouse_relative() { PAUSED=true; CUR=clamp(N-columns+((gfx::mouse_pos().x-r.x-9.0)/w) as int,start,N-1); }
+ for k in start..N {
+  let s=HISTORY[k%SIZE]; let x=r.x+9.0+(columns-N+k) as f32*w; let height=clamp((s.frame/BUDGET) as f32*37.0,1.0,79.0);
+  studio::solid(c,studio::box(x,base-height,max(w,1.0),height),0.0,if k==CUR {studio::TEXT} else if s.frame>BUDGET {studio::AMBER} else {studio::TEAL});
+ }
+ studio::text(c,studio::box(r.x,r.y+3.0,r.w,21.0),9.0,str("60 Hz    /    ",over," over budget    /    ",count," frames")[..],studio::SOFT,13.0);
+ if count>0 { pair(c,"P95   /   Peak",str(ms(times[(count*95-1)/100])[..],"    /    ",ms(times[count-1])[..])[..]); }
+}
+fn stats(c ui::Context) {
+ let slot=if CUR<0 {max(0,N-1)} else {CUR}; let s=if N>0 { HISTORY[slot%SIZE] } else {default<Sample>()};
+ chart(c); pair(c,"Frame interval",str(ms(s.frame)[..],"   /   tick ",s.tick)[..],if s.frame>BUDGET { studio::AMBER } else { studio::TEAL });
+ pair(c,"Update CPU",ms(s.logic)[..]); pair(c,"Scene CPU",ms(s.draw)[..]); let waited=ms(s.wait); pair(c,"GPU fence wait",if SYNC { waited[..] } else { "Off" });
+ pair(c,"Scene load",str(s.actors," actors    ",s.batches," batches")[..]);
+ desk::row(c,31.0,3);
+ if studio::tool(c,"",if PAUSED { "Live" } else { "Hold" },PAUSED) { PAUSED= !PAUSED; CUR= -1; LAST=0; }
+ if studio::tool(c,"","Fence",SYNC,"Wait for GPU completion after rendering. This changes performance.") { SYNC= !SYNC; reset(); }
+ if studio::tool(c,"","Save CSV") && !export_trace(edit::folder(play::DOC[..])[..]) { NOTICE=str("No samples or folder is read-only"); }
+ desk::row(c,23.0,1); studio::label(c,"",if NOTICE.len>0 { NOTICE[..] } else if SYNC { "Fence waits affect frame times" } else { "Drag on the graph to inspect a frame" },studio::SOFT);
+}
+fn replica(c ui::Context) {
+ pair(c,"Connection","Local snapshot replay",studio::TEAL);
+ desk::row(c,29.0,4); for n in [0,3,7,13] { if studio::tool(c,"",str(round(n as real*BUDGET) as int," ms")[..],DELAY==n) { DELAY=n; clear_link(); } }
+ desk::row(c,29.0,3); for n,j in [0,10,4] { if studio::tool(c,"",["No loss","10% drop","25% drop"][j],LOSS==n) { LOSS=n; clear_link(); } }
+ pair(c,"Samples",str(SENT," sent     ",LOST," lost")[..]); pair(c,"Received",str(max(0,SENT-LOST-INBOX.len)," frames")[..]);
+ pair(c,"Payload",str(BYTES," bytes")[..]); let delta=str(round(ERROR*1000.0) as int," mm"); pair(c,"Position error",if ACK<0 { "Waiting for player" } else { delta[..] },studio::AMBER);
+ desk::row(c,57.0,1); ui::label_wrap(c,"The local replica receives player positions with the selected delay and packet loss. No network connection is opened.");
+}
+fn session(ending bool) {
+ reset(); OPEN=false;
+ if ending { portrait::TURN=TURN; portrait::STRANDS=STRANDS; } else { TURN=portrait::TURN; STRANDS=portrait::STRANDS; }
+}
+fn stage(c ui::Context) {
+ var chase=0; var search=0;
+ for a in play::ACTS { if a.pursuit==1 { chase+=1; } if a.pursuit==2 { search+=1; } }
+ pair(c,"Guards",str(chase," tracking    ",search," searching")[..]);
+ pair(c,"Draw distance",str(editview::CULLED," skipped")[..]);
+ pair(c,"Player",if edit::idx(play::ME)>=0 { edit::E[edit::idx(play::ME)].name[..] } else {"No player"});
+ if play::ME<0 { return; }
+ desk::row(c,27.0,1); studio::label(c,"","Follow camera",studio::TEAL);
+ let gala=portrait::gala(); let face=if gala {2} else {1};
+ desk::row(c,31.0,4); for v,j in ["Game","Face","Stride","Profile"] {
+  let angle=if j==1 {face} else if j==2 {3-face} else {j};
+  if studio::tool(c,"",if !gala && j==3 {"Feet"} else {v},portrait::ANGLE==angle) { portrait::ANGLE=angle; editview::camera_cut(); }
+ }
+ if portrait::ANGLE==face {
+  desk::row(c,31.0,3); for v,j in ["Left","Front","Right"] { let t=(j-1) as real*0.71; if studio::tool(c,"",v,portrait::TURN==t) { portrait::TURN=t; editview::camera_cut(); } }
+ }
+ desk::row(c,31.0,2); for v,j in ["Base hair","Fine strands"] { if studio::tool(c,"",v,(portrait::STRANDS>0)==(j>0)) { portrait::STRANDS=if j>0 { max(1,STRANDS) } else {0}; editview::camera_cut(); } }
+ desk::row(c,55.0,1); ui::label_wrap(c,"Portrait views follow supported character rigs. Strand controls preview the Muse groom during this session.");
+}
+fn panel(c ui::Context,paused bool) int {
+ studio::layout(c,33.0,[0,77,39,37]); studio::label(c,"graph","Play Lab",studio::TEAL); studio::label(c,"",if paused {"Paused"} else {"Live"},if paused {studio::AMBER} else {studio::TEAL});
+ if studio::tool(c,if SIDE {"left"} else {"right"},"") { SIDE= !SIDE; }
+ if studio::tool(c,"","X") { OPEN=false; return 0; }
+ desk::row(c,31.0,4); for v,i in ["Frames","Logic","Network","Scene"] { if studio::tool(c,"",v,PAGE==i) { PAGE=i; } }
+ if PAGE==0 { stats(c); } else if PAGE==2 { replica(c); } else if PAGE==3 { stage(c); } else {
+  if play::HALT>=0 {
+   let g .= play::PROGRAMS[play::HALT].g; let n=g.nodes[play::HALT_AT]; let i=edit::idx(g.id);
+   pair(c,"Breakpoint",if i>=0 { edit::E[i].name[..] } else {"Removed"},studio::AMBER);
+   pair(c,g.key[..],str("#",play::HALT_AT,"    ",pins::LABEL[n.kind])[..],studio::TEAL);
+   if n.arg.len>0 { pair(c,"Argument",n.arg[..]); }
+   desk::row(c,33.0,2); if studio::tool(c,"step","Next node") { return 1; } if studio::tool(c,"play","Continue") { return 2; }
+  } else { pair(c,"Event",if play::WATCH>=0 {play::SIGNAL[..]} else {"Select in Logic"}); pair(c,"Triggers",str(play::FIRED)[..]); }
+  desk::row(c,25.0,1); studio::label(c,"","Variables",studio::TEAL);
+  for v in lang::VARS { var t byte[>..]=[]; edit::short(t,v.v); pair(c,v.name[..],t[..]); }
+ }
+ 0
+}
+```

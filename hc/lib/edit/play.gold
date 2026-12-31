@@ -28,7 +28,7 @@ import edit.lang;
 import edit.story;
 import edit.widgets;
 struct Base { id int, props byte[..480], color float3 }
-struct Act { id int, key uint, live bool, dyn bool, body physics::Body, t0 float3, r0 linalg::Quat, born real, next real, was bool, crowd int, leg int, wait real, at float3, shot real, immersed bool=false }
+struct Act { id int, key uint, live bool, dyn bool, body physics::Body, t0 float3, r0 linalg::Quat, born real, next real, was bool, crowd int, leg int, wait real, at float3, shot real, immersed bool=false, pursuit int=0, last_seen float3=float3 {0.0,0.0,0.0}, forget real=0.0 }
 struct Pair { a int, b int, seen int }
 struct Later { at real, me int, it int, t byte[..480], pass int, index int, program int= -1 }
 struct Program { g pins::Graph, used bool[>..]=[] }
@@ -44,10 +44,24 @@ fn value(g const pins::Graph&,i int,pass int,seen bool[>..]&,vals real[>..]&) re
 	}
 	seen[i]=true; vals[i]=x; visit(pass,i,x,false); x
 }
-fn execute(program int,other int,pass int,start int) {
+var BREAK_ID= -1; var BREAK_NODE= -1; var BREAK_HASH uint=0; var BREAK_KEY byte[..64]="";
+var HALT= -1; var HALT_AT= -1; var HALT_PASS=0; var HALT_OTHER= -1;
+fn marked(g const pins::Graph&,node int) bool { BREAK_ID==g.id && BREAK_NODE==node && BREAK_KEY[..]==g.key[..] && BREAK_HASH==signature(g) }
+fn breakpoint(g const pins::Graph&,node int) {
+ if node<0 || node>=g.nodes.len || g.nodes[node].kind>=pins::READ || marked(g,node) { BREAK_ID= -1; BREAK_NODE= -1; return; }
+ BREAK_ID=g.id; BREAK_KEY=g.key; BREAK_HASH=signature(g); BREAK_NODE=node;
+}
+fn proceed(one bool) {
+ if HALT<0 { return; }
+ let p=HALT; HALT= -1; execute(p,HALT_OTHER,HALT_PASS,HALT_AT,true,one);
+}
+fn execute(program int,other int,pass int,start int,resuming bool=false,one bool=false) {
 	if DEPTH>32 { log("actions loop"); return; }
 	DEPTH+=1; let id=PROGRAMS[program].g.id; let count=PROGRAMS[program].g.nodes.len; var i=start; var seen bool[>..]=[]; var vals real[>..]=[];
-	while i>=0 {
+ var skip=resuming;
+ while i>=0 {
+  if !skip && HALT<0 && pass>0 && (one || marked(PROGRAMS[program].g,i)) { HALT=program; HALT_AT=i; HALT_OTHER=other; HALT_PASS=pass; break; }
+  skip=false;
 		let n=PROGRAMS[program].g.nodes[i]; let k=n.kind; var x=n.u; var next=n.next; var alt=false; lang::ME=id; lang::IT=other;
 		if n.a>=0 { seen.clear(); seen.resize(count,false); vals.resize(count,0.0); x=value(PROGRAMS[program].g,n.a,pass,seen,vals); }
 		if k==pins::BRANCH { alt=if n.a>=0 { x==0.0 } else { !lang::holds(n.arg[..]) }; if alt { next=n.alt; } x=if alt { 0.0 } else { 1.0 }; }
@@ -180,7 +194,7 @@ fn open_study() bool { if ON { return false; } close_study(); STUDY=true; open_w
 fn start(cam edit::Cam, doc const byte[:]) {
 	if ON { return; } acoustics::close(); close_study(); edit::OMIT.clear(); NOW.clear(); KEEP.clear(); lang::BAG.clear(); lang::VARS.clear(); DOC.clear(); DOC.append(doc); edit::shelve(KEPT); CAM = cam; ON = true; begin();
 }
-fn begin() { wake::clear();
+fn begin() { HALT= -1; wake::clear();
 	plumes::enter(false); plumes::clear(); joints::game(true); motor::game(true); takes::start(); travel::play(true);
 	lang::VARS.clear(); lang::VARS.append(KEEP[..]); TALK = -1; WITH = -1; NEXT_TO = -1; END.clear(); GOTO.clear(); BASES.clear(); lang::SEES.clear(); lang::SEED = 7919; T = 0.0; ACC = 0.0; TICK = 0; RATE = 1.0; OVER = false; WON=false; ACTS.clear(); PAIRS.clear(); QUEUE.clear(); PROGRAMS.clear(); LOG.clear(); DROPPED=0; SAYS.clear(); ME = -1; lang::PC = -1; CAM_ID = -1; PITCH = 0.3; AIM = -1; SPAWNED = 0; EYE = CAM.eye; editview::SPEED.clear(); editview::HOUR = 12.0; for e in edit::E { if e.kind == edit::WORLD { editview::HOUR = edit::of(e.props[..], "hour", 0, 12.0); editview::lens(e.props[..]); for key in ["keep", "vars"] { var t = edit::val(e.props[..], key); for p in split(t[..], ',') { let q = find(p, "="); if q < 1 { continue; } var x = edit::num(p[q + 1..], 0.0); if key == "vars" { if !RESUME { lang::put(p[..q], x); } } else if !kept(lang::VARS[..], p[..q]) { for v in lang::BAG { if v.name[..] == p[..q] { x = v.v; } } lang::put(p[..q], x); } } } } }
 	open_world(); editview::STILL = false; editview::sync(); editview::STILL = true;
@@ -188,7 +202,7 @@ fn begin() { wake::clear();
 	build_nav(); adopt(); var firsts byte[..64][>..] = []; for e in edit::E { if e.kind == edit::QUEST && !story::later(e.name[..]) { firsts.push(e.name); } } for n in firsts { goal(n[..], false); } if mode() == "first" { PITCH = 0.0; } for e in edit::E { if e.kind == edit::CAMERA && !takes::bookmark(e) && edit::has(e.props[..], "view") && CAM_ID < 0 { CAM_ID = e.id; } } camera(1.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } pulses();
 }
 fn wipe() { wake::clear(); takes::release(CAM); takes::finish(); acoustics::close(); physics::destroy(W); ACTS.clear(); }
-fn stop() { if !ON { return; } wipe(); plumes::clear(); joints::game(false); motor::game(false); travel::play(false); ON = false; editview::STILL = false; HELD = false; edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
+fn stop() { HALT= -1; if !ON { return; } wipe(); plumes::clear(); joints::game(false); motor::game(false); travel::play(false); ON = false; editview::STILL = false; HELD = false; edit::unshelve(KEPT); editview::HOUR = -1.0; editview::AIR = -1; editview::SPEED.clear(); lang::VARS.clear(); lang::ME = -1; lang::IT = -1; lang::PC = -1; }
 fn kept(all const lang::Var[:], name const byte[:]) bool { for v in all { if v.name[..] == name { return true; } } false }
 fn passing(n const byte[:]) bool { n == "time" || n == "win" || n == "lose" || n == "speed" }
 fn again(file const byte[:]) {
@@ -312,15 +326,21 @@ fn escort(i int,dt real) {
 	let angle=if speed>0.25 { atan2(shift.x as real,-shift.z as real) } else { TURN };
 	settle(i,linalg::compose(float3 { at.x,at.y-lo.y*e.s.y,at.z },linalg::qslerp(e.r,facing(i,angle),min(1.0,dt*11.0) as f32),e.s)); speed_of(e.id,speed);
 }
+fn track_target(a Act&,foot float3,target float3,radius real,memory real,now real) float3,bool {
+ let d=mag(float3 {target.x-foot.x,0.0,target.z-foot.z});
+ if d<radius { a.pursuit=1; a.last_seen=target; a.forget=now+max(0.0,memory); return target,d>0.7; }
+ if a.pursuit>0 && now<a.forget { a.pursuit=2; return a.last_seen,mag(float3 {a.last_seen.x-foot.x,0.0,a.last_seen.z-foot.z})>0.4; }
+ a.pursuit=0; return foot,false;
+}
 fn walkers(dt real,preview bool=false) {
 	for k in ACTS.len {
 		let i = edit::idx(ACTS[k].id); if i < 0 { continue; } let p = props(i); if !preview && ME>=0 && ACTS[k].id!=ME && edit::E[i].kind==edit::MODEL && edit::has(p,"wing") && edit::E[i].parent<0 { escort(i,dt); continue; } let ch = edit::has(p, "chase"); let pa = edit::has(p, "patrol"); let wa = edit::has(p, "wander"); let fl = edit::has(p, "flee"); if !walks(p) || preview && !routing::agent(edit::E[i]) { continue; }
 		let m = edit::world(ACTS[k].id); let lo, _hi = edit::box(i); let foot = float3 { m.c3.x, m.c3.y + lo.y * edit::E[i].s.y, m.c3.z }; let speed = pace(i);
 		if !NAV && pa && nav::tri_in.len>0 { continue; } let fresh=NAV && ACTS[k].crowd<0; if fresh { ACTS[k].crowd = crowd::add(foot,nav::radius,speed as f32); ACTS[k].leg = -1; }
-		var goal = foot; var go = false; if !preview && (TALK >= 0 || OVER) { if ACTS[k].id == WITH && edit::idx(ME) >= 0 { let q = edit::world(ME); let e = edit::E[i]; settle(i, linalg::compose(float3 { m.c3.x, m.c3.y, m.c3.z }, linalg::qslerp(e.r, facing(i, atan2((q.c3.x - m.c3.x) as real, -(q.c3.z - m.c3.z) as real)), min(dt * 7.0, 1.0) as f32), e.s)); } if NAV { crowd::set_goal(ACTS[k].crowd, foot); } speed_of(ACTS[k].id, 0.0); continue; } if ch { var n = edit::val(p, "chase"); var o = part(n[..], 0); let g = if o.len == 0 { edit::idx(ME) } else { lang::who(o[..]) }; if g >= 0 { let q = edit::world(edit::E[g].id); let see = edit::of(p, "chase", 2, 1.0e9); let d = float3 { q.c3.x - foot.x, 0.0, q.c3.z - foot.z }; if mag(d) < see { goal = float3 { q.c3.x, q.c3.y, q.c3.z }; go = mag(d) > 0.7; } } }
+		var goal = foot; var go = false; if !preview && (TALK >= 0 || OVER) { if ACTS[k].id == WITH && edit::idx(ME) >= 0 { let q = edit::world(ME); let e = edit::E[i]; settle(i, linalg::compose(float3 { m.c3.x, m.c3.y, m.c3.z }, linalg::qslerp(e.r, facing(i, atan2((q.c3.x - m.c3.x) as real, -(q.c3.z - m.c3.z) as real)), min(dt * 7.0, 1.0) as f32), e.s)); } if NAV { crowd::set_goal(ACTS[k].crowd, foot); } speed_of(ACTS[k].id, 0.0); continue; } if ch { var n = edit::val(p, "chase"); var o = part(n[..], 0); let g = if o.len == 0 { edit::idx(ME) } else { lang::who(o[..]) }; if g >= 0 { let q = edit::world(edit::E[g].id); let see = edit::of(p, "chase", 2, 1.0e9); let aim,moving=track_target(ACTS[k],foot,float3 {q.c3.x,q.c3.y,q.c3.z},see,edit::of(p,"remember",0,0.0),T); goal=aim; go=moving; } else { ACTS[k].pursuit=0; } }
 		if !go && fl { var n = edit::val(p, "flee"); var o = part(n[..], 0); let g = if o.len == 0 { edit::idx(ME) } else { lang::who(o[..]) }; if g >= 0 { let q = edit::world(edit::E[g].id); let d = float3 { foot.x - q.c3.x, 0.0, foot.z - q.c3.z }; let l = max(mag(d), 0.1); if l < edit::of(p, "flee", 2, 7.0) { goal = foot + d * (4.0 / l) as f32; go = true; } } }
-		if !go && pa { let a=ACTS[k].t0; goal=routing::patrol(p,float3 { a.x,a.y+lo.y*edit::E[i].s.y,a.z },foot,ACTS[k].leg); go=true; }
-		if !go && wa { let r = edit::of(p, "wander", 1, 5.0); if T >= ACTS[k].wait { ACTS[k].wait = T + 2.0 + lang::rnd() * 3.0; ACTS[k].at = float3 { ACTS[k].t0.x + ((lang::rnd() * 2.0 - 1.0) * r) as f32, ACTS[k].t0.y, ACTS[k].t0.z + ((lang::rnd() * 2.0 - 1.0) * r) as f32 }; } goal = ACTS[k].at; go = mag(float3 { goal.x - foot.x, 0.0, goal.z - foot.z }) > 0.4; }
+		if !go && pa && ACTS[k].pursuit!=2 { let a=ACTS[k].t0; goal=routing::patrol(p,float3 { a.x,a.y+lo.y*edit::E[i].s.y,a.z },foot,ACTS[k].leg); go=true; }
+		if !go && wa && ACTS[k].pursuit!=2 { let r = edit::of(p, "wander", 1, 5.0); if T >= ACTS[k].wait { ACTS[k].wait = T + 2.0 + lang::rnd() * 3.0; ACTS[k].at = float3 { ACTS[k].t0.x + ((lang::rnd() * 2.0 - 1.0) * r) as f32, ACTS[k].t0.y, ACTS[k].t0.z + ((lang::rnd() * 2.0 - 1.0) * r) as f32 }; } goal = ACTS[k].at; go = mag(float3 { goal.x - foot.x, 0.0, goal.z - foot.z }) > 0.4; }
 		var v = z3(); if NAV { if fresh || TICK % 14 == k % 14 || ACTS[k].leg == -1 { let _ok=routing::steer(ACTS[k].crowd,if go { goal } else { foot },pa && !ch && !fl); ACTS[k].leg = max(ACTS[k].leg, 0); } v = crowd::vel(ACTS[k].crowd); } else if go { let d = float3 { goal.x - foot.x, 0.0, goal.z - foot.z }; v = d * (speed / max(mag(d), 0.001)) as f32; }
 		let np = if NAV { crowd::pos(ACTS[k].crowd) } else { foot + v * dt as f32 }; let fy, _id = floor_at(float3 { np.x, foot.y, np.z }); let y = if fy > -1.0e8 && fy as f32 - foot.y < 0.7 { max(fy, foot.y as real - 9.0 * dt) as f32 } else { foot.y }; let s = sqrt((v.x * v.x + v.z * v.z) as real); let q = if s > 0.2 { linalg::qslerp(edit::E[i].r, facing(i, atan2(v.x as real, -v.z as real)), min(dt * 9.0, 1.0) as f32) } else { edit::E[i].r }; settle(i, linalg::compose(float3 { np.x, y - lo.y * edit::E[i].s.y, np.z }, q, edit::E[i].s)); speed_of(ACTS[k].id, s);
 	}
@@ -446,7 +466,7 @@ fn camera(k real) {
 	EYE = EYE + (want - EYE) * min(k, 1.0) as f32; CAM.eye = EYE; CAM.target = head;
 	if v=="follow" { let fov=edit::of(props(i),"framing",2,0.0); if fov>0.0 { CAM.fov_y=(clamp(fov,17.0,117.0)*0.017453292519943295) as f32; } }
 }
-fn step(dt real,single bool=false) { if single { tick(); } else { ACC += min(dt, 0.1) * RATE; while ACC >= STEP { ACC -= STEP; tick(); } } editview::tick(if single { STEP } else { dt * RATE }); camera((if single { STEP } else { dt }) * 12.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } }
+fn step(dt real,single bool=false) { if HALT>=0 { return; } if single { tick(); } else { ACC += min(dt, 0.1) * RATE; while ACC >= STEP && HALT<0 { ACC -= STEP; tick(); } if HALT>=0 { ACC=0.0; } } editview::tick(if single { STEP } else { dt * RATE }); camera((if single { STEP } else { dt }) * 12.0); takes::advance(CAM,T); if !SHUT { acoustics::sync(CAM,T); } }
 fn poll(w int=0,h int=0,origin float2=float2 { 0.0,0.0 }) {
 	if w>0 && h>0 { CAM.w=w as f32; CAM.h=h as f32; }
 	let pointer=gfx::mouse_pos()-origin; let inside=gfx::mouse_relative() || pointer.x>=0.0 && pointer.y>=0.0 && pointer.x<CAM.w && pointer.y<CAM.h;

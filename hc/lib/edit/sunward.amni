@@ -25,6 +25,16 @@ fn move(s Sample) float3 { linalg::mix3(point(s.a),point(s.b),s.w) }
 fn turn(s Sample,j int) linalg::Quat { let k=3+j*4; linalg::qslerp(rotation(s.a+k),rotation(s.b+k),s.w) }
 fn lift(b Blend) float3 { linalg::mix3(move(b.a),move(b.b),b.w) }
 fn joint(b Blend,j int) linalg::Quat { linalg::qslerp(turn(b.a,j),turn(b.b,j),b.w) }
+fn match_turn(b Blend,clip int) real {
+ let joints=[0,1,2,3,5,6,7,9,14,17]; var pose linalg::Quat[10]; for j,k in joints { pose[k]=joint(b,j); }
+ let hip=lift(b).y; var best=1.0e9; var phase=0.0;
+ for n in courier::KEYS[clip] {
+  let t=n as real/courier::KEYS[clip] as real; let s=sample(clip,t); let h=(move(s).y-hip) as real; var cost=h*h*7.0;
+  for j,k in joints { let q=pose[k]; let r=rotation(s.a+3+j*4); let d=(q.x*r.x+q.y*r.y+q.z*r.z+q.w*r.w) as real; cost+=max(0.0,1.0-d*d)*(if k<7 {1.0} else {0.37}); }
+  if cost<best { best=cost; phase=t; }
+ }
+ phase
+}
 fn sheen(x real) real { let u=clamp(x,0.0,1.0); u*u*(3.0-2.0*u) }
 fn stride(speed real,pace real=courier::PACE,dash real=courier::DASH,walking real=0.0,running real=0.0) real,real,real {
  let step=sheen(speed/(pace*0.71)); let run=sheen((speed-pace)/(dash-pace));

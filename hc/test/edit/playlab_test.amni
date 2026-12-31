@@ -1,0 +1,86 @@
+import std;
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import edit.scene;
+import edit.view;
+import edit.lang;
+import edit.play;
+import edit.playlab;
+import edit.pins;
+import edit.prefab;
+import edit.agent;
+import edit.sunward;
+var failures=0;
+fn check(ok bool,name const byte[:]) { if !ok { failures+=1; } print(if ok {"PASS "} else {"FAIL "},name); }
+fn graph() {
+ check(lang::load_text(embed_file("../../apps/editor/Power.forge")),"load Power");
+ var report byte[>..]=[]; check(forge::audit(report)==0 && contains(report[..],"1 events"),"audit Power graph");
+ var delta byte[>..]=[]; check(forge::delta(delta,"") && forge::current(forge::SERIAL),"snapshot accepted");
+ let ticket=forge::SERIAL; let id=edit::E[edit::find_name("Core")].id; var g=pins::Graph {};
+ check(pins::read(id,"key.F",g),"read visual event");
+ play::watch(id,"key.F"); play::breakpoint(g,1); lang::put("score",3.0); play::signal(id,"key.F",-1,"@flow",0);
+ check(play::HALT>=0 && play::HALT_AT==1 && lang::get("score")==3.0,"break before writing");
+ play::proceed(true); check(play::HALT_AT==2 && play::HALT>=0 && lang::get("score")==5.0,"single write");
+ play::proceed(false); check(play::HALT<0 && play::WON && lang::get("score")==5.0,"follow true branch once");
+ play::breakpoint(g,1); check(!play::marked(g,1),"clear breakpoint");
+ edit::E[edit::find_name("Core")].t.x=17.0; check(!forge::current(ticket),"reject stale scene");
+ var cam=default<edit::Cam>(); var sel= -1; forge::run(str("guard ",ticket,"\n+ cube Stale")[..],-1,"",cam,sel); check(edit::find_name("Stale")<0,"guard blocks stale edit");
+ delta.clear(); check(forge::delta(delta,""),"fresh ticket"); forge::run(str("guard ",forge::SERIAL,"\n+ cube Valid chase:Missing,3,7")[..],-1,"",cam,sel);
+ report.clear(); check(edit::find_name("Valid")>=0 && forge::audit(report)==1 && contains(report[..],"Missing"),"guard applies current edit and flags missing target"); play::watch(-1,""); play::PROGRAMS.clear(); lang::VARS.clear();
+}
+fn copies() {
+ edit::reset(); var a=edit::ent(edit::CUBE,"Prop"); a.id=1; var b=edit::ent(edit::SPHERE,"Orb"); b.id=2; b.parent=1; b.props="key.R:Prop.hide";
+ let src="Content/Tower.prefab"; let left=prefab::place([a,b],src,"Tower",play::z3(),true); let right=prefab::place([a,b],src,"Tower",play::z3(),true);
+ check(left>=0 && right>left,"place two linked prefabs");
+ if left<0 || right<0 { return; }
+ let ix=edit::idx(left+1); check(edit::putn(edit::E[ix],"pkeep",1.0,0.0),"keep local pose");
+ a.t.x=5.0; a.props="rough:.7"; check(prefab::sync(left,[a,b],true)==2,"refresh family");
+ check(edit::E[ix].t.x==0.0 && edit::E[edit::idx(right+1)].t.x==5.0 && edit::has(edit::E[ix].props[..],"rough"),"merge with overrides");
+ check(contains(edit::E[edit::idx(right+2)].props[..],edit::E[edit::idx(right+1)].name[..]),"reference stays local");
+ check(edit::undo() && edit::E[edit::idx(right+1)].t.x==0.0 && !edit::has(edit::E[ix].props[..],"rough"),"family undo");
+ check(prefab::sync(left,[a],false)<0,"reject removed linked children"); b.name="Other"; check(prefab::sync(left,[a,b],true)<0 && edit::E[edit::idx(right+1)].t.x==0.0,"reject structural edits before mutation");
+}
+fn tools() {
+ playlab::reset(); playlab::DELAY=3; playlab::LOSS=4;
+ for j in 17 { playlab::link(j,float3 {j as f32,0.0,0.0}); }
+ check(playlab::ACK>=0 && playlab::LOST==4 && playlab::BYTES>0 && abs(playlab::ERROR-3.0)<0.001,"snapshot delay and loss");
+ playlab::DELAY=0; playlab::LOSS=0; playlab::link(0,play::z3()); check(playlab::ERROR==0.0 && playlab::SENT==1 && playlab::ACK>=0,"reset and resync");
+ let p="drawdist:17,3"; let x=float3 {19.0,0.0,0.0}; let origin=play::z3();
+ check(editview::distant(p,x,origin,false) && !editview::distant(p,x,origin,true),"distance hysteresis");
+ var a=default<play::Act>(); let _goal,go=play::track_target(a,origin,x,21.0,3.0,0.0);
+ let aim,moving=play::track_target(a,origin,float3 {29.0,0.0,0.0},21.0,3.0,1.0);
+ check(go && moving && a.pursuit==2 && aim.x==19.0,"remember the last visible point");
+ let _end,last=play::track_target(a,origin,x,13.0,3.0,3.1); check(!last && a.pursuit==0,"forget a lost target");
+ for clip in [3,4] { let t=11.0/27.0; let s=sunward::sample(clip,t); let q=sunward::match_turn(sunward::Blend {s,s,0.0},clip); check(abs(q-t)<0.0001,"turn pose recall"); }
+ forge::ROOT=str("Game"); check(forge::output_dir(3)[..]=="Game/ship/desktop" && forge::output_dir(5)[..]=="Game/ship/native" && forge::output_dir(7)[..]=="Game/ship/fast" && forge::output_dir(4)[..]=="Game/ship/web","separate export paths");
+ playlab::reset(); for j in playlab::SIZE+3 { playlab::begin(); playlab::logic(); playlab::end(clock_ns()); }
+ check(playlab::N==playlab::SIZE+2,"rolling history");
+ if arg_count()>1 { check(playlab::export_trace("."),"export trace to test folder"); }
+}
+fn trial() {
+ let src=embed_file("../../apps/editor/Watchtower.forge"); let ok=lang::load_text(src); check(ok,"load Watchtower"); if !ok { print(lang::ERR[..]); return; }
+ let cam=edit::Cam { eye:float3 { 0.0,1.7,23.0 },target:float3 { 0.0,1.3,19.0 },up:float3 { 0.0,1.0,0.0 },w:1280.0,h:720.0,fov_y:0.9 };
+ var report byte[>..]=[]; let issues=forge::audit(report); if issues>0 { print(report[..]); } check(issues==0,"check playable scene");
+ if arg_count()>1 {
+  var dir byte[>..]=[]; arg(1,dir); forge::ROOT=dir[..]; forge::DOC=str(dir[..],"/Watchtower.forge");
+  check(write_file(forge::DOC[..],src),"stage project"); let dest=forge::output_dir(5); forge::folder(dest[..]); let output=forge::pack(false,5); var mode byte[>..]=[];
+  check(contains(output[..],"shipped to") && read_file(str(dest[..],"/forge.profile")[..],mode) && mode[..]=="native" && file_exists(str(dest[..],"/scene.forge")[..]),"package Native 60 profile and scene");
+ }
+ play::start(cam,"Watchtower.forge"); for j in 7 { play::step(play::STEP); }
+ check(play::ME>=0 && lang::get("Seals.on")==1.0,"quest starts with Muse");
+ play::press("F"); check(play::SPAWNED>0,"cast a bolt");
+ for name in ["Dawn","Noon","Dusk"] { let i=edit::find_name(name); if i>=0 { play::fire(edit::E[i].id,"touch",play::ME); } }
+ play::step(play::STEP); check(lang::get("seals")==3.0 && lang::get("Pass.on")==1.0,"collect all three seals");
+ if arg_count()>1 { play::press("K"); lang::put("seals",0.0); play::press("L"); play::step(play::STEP); check(lang::get("seals")==3.0 && lang::get("Pass.on")==1.0,"restore checkpoint"); }
+ play::verb("Warden.hurt=2",play::ME,-1); play::verb("Sentinel.hurt=2",play::ME,-1); play::step(play::STEP);
+ check(lang::get("wardens")==2.0 && lang::get("herbs")==2.0 && edit::find_name("Door")<0 && lang::get("Beacon.on")==1.0,"wardens release loot and break gate");
+ play::verb("hurt=1",play::ME,-1); play::press("H"); check(lang::get("herbs")==1.0 && edit::of(edit::E[edit::idx(play::ME)].props[..],"hp",0,0.0)==5.0,"spend one herb");
+ let i=edit::find_name("Heart"); if i>=0 { play::fire(edit::E[i].id,"touch",play::ME); } check(play::WON,"finish Watchtower");
+ play::stop(); check(edit::find_name("Door")>=0,"restore scene on stop");
+}
+fn main() {
+ check(gfx::open_headless(77,77),"headless device"); play::SHUT=true; editview::sky(); editview::size(1280,720);
+ tools(); copies(); graph(); trial(); gfx::close(); if failures>0 { exit(1); }
+}

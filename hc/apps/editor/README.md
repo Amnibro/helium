@@ -79,7 +79,7 @@ Open [Kestrel Reach](Kestrel.forge), [Sunbell Downs](Sunbell.forge) or [Glassroo
 - Move with **WASD**, look with the mouse, hold **Shift** to sprint and press **Space** to jump. Press **1**, **2** or **3** on the ground to lead as Saffron, Fen or Bram. The underline on the roster follows the active runner.
 - In the standalone player **F9** toggles the HUD. Dialogue and results still appear. Set `FORGE_CLEAN=1` for the same view in a capture. The Linux Wayfinder player starts in a 1920 × 1080 window. Use `FORGE_HEIGHT` to change its initial height.
 - Press **F4** in Wayfinder to cycle through chase, face, stride and shoe views. Use `FORGE_CAST=1`, `2` or `3` to open directly on the corresponding detail view. These close cameras follow the active runner. Scenery can obstruct them when the runner leaves the trail.
-- **F7** toggles Native 60, the Wayfinder default. It targets 60 frames per second at the current drawable size and lets the CPU prepare one frame while the GPU finishes the previous one. It keeps the scene at native resolution, prioritizes skinned characters, metals and water for full shading, traces screen-space reflections, reduces fog and shadow sampling and disables screen-space bounce light. On desktop with texture streaming off and no upload cap, Native 60 also prepares the placed materials and alternate foliage meshes during level loading. Larger levels can take longer to start and use more texture memory. The target depends on the scene and hardware. Use `FORGE_FAST=0` to start in Standard mode.
+- **F7** toggles Native 60. Wayfinder starts in Native max unless an export profile or environment override selects a different mode. It targets 60 frames per second at the current drawable size and lets the CPU prepare one frame while the GPU finishes the previous one. It keeps the scene at native resolution, prioritizes skinned characters, metals and water for full shading, traces screen-space reflections, reduces fog and shadow sampling and disables screen-space bounce light. On desktop with texture streaming off and no upload cap, Native 60 also prepares the placed materials and alternate foliage meshes during level loading. Larger levels can take longer to start and use more texture memory. The target depends on the scene and hardware. Use `FORGE_FAST=0` to start in Standard mode.
 - Press **F8** for Sprint mode. It caps the 3D view at 700,000 pixels. On desktop at quality 2 it also reduces shadow cascades and sample counts for shadows, fog, ambient occlusion and focus blur. Start here with `FORGE_HEIGHT=1080 FORGE_FAST=2 ./Wayfinder`.
 - Press **F10** for Performance mode. It caps the 3D view at the pixel count of 1280 × 720. Start here with `FORGE_FAST=1 ./Wayfinder Glassroot.forge`. Both modes cap quality at 2 and keep reflections, focus and the full-resolution HUD. They disable screen-space bounce light. Press the active key again to restore Standard quality. Custom `HELIUM_GFX_TUNE` settings take precedence.
 - Each companion uses `wing:side,back,speed` in the leader's facing direction. The first two values are lateral and trailing offsets in meters. A negative trailing value puts the companion ahead. The optional last value is the maximum catch-up speed in meters per second. The previous leader curves around the new leader during a handoff. Nearby runners leave each other space. Use these companions on open ground. They sample floor height and can cross walls or steep ledges.
@@ -470,7 +470,8 @@ The browser scans `Content` recursively. It also lists levels, prefabs, models a
 
 Select one or more actors in the level, then choose **Save prefab** under Details or **Save selection** in the browser. Give it a new name. Children travel with their parents. The resulting `.prefab` stores versioned JSON with project-relative asset paths. Keep the referenced files with the project. World settings, landscape, water and scatter layers stay in the level.
 
-Each placement makes an independent group with unique actor names. Use **Ungroup** to edit the roots separately. Common internal targets such as `click:Door.toggle`, `face`, `follow` and `path` follow renamed actors. Check custom scripts and outside targets after placement. Saving another prefab leaves existing copies unchanged.
+Placing a prefab in the editor creates a linked group with unique actor names. Use **Ungroup** to edit the roots separately. Common internal targets such as `click:Door.toggle`, `face`, `follow` and `path` follow renamed actors. Check custom scripts and outside targets after placement. Select the group and choose **Refresh copy** or **Refresh family** to read the saved source again. On a child, select **Pose**, **Model + tint** or **Properties** to keep those local values when refreshing. Pose preserves the transform. Properties includes materials and game logic. Ctrl+Z reverses the whole refresh.
+The source file must stay inside the project. The saved actor names, types and parent links must still match. Structural changes and placements from older builds can block a family refresh. Place a fresh copy if the hierarchy changes.
 
 ## Design the game interface
 
@@ -603,6 +604,16 @@ bundle Post*
 
 Use X, Y or Z in lowercase with `min`, `center`, `max` or `space` for alignment.
 
+## Play Lab
+Open [Watchtower](Watchtower.forge) in the editor and press **F6**. Collect three sun seals, defeat both wardens and touch the blue flame beyond the gate. Cast with F or the mouse. Use H to spend a healing herb. K saves in the project folder and L restores the checkpoint. Project previews disable saves.
+- **Frames** records up to 257 frame intervals with update and scene CPU times. Drag over a bar to inspect a frame. The line marks the 60 Hz budget. **Fence** waits for queued GPU work and changes timing. **Save CSV** writes a new numbered trace beside the scene. The packet column counts cumulative bytes.
+- **Logic** works with expanded visual events. Open Power, select Core and its key.F event in Logic, choose Charge and set **Break before this node**. Start play from Logic and press F. Step through the write and branch or continue. The breakpoint watches one event at a time. Rewiring the graph invalidates it.
+- **Network** replays local snapshots of the player position with simulated delay and packet loss. Delay uses simulation ticks at 60 Hz. This diagnostic opens no network connection.
+- **Scene** shows guard activity and distant scenery skipped during play. Use the camera presets to inspect Muse and compare her hair with and without the fine strands. Stopping play restores the previous strand setting.
+Add `remember:3.7` to a character with `chase:Muse,2.3,9` to search the last seen position for 3.7 seconds. On decorative ghost actors, `drawdist:19,3` starts drawing within 19 scene units and keeps them visible to 22 units. This leaves simulation and shared assets in memory.
+### Check and export
+**Export → Check scene** checks model files, prefab links, material graphs, visual events and named movement targets. The Output Log lists findings. The local command is `audit`. When sharing the scene with an agent, use `delta` and put `guard ID` on the first line of the next command batch with the returned ID. Forge rejects that batch if the scene or document changed. The check covers scene data and excludes external file changes.
+Desktop exports use separate folders. Native max uses `ship/desktop`, Native 60 uses `ship/native` and Performance uses `ship/fast`. Run the exported player without a scene argument to apply its `forge.profile`. The `FORGE_FAST` environment override wins. Web exports stay in `ship/web`.
 ## Inspect a running game
 
 Use **F5** or **Play** to start. If the game captures your mouse, use **Shift+F1** to release or recapture the cursor. Games with a visible cursor button hide the playback bar during play. Press **Shift+F1** to show it and again to return input to the game. The playback bar shows elapsed time and the physics tick number. Cycle the speed control between full, half and quarter speed. **Restart** begins a fresh run from the editor scene.
@@ -805,7 +816,7 @@ sky hour:18.7
 | `ls`, `look`, `shot` | Lists the scene, says what is on screen, takes a picture |
 | `sim 3 W+Space,1` | Plays three seconds with those keys and reports what happened |
 | `+ door D @0,0,-5`, `+ key K @3,1,0` | Adds a ready-made part that already works |
-| `ship`, `ship web` | Makes a finished game folder |
+| `ship`, `ship native`, `ship fast`, `ship web` | Build Native max, Native 60, Performance or web output |
 | `help motion` | Shows the exact words for a topic |
 
 ## What is inside

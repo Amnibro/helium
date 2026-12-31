@@ -6,6 +6,7 @@ import os;
 import math;
 import gfx;
 import gfx.scene3d;
+import gfx.fx;
 import gfx.creator;
 import gfx.linalg;
 import edit.portrait;
@@ -25,7 +26,7 @@ var CAM = edit::Cam { eye: float3 { 9.0, 7.0, 14.0 }, target: float3 { 0.0, 0.5,
 var SAMPLE=false; var SCENE_NS=0; var SUBMIT_NS=0; var CLEAN=false; var FAST=0; var CEILING=3; var STANDARD real[>..]=[];
 fn maximum() bool { FAST==0 && CEILING==3 && !gfx::touch_first() }
 fn timed() bool { FAST==3 || maximum() }
-fn draw(t gfx::Texture) { let begin=if SAMPLE { clock_ns() } else { 0 }; var c = play::CAM; c.w = W as f32; c.h = H as f32; editview::camera(c); editview::sync(-1,-1.0,portrait::ANGLE==0); if portrait::ANGLE>0 { portrait::cast_camera(c); wake::draw(); } if SAMPLE { SCENE_NS+=clock_ns()-begin; } if FAST>0 { s3d::ssgi_on=false; } portrait::render(t); if !CLEAN || play::OVER || play::TALK>=0 { play::hud(t, c); } if SAMPLE { SUBMIT_NS+=clock_ns()-begin; } }
+fn draw(t gfx::Texture) { let begin=if SAMPLE { clock_ns() } else { 0 }; var c = play::CAM; c.w = W as f32; c.h = H as f32; editview::camera(c); editview::sync(-1,-1.0,portrait::ANGLE==0); if fx::ready() && fx::emitters.len==0 { s3d::fx_dt=0.0; } if portrait::ANGLE>0 { portrait::cast_camera(c); wake::draw(); } if SAMPLE { SCENE_NS+=clock_ns()-begin; } if FAST>0 { s3d::ssgi_on=false; } portrait::render(t); if !CLEAN || play::OVER || play::TALK>=0 { play::hud(t, c); } if SAMPLE { SUBMIT_NS+=clock_ns()-begin; } }
 fn aims() bool { let m = play::mode(); m == "follow" || m == "first" }
 fn setting(key const byte[:],fallback int) int { var value byte[>..]=[]; if !env(key,value) { return fallback; } let n,ok=parse_int(value[..]); if ok { n } else { fallback } }
 let INTERVAL=1000000000/60;
@@ -43,7 +44,12 @@ fn next_frame(deadline int) int {
 var launch=0;
 let settling=7;
 var BUFFERED=true;
-fn prepare(t gfx::Texture) { for j in settling { draw(t); gfx::flush(); } }
+fn prepare(t gfx::Texture) {
+ if !fx::ready() {
+  for e in edit::E { if contains(e.props[..],"fx=") || contains(e.props[..],"explode=") { let _ok=fx::init(65536); break; } }
+ }
+ for j in settling { draw(t); gfx::flush(); }
+}
 struct Cadence { sleep int=0, start int=0, count int=0, misses int=0, wake int=0, worst int=0, delay int=0 }
 fn deliver(c Cadence&,strict bool) {
  let now=clock_ns();
@@ -109,7 +115,7 @@ fn pace(mode int,limit real) {
 fn main() {
  launch=clock_ns(); BUFFERED=setting("FORGE_QUEUE",2)>1;
 	var exe byte[>..] = []; if arg_count() > 0 { arg(0, exe); } var dir = edit::folder(exe[..]); var path byte[>..] = []; if arg_count() > 1 { arg(1, path); } else { path.append(str(dir[..], "/scene.forge")); if file_mtime(path[..]) < 0 { path.clear(); path.append("scene.forge"); } }
-	var name = edit::leaf(exe[..]); var shot byte[>..] = []; let headless = env("FORGE_SHOT", shot); let test=clamp(setting("FORGE_TRIAL",0),0,9700); let profile=clamp(setting("FORGE_FAST",0),0,3); H=clamp(setting("FORGE_HEIGHT",if profile==3 || !headless && profile==0 { H } else { 720 }),270,2170); W=H*16/9; if profile==3 || !headless && profile==0 { adapter::prefer(); } if headless { if !gfx::open_headless(64, 64) { print("game: no GPU device"); exit(1); } play::SHUT = true; } else if !gfx::open(if name.len > 0 && !contains(name[..], ".") { name[..] } else { "Game" }, W, H) { print("game: cannot open a window: ", gfx::error()[..]); exit(1); }
+	var name = edit::leaf(exe[..]); var shot byte[>..] = []; let headless = env("FORGE_SHOT", shot); let test=clamp(setting("FORGE_TRIAL",0),0,9700); var preset_ byte[>..]=[]; if arg_count()<=1 { let _read=read_file(str(dir[..],"/forge.profile")[..],preset_); } let profile=clamp(setting("FORGE_FAST",if preset_[..]=="native" {3} else if preset_[..]=="fast" {1} else {0}),0,3); H=clamp(setting("FORGE_HEIGHT",if profile==3 || !headless && profile==0 { H } else { 720 }),270,2170); W=H*16/9; if profile==3 || !headless && profile==0 { adapter::prefer(); } if headless { if !gfx::open_headless(64, 64) { print("game: no GPU device"); exit(1); } play::SHUT = true; } else if !gfx::open(if name.len > 0 && !contains(name[..], ".") { name[..] } else { "Game" }, W, H) { print("game: cannot open a window: ", gfx::error()[..]); exit(1); }
 	if arg_count() > 2 { var k byte[>..] = []; arg(2, k); editview::KIT = k[..min(k.len, 240)]; } editview::BASE.clear(); var base = edit::folder(path[..]); editview::BASE.append(base[..]); editview::sky(); let _f = sdf_use_ttf(embed_file("../../lib/uikit/fonts/Inter-Bold.ttf")); if _f && (profile==3 || profile==0) { var warm TextVtx[>..]=[]; sdf_text(warm,0.0,0.0,57.0,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 /!",[255,255,255,255],1,false); } if !lang::load_file(path[..]) { print("game: cannot read ", path[..], " ", lang::ERR[..]); exit(1); }
 	tier::SLOW_MS = 21.0; if file_mtime("forge.web") >= 0 { editview::TOP = 2; editview::QUALITY = 2; } portrait::TURN=setting("FORGE_TURN",0) as real*0.017453292519943295; portrait::STRANDS=clamp(setting("FORGE_FIBERS",portrait::STRANDS),0,31); portrait::ANGLE=clamp(setting("FORGE_CAST",if ends_with(path[..],"Silk.forge") || ends_with(path[..],"Gala.forge") || ends_with(path[..],"Azure.forge") {1} else {0}),0,3); CLEAN=setting("FORGE_CLEAN",0)>0; CEILING=min(editview::TOP,clamp(setting("FORGE_QUALITY",editview::TOP),0,3)); tier::tune_load(); let limit=tier::value("px",CEILING); pace(profile,limit); play::start(CAM, path[..]);
 	if headless { let t = gfx::render_target(W, H, gfx::RGBA8); let workshop=setting("FORGE_CREATOR",0); if workshop>0 { draw(t); gfx::flush(); creator::open(editview::KIT[..]); if !creator::active { print("No Figura Muse in this level"); exit(1); } creator::playhead(clamp(workshop-1,0,3)); creator::change(clamp(setting("FORGE_OUTFIT",creator::dress),0,1)); creator::fixed=play::STEP; creator::yaw=portrait::TURN as f32; creator::pins=setting("FORGE_MARKERS",1)>0; for _j in 5 { creator::draw(t,W,H); gfx::flush(); } } else if test>0 { trial(t,test); } else { for _k in 30 { play::step(0.033); draw(t); gfx::flush(); } } let _p = gfx::save_png(t, shot[..]); print("game: picture saved to ", shot[..]); }

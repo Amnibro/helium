@@ -102,6 +102,9 @@ fn settings(c ui::Context) {
 }
 fn details(c ui::Context,id int) {
 	if !sync(id) { desk::heading(c,"Graph error",PINK); desk::row(c,57.0,1); ui::label_wrap(c,"Check for missing nodes, cycles and mismatched pins. Undo to restore a previous graph."); return; }
+ if PENDING<0 && PICK>=0 && PICK<G.nodes.len && G.nodes[PICK].kind<pins::READ {
+  let marked=play::marked(G,PICK); desk::row(c,29.0,1); if studio::tool(c,"stop",if marked { "Remove breakpoint" } else { "Break before this node" },marked) { play::breakpoint(G,PICK); }
+ }
 	replay(c); if PENDING<0 { settings(c); } palette(c); desk::heading(c,"Connections",PURPLE); desk::row(c,25.0,3); studio::label(c,"","Run",WHITE); studio::label(c,"","Number",MINT); studio::label(c,"","Boolean",PINK); desk::row(c,53.0,1); ui::label_wrap(c,"Drag an output to an input. Drop on the grid to create a compatible node.");
 }
 fn frame(r ui::Rect) {
@@ -212,7 +215,7 @@ fn canvas(c ui::Context,id int,h int) {
 		let live=at>=0 && selected(j)>=0 && (!run || n.kind!=pins::BRANCH || play::TRACE[at].alt==(q==1));
 		desk::wire(c,pin(r,G.nodes[src],true,o),pin(r,G.nodes[dst],false,if run { 0 } else { q-1 }),if live { MINT } else if traced() || !LIVE[i] { 0x46566c } else { output(G.nodes[src].kind,o) },false);
 	} }
-	for i in G.nodes.len { card(c,r,i,hot,p,slot,used[i],selected(i)); }
+	for i in G.nodes.len { card(c,r,i,hot,p,slot,used[i],selected(i)); if play::marked(G,i) { let pt=pin(r,G.nodes[i],true,0); studio::disc(c,pt.x-13.0,pt.y-13.0,11.0,PINK); } }
 	if GRAB<0 && WIRE<0 { let _map=navigator(c,r,false,true); }
 	if WIRE>=0 || PENDING>=0 { let j=if WIRE>=0 { WIRE } else { PENDING }; desk::wire(c,pin(r,G.nodes[j],true,SOCKET),if WIRE>=0 { gfx::mouse_pos() } else { float2 { r.x+PAN.x+DX as f32*Z,r.y+PAN.y+(DY+55) as f32*Z } },output(G.nodes[j].kind,SOCKET),false); }
 	ui::push_scissor(c,ui::window_get_content_region(c)); desk::row(c,25.0,1); studio::label(c,"",if PENDING>=0 { "Choose a compatible node in the inspector    /    Esc to cancel" } else if WIRE>=0 { "Drop on a matching input or release over the grid to add a node" } else if traced() { "Last run    /    Step through values in the inspector" } else { "F5  Play and trace      /      F  Frame      /      Wheel  Zoom      /      Right drag  Pan" },studio::SOFT);
