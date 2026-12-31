@@ -22,7 +22,7 @@ VERTEX_UINT := 9 as u8; VERTEX_UINT2 := 10 as u8; VERTEX_UINT3 := 11 as u8; VERT
 VERTEX_SHORT2 := 16 as u8; VERTEX_SHORT4 := 17 as u8; VERTEX_USHORT2_NORM := 18 as u8; VERTEX_USHORT4_NORM := 19 as u8; VERTEX_HALF2 := 20 as u8; VERTEX_HALF4 := 21 as u8
 LOAD_MIPS := 1 as i32; LOAD_SRGB := 2 as i32
 MOUSE_LEFT := 1 as i32; MOUSE_MIDDLE := 2 as i32; MOUSE_RIGHT := 3 as i32; MOUSE_X1 := 4 as i32; MOUSE_X2 := 5 as i32
-EVENT_KEY := 1 as i32; EVENT_TEXT := 2 as i32; EVENT_MOUSE_MOTION := 3 as i32; EVENT_MOUSE_BUTTON := 4 as i32; EVENT_MOUSE_WHEEL := 5 as i32; EVENT_FOCUS_GAINED := 6 as i32; EVENT_FOCUS_LOST := 7 as i32; EVENT_FINGER_DOWN := 8 as i32; EVENT_FINGER_MOTION := 9 as i32; EVENT_FINGER_UP := 10 as i32; EVENT_TEXT_EDIT := 11 as i32; EVENT_DROP := 12 as i32
+EVENT_KEY := 1 as i32; EVENT_TEXT := 2 as i32; EVENT_MOUSE_MOTION := 3 as i32; EVENT_MOUSE_BUTTON := 4 as i32; EVENT_MOUSE_WHEEL := 5 as i32; EVENT_FOCUS_GAINED := 6 as i32; EVENT_FOCUS_LOST := 7 as i32; EVENT_FINGER_DOWN := 8 as i32; EVENT_FINGER_MOTION := 9 as i32; EVENT_FINGER_UP := 10 as i32; EVENT_TEXT_EDIT := 11 as i32; EVENT_DROP := 12 as i32; EVENT_FINGER_CANCEL := 13 as i32
 struct Finger { id int, x f32, y f32 }
 MOD_SHIFT := 1 as i32; MOD_CTRL := 2 as i32; MOD_ALT := 4 as i32; MOD_GUI := 8 as i32
 struct Buffer { id u32 }
@@ -560,7 +560,11 @@ frame_raw() bool:
 			for f, i FINGERS { if f.id == fid { fk = i } }
 			if t == 1792 && fk < 0: FINGERS.push(Finger{fid, fx, fy}); fk = FINGERS.len - 1
 			if fk >= 0: FINGERS[fk].x = fx; FINGERS[fk].y = fy
-			k := ev(if t == 1792 { 8 } else if t == 1794 { 9 } else { 10 }); EVS[k].button = (fid & 0x7fffffff) as i32; EVS[k].x = fx; EVS[k].y = fy
+			if t == 1795:
+				ei ~= EVS.len - 1; while ei >= 0 && !(EVS[ei].kind == 4 && EVS[ei].button == 1 && !EVS[ei].down) { ei -= 1 }
+				if ei >= 0: remove_at(EVS, ei); BTN &= ~2; PBTN &= ~2; RBTN &= ~2
+				else if FINGERS.len <= 1: BTN &= ~2; PBTN &= ~2; RBTN &= ~2
+			k := ev(if t == 1792 { 8 } else if t == 1794 { 9 } else if t == 1795 { 13 } else { 10 }); EVS[k].button = (fid & 0x7fffffff) as i32; EVS[k].x = fx; EVS[k].y = fy
 			if (t == 1793 || t == 1795) && fk >= 0: FINGERS[fk] = FINGERS[FINGERS.len - 1]; FINGERS.pop()
 			continue
 		if t == 524 || t == 525: MIN = t == 524; continue
