@@ -93,7 +93,7 @@ void main() {
 		}
 	}
 	if (inst.z > 0.0) w = vec4(bend(w.xyz, so, sh, inst.z), 1.0);
-	if (water.w > 0.5) w.y += sea_wave(w.xz, water_t.x, water.xyz).z;
+	if (water.w > 0.5 && water.w < 1.5) w.y += sea_wave(w.xz, water_t.x, water.xyz).z;
 	out_uv = vec4(in_uv0, in_uv1);
 	out_col = in_col;
 	gl_Position = view_proj * w;

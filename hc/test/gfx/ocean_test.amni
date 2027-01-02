@@ -1,0 +1,110 @@
+import math;
+import os;
+import gfx.ocean;
+
+var FAILS int = 0;
+fn check(name const byte[:], ok bool) {
+	if !ok { print(name, " FAILED"); FAILS += 1; }
+}
+
+fn cfg(n int, wind real, spec int, seed u64) ocean::Params {
+	ocean::Params { n: n, cascades: 2, length: 128.0, wind_speed: wind, wind_dir: 0.3, fetch: 60000.0, choppiness: 1.0, amplitude: 0.0004, spectrum: spec, seed: seed, depth: 80.0, foam_bias: 0.5, foam_decay: 0.5, small_wave: 0.02 }
+}
+
+fn t_energy() {
+	check("build phillips", ocean::configure(cfg(64, 8.0, ocean::SPECTRUM_PHILLIPS, 3)));
+	let e_lo = ocean::spectrum_energy();
+	check("build phillips hi", ocean::configure(cfg(64, 18.0, ocean::SPECTRUM_PHILLIPS, 3)));
+	let e_hi = ocean::spectrum_energy();
+	check("phillips energy grows with wind", e_hi > e_lo * 1.5);
+	check("phillips energy positive", e_lo > 0.0);
+	check("build jonswap", ocean::configure(cfg(64, 8.0, ocean::SPECTRUM_JONSWAP, 3)));
+	let j_lo = ocean::spectrum_energy();
+	check("build jonswap hi", ocean::configure(cfg(64, 18.0, ocean::SPECTRUM_JONSWAP, 3)));
+	let j_hi = ocean::spectrum_energy();
+	check("jonswap energy grows with wind", j_hi > j_lo * 1.2);
+	ocean::step(1.25);
+	let v = ocean::height_variance();
+	print("height variance ", v);
+	check("height variance positive", v > 1.0e-6);
+}
+
+fn t_seam() {
+	check("seam build", ocean::configure(cfg(64, 12.0, ocean::SPECTRUM_JONSWAP, 9)));
+	ocean::step(2.0);
+	let L = ocean::cascade_length(0);
+	var worst = 0.0;
+	for i in 32 {
+		let z = (i as real) * L / 32.0;
+		let a = ocean::height_fft(0.0, z);
+		let b = ocean::height_fft(L, z);
+		let c = ocean::height_fft(z, 0.0);
+		let d = ocean::height_fft(z, L);
+		worst = max(worst, abs(a - b));
+		worst = max(worst, abs(c - d));
+		let ga = ocean::height_sample(0, 0, i);
+		let gb = ocean::height_sample(0, ocean::map_n(), i);
+		worst = max(worst, abs(ga - gb));
+	}
+	check("tiling seam", worst < 1.0e-9);
+	print("seam worst ", worst);
+}
+
+fn t_determinism() {
+	check("det build a", ocean::configure(cfg(64, 11.0, ocean::SPECTRUM_PHILLIPS, 42)));
+	ocean::step(3.5);
+	var ha real[>..] = [];
+	var fa real[>..] = [];
+	for i in 16 {
+		let x = (i as real) * 3.7;
+		let z = (i as real) * 2.1;
+		ha.push(ocean::height_fft(x, z));
+		fa.push(ocean::foam_at(x, z));
+	}
+	check("det build b", ocean::configure(cfg(64, 11.0, ocean::SPECTRUM_PHILLIPS, 42)));
+	ocean::step(3.5);
+	var same = true;
+	for i in 16 {
+		let x = (i as real) * 3.7;
+		let z = (i as real) * 2.1;
+		if ocean::height_fft(x, z) != ha[i] || ocean::foam_at(x, z) != fa[i] { same = false; }
+	}
+	check("same seed same ocean", same);
+	check("det build c", ocean::configure(cfg(64, 11.0, ocean::SPECTRUM_PHILLIPS, 43)));
+	ocean::step(3.5);
+	var differ = false;
+	for i in 16 {
+		let x = (i as real) * 3.7;
+		let z = (i as real) * 2.1;
+		if ocean::height_fft(x, z) != ha[i] { differ = true; }
+	}
+	check("other seed differs", differ);
+}
+
+fn t_mode() {
+	ocean::set_mode(ocean::MODE_WAVES);
+	let w = ocean::waves11(1.0, 2.0, 0.5, 1.1, 0.062, 1.0);
+	check("waves11 finite", w.z == w.z);
+	ocean::set_mode(ocean::MODE_FFT);
+	check("fft mode", ocean::get_mode() == ocean::MODE_FFT);
+}
+
+fn t_time() {
+	check("time build", ocean::configure(cfg(64, 12.0, ocean::SPECTRUM_JONSWAP, 1)));
+	let t0 = time_ns();
+	ocean::step(0.0);
+	let t1 = time_ns();
+	ocean::step(0.016);
+	let t2 = time_ns();
+	print("fft step0 ms ", (t1 - t0) as real / 1000000.0);
+	print("fft step1 ms ", (t2 - t1) as real / 1000000.0);
+}
+
+fn main() {
+	t_energy();
+	t_seam();
+	t_determinism();
+	t_mode();
+	t_time();
+	if FAILS == 0 { print("ocean: ok"); } else { print("ocean: FAILED ", FAILS); exit(1); }
+}

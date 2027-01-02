@@ -1,0 +1,9 @@
+use std
+into ocean.amni
+
+Namespace ocean; imports math and vec. Tessendorf FFT ocean after "Simulating Ocean Water" (2004), plus the original sum of 11 waves. CPU radix-2 inverse FFT. Spectrum is Phillips or JONSWAP. Each cascade stores height, choppy horizontal displacement, Jacobian foam and normals, and tiles on its own length. Cascades of lengths L, L/4, L/16, L/64 add for large water. Mode `MODE_WAVES` 0 keeps the 11-wave sum; `MODE_FFT` 1 uses the FFT field. Spectrum `SPECTRUM_PHILLIPS` 0, `SPECTRUM_JONSWAP` 1. Wind speed, wind direction (radians), fetch, choppiness, amplitude, depth, foam bias and decay, FFT size n (power of two, at most 256) and seed are fields of `Params`. Same seed, params and time give the same maps.
+
+```amni
+```
+
+The implementation is the Helium in `ocean.amni`, written to match this description: `configure(Params) bool` builds h0 from the chosen spectrum and a seeded Gaussian pair per bin; `step(t)` or `evolve(t)` writes time-evolved Hermitian spectra, inverse-FFTs height and choppy Dx/Dz, rebuilds wrapped finite-difference normals and Jacobian foam with persistence; `height_fft`, `displace_fft`, `normal_fft`, `foam_at` bilinear-sample every cascade with wrapping; `spectrum_energy` sums P(k) Δk²; `height_sample` reads a cascade grid with wrap so a tiling seam check can compare index 0 and n; `waves11` is the 11-wave sum from `shaders/water.glsl`; `set_boat` adds a Kelvin wake behind a heading; `spray_spawn_from_foam` and `spray_step` emit ballistic spray where foam is high.

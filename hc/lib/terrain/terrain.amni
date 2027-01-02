@@ -334,3 +334,332 @@ fn ray(f Field&, org double3, dir double3, maxd real) bool, real {
 	}
 	return false, maxd;
 }
+
+struct Hydro {
+	inertia real = 0.05,
+	capacity real = 4.0,
+	erode real = 0.3,
+	deposit real = 0.3,
+	evaporate real = 0.01,
+	gravity real = 4.0,
+	min_slope real = 0.01,
+	radius int = 3,
+	max_steps int = 30,
+	droplets int = 70000
+}
+struct Pipes {
+	rain real = 0.012,
+	pipe real = 0.8,
+	evaporate real = 0.015,
+	capacity real = 1.0,
+	erode real = 0.3,
+	deposit real = 0.3,
+	gravity real = 9.81,
+	passes int = 80
+}
+struct ErodeMass { eroded real, deposited real, carried real }
+
+fn hydro_default() Hydro { Hydro { .. } }
+fn pipes_default() Pipes { Pipes { .. } }
+
+fn mix64(v u64) u64 {
+	var z u64 = v;
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+	z ^ (z >> 31)
+}
+fn unit_of(h u64) real { ((h >> 11) as real) / 9007199254740992.0 }
+
+fn height_sum(f Field&) real {
+	var s = 0.0;
+	for i in f.w * f.h { let v real = f.y[i]; s += v; }
+	s
+}
+
+fn hydro_grad(f Field&, x real, z real) double3 {
+	let gx = x / f.cell;
+	let gz = z / f.cell;
+	let ix = clamp(floor(gx) as int, 0, f.w - 2);
+	let iz = clamp(floor(gz) as int, 0, f.h - 2);
+	let tx = clamp(gx - (ix as real), 0.0, 1.0);
+	let tz = clamp(gz - (iz as real), 0.0, 1.0);
+	let h00 = at(f, ix, iz);
+	let h10 = at(f, ix + 1, iz);
+	let h01 = at(f, ix, iz + 1);
+	let h11 = at(f, ix + 1, iz + 1);
+	let dx = (h10 - h00) * (1.0 - tz) + (h11 - h01) * tz;
+	let dz = (h01 - h00) * (1.0 - tx) + (h11 - h10) * tx;
+	let hh = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz;
+	double3 { dx, dz, hh }
+}
+
+fn hydro_add(f Field&, x real, z real, amount real) {
+	let gx = x / f.cell;
+	let gz = z / f.cell;
+	let ix = clamp(floor(gx) as int, 0, f.w - 2);
+	let iz = clamp(floor(gz) as int, 0, f.h - 2);
+	let tx = clamp(gx - (ix as real), 0.0, 1.0);
+	let tz = clamp(gz - (iz as real), 0.0, 1.0);
+	let w00 = (1.0 - tx) * (1.0 - tz);
+	let w10 = tx * (1.0 - tz);
+	let w01 = (1.0 - tx) * tz;
+	let w11 = tx * tz;
+	put(f, ix, iz, at(f, ix, iz) + amount * w00);
+	put(f, ix + 1, iz, at(f, ix + 1, iz) + amount * w10);
+	put(f, ix, iz + 1, at(f, ix, iz + 1) + amount * w01);
+	put(f, ix + 1, iz + 1, at(f, ix + 1, iz + 1) + amount * w11);
+}
+
+fn hydro_erode_at(f Field&, x real, z real, amount real, radius int) real {
+	if amount <= 0.0 { return 0.0; }
+	let r = max(radius, 1);
+	let cx = x / f.cell;
+	let cz = z / f.cell;
+	var wsum = 0.0;
+	var w real[>..] = [];
+	var id int[>..] = [];
+	for dz in 0 - r..r + 1 {
+		for dx in 0 - r..r + 1 {
+			let ix = (floor(cx) as int) + dx;
+			let iz = (floor(cz) as int) + dz;
+			if ix >= 0 && ix < f.w && iz >= 0 && iz < f.h {
+				let ox = (ix as real) - cx;
+				let oz = (iz as real) - cz;
+				let d = sqrt(ox * ox + oz * oz);
+				if d < (r as real) {
+					let ww = 1.0 - d / (r as real);
+					wsum += ww;
+					w.push(ww);
+					id.push(iz * f.w + ix);
+				}
+			}
+		}
+	}
+	if wsum <= 1.0e-12 { return 0.0; }
+	var taken = 0.0;
+	for k in id.len {
+		let i = id[k];
+		let want = amount * (w[k] / wsum);
+		let have real = f.y[i];
+		let take = min(want, max(have + 1.0e6, 0.0));
+		f.y[i] = (have - take) as f32;
+		taken += take;
+	}
+	taken
+}
+
+fn hydraulic(f Field&, seed u64, hp Hydro) ErodeMass {
+	var rng u64 = if seed == 0 { 1 } else { seed };
+	var eroded = 0.0;
+	var deposited = 0.0;
+	var carried = 0.0;
+	let span_x = (f.w - 1) as real * f.cell;
+	let span_z = (f.h - 1) as real * f.cell;
+	if span_x <= 0.0 || span_z <= 0.0 { return ErodeMass { eroded: 0.0, deposited: 0.0, carried: 0.0 }; }
+	for d in hp.droplets {
+		rng = mix64(rng + 0x9E3779B97F4A7C15);
+		var x = unit_of(rng) * span_x;
+		rng = mix64(rng + 0x9E3779B97F4A7C15);
+		var z = unit_of(rng) * span_z;
+		var dirx = 0.0;
+		var dirz = 0.0;
+		var speed = 1.0;
+		var water = 1.0;
+		var sed = 0.0;
+		for step in hp.max_steps {
+			let g = hydro_grad(f, x, z);
+			dirx = dirx * hp.inertia - g.x * (1.0 - hp.inertia);
+			dirz = dirz * hp.inertia - g.y * (1.0 - hp.inertia);
+			let dl = sqrt(dirx * dirx + dirz * dirz);
+			if dl > 1.0e-12 { dirx /= dl; dirz /= dl; } else {
+				rng = mix64(rng + 0x9E3779B97F4A7C15);
+				let a = unit_of(rng) * TAU;
+				dirx = cos(a);
+				dirz = sin(a);
+			}
+			let nx = x + dirx * f.cell;
+			let nz = z + dirz * f.cell;
+			if nx < 0.0 || nz < 0.0 || nx > span_x || nz > span_z {
+				carried += sed;
+				sed = 0.0;
+				break;
+			}
+			let nh = hydro_grad(f, nx, nz).z;
+			let dh = nh - g.z;
+			let slope = abs(dh) / max(f.cell, 1.0e-6);
+			let cap = max(slope, hp.min_slope) * speed * water * hp.capacity;
+			if sed > cap || dh > 0.0 {
+				var drop = if dh > 0.0 { min(dh, sed) } else { (sed - cap) * hp.deposit };
+				drop = min(drop, sed);
+				hydro_add(f, x, z, drop);
+				sed -= drop;
+				deposited += drop;
+			} else {
+				let take = min((cap - sed) * hp.erode, max(0.0 - dh, 0.0) * 0.5);
+				let got = hydro_erode_at(f, x, z, take, hp.radius);
+				sed += got;
+				eroded += got;
+			}
+			speed = sqrt(max(0.0, speed * speed + (0.0 - dh) * hp.gravity));
+			water *= 1.0 - hp.evaporate;
+			x = nx;
+			z = nz;
+			if water < 0.01 { carried += sed; sed = 0.0; break; }
+			if step + 1 == hp.max_steps { carried += sed; sed = 0.0; }
+		}
+	}
+	ErodeMass { eroded: eroded, deposited: deposited, carried: carried }
+}
+
+fn pipes(f Field&, pp Pipes) ErodeMass {
+	let n = f.w * f.h;
+	var water real[>..] = [];
+	var sed real[>..] = [];
+	var fl real[>..] = [];
+	var fr real[>..] = [];
+	var ft real[>..] = [];
+	var fb real[>..] = [];
+	var vx real[>..] = [];
+	var vz real[>..] = [];
+	water.resize(n, 0.0);
+	sed.resize(n, 0.0);
+	fl.resize(n, 0.0);
+	fr.resize(n, 0.0);
+	ft.resize(n, 0.0);
+	fb.resize(n, 0.0);
+	vx.resize(n, 0.0);
+	vz.resize(n, 0.0);
+	var eroded = 0.0;
+	var deposited = 0.0;
+	let cell = f.cell;
+	let area = cell * cell;
+	let dt = 0.02;
+	for pass in pp.passes {
+		for i in n { water[i] += pp.rain * dt; }
+		for iz in f.h {
+			for ix in f.w {
+				let i = iz * f.w + ix;
+				let b real = f.y[i];
+				let d = water[i];
+				let h = b + d;
+				var l = fl[i];
+				var r = fr[i];
+				var t = ft[i];
+				var btm = fb[i];
+				if ix > 0 {
+					let j = i - 1;
+					let hj real = f.y[j] + water[j];
+					l = max(0.0, l + dt * area * pp.gravity * (h - hj) / cell);
+				} else { l = 0.0; }
+				if ix + 1 < f.w {
+					let j = i + 1;
+					let hj real = f.y[j] + water[j];
+					r = max(0.0, r + dt * area * pp.gravity * (h - hj) / cell);
+				} else { r = 0.0; }
+				if iz > 0 {
+					let j = i - f.w;
+					let hj real = f.y[j] + water[j];
+					t = max(0.0, t + dt * area * pp.gravity * (h - hj) / cell);
+				} else { t = 0.0; }
+				if iz + 1 < f.h {
+					let j = i + f.w;
+					let hj real = f.y[j] + water[j];
+					btm = max(0.0, btm + dt * area * pp.gravity * (h - hj) / cell);
+				} else { btm = 0.0; }
+				let sum = l + r + t + btm;
+				if sum > 1.0e-12 {
+					let scale = min(1.0, d * area / (sum * dt * pp.pipe));
+					l *= scale; r *= scale; t *= scale; btm *= scale;
+				}
+				fl[i] = l; fr[i] = r; ft[i] = t; fb[i] = btm;
+			}
+		}
+		for iz in f.h {
+			for ix in f.w {
+				let i = iz * f.w + ix;
+				var inflow = 0.0;
+				var outflow = fl[i] + fr[i] + ft[i] + fb[i];
+				if ix > 0 { inflow += fr[i - 1]; }
+				if ix + 1 < f.w { inflow += fl[i + 1]; }
+				if iz > 0 { inflow += fb[i - f.w]; }
+				if iz + 1 < f.h { inflow += ft[i + f.w]; }
+				let d0 = water[i];
+				water[i] = max(0.0, d0 + dt * (inflow - outflow) / area);
+				let dwx = 0.0;
+				let dwz = 0.0;
+				var lft = 0.0;
+				var rgt = 0.0;
+				var up = 0.0;
+				var dn = 0.0;
+				if ix > 0 { lft = water[i - 1]; }
+				if ix + 1 < f.w { rgt = water[i + 1]; }
+				if iz > 0 { up = water[i - f.w]; }
+				if iz + 1 < f.h { dn = water[i + f.w]; }
+				vx[i] = ((fl[i] + fr[i]) * 0.5 + (if ix > 0 { fr[i - 1] } else { 0.0 }) + (if ix + 1 < f.w { fl[i + 1] } else { 0.0 })) / max(cell * (d0 + water[i]) * 0.5, 1.0e-6);
+				vz[i] = ((ft[i] + fb[i]) * 0.5 + (if iz > 0 { fb[i - f.w] } else { 0.0 }) + (if iz + 1 < f.h { ft[i + f.w] } else { 0.0 })) / max(cell * (d0 + water[i]) * 0.5, 1.0e-6);
+				let _u = dwx + dwz + lft + rgt + up + dn;
+			}
+		}
+		for iz in f.h {
+			for ix in f.w {
+				let i = iz * f.w + ix;
+				let hx = (at(f, ix + 1, iz) - at(f, ix - 1, iz)) / (2.0 * cell);
+				let hz = (at(f, ix, iz + 1) - at(f, ix, iz - 1)) / (2.0 * cell);
+				let slope = sqrt(hx * hx + hz * hz);
+				let sin_a = slope / sqrt(1.0 + slope * slope);
+				let vel = sqrt(vx[i] * vx[i] + vz[i] * vz[i]);
+				let cap = pp.capacity * max(sin_a, 0.01) * vel * water[i];
+				let here real = f.y[i];
+				if sed[i] < cap {
+					let take = min(pp.erode * (cap - sed[i]) * dt, max(here + 1000.0, 0.0));
+					f.y[i] = (here - take) as f32;
+					sed[i] += take;
+					eroded += take;
+				} else {
+					let drop = min(pp.deposit * (sed[i] - cap) * dt, sed[i]);
+					f.y[i] = (here + drop) as f32;
+					sed[i] -= drop;
+					deposited += drop;
+				}
+			}
+		}
+		var next real[>..] = [];
+		next.resize(n, 0.0);
+		for iz in f.h {
+			for ix in f.w {
+				let i = iz * f.w + ix;
+				let sx = vx[i] * dt / cell;
+				let sz = vz[i] * dt / cell;
+				let srcx = (ix as real) - sx;
+				let srcz = (iz as real) - sz;
+				let x0 = floor(srcx) as int;
+				let z0 = floor(srcz) as int;
+				let tx = srcx - (x0 as real);
+				let tz = srcz - (z0 as real);
+				var acc = 0.0;
+				var ww = 0.0;
+				fn tap(jx int, jz int, wgt real) {
+					if jx >= 0 && jx < f.w && jz >= 0 && jz < f.h {
+						acc += sed[jz * f.w + jx] * wgt;
+						ww += wgt;
+					}
+				}
+				tap(x0, z0, (1.0 - tx) * (1.0 - tz));
+				tap(x0 + 1, z0, tx * (1.0 - tz));
+				tap(x0, z0 + 1, (1.0 - tx) * tz);
+				tap(x0 + 1, z0 + 1, tx * tz);
+				next[i] = if ww > 1.0e-12 { acc / ww * ww } else { 0.0 };
+			}
+		}
+		var carried_now = 0.0;
+		for i in n { sed[i] = next[i]; carried_now += sed[i]; water[i] *= 1.0 - pp.evaporate; }
+		if pass + 1 == pp.passes {
+			var left = 0.0;
+			for i in n { left += sed[i]; }
+			return ErodeMass { eroded: eroded, deposited: deposited, carried: left };
+		}
+	}
+	var left = 0.0;
+	for i in n { left += sed[i]; }
+	ErodeMass { eroded: eroded, deposited: deposited, carried: left }
+}

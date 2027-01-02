@@ -18,6 +18,8 @@ and in NOTICE). It sits on top of `hc/lib/gfx.he` (SDL3 GPU).
 | `zlib` | inflate (stored, fixed and dynamic Huffman blocks) |
 | `codec_png` | Decodes all PNG color types and bit depths including palette transparency and Adam7. Encodes 8-bit images with one to four channels. |
 | [`heightmap`](heightmap.gold) | Converts a grid of heights into grayscale or wrapped tangent-space normals. [Pixel and PNG checks](../../test/gfx/heightmap_check.gold) |
+| [`ocean`](ocean.gold) | Tessendorf FFT ocean: Phillips or JONSWAP, choppy displacement, Jacobian foam, cascades, optional 11-wave mode. [Spectrum, seam and determinism checks](../../test/gfx/ocean_test.gold) |
+| [`fluid`](fluid.gold) | APIC/FLIP liquid with pouring, rigid and capsule collision, tetrahedral surface reconstruction, and two-way ocean splash coupling. [Mass and divergence checks](../../test/gfx/fluid_test.gold) |
 | `codec_jpeg` | baseline and progressive JPEG decode: Huffman, 4:4:4 / 4:2:2 / 4:2:0, restart markers |
 | `codec_hdr` | Radiance `.hdr` decode (flat and run-length scanlines) to RGBA float and half float |
 | `envmap` | image and physical-sky environment lighting: equirect to cube, GGX prefilter, Hillaire 2020 multi-scatter sky, cloud layer, `sun_color` |
@@ -976,6 +978,12 @@ s3d::world_time = now;
   your own, `shade_a.w = 1` turns the swell on and `shade_b` holds frequency, amplitude,
   speed and shoreline foam. The highest a crest can reach is
   `amplitude / frequency * 2.944` (0.17 m with the preset).
+* **FFT ocean.** `ocean::configure` builds Phillips or JONSWAP cascades. Set
+  `s3d::sea.fft = true` and draw `shapes::sea_fft(half, n)` (`shade_a.w = 2`) to
+  displace that sheet from the FFT maps each frame, including choppy horizontal
+  motion, Jacobian foam in vertex colour, and optional Kelvin wake and spray.
+  Wind speed, direction, fetch and choppiness live on `ocean::Params`. The 11-wave
+  path stays the default so existing water bars keep their sums.
 * **Crest foam.** `shade_c.w` (0 to 1) whitens the crests: it fades in from 0.3 to 0.7
   of the highest possible crest and is broken up by a moving pattern.
 * **Reflections.** The water follows its mirrored ray through the frame's opaque color

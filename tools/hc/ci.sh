@@ -29,6 +29,8 @@ step v4 sh -c 'HC_LIB=hc/lib "$0" build bench/heavyweights/helium/mandelbrot.amn
 step vecsmall sh -c 'HC_LIB=hc/lib "$0" build hc/test/vec_small_array.he -o "$1/vs" --v3 2>/dev/null && [ "$("$1/vs")" = "$(cat hc/test/vec_small_array.out)" ] && objdump -D -b binary -mi386:x86-64 -M intel "$1/vs" | grep -qE "v(mul|add|sub)pd +ymm" || { echo "small fixed-array loops wrong or no longer vectorized"; exit 1; }; echo "vecsmall: constant loops over 32-element arrays use packed doubles"' "$HN" "$W"
 step noise sh -c 'HC_LIB=hc/lib "$0" build hc/test/noise/noise_test.amni -o "$1/nz" 2>/dev/null && "$1/nz"' "$HN" "$W"
 step terrain sh -c 'HC_LIB=hc/lib "$0" build hc/test/terrain/terrain_test.amni -o "$1/tr" 2>/dev/null && "$1/tr"' "$HN" "$W"
+step ocean sh -c 'HC_LIB=hc/lib "$0" build hc/test/gfx/ocean_test.amni -o "$1/oc" 2>/dev/null && "$1/oc"' "$HN" "$W"
+step fluid sh -c 'HC_LIB=hc/lib "$0" build hc/test/gfx/fluid_test.amni -o "$1/fl" 2>/dev/null && "$1/fl"' "$HN" "$W"
 step voxel sh -c 'HC_LIB=hc/lib "$0" build hc/test/voxel/voxel_test.amni -o "$1/vx" 2>/dev/null && "$1/vx"' "$HN" "$W"
 step texgen sh -c 'HC_LIB=hc/lib "$0" build hc/test/texgen/texgen_test.amni -o "$1/tg" 2>/dev/null && "$1/tg"' "$HN" "$W"
 step splat sh -c 'HC_LIB=hc/lib "$0" build hc/test/splat/splat_test.amni -o "$1/sp" 2>/dev/null && "$1/sp"' "$HN" "$W"

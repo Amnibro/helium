@@ -147,7 +147,7 @@ void main() {
 		w = vec4(bend(w.xyz, so, sh, inst.z, false), 1.0);
 		if (need_motion) pw = vec4(bend(pw.xyz, so, sh, inst.z, true), 1.0);
 	}
-	if (water.w > 0.5) {
+	if (water.w > 0.5 && water.w < 1.5) {
 		w.y += sea_wave(w.xz, water_t.x, water.xyz).z;
 		if (need_motion) pw.y += sea_wave(pw.xz, water_t.y, water.xyz).z;
 	}

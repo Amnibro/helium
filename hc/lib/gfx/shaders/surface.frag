@@ -1254,17 +1254,22 @@ void main() {
 	}
 	float rip_foam = 0.0;
 	if (is_water) {
-		vec3 ww = sea_wave(in_world.xz, cluster.w, shade_b.xyz);
 		vec3 rip = eval_ripples(in_world.xz, cluster.w);
-		sea_h = ww.z;
 		float wst = wfall_st();
 		rip_foam = rip.z * (1.0 - wst);
-		vec3 ws = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(1e-5, 0.0, 0.0));
-		vec3 wu = cross(n, ws);
-		vec2 wfp = wfall_p();
-		vec2 wg = ww.xy + rip.xy;
-		vec2 fg = water_grad(wfp, cluster.w * 0.3);
-		n = normalize(n + mix(vec3(-wg.x, 0.0, -wg.y), (wu * fg.y - ws * fg.x) * 0.7, wst));
+		if (shade_a.w > 1.5) {
+			sea_h = in_world.y;
+			n = normalize(in_nrm);
+		} else {
+			vec3 ww = sea_wave(in_world.xz, cluster.w, shade_b.xyz);
+			sea_h = ww.z;
+			vec3 ws = normalize(cross(vec3(0.0, 1.0, 0.0), n) + vec3(1e-5, 0.0, 0.0));
+			vec3 wu = cross(n, ws);
+			vec2 wfp = wfall_p();
+			vec2 wg = ww.xy + rip.xy;
+			vec2 fg = water_grad(wfp, cluster.w * 0.3);
+			n = normalize(n + mix(vec3(-wg.x, 0.0, -wg.y), (wu * fg.y - ws * fg.x) * 0.7, wst));
+		}
 		t = normalize(t - n * dot(n, t));
 		b = cross(n, t) * (dot(cross(n, t), b) < 0.0 ? -1.0 : 1.0);
 	}
@@ -1692,7 +1697,8 @@ void main() {
 		vec2 wfp = wfall_p();
 		float aer = smoothstep(0.3, 1.0, wv * wv);
 		float fs = water_grad(wfp * vec2(2.7, 0.4 + 1.1 * aer), cluster.w * 0.5).x * 5.0 + 0.55;
-		float foam = max((shade_b.w * smoothstep(0.32, 0.0, wdz + 0.14 * nz) + shade_c.w * smoothstep(0.3, 0.7, sea_h / max(shade_b.y / shade_b.x * 2.94427, 1e-6)) * clamp(0.5 + 0.5 * nz, 0.4, 1.0)) * (1.0 - wst) + rip_foam, wst * smoothstep(1.0 - 0.65 * aer, 1.25 - 0.5 * aer, fs) * (0.55 + 0.45 * aer));
+		float fft_foam = shade_a.w > 1.5 ? clamp(in_col.r, 0.0, 1.0) : 0.0;
+		float foam = max((shade_b.w * smoothstep(0.32, 0.0, wdz + 0.14 * nz) + shade_c.w * (shade_a.w > 1.5 ? fft_foam : smoothstep(0.3, 0.7, sea_h / max(shade_b.y / shade_b.x * 2.94427, 1e-6)) * clamp(0.5 + 0.5 * nz, 0.4, 1.0))) * (1.0 - wst) + rip_foam, wst * smoothstep(1.0 - 0.65 * aer, 1.25 - 0.5 * aer, fs) * (0.55 + 0.45 * aer));
 		rgb = mix(rgb, vec3(0.87) * sea_lit, clamp(foam, 0.0, 1.0));
 		if (wdz < 0.04) { vec4 sb0 = texelFetch(tex_trans, ivec2(clamp(floor(gl_FragCoord.xy), vec2(0.0), vec2(textureSize(tex_trans, 0)) - vec2(1.0))), 0); if (sb0.a > 0.0) rgb = mix(sb0.rgb, rgb, smoothstep(0.0, 0.04, wdz)); }
 	}

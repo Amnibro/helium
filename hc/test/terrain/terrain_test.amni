@@ -179,6 +179,33 @@ fn t7() {
 	let hit3, t3v = terrain::ray(f, double3 { 2.0, 10.0, 16.0 }, double3 { h, -h, 0.0 }, 100.0);
 	check("T7 slant", hit3 && abs(t3v - 6.0 * sqrt(2.0)) <= 0.01);
 }
+fn t8() {
+	var f = hills();
+	var hp = terrain::hydro_default();
+	hp.droplets = 2500;
+	hp.max_steps = 24;
+	hp.erode = 0.25;
+	let s0 = terrain::height_sum(f);
+	let m = terrain::hydraulic(f, 11, hp);
+	let s1 = terrain::height_sum(f);
+	let err = abs((s0 - s1) - (m.eroded - m.deposited));
+	print("T8 eroded ", m.eroded, " deposited ", m.deposited, " carried ", m.carried, " sumdrop ", s0 - s1, " err ", err);
+	check("T8 mass", abs(m.eroded - (m.deposited + m.carried)) < 0.05 * max(m.eroded, 1.0) + 1.0e-3);
+	check("T8 height vs mass", err < 0.08 * max(m.eroded, 1.0) + 0.05);
+	var g = hills();
+	let a = terrain::hydraulic(g, 11, hp);
+	var h = hills();
+	let b = terrain::hydraulic(h, 11, hp);
+	var same = true;
+	for i in g.w * g.h { if g.y[i] != h.y[i] { same = false; } }
+	check("T8 deterministic", same && a.eroded == b.eroded);
+	var p = hills();
+	var pp = terrain::pipes_default();
+	pp.passes = 24;
+	let pm = terrain::pipes(p, pp);
+	print("T8 pipes eroded ", pm.eroded, " deposited ", pm.deposited, " carried ", pm.carried);
+	check("T8 pipes mass", abs(pm.eroded - (pm.deposited + pm.carried)) < 0.15 * max(pm.eroded, 1.0) + 0.05);
+}
 fn main() {
 	t1();
 	t2();
@@ -187,6 +214,7 @@ fn main() {
 	t5();
 	t6();
 	t7();
+	t8();
 	if FAILS == 0 {
 		print("terrain: ok");
 	} else {

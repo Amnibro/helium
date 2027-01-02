@@ -41,6 +41,7 @@ import gfx.bc;
 import gfx.ktx2;
 import gfx.meshlet;
 import gfx.cloth;
+import gfx.ocean;
 import gfx.sizecull;
 import gfx.lodgen;
 import gfx.passlog;
@@ -66,7 +67,7 @@ struct WeightOv { item int, node int, k int, w f32 }
 struct Item { asset int, place gfx::mat4, prev_place gfx::mat4, anim int, time f32, visible bool, anim2 int = -1, time2 f32 = 0.0, blend f32 = 1.0, anim3 int = -1, time3 f32 = 0.0, blend3 f32 = 0.0, bend_node int = -1, bend linalg::Quat = linalg::Quat { 0.0, 0.0, 0.0, 1.0 }, track int[4] = [-1, -1, -1, -1], tracked gfx::mat4[4] = [gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity, gfx::mat4_identity], light_base int = -1, sway f32 = 0.0, top f32 = 0.0, shadow bool = true, remap int = -1, worlds int = 1 }
 struct InstSet { asset int, first int, count int, lod_asset int = -1, lod_distance f32 = 0.0, sway f32 = 0.0, visible bool = true, top f32 = 0.0, c float3 = float3 { 0.0, 0.0, 0.0 }, r f32 = 0.0, lo float3 = float3 { 0.0, 0.0, 0.0 }, hi float3 = float3 { 0.0, 0.0, 0.0 }, ia int[3] = [0, 0, 0], na int[3] = [0, 0, 0], iv int[3] = [0, 0, 0], nv int[3] = [0, 0, 0], ic int[9] = [0, 0, 0, 0, 0, 0, 0, 0, 0], nc int[9] = [0, 0, 0, 0, 0, 0, 0, 0, 0], smax f32 = 1.0, shadow bool = true, dirty bool = true, rev int = 0, imp int = -1, imp_distance f32 = 0.0, imp_band f32 = 0.0, imp_auto int = 0, imp_h int = -1, rpx f32[4] = [0.0, 0.0, 0.0, 0.0], rq f32[8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], iq int[8] = [0, 0, 0, 0, 0, 0, 0, 0], nq int[8] = [-1, 0, 0, 0, 0, 0, 0, 0], tri int = -1, worlds int = 1 }
 struct Caustics { on bool = false, manual bool = false, strength f32 = 1.0, focus f32 = 1.0, cap f32 = 7.0, level f32 = 0.0, waves float4 = float4 { 1.1, 0.062, 1.0, 0.7 }, absorb float3 = float3 { 0.45, 0.09, 0.07 }, lo float3 = float3 { -1.0e9, 0.0, -1.0e9 }, hi float3 = float3 { 1.0e9, 0.0, 1.0e9 } }
-struct Sea { reflect bool = true, steps int = 24, under bool = true, march int = 24, shafts f32 = 1.0, scatter float3 = float3 { 0.012, 0.07, 0.08 } }
+struct Sea { reflect bool = true, steps int = 24, under bool = true, march int = 24, shafts f32 = 1.0, scatter float3 = float3 { 0.012, 0.07, 0.08 }, fft bool = false }
 struct Wind { dir float3 = float3 { 1.0, 0.0, 0.0 }, strength f32 = 0.0, speed f32 = 1.0, time f32 = 0.0 }
 struct Clouds { on bool = false, cover f32 = 0.5, base f32 = 1500.0, thick f32 = 2000.0, density f32 = 120.0, scale f32 = 0.001, wind float3 = float3 { 0.0, 0.0, 0.0 }, steps int = 34, sun f32 = 1.0, shadow f32 = 1.0, shadow_size int = 512, shadow_span f32 = 4000.0, ground f32 = 0.0, air f32 = 0.05, res f32 = 0.75 }
 struct CloudU { inv_view_proj gfx::mat4, eye float4, to_sun float4, sun_rgb float4, slab float4, wind float4, env float4, env_rot float4, amb_hi float4, amb_lo float4 }
@@ -816,6 +817,43 @@ var pushers float4[>..] = [];
 var prev_pushers float4[>..] = [];
 var push_u float4[4] = [float4 { 0.0, 0.0, 0.0, 0.0 }; 4];
 var ppush_u float4[4] = [float4 { 0.0, 0.0, 0.0, 0.0 }; 4];
+var ocean_rest_x f32[>..] = [];
+var ocean_rest_z f32[>..] = [];
+var ocean_prim int = -1;
+fn ocean_displace() {
+	if !sea.fft { return; }
+	ocean::set_mode(ocean::MODE_FFT);
+	ocean::step(world_time as real);
+	for pi in gltf::prims.len {
+		let pr = gltf::prims[pi];
+		let m = gltf::materials[pr.material];
+		if m.shading != 4 || m.shade_a.w < 1.5 { continue; }
+		if ocean_prim != pi || ocean_rest_x.len != pr.vcount {
+			ocean_prim = pi;
+			ocean_rest_x.clear(); ocean_rest_z.clear();
+			for v in pr.vcount {
+				let o = (pr.vfirst + v) * gltf::VERTEX_FLOATS;
+				ocean_rest_x.push(gltf::verts[o + gltf::AT_POS]);
+				ocean_rest_z.push(gltf::verts[o + gltf::AT_POS + 2]);
+			}
+		}
+		for v in pr.vcount {
+			let o = (pr.vfirst + v) * gltf::VERTEX_FLOATS;
+			let x = ocean_rest_x[v] as real;
+			let z = ocean_rest_z[v] as real;
+			let d = ocean::displace_fft(x, z);
+			let n = ocean::normal_fft(x, z);
+			gltf::verts[o + gltf::AT_POS] = d.x as f32;
+			gltf::verts[o + gltf::AT_POS + 1] = d.y as f32;
+			gltf::verts[o + gltf::AT_POS + 2] = d.z as f32;
+			gltf::verts[o + gltf::AT_NRM] = n.x as f32;
+			gltf::verts[o + gltf::AT_NRM + 1] = n.y as f32;
+			gltf::verts[o + gltf::AT_NRM + 2] = n.z as f32;
+			gltf::verts[o + gltf::AT_COL] = ocean::foam_at(x, z) as f32;
+		}
+		touch_verts(pr.vfirst, pr.vcount);
+	}
+}
 var uploaded_verts int = -1;
 var uploaded_indices int = -1;
 var uploaded_morphs int = -1;
@@ -2646,7 +2684,7 @@ fn draw_uniforms_ex(b const Batch&, vp gfx::mat4, need_norm bool, need_motion bo
 		inst: if b.inst >= 0 { let o, _ = inst_slice(b); f4(instances[b.inst].first as f32, o as f32, instances[b.inst].sway, instances[b.inst].top) } else { f4(0.0, -1.0, if sw { items[b.item].sway } else { 0.0 }, 0.0) },
 		sway_o: if sw { f4(pl.c3.x, pl.c3.y, pl.c3.z, items[b.item].top * linalg::f(sqrt((pl.c1.x * pl.c1.x + pl.c1.y * pl.c1.y + pl.c1.z * pl.c1.z) as real))) } else { f4(0.0, 0.0, 0.0, 1.0) },
 		wind: wind_u, wind_t: f4(wind.time, wind_prev, min(pushers.len, 4) as f32, min(if prev_pushers.len > 0 { prev_pushers.len } else { pushers.len }, 4) as f32), push: push_u, prev_push: ppush_u,
-		water: if wm.shading == 4 && wm.shade_a.w > 0.5 && wm.shade_a.w < 1.5 { f4(wm.shade_b.x, wm.shade_b.y, wm.shade_b.z, 1.0) } else { f4(0.0, 0.0, 0.0, 0.0) }, water_t: f4(world_time, water_prev, 0.0, 0.0)
+		water: if wm.shading == 4 && wm.shade_a.w > 1.5 { f4(wm.shade_b.x, wm.shade_b.y, wm.shade_b.z, 2.0) } else if wm.shading == 4 && wm.shade_a.w > 0.5 && wm.shade_a.w < 1.5 { f4(wm.shade_b.x, wm.shade_b.y, wm.shade_b.z, 1.0) } else { f4(0.0, 0.0, 0.0, 0.0) }, water_t: f4(world_time, water_prev, 0.0, 0.0)
 	}
 }
 fn draw_uniforms(b const Batch&, vp gfx::mat4) DrawU { draw_uniforms_ex(b, vp, true, false) }
@@ -4940,6 +4978,7 @@ fn render_begin() bool {
 	if !gfx::has_compute() { gi_on = false; ssgi_on = false; look.auto_exposure = false; }
 	ml_plain = !gfx::has_compute();
 	meshlet_prepare(); passlog::mark("meshlet_prepare");
+	ocean_displace();
 	upload_geometry(); passlog::mark("upload_geometry");
 	if probes_dirty || (probes.len > 0 && probe_gen != envmap::gen) { probe_capture(); }
 	if sides.len > 0 { side_views(); }

@@ -1,0 +1,822 @@
+// fluid: APIC/FLIP liquid with a MAC grid, rigid and character collision,
+// pouring, marching-tetrahedra surface reconstruction, and two-way ocean coupling.
+namespace fluid;
+import math;
+import vec;
+import gfx.ocean;
+
+let AIR = 0;
+let FLUID = 1;
+let SOLID = 2;
+let BODY_SPHERE = 0;
+let BODY_BOX = 1;
+let BODY_CAPSULE = 2;
+
+struct Body {
+	kind int,
+	x real, y real, z real,
+	hx real, hy real, hz real,
+	radius real,
+	vx real, vy real, vz real,
+	mass real,
+	inv_mass real
+}
+struct Mesh { pos f32[>..], nrm f32[>..], idx u32[>..] }
+struct Stats { particles int, mass real, volume real, max_div real, mean_div real, density_rms real }
+
+var nx int = 24;
+var ny int = 24;
+var nz int = 24;
+var dx real = 0.1;
+var ox real = 0.0;
+var oy real = 0.0;
+var oz real = 0.0;
+var gravity real = 9.81;
+var flip real = 0.95;
+var rest_density real = 1.0;
+var particle_mass real = 1.0;
+var pressure_iters int = 40;
+var over_relax real = 1.7;
+
+var px real[>..] = [];
+var py real[>..] = [];
+var pz real[>..] = [];
+var vx real[>..] = [];
+var vy real[>..] = [];
+var vz real[>..] = [];
+var c00 real[>..] = [];
+var c01 real[>..] = [];
+var c02 real[>..] = [];
+var c10 real[>..] = [];
+var c11 real[>..] = [];
+var c12 real[>..] = [];
+var c20 real[>..] = [];
+var c21 real[>..] = [];
+var c22 real[>..] = [];
+
+var u real[>..] = [];
+var v real[>..] = [];
+var w real[>..] = [];
+var uw real[>..] = [];
+var vw real[>..] = [];
+var ww real[>..] = [];
+var u0 real[>..] = [];
+var v0 real[>..] = [];
+var w0 real[>..] = [];
+var press real[>..] = [];
+var divg real[>..] = [];
+var cell real[>..] = [];
+var dens real[>..] = [];
+var cell_solved real[>..] = [];
+var bodies Body[>..] = [];
+
+var ocean_on bool = false;
+var ocean_couple real = 0.35;
+var emit_on bool = false;
+var emit_x real = 0.0;
+var emit_y real = 0.0;
+var emit_z real = 0.0;
+var emit_vx real = 0.0;
+var emit_vy real = -1.0;
+var emit_vz real = 0.0;
+var emit_rate real = 0.0;
+var emit_acc real = 0.0;
+var emit_radius real = 0.08;
+
+var mesh_pos f32[>..] = [];
+var mesh_nrm f32[>..] = [];
+var mesh_idx u32[>..] = [];
+
+fn clampi(i int, lo int, hi int) int { if i < lo { lo } else if i > hi { hi } else { i } }
+fn ui(i int, j int, k int) int { i + (nx + 1) * (j + ny * k) }
+fn vi(i int, j int, k int) int { i + nx * (j + (ny + 1) * k) }
+fn wi(i int, j int, k int) int { i + nx * (j + ny * k) }
+fn ci(i int, j int, k int) int { i + nx * (j + ny * k) }
+fn n_u() int { (nx + 1) * ny * nz }
+fn n_v() int { nx * (ny + 1) * nz }
+fn n_w() int { nx * ny * (nz + 1) }
+fn n_c() int { nx * ny * nz }
+
+fn setup(nx_ int, ny_ int, nz_ int, dx_ real) {
+	nx = max(nx_, 4); ny = max(ny_, 4); nz = max(nz_, 4); dx = max(dx_, 1.0e-4);
+	u.resize(n_u(), 0.0); v.resize(n_v(), 0.0); w.resize(n_w(), 0.0);
+	uw.resize(n_u(), 0.0); vw.resize(n_v(), 0.0); ww.resize(n_w(), 0.0);
+	u0.resize(n_u(), 0.0); v0.resize(n_v(), 0.0); w0.resize(n_w(), 0.0);
+	press.resize(n_c(), 0.0); divg.resize(n_c(), 0.0); cell.resize(n_c(), AIR as real); dens.resize(n_c(), 0.0); cell_solved.resize(n_c(), AIR as real);
+	clear_particles();
+	bodies.clear();
+	ocean_on = false;
+	emit_on = false;
+}
+fn origin(x real, y real, z real) { ox = x; oy = y; oz = z; }
+fn clear_particles() {
+	px.clear(); py.clear(); pz.clear(); vx.clear(); vy.clear(); vz.clear();
+	c00.clear(); c01.clear(); c02.clear(); c10.clear(); c11.clear(); c12.clear(); c20.clear(); c21.clear(); c22.clear();
+}
+fn count() int { px.len }
+fn mass() real { (px.len as real) * particle_mass }
+
+fn add_particle(x real, y real, z real, ivx real, ivy real, ivz real) {
+	px.push(x); py.push(y); pz.push(z); vx.push(ivx); vy.push(ivy); vz.push(ivz);
+	c00.push(0.0); c01.push(0.0); c02.push(0.0);
+	c10.push(0.0); c11.push(0.0); c12.push(0.0);
+	c20.push(0.0); c21.push(0.0); c22.push(0.0);
+}
+
+fn fill_box(x0 real, y0 real, z0 real, x1 real, y1 real, z1 real, sep real) {
+	let s = if sep > 0.0 { sep } else { dx * 0.5 };
+	var z = z0 + s * 0.5;
+	while z < z1 {
+		var y = y0 + s * 0.5;
+		while y < y1 {
+			var x = x0 + s * 0.5;
+			while x < x1 {
+				add_particle(x, y, z, 0.0, 0.0, 0.0);
+				x += s;
+			}
+			y += s;
+		}
+		z += s;
+	}
+}
+
+fn add_sphere(x real, y real, z real, r real, mass_ real) int {
+	bodies.push(Body { kind: BODY_SPHERE, x: x, y: y, z: z, hx: 0.0, hy: 0.0, hz: 0.0, radius: r, vx: 0.0, vy: 0.0, vz: 0.0, mass: mass_, inv_mass: if mass_ > 0.0 { 1.0 / mass_ } else { 0.0 } });
+	bodies.len - 1
+}
+fn add_box(x real, y real, z real, hx real, hy real, hz real, mass_ real) int {
+	bodies.push(Body { kind: BODY_BOX, x: x, y: y, z: z, hx: hx, hy: hy, hz: hz, radius: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: mass_, inv_mass: if mass_ > 0.0 { 1.0 / mass_ } else { 0.0 } });
+	bodies.len - 1
+}
+fn add_capsule(x real, y real, z real, radius real, half real, mass_ real) int {
+	bodies.push(Body { kind: BODY_CAPSULE, x: x, y: y, z: z, hx: 0.0, hy: half, hz: 0.0, radius: radius, vx: 0.0, vy: 0.0, vz: 0.0, mass: mass_, inv_mass: if mass_ > 0.0 { 1.0 / mass_ } else { 0.0 } });
+	bodies.len - 1
+}
+fn set_body(i int, x real, y real, z real, ivx real, ivy real, ivz real) {
+	if i < 0 || i >= bodies.len { return; }
+	bodies[i].x = x; bodies[i].y = y; bodies[i].z = z;
+	bodies[i].vx = ivx; bodies[i].vy = ivy; bodies[i].vz = ivz;
+}
+fn body_count() int { bodies.len }
+
+fn pour(on bool, x real, y real, z real, ivx real, ivy real, ivz real, rate real, radius real) {
+	emit_on = on; emit_x = x; emit_y = y; emit_z = z;
+	emit_vx = ivx; emit_vy = ivy; emit_vz = ivz;
+	emit_rate = rate; emit_radius = radius;
+}
+fn couple_ocean(on bool, strength real) { ocean_on = on; ocean_couple = strength; }
+
+fn world_to_grid(x real, y real, z real) double3 {
+	double3 { (x - ox) / dx, (y - oy) / dx, (z - oz) / dx }
+}
+
+fn mark_cells() {
+	for i in n_c() { cell[i] = AIR as real; dens[i] = 0.0; }
+	for p in px.len {
+		let g = world_to_grid(px[p], py[p], pz[p]);
+		let i = clampi(floor(g.x) as int, 0, nx - 1);
+		let j = clampi(floor(g.y) as int, 0, ny - 1);
+		let k = clampi(floor(g.z) as int, 0, nz - 1);
+		cell[ci(i, j, k)] = FLUID as real;
+	}
+	for k in nz {
+		for j in ny {
+			for i in nx {
+				if i == 0 || j == 0 || k == 0 || i == nx - 1 || j == ny - 1 || k == nz - 1 {
+					cell[ci(i, j, k)] = SOLID as real;
+				}
+			}
+		}
+	}
+	for b in bodies {
+		for k in nz {
+			for j in ny {
+				for i in nx {
+					let cx = ox + ((i as real) + 0.5) * dx;
+					let cy = oy + ((j as real) + 0.5) * dx;
+					let cz = oz + ((k as real) + 0.5) * dx;
+					if inside_body(b, cx, cy, cz) { cell[ci(i, j, k)] = SOLID as real; }
+				}
+			}
+		}
+	}
+}
+
+fn inside_body(b Body, x real, y real, z real) bool {
+	if b.kind == BODY_SPHERE {
+		let dx_ = x - b.x; let dy = y - b.y; let dz = z - b.z;
+		return dx_ * dx_ + dy * dy + dz * dz <= b.radius * b.radius;
+	}
+	if b.kind == BODY_BOX {
+		return abs(x - b.x) <= b.hx && abs(y - b.y) <= b.hy && abs(z - b.z) <= b.hz;
+	}
+	let yy = clamp(y, b.y - b.hy, b.y + b.hy);
+	let dx_ = x - b.x; let dy = y - yy; let dz = z - b.z;
+	dx_ * dx_ + dy * dy + dz * dz <= b.radius * b.radius
+}
+
+fn sdf_body(b Body, x real, y real, z real) real, double3 {
+	if b.kind == BODY_SPHERE {
+		let dx_ = x - b.x; let dy = y - b.y; let dz = z - b.z;
+		let len = sqrt(dx_ * dx_ + dy * dy + dz * dz);
+		let n = if len > 1.0e-8 { double3 { dx_ / len, dy / len, dz / len } } else { double3 { 0.0, 1.0, 0.0 } };
+		return len - b.radius, n;
+	}
+	if b.kind == BODY_BOX {
+		let qx = abs(x - b.x) - b.hx;
+		let qy = abs(y - b.y) - b.hy;
+		let qz = abs(z - b.z) - b.hz;
+		let ox_ = max(qx, 0.0); let oy_ = max(qy, 0.0); let oz_ = max(qz, 0.0);
+		let outside = sqrt(ox_ * ox_ + oy_ * oy_ + oz_ * oz_);
+		let inside = min(max(qx, max(qy, qz)), 0.0);
+		var nx_ = 0.0; var ny_ = 0.0; var nz_ = 0.0;
+		if outside > 1.0e-8 {
+			nx_ = if x > b.x { ox_ } else { 0.0 - ox_ };
+			ny_ = if y > b.y { oy_ } else { 0.0 - oy_ };
+			nz_ = if z > b.z { oz_ } else { 0.0 - oz_ };
+			let len = sqrt(nx_ * nx_ + ny_ * ny_ + nz_ * nz_);
+			return outside + inside, double3 { nx_ / len, ny_ / len, nz_ / len };
+		}
+		if qx > qy && qx > qz { return inside, double3 { if x > b.x { 1.0 } else { 0.0 - 1.0 }, 0.0, 0.0 }; }
+		if qy > qz { return inside, double3 { 0.0, if y > b.y { 1.0 } else { 0.0 - 1.0 }, 0.0 }; }
+		return inside, double3 { 0.0, 0.0, if z > b.z { 1.0 } else { 0.0 - 1.0 } };
+	}
+	let yy = clamp(y, b.y - b.hy, b.y + b.hy);
+	let dx_ = x - b.x; let dy = y - yy; let dz = z - b.z;
+	let len = sqrt(dx_ * dx_ + dy * dy + dz * dz);
+	let n = if len > 1.0e-8 { double3 { dx_ / len, dy / len, dz / len } } else { double3 { 1.0, 0.0, 0.0 } };
+	return len - b.radius, n;
+}
+
+fn hat(r real) real {
+	let a = abs(r);
+	if a >= 1.0 { 0.0 } else { 1.0 - a }
+}
+
+fn p2g() {
+	for i in n_u() { u[i] = 0.0; uw[i] = 0.0; }
+	for i in n_v() { v[i] = 0.0; vw[i] = 0.0; }
+	for i in n_w() { w[i] = 0.0; ww[i] = 0.0; }
+	for p in px.len {
+		let gx = (px[p] - ox) / dx;
+		let gy = (py[p] - oy) / dx;
+		let gz = (pz[p] - oz) / dx;
+		// u faces at (i, j+0.5, k+0.5)
+		let i0 = floor(gx) as int;
+		let j0 = floor(gy - 0.5) as int;
+		let k0 = floor(gz - 0.5) as int;
+		for kk in 2 {
+			for jj in 2 {
+				for ii in 2 {
+					let i = i0 + ii; let j = j0 + jj; let k = k0 + kk;
+					if i >= 0 && i <= nx && j >= 0 && j < ny && k >= 0 && k < nz {
+						let wx = hat(gx - (i as real));
+						let wy = hat(gy - ((j as real) + 0.5));
+						let wz = hat(gz - ((k as real) + 0.5));
+						let wt = wx * wy * wz;
+						let fx = ox + (i as real) * dx;
+						let fy = oy + ((j as real) + 0.5) * dx;
+						let fz = oz + ((k as real) + 0.5) * dx;
+						let ap = vx[p] + c00[p] * (fx - px[p]) + c01[p] * (fy - py[p]) + c02[p] * (fz - pz[p]);
+						let id = ui(i, j, k);
+						u[id] += wt * ap; uw[id] += wt;
+					}
+				}
+			}
+		}
+		let i1 = floor(gx - 0.5) as int;
+		let j1 = floor(gy) as int;
+		let k1 = floor(gz - 0.5) as int;
+		for kk in 2 {
+			for jj in 2 {
+				for ii in 2 {
+					let i = i1 + ii; let j = j1 + jj; let k = k1 + kk;
+					if i >= 0 && i < nx && j >= 0 && j <= ny && k >= 0 && k < nz {
+						let wx = hat(gx - ((i as real) + 0.5));
+						let wy = hat(gy - (j as real));
+						let wz = hat(gz - ((k as real) + 0.5));
+						let wt = wx * wy * wz;
+						let fx = ox + ((i as real) + 0.5) * dx;
+						let fy = oy + (j as real) * dx;
+						let fz = oz + ((k as real) + 0.5) * dx;
+						let ap = vy[p] + c10[p] * (fx - px[p]) + c11[p] * (fy - py[p]) + c12[p] * (fz - pz[p]);
+						let id = vi(i, j, k);
+						v[id] += wt * ap; vw[id] += wt;
+					}
+				}
+			}
+		}
+		let i2 = floor(gx - 0.5) as int;
+		let j2 = floor(gy - 0.5) as int;
+		let k2 = floor(gz) as int;
+		for kk in 2 {
+			for jj in 2 {
+				for ii in 2 {
+					let i = i2 + ii; let j = j2 + jj; let k = k2 + kk;
+					if i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k <= nz {
+						let wx = hat(gx - ((i as real) + 0.5));
+						let wy = hat(gy - ((j as real) + 0.5));
+						let wz = hat(gz - (k as real));
+						let wt = wx * wy * wz;
+						let fx = ox + ((i as real) + 0.5) * dx;
+						let fy = oy + ((j as real) + 0.5) * dx;
+						let fz = oz + (k as real) * dx;
+						let ap = vz[p] + c20[p] * (fx - px[p]) + c21[p] * (fy - py[p]) + c22[p] * (fz - pz[p]);
+						let id = wi(i, j, k);
+						w[id] += wt * ap; ww[id] += wt;
+					}
+				}
+			}
+		}
+	}
+	for i in n_u() { if uw[i] > 1.0e-8 { u[i] /= uw[i]; } }
+	for i in n_v() { if vw[i] > 1.0e-8 { v[i] /= vw[i]; } }
+	for i in n_w() { if ww[i] > 1.0e-8 { w[i] /= ww[i]; } }
+}
+
+fn apply_bc() {
+	for k in nz {
+		for j in ny {
+			u[ui(0, j, k)] = 0.0;
+			u[ui(nx, j, k)] = 0.0;
+		}
+	}
+	for k in nz {
+		for i in nx {
+			v[vi(i, 0, k)] = 0.0;
+			v[vi(i, ny, k)] = 0.0;
+		}
+	}
+	for j in ny {
+		for i in nx {
+			w[wi(i, j, 0)] = 0.0;
+			w[wi(i, j, nz)] = 0.0;
+		}
+	}
+	for k in nz {
+		for j in ny {
+			for i in nx {
+				if cell[ci(i, j, k)] == SOLID as real {
+					u[ui(i, j, k)] = 0.0; u[ui(i + 1, j, k)] = 0.0;
+					v[vi(i, j, k)] = 0.0; v[vi(i, j + 1, k)] = 0.0;
+					w[wi(i, j, k)] = 0.0; w[wi(i, j, k + 1)] = 0.0;
+				}
+			}
+		}
+	}
+}
+
+fn cell_div(i int, j int, k int) real {
+	(u[ui(i + 1, j, k)] - u[ui(i, j, k)] + v[vi(i, j + 1, k)] - v[vi(i, j, k)] + w[wi(i, j, k + 1)] - w[wi(i, j, k)]) / dx
+}
+
+fn project() {
+	for i in n_c() { press[i] = 0.0; }
+	for iter in pressure_iters {
+		for k in 1..nz - 1 {
+			for j in 1..ny - 1 {
+				for i in 1..nx - 1 {
+					if cell[ci(i, j, k)] != FLUID as real { continue; }
+					var d = cell_div(i, j, k);
+					var neigh = 0.0;
+					var psum = 0.0;
+					if cell[ci(i - 1, j, k)] != SOLID as real { neigh += 1.0; if cell[ci(i - 1, j, k)] == FLUID as real { psum += press[ci(i - 1, j, k)]; } }
+					if cell[ci(i + 1, j, k)] != SOLID as real { neigh += 1.0; if cell[ci(i + 1, j, k)] == FLUID as real { psum += press[ci(i + 1, j, k)]; } }
+					if cell[ci(i, j - 1, k)] != SOLID as real { neigh += 1.0; if cell[ci(i, j - 1, k)] == FLUID as real { psum += press[ci(i, j - 1, k)]; } }
+					if cell[ci(i, j + 1, k)] != SOLID as real { neigh += 1.0; if cell[ci(i, j + 1, k)] == FLUID as real { psum += press[ci(i, j + 1, k)]; } }
+					if cell[ci(i, j, k - 1)] != SOLID as real { neigh += 1.0; if cell[ci(i, j, k - 1)] == FLUID as real { psum += press[ci(i, j, k - 1)]; } }
+					if cell[ci(i, j, k + 1)] != SOLID as real { neigh += 1.0; if cell[ci(i, j, k + 1)] == FLUID as real { psum += press[ci(i, j, k + 1)]; } }
+					if neigh > 0.0 {
+						let target = (psum - d * dx * dx) / neigh;
+						press[ci(i, j, k)] += over_relax * (target - press[ci(i, j, k)]);
+					}
+				}
+			}
+		}
+	}
+	for k in nz {
+		for j in ny {
+			for i in 1..nx {
+				let a = cell[ci(i - 1, j, k)];
+				let b = cell[ci(i, j, k)];
+				if a == SOLID as real || b == SOLID as real { u[ui(i, j, k)] = 0.0; continue; }
+				if a == FLUID as real || b == FLUID as real {
+					let pa = if a == FLUID as real { press[ci(i - 1, j, k)] } else { 0.0 };
+					let pb = if b == FLUID as real { press[ci(i, j, k)] } else { 0.0 };
+					u[ui(i, j, k)] -= (pb - pa) / dx;
+				}
+			}
+		}
+	}
+	for k in nz {
+		for j in 1..ny {
+			for i in nx {
+				let a = cell[ci(i, j - 1, k)];
+				let b = cell[ci(i, j, k)];
+				if a == SOLID as real || b == SOLID as real { v[vi(i, j, k)] = 0.0; continue; }
+				if a == FLUID as real || b == FLUID as real {
+					let pa = if a == FLUID as real { press[ci(i, j - 1, k)] } else { 0.0 };
+					let pb = if b == FLUID as real { press[ci(i, j, k)] } else { 0.0 };
+					v[vi(i, j, k)] -= (pb - pa) / dx;
+				}
+			}
+		}
+	}
+	for k in 1..nz {
+		for j in ny {
+			for i in nx {
+				let a = cell[ci(i, j, k - 1)];
+				let b = cell[ci(i, j, k)];
+				if a == SOLID as real || b == SOLID as real { w[wi(i, j, k)] = 0.0; continue; }
+				if a == FLUID as real || b == FLUID as real {
+					let pa = if a == FLUID as real { press[ci(i, j, k - 1)] } else { 0.0 };
+					let pb = if b == FLUID as real { press[ci(i, j, k)] } else { 0.0 };
+					w[wi(i, j, k)] -= (pb - pa) / dx;
+				}
+			}
+		}
+	}
+	apply_bc();
+}
+
+fn sample_u(x real, y real, z real) real {
+	let gx = (x - ox) / dx;
+	let gy = (y - oy) / dx - 0.5;
+	let gz = (z - oz) / dx - 0.5;
+	let i0 = floor(gx) as int; let j0 = floor(gy) as int; let k0 = floor(gz) as int;
+	var acc = 0.0; var wt = 0.0;
+	for kk in 2 { for jj in 2 { for ii in 2 {
+		let i = i0 + ii; let j = j0 + jj; let k = k0 + kk;
+		if i >= 0 && i <= nx && j >= 0 && j < ny && k >= 0 && k < nz {
+			let wgt = hat(gx - (i as real)) * hat(gy - (j as real)) * hat(gz - (k as real));
+			acc += wgt * u[ui(i, j, k)]; wt += wgt;
+		}
+	} } }
+	if wt > 1.0e-8 { acc / wt } else { 0.0 }
+}
+fn sample_v(x real, y real, z real) real {
+	let gx = (x - ox) / dx - 0.5;
+	let gy = (y - oy) / dx;
+	let gz = (z - oz) / dx - 0.5;
+	let i0 = floor(gx) as int; let j0 = floor(gy) as int; let k0 = floor(gz) as int;
+	var acc = 0.0; var wt = 0.0;
+	for kk in 2 { for jj in 2 { for ii in 2 {
+		let i = i0 + ii; let j = j0 + jj; let k = k0 + kk;
+		if i >= 0 && i < nx && j >= 0 && j <= ny && k >= 0 && k < nz {
+			let wgt = hat(gx - (i as real)) * hat(gy - (j as real)) * hat(gz - (k as real));
+			acc += wgt * v[vi(i, j, k)]; wt += wgt;
+		}
+	} } }
+	if wt > 1.0e-8 { acc / wt } else { 0.0 }
+}
+fn sample_w(x real, y real, z real) real {
+	let gx = (x - ox) / dx - 0.5;
+	let gy = (y - oy) / dx - 0.5;
+	let gz = (z - oz) / dx;
+	let i0 = floor(gx) as int; let j0 = floor(gy) as int; let k0 = floor(gz) as int;
+	var acc = 0.0; var wt = 0.0;
+	for kk in 2 { for jj in 2 { for ii in 2 {
+		let i = i0 + ii; let j = j0 + jj; let k = k0 + kk;
+		if i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k <= nz {
+			let wgt = hat(gx - (i as real)) * hat(gy - (j as real)) * hat(gz - (k as real));
+			acc += wgt * w[wi(i, j, k)]; wt += wgt;
+		}
+	} } }
+	if wt > 1.0e-8 { acc / wt } else { 0.0 }
+}
+
+fn g2p() {
+	let D = dx * dx / 4.0;
+	for p in px.len {
+		let pu = sample_u(px[p], py[p], pz[p]);
+		let pv = sample_v(px[p], py[p], pz[p]);
+		let pw = sample_w(px[p], py[p], pz[p]);
+		let ou = sample_u_prev(px[p], py[p], pz[p]);
+		let ov = sample_v_prev(px[p], py[p], pz[p]);
+		let ow = sample_w_prev(px[p], py[p], pz[p]);
+		let picx = pu; let picy = pv; let picz = pw;
+		let flipx = vx[p] + (pu - ou);
+		let flipy = vy[p] + (pv - ov);
+		let flipz = vz[p] + (pw - ow);
+		vx[p] = (1.0 - flip) * picx + flip * flipx;
+		vy[p] = (1.0 - flip) * picy + flip * flipy;
+		vz[p] = (1.0 - flip) * picz + flip * flipz;
+		// APIC affine from local grid samples
+		let e = dx;
+		c00[p] = (sample_u(px[p] + e, py[p], pz[p]) - sample_u(px[p] - e, py[p], pz[p])) / (2.0 * e);
+		c01[p] = (sample_u(px[p], py[p] + e, pz[p]) - sample_u(px[p], py[p] - e, pz[p])) / (2.0 * e);
+		c02[p] = (sample_u(px[p], py[p], pz[p] + e) - sample_u(px[p], py[p], pz[p] - e)) / (2.0 * e);
+		c10[p] = (sample_v(px[p] + e, py[p], pz[p]) - sample_v(px[p] - e, py[p], pz[p])) / (2.0 * e);
+		c11[p] = (sample_v(px[p], py[p] + e, pz[p]) - sample_v(px[p], py[p] - e, pz[p])) / (2.0 * e);
+		c12[p] = (sample_v(px[p], py[p], pz[p] + e) - sample_v(px[p], py[p], pz[p] - e)) / (2.0 * e);
+		c20[p] = (sample_w(px[p] + e, py[p], pz[p]) - sample_w(px[p] - e, py[p], pz[p])) / (2.0 * e);
+		c21[p] = (sample_w(px[p], py[p] + e, pz[p]) - sample_w(px[p], py[p] - e, pz[p])) / (2.0 * e);
+		c22[p] = (sample_w(px[p], py[p], pz[p] + e) - sample_w(px[p], py[p], pz[p] - e)) / (2.0 * e);
+		let _d = D;
+	}
+}
+
+fn sample_u_prev(x real, y real, z real) real {
+	let gx = (x - ox) / dx;
+	let gy = (y - oy) / dx - 0.5;
+	let gz = (z - oz) / dx - 0.5;
+	let i0 = floor(gx) as int; let j0 = floor(gy) as int; let k0 = floor(gz) as int;
+	var acc = 0.0; var wt = 0.0;
+	for kk in 2 { for jj in 2 { for ii in 2 {
+		let i = i0 + ii; let j = j0 + jj; let k = k0 + kk;
+		if i >= 0 && i <= nx && j >= 0 && j < ny && k >= 0 && k < nz {
+			let wgt = hat(gx - (i as real)) * hat(gy - (j as real)) * hat(gz - (k as real));
+			acc += wgt * u0[ui(i, j, k)]; wt += wgt;
+		}
+	} } }
+	if wt > 1.0e-8 { acc / wt } else { 0.0 }
+}
+fn sample_v_prev(x real, y real, z real) real {
+	let gx = (x - ox) / dx - 0.5;
+	let gy = (y - oy) / dx;
+	let gz = (z - oz) / dx - 0.5;
+	let i0 = floor(gx) as int; let j0 = floor(gy) as int; let k0 = floor(gz) as int;
+	var acc = 0.0; var wt = 0.0;
+	for kk in 2 { for jj in 2 { for ii in 2 {
+		let i = i0 + ii; let j = j0 + jj; let k = k0 + kk;
+		if i >= 0 && i < nx && j >= 0 && j <= ny && k >= 0 && k < nz {
+			let wgt = hat(gx - (i as real)) * hat(gy - (j as real)) * hat(gz - (k as real));
+			acc += wgt * v0[vi(i, j, k)]; wt += wgt;
+		}
+	} } }
+	if wt > 1.0e-8 { acc / wt } else { 0.0 }
+}
+fn sample_w_prev(x real, y real, z real) real {
+	let gx = (x - ox) / dx - 0.5;
+	let gy = (y - oy) / dx - 0.5;
+	let gz = (z - oz) / dx;
+	let i0 = floor(gx) as int; let j0 = floor(gy) as int; let k0 = floor(gz) as int;
+	var acc = 0.0; var wt = 0.0;
+	for kk in 2 { for jj in 2 { for ii in 2 {
+		let i = i0 + ii; let j = j0 + jj; let k = k0 + kk;
+		if i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k <= nz {
+			let wgt = hat(gx - (i as real)) * hat(gy - (j as real)) * hat(gz - (k as real));
+			acc += wgt * w0[wi(i, j, k)]; wt += wgt;
+		}
+	} } }
+	if wt > 1.0e-8 { acc / wt } else { 0.0 }
+}
+
+fn collide_particle(p int) {
+	let wall = dx * 0.51;
+	let xmin = ox + wall; let xmax = ox + (nx as real) * dx - wall;
+	let ymin = oy + wall; let ymax = oy + (ny as real) * dx - wall;
+	let zmin = oz + wall; let zmax = oz + (nz as real) * dx - wall;
+	if px[p] < xmin { px[p] = xmin; if vx[p] < 0.0 { vx[p] *= -0.2; } }
+	if px[p] > xmax { px[p] = xmax; if vx[p] > 0.0 { vx[p] *= -0.2; } }
+	if py[p] < ymin { py[p] = ymin; if vy[p] < 0.0 { vy[p] *= -0.15; } }
+	if py[p] > ymax { py[p] = ymax; if vy[p] > 0.0 { vy[p] *= -0.2; } }
+	if pz[p] < zmin { pz[p] = zmin; if vz[p] < 0.0 { vz[p] *= -0.2; } }
+	if pz[p] > zmax { pz[p] = zmax; if vz[p] > 0.0 { vz[p] *= -0.2; } }
+	for bi in bodies.len {
+		let sd, n = sdf_body(bodies[bi], px[p], py[p], pz[p]);
+		if sd < dx * 0.15 {
+			let push = dx * 0.15 - sd;
+			px[p] += n.x * push; py[p] += n.y * push; pz[p] += n.z * push;
+			let rvx = vx[p] - bodies[bi].vx;
+			let rvy = vy[p] - bodies[bi].vy;
+			let rvz = vz[p] - bodies[bi].vz;
+			let vn = rvx * n.x + rvy * n.y + rvz * n.z;
+			if vn < 0.0 {
+				vx[p] -= 1.2 * vn * n.x;
+				vy[p] -= 1.2 * vn * n.y;
+				vz[p] -= 1.2 * vn * n.z;
+				if bodies[bi].inv_mass > 0.0 {
+					let j = particle_mass * vn;
+					bodies[bi].vx += n.x * j * bodies[bi].inv_mass;
+					bodies[bi].vy += n.y * j * bodies[bi].inv_mass;
+					bodies[bi].vz += n.z * j * bodies[bi].inv_mass;
+				}
+			}
+		}
+	}
+	if ocean_on {
+		let h = ocean::height_at(px[p], pz[p]);
+		if py[p] < h {
+			let n = ocean::normal_at(px[p], pz[p]);
+			let depth = h - py[p];
+			py[p] += depth * 0.65;
+			vy[p] += ocean_couple * depth * 8.0;
+			ocean::splash_add(px[p], pz[p], depth * ocean_couple * 0.15, (0.0 - vy[p]) * ocean_couple * 0.2);
+		}
+	}
+}
+
+fn emit(dt real) {
+	if !emit_on || emit_rate <= 0.0 { return; }
+	emit_acc += emit_rate * dt;
+	while emit_acc >= 1.0 {
+		emit_acc -= 1.0;
+		let jx = emit_radius * 0.3 * sin((px.len as real) * 2.3);
+		let jz = emit_radius * 0.3 * cos((px.len as real) * 1.7);
+		add_particle(emit_x + jx, emit_y, emit_z + jz, emit_vx, emit_vy, emit_vz);
+	}
+}
+
+fn step_bodies(dt real) {
+	for i in bodies.len {
+		if bodies[i].inv_mass > 0.0 {
+			bodies[i].vy -= gravity * dt;
+			if ocean_on {
+				let h = ocean::height_at(bodies[i].x, bodies[i].z);
+				if bodies[i].y < h {
+					bodies[i].vy += (h - bodies[i].y) * 18.0 * dt;
+					bodies[i].vx *= 0.98; bodies[i].vz *= 0.98;
+					ocean::splash_add(bodies[i].x, bodies[i].z, 0.04, 0.0 - bodies[i].vy * 0.1);
+				}
+			}
+			bodies[i].x += bodies[i].vx * dt;
+			bodies[i].y += bodies[i].vy * dt;
+			bodies[i].z += bodies[i].vz * dt;
+		}
+	}
+}
+
+fn step(dt real) {
+	if dt <= 0.0 { return; }
+	emit(dt);
+	step_bodies(dt);
+	mark_cells();
+	for i in n_c() { cell_solved[i] = cell[i]; }
+	p2g();
+	for i in n_u() { u0[i] = u[i]; }
+	for i in n_v() { v0[i] = v[i]; }
+	for i in n_w() { w0[i] = w[i]; }
+	for k in nz { for j in 1..ny { for i in nx { v[vi(i, j, k)] -= gravity * dt; } } }
+	apply_bc();
+	project();
+	g2p();
+	for p in px.len {
+		px[p] += vx[p] * dt;
+		py[p] += vy[p] * dt;
+		pz[p] += vz[p] * dt;
+		collide_particle(p);
+	}
+}
+
+fn max_divergence() real {
+	var m = 0.0;
+	for k in 1..nz - 1 { for j in 1..ny - 1 { for i in 1..nx - 1 {
+		if cell_solved[ci(i, j, k)] == FLUID as real { m = max(m, abs(cell_div(i, j, k))); }
+	} } }
+	m
+}
+fn mean_divergence() real {
+	var s = 0.0; var n = 0;
+	for k in 1..nz - 1 { for j in 1..ny - 1 { for i in 1..nx - 1 {
+		if cell_solved[ci(i, j, k)] == FLUID as real { s += abs(cell_div(i, j, k)); n += 1; }
+	} } }
+	if n == 0 { 0.0 } else { s / (n as real) }
+}
+
+fn splat_density() {
+	for i in n_c() { dens[i] = 0.0; }
+	let rad = dx * 1.2;
+	for p in px.len {
+		let g = world_to_grid(px[p], py[p], pz[p]);
+		let i0 = clampi((floor(g.x) as int) - 2, 0, nx - 1);
+		let i1 = clampi((floor(g.x) as int) + 2, 0, nx - 1);
+		let j0 = clampi((floor(g.y) as int) - 2, 0, ny - 1);
+		let j1 = clampi((floor(g.y) as int) + 2, 0, ny - 1);
+		let k0 = clampi((floor(g.z) as int) - 2, 0, nz - 1);
+		let k1 = clampi((floor(g.z) as int) + 2, 0, nz - 1);
+		for k in k0..k1 + 1 { for j in j0..j1 + 1 { for i in i0..i1 + 1 {
+			let cx = ox + ((i as real) + 0.5) * dx;
+			let cy = oy + ((j as real) + 0.5) * dx;
+			let cz = oz + ((k as real) + 0.5) * dx;
+			let rx = (cx - px[p]) / rad; let ry = (cy - py[p]) / rad; let rz = (cz - pz[p]) / rad;
+			let r2 = rx * rx + ry * ry + rz * rz;
+			if r2 < 1.0 { let t = 1.0 - r2; dens[ci(i, j, k)] += t * t * t; }
+		} } }
+	}
+}
+
+fn density_rms() real {
+	splat_density();
+	var s = 0.0; var n = 0;
+	for i in n_c() {
+		if dens[i] > 0.15 { let d = dens[i] - rest_density; s += d * d; n += 1; }
+	}
+	if n == 0 { 0.0 } else { sqrt(s / (n as real)) }
+}
+
+fn stats() Stats {
+	Stats { particles: px.len, mass: mass(), volume: (px.len as real) * dx * dx * dx * 0.125, max_div: max_divergence(), mean_div: mean_divergence(), density_rms: density_rms() }
+}
+
+fn dens_at(i int, j int, k int) real {
+	dens[ci(clampi(i, 0, nx - 1), clampi(j, 0, ny - 1), clampi(k, 0, nz - 1))]
+}
+
+fn iso_point(ax real, ay real, az real, av real, bx real, by real, bz real, bv real, iso real) double3 {
+	let d = bv - av;
+	let t = if abs(d) < 1.0e-8 { 0.5 } else { clamp((iso - av) / d, 0.0, 1.0) };
+	double3 { ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t }
+}
+
+fn push_tri(ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real) {
+	let i0 = mesh_pos.len / 3;
+	mesh_pos.push(ax as f32); mesh_pos.push(ay as f32); mesh_pos.push(az as f32);
+	mesh_pos.push(bx as f32); mesh_pos.push(by as f32); mesh_pos.push(bz as f32);
+	mesh_pos.push(cx as f32); mesh_pos.push(cy as f32); mesh_pos.push(cz as f32);
+	let ux = bx - ax; let uy = by - ay; let uz = bz - az;
+	let vx_ = cx - ax; let vy_ = cy - ay; let vz_ = cz - az;
+	var nx_ = uy * vz_ - uz * vy_;
+	var ny_ = uz * vx_ - ux * vz_;
+	var nz_ = ux * vy_ - uy * vx_;
+	let len = sqrt(nx_ * nx_ + ny_ * ny_ + nz_ * nz_);
+	if len > 1.0e-12 { nx_ /= len; ny_ /= len; nz_ /= len; } else { ny_ = 1.0; }
+	for t in 3 { mesh_nrm.push(nx_ as f32); mesh_nrm.push(ny_ as f32); mesh_nrm.push(nz_ as f32); }
+	mesh_idx.push(i0 as u32); mesh_idx.push((i0 + 1) as u32); mesh_idx.push((i0 + 2) as u32);
+}
+
+fn march_tet(x0 real, y0 real, z0 real, v0_ real, x1 real, y1 real, z1 real, v1 real, x2 real, y2 real, z2 real, v2 real, x3 real, y3 real, z3 real, v3 real, iso real) {
+	var c = 0;
+	if v0_ > iso { c += 1; }
+	if v1 > iso { c += 2; }
+	if v2 > iso { c += 4; }
+	if v3 > iso { c += 8; }
+	if c == 0 || c == 15 { return; }
+	let e01 = iso_point(x0, y0, z0, v0_, x1, y1, z1, v1, iso);
+	let e02 = iso_point(x0, y0, z0, v0_, x2, y2, z2, v2, iso);
+	let e03 = iso_point(x0, y0, z0, v0_, x3, y3, z3, v3, iso);
+	let e12 = iso_point(x1, y1, z1, v1, x2, y2, z2, v2, iso);
+	let e13 = iso_point(x1, y1, z1, v1, x3, y3, z3, v3, iso);
+	let e23 = iso_point(x2, y2, z2, v2, x3, y3, z3, v3, iso);
+	if c == 1 { push_tri(e01.x, e01.y, e01.z, e03.x, e03.y, e03.z, e02.x, e02.y, e02.z); }
+	else if c == 14 { push_tri(e01.x, e01.y, e01.z, e02.x, e02.y, e02.z, e03.x, e03.y, e03.z); }
+	else if c == 2 { push_tri(e01.x, e01.y, e01.z, e12.x, e12.y, e12.z, e13.x, e13.y, e13.z); }
+	else if c == 13 { push_tri(e01.x, e01.y, e01.z, e13.x, e13.y, e13.z, e12.x, e12.y, e12.z); }
+	else if c == 4 { push_tri(e02.x, e02.y, e02.z, e23.x, e23.y, e23.z, e12.x, e12.y, e12.z); }
+	else if c == 11 { push_tri(e02.x, e02.y, e02.z, e12.x, e12.y, e12.z, e23.x, e23.y, e23.z); }
+	else if c == 8 { push_tri(e03.x, e03.y, e03.z, e13.x, e13.y, e13.z, e23.x, e23.y, e23.z); }
+	else if c == 7 { push_tri(e03.x, e03.y, e03.z, e23.x, e23.y, e23.z, e13.x, e13.y, e13.z); }
+	else if c == 3 {
+		push_tri(e02.x, e02.y, e02.z, e03.x, e03.y, e03.z, e13.x, e13.y, e13.z);
+		push_tri(e02.x, e02.y, e02.z, e13.x, e13.y, e13.z, e12.x, e12.y, e12.z);
+	} else if c == 12 {
+		push_tri(e02.x, e02.y, e02.z, e13.x, e13.y, e13.z, e03.x, e03.y, e03.z);
+		push_tri(e02.x, e02.y, e02.z, e12.x, e12.y, e12.z, e13.x, e13.y, e13.z);
+	} else if c == 5 {
+		push_tri(e01.x, e01.y, e01.z, e03.x, e03.y, e03.z, e23.x, e23.y, e23.z);
+		push_tri(e01.x, e01.y, e01.z, e23.x, e23.y, e23.z, e12.x, e12.y, e12.z);
+	} else if c == 10 {
+		push_tri(e01.x, e01.y, e01.z, e23.x, e23.y, e23.z, e03.x, e03.y, e03.z);
+		push_tri(e01.x, e01.y, e01.z, e12.x, e12.y, e12.z, e23.x, e23.y, e23.z);
+	} else if c == 9 {
+		push_tri(e01.x, e01.y, e01.z, e13.x, e13.y, e13.z, e23.x, e23.y, e23.z);
+		push_tri(e01.x, e01.y, e01.z, e23.x, e23.y, e23.z, e02.x, e02.y, e02.z);
+	} else if c == 6 {
+		push_tri(e01.x, e01.y, e01.z, e02.x, e02.y, e02.z, e23.x, e23.y, e23.z);
+		push_tri(e01.x, e01.y, e01.z, e23.x, e23.y, e23.z, e13.x, e13.y, e13.z);
+	}
+}
+
+fn reconstruct(iso real) {
+	mesh_pos.clear(); mesh_nrm.clear(); mesh_idx.clear();
+	splat_density();
+	// light smoothing
+	var tmp real[>..] = [];
+	tmp.resize(n_c(), 0.0);
+	for k in nz { for j in ny { for i in nx {
+		tmp[ci(i, j, k)] = (dens_at(i, j, k) * 2.0 + dens_at(i - 1, j, k) + dens_at(i + 1, j, k) + dens_at(i, j - 1, k) + dens_at(i, j + 1, k) + dens_at(i, j, k - 1) + dens_at(i, j, k + 1)) / 8.0;
+	} } }
+	for i in n_c() { dens[i] = tmp[i]; }
+	for k in nz - 1 { for j in ny - 1 { for i in nx - 1 {
+		let x = ox + ((i as real) + 0.5) * dx;
+		let y = oy + ((j as real) + 0.5) * dx;
+		let z = oz + ((k as real) + 0.5) * dx;
+		let x1 = x + dx; let y1 = y + dx; let z1 = z + dx;
+		let d000 = dens[ci(i, j, k)];
+		let d100 = dens[ci(i + 1, j, k)];
+		let d010 = dens[ci(i, j + 1, k)];
+		let d110 = dens[ci(i + 1, j + 1, k)];
+		let d001 = dens[ci(i, j, k + 1)];
+		let d101 = dens[ci(i + 1, j, k + 1)];
+		let d011 = dens[ci(i, j + 1, k + 1)];
+		let d111 = dens[ci(i + 1, j + 1, k + 1)];
+		march_tet(x, y, z, d000, x1, y, z, d100, x1, y1, z, d110, x1, y1, z1, d111, iso);
+		march_tet(x, y, z, d000, x1, y1, z, d110, x, y1, z, d010, x1, y1, z1, d111, iso);
+		march_tet(x, y, z, d000, x, y1, z, d010, x, y1, z1, d011, x1, y1, z1, d111, iso);
+		march_tet(x, y, z, d000, x, y1, z1, d011, x, y, z1, d001, x1, y1, z1, d111, iso);
+		march_tet(x, y, z, d000, x, y, z1, d001, x1, y, z1, d101, x1, y1, z1, d111, iso);
+		march_tet(x, y, z, d000, x1, y, z1, d101, x1, y, z, d100, x1, y1, z1, d111, iso);
+	} } }
+}
+
+fn mesh_vertex_count() int { mesh_pos.len / 3 }
+fn mesh_index_count() int { mesh_idx.len }
+fn particle_x(i int) real { px[i] }
+fn particle_y(i int) real { py[i] }
+fn particle_z(i int) real { pz[i] }
+fn copy_mesh_pos(out f32[>..]&) { out.clear(); out.append(mesh_pos[..]); }
+fn copy_mesh_nrm(out f32[>..]&) { out.clear(); out.append(mesh_nrm[..]); }
+fn copy_mesh_idx(out u32[>..]&) { out.clear(); out.append(mesh_idx[..]); }
+fn body(i int) Body { bodies[i] }
+fn set_flip(f real) { flip = clamp(f, 0.0, 1.0); }
+fn set_iters(n int) { pressure_iters = max(n, 1); }

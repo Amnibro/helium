@@ -1,0 +1,311 @@
+import math;
+import os;
+import gfx.codec_png;
+import gfx.video;
+import gfx.ocean;
+import gfx.fluid;
+import terrain.terrain;
+import noise.noise;
+
+let W = 640;
+let H = 360;
+
+var rgba byte[>..] = [];
+var zbuf real[>..] = [];
+
+fn put(i int, r int, g int, b int) {
+	rgba[i] = clamp(r, 0, 255) as! byte;
+	rgba[i + 1] = clamp(g, 0, 255) as! byte;
+	rgba[i + 2] = clamp(b, 0, 255) as! byte;
+	rgba[i + 3] = 255;
+}
+fn clear_frame() {
+	rgba.resize(W * H * 4, 0);
+	zbuf.resize(W * H, 1.0e9);
+	for y in H {
+		let t = y as real / (H as real);
+		let r = (70.0 + 90.0 * t) as int;
+		let g = (120.0 + 70.0 * t) as int;
+		let b = (170.0 + 40.0 * t) as int;
+		for x in W { put((y * W + x) * 4, r, g, b); zbuf[y * W + x] = 1.0e9; }
+	}
+}
+fn save_png(path const byte[:]) {
+	var png byte[>..] = [];
+	codec_png::encode(W, H, 4, rgba[..], png);
+	write_file(path, png[..]);
+}
+
+struct Cam { ex real, ey real, ez real, tx real, ty real, tz real, fov real }
+fn project(c Cam, x real, y real, z real) double3 {
+	var fx = c.tx - c.ex; var fy = c.ty - c.ey; var fz = c.tz - c.ez;
+	let fl = sqrt(fx * fx + fy * fy + fz * fz);
+	fx /= fl; fy /= fl; fz /= fl;
+	var rx = fy * 0.0 - fz * 1.0;
+	var ry = fz * 0.0 - fx * 0.0;
+	var rz = fx * 1.0 - fy * 0.0;
+	let rl = sqrt(rx * rx + ry * ry + rz * rz);
+	rx /= rl; ry /= rl; rz /= rl;
+	let ux = ry * fz - rz * fy;
+	let uy = rz * fx - rx * fz;
+	let uz = rx * fy - ry * fx;
+	let dx = x - c.ex; let dy = y - c.ey; let dz = z - c.ez;
+	let cz = dx * fx + dy * fy + dz * fz;
+	if cz < 0.05 { return double3 { -1.0, -1.0, cz }; }
+	let cx = dx * rx + dy * ry + dz * rz;
+	let cy = dx * ux + dy * uy + dz * uz;
+	let s = (H as real) * 0.5 / tan(c.fov * 0.5);
+	double3 { (W as real) * 0.5 + cx / cz * s, (H as real) * 0.5 - cy / cz * s, cz }
+}
+
+fn shade_tri(c Cam, ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real, nx real, ny real, nz real, br real, bg real, bb real, foam real) {
+	let pa = project(c, ax, ay, az);
+	let pb = project(c, bx, by, bz);
+	let pc = project(c, cx, cy, cz);
+	if pa.z < 0.05 || pb.z < 0.05 || pc.z < 0.05 { return; }
+	let minx = clamp(floor(min(pa.x, min(pb.x, pc.x))) as int, 0, W - 1);
+	let maxx = clamp(ceil(max(pa.x, max(pb.x, pc.x))) as int, 0, W - 1);
+	let miny = clamp(floor(min(pa.y, min(pb.y, pc.y))) as int, 0, H - 1);
+	let maxy = clamp(ceil(max(pa.y, max(pb.y, pc.y))) as int, 0, H - 1);
+	let area = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+	if abs(area) < 1.0e-6 { return; }
+	let lx = 0.35; let ly = 0.82; let lz = 0.45;
+	let nd = max(0.12, nx * lx + ny * ly + nz * lz);
+	var r = br * nd; var g = bg * nd; var b = bb * nd;
+	r = r + foam * 180.0; g = g + foam * 180.0; b = b + foam * 190.0;
+	for y in miny..maxy + 1 {
+		for x in minx..maxx + 1 {
+			let px = (x as real) + 0.5; let py = (y as real) + 0.5;
+			let w0 = ((pb.x - px) * (pc.y - py) - (pb.y - py) * (pc.x - px)) / area;
+			let w1 = ((pc.x - px) * (pa.y - py) - (pc.y - py) * (pa.x - px)) / area;
+			let w2 = 1.0 - w0 - w1;
+			if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+				let z = w0 * pa.z + w1 * pb.z + w2 * pc.z;
+				let zi = y * W + x;
+				if z < zbuf[zi] {
+					zbuf[zi] = z;
+					put(zi * 4, r as int, g as int, b as int);
+				}
+			}
+		}
+	}
+}
+
+fn draw_ocean(c Cam, n int, half real) {
+	let step = 2.0 * half / ((n - 1) as real);
+	for iz in n - 1 {
+		for ix in n - 1 {
+			let x0 = 0.0 - half + (ix as real) * step;
+			let z0 = 0.0 - half + (iz as real) * step;
+			let x1 = x0 + step;
+			let z1 = z0 + step;
+			let a = ocean::displace_fft(x0, z0);
+			let b = ocean::displace_fft(x1, z0);
+			let d = ocean::displace_fft(x0, z1);
+			let e = ocean::displace_fft(x1, z1);
+			let n0 = ocean::normal_fft(x0, z0);
+			let f0 = ocean::foam_at(x0, z0);
+			shade_tri(c, a.x, a.y, a.z, b.x, b.y, b.z, d.x, d.y, d.z, n0.x, n0.y, n0.z, 18.0, 62.0, 92.0, f0);
+			shade_tri(c, b.x, b.y, b.z, e.x, e.y, e.z, d.x, d.y, d.z, n0.x, n0.y, n0.z, 18.0, 62.0, 92.0, f0);
+		}
+	}
+}
+
+fn draw_terrain(c Cam, f terrain::Field&) {
+	for iz in f.h - 1 {
+		for ix in f.w - 1 {
+			let x0 = (ix as real) * f.cell; let z0 = (iz as real) * f.cell;
+			let x1 = x0 + f.cell; let z1 = z0 + f.cell;
+			let y00 = terrain::at(f, ix, iz); let y10 = terrain::at(f, ix + 1, iz);
+			let y01 = terrain::at(f, ix, iz + 1); let y11 = terrain::at(f, ix + 1, iz + 1);
+			let n = terrain::normal(f, x0 + f.cell * 0.5, z0 + f.cell * 0.5);
+			let h = (y00 + y11) * 0.5;
+			var r = 62.0; var g = 110.0; var b = 48.0;
+			if h > 8.0 { r = 120.0; g = 118.0; b = 112.0; }
+			if n.y < 0.75 { r = 130.0; g = 108.0; b = 78.0; }
+			shade_tri(c, x0, y00, z0, x1, y10, z0, x0, y01, z1, n.x, n.y, n.z, r, g, b, 0.0);
+			shade_tri(c, x1, y10, z0, x1, y11, z1, x0, y01, z1, n.x, n.y, n.z, r, g, b, 0.0);
+		}
+	}
+}
+
+fn draw_fluid(c Cam) {
+	for p in fluid::count() {
+		let x = fluid::particle_x(p); let y = fluid::particle_y(p); let z = fluid::particle_z(p);
+		let r = 0.028;
+		shade_tri(c, x - r, y, z, x + r, y, z, x, y + r, z, 0.0, 1.0, 0.0, 40.0, 110.0, 160.0, 0.08);
+		shade_tri(c, x, y - r, z - r, x, y - r, z + r, x, y + r, z, 0.2, 0.8, 0.2, 35.0, 100.0, 150.0, 0.04);
+	}
+	fluid::reconstruct(0.18);
+	var pos f32[>..] = [];
+	var nrm f32[>..] = [];
+	var idx u32[>..] = [];
+	fluid::copy_mesh_pos(pos); fluid::copy_mesh_nrm(nrm); fluid::copy_mesh_idx(idx);
+	var t = 0;
+	while t + 2 < idx.len {
+		let i0 = idx[t] as int; let i1 = idx[t + 1] as int; let i2 = idx[t + 2] as int;
+		shade_tri(c,
+			pos[i0 * 3] as real, pos[i0 * 3 + 1] as real, pos[i0 * 3 + 2] as real,
+			pos[i1 * 3] as real, pos[i1 * 3 + 1] as real, pos[i1 * 3 + 2] as real,
+			pos[i2 * 3] as real, pos[i2 * 3 + 1] as real, pos[i2 * 3 + 2] as real,
+			nrm[i0 * 3] as real, nrm[i0 * 3 + 1] as real, nrm[i0 * 3 + 2] as real,
+			30.0, 90.0, 140.0, 0.05);
+		t += 3;
+	}
+	for bi in fluid::body_count() {
+		let b = fluid::body(bi);
+		if b.kind == fluid::BODY_SPHERE {
+			let segs = 8;
+			for j in segs {
+				for i in segs {
+					let a0 = TAU * (i as real) / (segs as real);
+					let a1 = TAU * ((i + 1) as real) / (segs as real);
+					let p0 = 3.141592653589793 * (j as real) / (segs as real);
+					let p1 = 3.141592653589793 * ((j + 1) as real) / (segs as real);
+					let x00 = b.x + b.radius * sin(p0) * cos(a0);
+					let y00 = b.y + b.radius * cos(p0);
+					let z00 = b.z + b.radius * sin(p0) * sin(a0);
+					let x10 = b.x + b.radius * sin(p0) * cos(a1);
+					let y10 = y00;
+					let z10 = b.z + b.radius * sin(p0) * sin(a1);
+					let x01 = b.x + b.radius * sin(p1) * cos(a0);
+					let y01 = b.y + b.radius * cos(p1);
+					let z01 = b.z + b.radius * sin(p1) * sin(a0);
+					shade_tri(c, x00, y00, z00, x10, y10, z10, x01, y01, z01, 0.0, 1.0, 0.0, 180.0, 90.0, 40.0, 0.0);
+				}
+			}
+		}
+	}
+}
+
+fn ocean_params(wind real) ocean::Params {
+	ocean::Params { n: 64, cascades: 3, length: 80.0, wind_speed: wind, wind_dir: 0.55, fetch: 80000.0, choppiness: 1.4, amplitude: 0.004, spectrum: ocean::SPECTRUM_JONSWAP, seed: 7, depth: 120.0, foam_bias: 0.38, foam_decay: 0.7, small_wave: 0.02 }
+}
+
+fn clip_ocean(path const byte[:], wind real) {
+	ocean::configure(ocean_params(wind));
+	ocean::set_boat(true, 0.0, 0.0, 1.0, 0.2, 7.0, 0.25);
+	video::start(W, H, 24, 28, 12);
+	let cam = Cam { ex: 10.0, ey: 3.4, ez: -12.0, tx: 0.0, ty: 0.2, tz: 0.0, fov: 0.95 };
+	var worst = 0.0;
+	var sum = 0.0;
+	for f in 36 {
+		let t0 = time_ns();
+		let t = (f as real) / 24.0;
+		ocean::set_boat(true, -10.0 + t * 7.0, -2.0 + t * 1.4, 1.0, 0.2, 7.0, 0.25);
+		ocean::step(t);
+		ocean::spray_spawn_from_foam(1.0 / 24.0);
+		ocean::spray_step(1.0 / 24.0);
+		clear_frame();
+		draw_ocean(cam, 72, 28.0);
+		video::add(rgba[..]);
+		let ms = (time_ns() - t0) as real / 1000000.0;
+		sum += ms; worst = max(worst, ms);
+	}
+	video::save(path);
+	print("ocean clip wind ", wind, " mean ms ", sum / 36.0, " worst ms ", worst, " -> ", path);
+}
+
+fn still_terrain(before const byte[:], after const byte[:]) {
+	var n = noise::make(noise::PERLIN, 7); n.frequency = 0.05;
+	var f = terrain::from_noise(n, 65, 65, 1.0, 12.0);
+	let cam = Cam { ex: 8.0, ey: 22.0, ez: -10.0, tx: 32.0, ty: 1.0, tz: 32.0, fov: 0.9 };
+	clear_frame();
+	draw_terrain(cam, f);
+	save_png(before);
+	var hp = terrain::hydro_default();
+	hp.droplets = 5000;
+	hp.max_steps = 28;
+	hp.erode = 0.08;
+	hp.capacity = 1.4;
+	hp.deposit = 0.4;
+	let t0 = time_ns();
+	let m = terrain::hydraulic(f, 11, hp);
+	let ms = (time_ns() - t0) as real / 1000000.0;
+	clear_frame();
+	draw_terrain(cam, f);
+	save_png(after);
+	print("terrain hydraulic ms ", ms, " eroded ", m.eroded, " deposited ", m.deposited, " carried ", m.carried);
+}
+
+fn clip_dambreak(path const byte[:]) {
+	fluid::setup(20, 22, 16, 0.08);
+	fluid::origin(0.0, 0.0, 0.0);
+	fluid::fill_box(0.12, 0.12, 0.12, 0.55, 1.35, 1.15, 0.055);
+	video::start(W, H, 24, 28, 12);
+	let cam = Cam { ex: 2.1, ey: 1.15, ez: -1.5, tx: 0.8, ty: 0.45, tz: 0.64, fov: 0.85 };
+	var sum = 0.0; var worst = 0.0;
+	for f in 36 {
+		let t0 = time_ns();
+		fluid::step(1.0 / 60.0);
+		fluid::step(1.0 / 60.0);
+		clear_frame();
+		draw_fluid(cam);
+		video::add(rgba[..]);
+		let ms = (time_ns() - t0) as real / 1000000.0;
+		sum += ms; worst = max(worst, ms);
+	}
+	video::save(path);
+	print("dambreak mean ms ", sum / 36.0, " worst ms ", worst, " particles ", fluid::count());
+}
+
+fn clip_drop(path const byte[:]) {
+	fluid::setup(20, 22, 16, 0.08);
+	fluid::fill_box(0.15, 0.12, 0.15, 1.45, 0.72, 1.15, 0.055);
+	let b = fluid::add_sphere(0.8, 1.35, 0.64, 0.12, 1.4);
+	fluid::set_body(b, 0.8, 1.35, 0.64, 0.0, -0.2, 0.0);
+	video::start(W, H, 24, 28, 12);
+	let cam = Cam { ex: 2.2, ey: 1.2, ez: -1.45, tx: 0.8, ty: 0.5, tz: 0.64, fov: 0.85 };
+	var sum = 0.0; var worst = 0.0;
+	for f in 36 {
+		let t0 = time_ns();
+		fluid::step(1.0 / 60.0);
+		fluid::step(1.0 / 60.0);
+		clear_frame();
+		draw_fluid(cam);
+		video::add(rgba[..]);
+		let ms = (time_ns() - t0) as real / 1000000.0;
+		sum += ms; worst = max(worst, ms);
+	}
+	video::save(path);
+	print("drop mean ms ", sum / 36.0, " worst ms ", worst);
+}
+
+fn clip_splash(path const byte[:]) {
+	ocean::configure(ocean_params(10.0));
+	ocean::splash_setup(64, 24.0);
+	fluid::setup(18, 16, 18, 0.1);
+	fluid::origin(-0.9, -0.2, -0.9);
+	fluid::couple_ocean(true, 0.55);
+	fluid::pour(true, 0.0, 1.15, 0.0, 0.0, -1.6, 0.0, 80.0, 0.08);
+	video::start(W, H, 24, 28, 12);
+	let cam = Cam { ex: 3.4, ey: 1.8, ez: -3.2, tx: 0.0, ty: 0.2, tz: 0.0, fov: 0.9 };
+	var sum = 0.0; var worst = 0.0;
+	for f in 36 {
+		let t0 = time_ns();
+		let t = (f as real) / 24.0;
+		ocean::step(t);
+		fluid::step(1.0 / 60.0);
+		fluid::step(1.0 / 60.0);
+		clear_frame();
+		draw_ocean(cam, 48, 8.0);
+		draw_fluid(cam);
+		video::add(rgba[..]);
+		let ms = (time_ns() - t0) as real / 1000000.0;
+		sum += ms; worst = max(worst, ms);
+	}
+	video::save(path);
+	print("ocean splash mean ms ", sum / 36.0, " worst ms ", worst, " particles ", fluid::count());
+}
+
+fn main() {
+	var dir byte[>..] = [];
+	dir.append("/opt/cursor/artifacts");
+	clip_ocean("/opt/cursor/artifacts/ocean_wind6.mp4", 6.0);
+	clip_ocean("/opt/cursor/artifacts/ocean_wind18.mp4", 18.0);
+	still_terrain("/opt/cursor/artifacts/terrain_before.png", "/opt/cursor/artifacts/terrain_after.png");
+	clip_dambreak("/opt/cursor/artifacts/fluid_dambreak.mp4");
+	clip_drop("/opt/cursor/artifacts/fluid_drop.mp4");
+	clip_splash("/opt/cursor/artifacts/fluid_ocean_splash.mp4");
+	print("env_demo: ok");
+}

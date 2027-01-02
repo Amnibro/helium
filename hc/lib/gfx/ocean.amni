@@ -1,0 +1,730 @@
+// ocean: Tessendorf FFT ocean (Simulating Ocean Water, 2004) plus the
+// original 11-wave sum. CPU radix-2 FFT, Phillips or JONSWAP spectrum,
+// choppy horizontal displacement, Jacobian foam, tileable cascades.
+namespace ocean;
+import math;
+import vec;
+
+let MODE_WAVES = 0;
+let MODE_FFT = 1;
+let SPECTRUM_PHILLIPS = 0;
+let SPECTRUM_JONSWAP = 1;
+let G = 9.81;
+let MAX_CASCADES = 4;
+let MAX_N = 256;
+
+struct Params {
+	n int = 64,
+	cascades int = 3,
+	length real = 256.0,
+	wind_speed real = 12.0,
+	wind_dir real = 0.4,
+	fetch real = 80000.0,
+	choppiness real = 1.15,
+	amplitude real = 0.00035,
+	spectrum int = 1,
+	seed u64 = 1,
+	depth real = 200.0,
+	foam_bias real = 0.55,
+	foam_decay real = 0.65,
+	small_wave real = 0.02
+}
+
+struct Spray { x real, y real, z real, vx real, vy real, vz real, life real }
+
+var mode int = 0;
+var p Params = Params { .. };
+var built bool = false;
+var t_now real = 0.0;
+var t_prev real = 0.0;
+var rng u64 = 1;
+var gauss_have bool = false;
+var gauss_next real = 0.0;
+
+var h0_re real[>..] = [];
+var h0_im real[>..] = [];
+var spec_e real[>..] = [];
+var height real[>..] = [];
+var disp_x real[>..] = [];
+var disp_z real[>..] = [];
+var foam real[>..] = [];
+var nrm_x real[>..] = [];
+var nrm_y real[>..] = [];
+var nrm_z real[>..] = [];
+var work_re real[>..] = [];
+var work_im real[>..] = [];
+var fft_re real[>..] = [];
+var fft_im real[>..] = [];
+var tmp_re real[>..] = [];
+var tmp_im real[>..] = [];
+var cascade_len real[MAX_CASCADES] = [0.0; MAX_CASCADES];
+
+var boat_on bool = false;
+var boat_x real = 0.0;
+var boat_z real = 0.0;
+var boat_hx real = 1.0;
+var boat_hz real = 0.0;
+var boat_speed real = 8.0;
+var boat_amp real = 0.35;
+
+var sprays Spray[>..] = [];
+var spray_cap int = 2048;
+var splash_n int = 64;
+var splash_L real = 32.0;
+var splash_h real[>..] = [];
+var splash_v real[>..] = [];
+var splash_on bool = false;
+
+fn mix64(v u64) u64 {
+	var z u64 = v;
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+	z ^ (z >> 31)
+}
+fn unit_of(h u64) real { ((h >> 11) as real) / 9007199254740992.0 }
+fn randu() real {
+	rng = mix64(rng + 0x9E3779B97F4A7C15);
+	unit_of(rng)
+}
+fn gauss() real {
+	if gauss_have { gauss_have = false; return gauss_next; }
+	var u = randu();
+	var v = randu();
+	if u < 1.0e-12 { u = 1.0e-12; }
+	let r = sqrt(-2.0 * log(u));
+	let a = TAU * v;
+	gauss_next = r * sin(a);
+	gauss_have = true;
+	r * cos(a)
+}
+
+fn wrapi(i int, n int) int {
+	var k = i % n;
+	if k < 0 { k += n; }
+	k
+}
+fn wrapf(x real, L real) real {
+	var u = x - floor(x / L) * L;
+	if u < 0.0 { u += L; }
+	if u >= L { u -= L; }
+	u
+}
+fn kn(i int, n int) int { if i <= n / 2 { i } else { i - n } }
+fn idx(c int, ix int, iz int) int { (c * p.n + iz) * p.n + ix }
+fn n2() int { p.n * p.n }
+
+fn phillips(kx real, kz real) real {
+	let k2 = kx * kx + kz * kz;
+	if k2 < 1.0e-12 { return 0.0; }
+	let k = sqrt(k2);
+	let U = max(p.wind_speed, 0.1);
+	let Lw = U * U / G;
+	let wx = cos(p.wind_dir);
+	let wz = sin(p.wind_dir);
+	var kdot = (kx * wx + kz * wz) / k;
+	let damp = 0.07;
+	if kdot < 0.0 { kdot *= damp; }
+	let l = p.small_wave * Lw;
+	p.amplitude * exp(-1.0 / (k2 * Lw * Lw)) / (k2 * k2) * (kdot * kdot) * exp(-k2 * l * l)
+}
+
+fn jonswap_omega(omega real) real {
+	if omega < 1.0e-4 { return 0.0; }
+	let U = max(p.wind_speed, 0.1);
+	let F = max(p.fetch, 1.0);
+	let alpha = 0.076 * pow(U * U / (F * G), 0.22);
+	let wp = 22.0 * pow(G * G / (U * F), 1.0 / 3.0);
+	let sigma = if omega <= wp { 0.07 } else { 0.09 };
+	let rp = exp(-((omega - wp) * (omega - wp)) / (2.0 * sigma * sigma * wp * wp));
+	let peak = pow(3.3, rp);
+	alpha * G * G / pow(omega, 5.0) * exp(-1.25 * pow(wp / omega, 4.0)) * peak
+}
+
+fn jonswap(kx real, kz real) real {
+	let k2 = kx * kx + kz * kz;
+	if k2 < 1.0e-12 { return 0.0; }
+	let k = sqrt(k2);
+	let kd = k * p.depth;
+	let th = tanh(kd);
+	let omega = sqrt(G * k * th);
+	if omega < 1.0e-4 { return 0.0; }
+	let Sw = jonswap_omega(omega);
+	let dwdk = 0.5 * G / omega * (th + kd * (1.0 - th * th));
+	let Sk = Sw * dwdk / k;
+	let wx = cos(p.wind_dir);
+	let wz = sin(p.wind_dir);
+	var kdot = (kx * wx + kz * wz) / k;
+	if kdot < 0.0 { kdot = 0.0; }
+	let spread = kdot * kdot;
+	p.amplitude * 80.0 * Sk * spread
+}
+
+fn spectrum_of(kx real, kz real) real {
+	if p.spectrum == SPECTRUM_PHILLIPS { phillips(kx, kz) } else { jonswap(kx, kz) }
+}
+
+fn omega_of(k real) real {
+	if k < 1.0e-12 { return 0.0; }
+	sqrt(G * k * tanh(k * p.depth))
+}
+
+fn fft1(re real[:], im real[:], n int, inverse bool) {
+	var j = 0;
+	for i in 1..n {
+		var bit = n >> 1;
+		while (j & bit) != 0 {
+			j = j ^ bit;
+			bit = bit >> 1;
+		}
+		j = j ^ bit;
+		if i < j {
+			let tr = re[i];
+			let ti = im[i];
+			re[i] = re[j];
+			im[i] = im[j];
+			re[j] = tr;
+			im[j] = ti;
+		}
+	}
+	var sp = 2;
+	while sp <= n {
+		let hs = sp / 2;
+		let sign = if inverse { 1.0 } else { 0.0 - 1.0 };
+		var i = 0;
+		while i < n {
+			for k in hs {
+				let ang = sign * TAU * (k as real) / (sp as real);
+				let wr = cos(ang);
+				let wi = sin(ang);
+				let a = i + k;
+				let b = a + hs;
+				let xr = re[b] * wr - im[b] * wi;
+				let xi = re[b] * wi + im[b] * wr;
+				let ar = re[a];
+				let ai = im[a];
+				re[a] = ar + xr;
+				im[a] = ai + xi;
+				re[b] = ar - xr;
+				im[b] = ai - xi;
+			}
+			i += sp;
+		}
+		sp *= 2;
+	}
+	// Tessendorf inverse FFT is unnormalized: h0 already carries sqrt(P dk^2).
+}
+
+fn fft2(re real[:], im real[:], n int, inverse bool) {
+	fft_re.resize(n, 0.0);
+	fft_im.resize(n, 0.0);
+	for z in n {
+		for x in n {
+			fft_re[x] = re[z * n + x];
+			fft_im[x] = im[z * n + x];
+		}
+		fft1(fft_re[..], fft_im[..], n, inverse);
+		for x in n {
+			re[z * n + x] = fft_re[x];
+			im[z * n + x] = fft_im[x];
+		}
+	}
+	for x in n {
+		for z in n {
+			fft_re[z] = re[z * n + x];
+			fft_im[z] = im[z * n + x];
+		}
+		fft1(fft_re[..], fft_im[..], n, inverse);
+		for z in n {
+			re[z * n + x] = fft_re[z];
+			im[z * n + x] = fft_im[z];
+		}
+	}
+}
+
+fn is_pow2(n int) bool {
+	if n < 2 { return false; }
+	(n & (n - 1)) == 0
+}
+
+fn alloc_maps() {
+	let m = p.cascades * n2();
+	h0_re.resize(m, 0.0);
+	h0_im.resize(m, 0.0);
+	spec_e.resize(m, 0.0);
+	height.resize(m, 0.0);
+	disp_x.resize(m, 0.0);
+	disp_z.resize(m, 0.0);
+	foam.resize(m, 0.0);
+	nrm_x.resize(m, 0.0);
+	nrm_y.resize(m, 1.0);
+	nrm_z.resize(m, 0.0);
+	work_re.resize(n2(), 0.0);
+	work_im.resize(n2(), 0.0);
+	tmp_re.resize(n2(), 0.0);
+	tmp_im.resize(n2(), 0.0);
+}
+
+fn build() bool {
+	if !is_pow2(p.n) || p.n > MAX_N { return false; }
+	if p.cascades < 1 { p.cascades = 1; }
+	if p.cascades > MAX_CASCADES { p.cascades = MAX_CASCADES; }
+	if p.length < 1.0 { p.length = 1.0; }
+	rng = if p.seed == 0 { 1 } else { p.seed };
+	gauss_have = false;
+	alloc_maps();
+	var L = p.length;
+	for c in p.cascades {
+		cascade_len[c] = L;
+		let dk = TAU / L;
+		for iz in p.n {
+			for ix in p.n {
+				let kx = (kn(ix, p.n) as real) * dk;
+				let kz = (kn(iz, p.n) as real) * dk;
+				let P = spectrum_of(kx, kz);
+				let i = idx(c, ix, iz);
+				spec_e[i] = P * dk * dk;
+				let amp = sqrt(max(P, 0.0) * dk * dk * 0.5);
+				h0_re[i] = gauss() * amp;
+				h0_im[i] = gauss() * amp;
+			}
+		}
+		h0_re[idx(c, 0, 0)] = 0.0;
+		h0_im[idx(c, 0, 0)] = 0.0;
+		L *= 0.25;
+	}
+	built = true;
+	evolve(t_now);
+	true
+}
+
+fn configure(np Params) bool {
+	p = np;
+	mode = MODE_FFT;
+	build()
+}
+
+fn set_mode(m int) { mode = m; }
+fn get_mode() int { mode }
+fn params() Params { p }
+
+fn evolve_cascade(c int, t real) {
+	let n = p.n;
+	let L = cascade_len[c];
+	let dk = TAU / L;
+	for iz in n {
+		for ix in n {
+			let i = iz * n + ix;
+			let kx = (kn(ix, n) as real) * dk;
+			let kz = (kn(iz, n) as real) * dk;
+			let k = sqrt(kx * kx + kz * kz);
+			let w = omega_of(k);
+			let i0 = idx(c, ix, iz);
+			let mx = wrapi(0 - kn(ix, n), n);
+			let mz = wrapi(0 - kn(iz, n), n);
+			let imi = idx(c, mx, mz);
+			let c0 = cos(w * t);
+			let s0 = sin(w * t);
+			// h(k,t) = h0(k) exp(i w t) + conj(h0(-k)) exp(-i w t)
+			let htr = h0_re[i0] * c0 - h0_im[i0] * s0 + h0_re[imi] * c0 - h0_im[imi] * s0;
+			let hti = h0_re[i0] * s0 + h0_im[i0] * c0 - h0_re[imi] * s0 - h0_im[imi] * c0;
+			work_re[i] = htr;
+			work_im[i] = hti;
+		}
+	}
+	fft2(work_re[..], work_im[..], n, true);
+	for i in n * n { height[c * n * n + i] = work_re[i]; }
+
+	// choppy Dx: -i (kx/k) h  => multiply spectrum by (kz wait)
+	for iz in n {
+		for ix in n {
+			let i = iz * n + ix;
+			let kx = (kn(ix, n) as real) * dk;
+			let kz = (kn(iz, n) as real) * dk;
+			let k = sqrt(kx * kx + kz * kz);
+			let w = omega_of(k);
+			let i0 = idx(c, ix, iz);
+			let mx = wrapi(0 - kn(ix, n), n);
+			let mz = wrapi(0 - kn(iz, n), n);
+			let imi = idx(c, mx, mz);
+			let c0 = cos(w * t);
+			let s0 = sin(w * t);
+			let htr = h0_re[i0] * c0 - h0_im[i0] * s0 + h0_re[imi] * c0 - h0_im[imi] * s0;
+			let hti = h0_re[i0] * s0 + h0_im[i0] * c0 - h0_re[imi] * s0 - h0_im[imi] * c0;
+			var dxr = 0.0;
+			var dxi = 0.0;
+			var dzr = 0.0;
+			var dzi = 0.0;
+			if k > 1.0e-8 {
+				// -i * (khat) * h = (khat.x * h.i, -khat.x * h.r)
+				dxr = (kx / k) * hti;
+				dxi = (0.0 - kx / k) * htr;
+				dzr = (kz / k) * hti;
+				dzi = (0.0 - kz / k) * htr;
+			}
+			work_re[i] = dxr;
+			work_im[i] = dxi;
+			tmp_re[i] = dzr;
+			tmp_im[i] = dzi;
+		}
+	}
+	fft2(work_re[..], work_im[..], n, true);
+	for i in n * n { disp_x[c * n * n + i] = work_re[i]; }
+	fft2(tmp_re[..], tmp_im[..], n, true);
+	for i in n * n { disp_z[c * n * n + i] = tmp_re[i]; }
+}
+
+fn sample_grid(src real[:], c int, x real, z real) real {
+	let n = p.n;
+	let L = cascade_len[c];
+	let u = wrapf(x, L) / L * (n as real);
+	let v = wrapf(z, L) / L * (n as real);
+	let x0 = floor(u) as int;
+	let z0 = floor(v) as int;
+	let tx = u - (x0 as real);
+	let tz = v - (z0 as real);
+	let ix0 = wrapi(x0, n);
+	let iz0 = wrapi(z0, n);
+	let ix1 = wrapi(x0 + 1, n);
+	let iz1 = wrapi(z0 + 1, n);
+	let a = src[idx(c, ix0, iz0)];
+	let b = src[idx(c, ix1, iz0)];
+	let d = src[idx(c, ix0, iz1)];
+	let e = src[idx(c, ix1, iz1)];
+	(a + (b - a) * tx) + ((d + (e - d) * tx) - (a + (b - a) * tx)) * tz
+}
+
+fn kelvin(x real, z real) real {
+	if !boat_on { return 0.0; }
+	let dx = x - boat_x;
+	let dz = z - boat_z;
+	let along = dx * boat_hx + dz * boat_hz;
+	let cross = dx * (0.0 - boat_hz) + dz * boat_hx;
+	let behind = 0.0 - along;
+	if behind < 0.4 { return 0.0; }
+	let ang = abs(atan2(cross, behind));
+	let kelvin_ang = 0.3398369;
+	if ang > kelvin_ang + 0.08 { return 0.0; }
+	let r = sqrt(behind * behind + cross * cross);
+	let V = max(boat_speed, 0.5);
+	let k0 = G / (V * V);
+	let fade = exp(-r / (18.0 + 2.0 * V)) * (1.0 - ang / (kelvin_ang + 0.08));
+	let trans = cos(k0 * behind);
+	let divg = cos(k0 * r * 1.15 + 0.7);
+	boat_amp * fade * (0.65 * trans + 0.35 * divg)
+}
+
+fn rebuild_derived(dt real) {
+	let n = p.n;
+	let decay = exp(-p.foam_decay * max(dt, 0.0));
+	for c in p.cascades {
+		let L = cascade_len[c];
+		let cell = L / (n as real);
+		for iz in n {
+			for ix in n {
+				let i = idx(c, ix, iz);
+				let ix1 = wrapi(ix + 1, n);
+				let ix0 = wrapi(ix - 1, n);
+				let iz1 = wrapi(iz + 1, n);
+				let iz0 = wrapi(iz - 1, n);
+				let hx = (height[idx(c, ix1, iz)] - height[idx(c, ix0, iz)]) / (2.0 * cell);
+				let hz = (height[idx(c, ix, iz1)] - height[idx(c, ix, iz0)]) / (2.0 * cell);
+				let dxx = (disp_x[idx(c, ix1, iz)] - disp_x[idx(c, ix0, iz)]) / (2.0 * cell);
+				let dxz = (disp_x[idx(c, ix, iz1)] - disp_x[idx(c, ix, iz0)]) / (2.0 * cell);
+				let dzx = (disp_z[idx(c, ix1, iz)] - disp_z[idx(c, ix0, iz)]) / (2.0 * cell);
+				let dzz = (disp_z[idx(c, ix, iz1)] - disp_z[idx(c, ix, iz0)]) / (2.0 * cell);
+				let lam = p.choppiness;
+				let jxx = 1.0 + lam * dxx;
+				let jzz = 1.0 + lam * dzz;
+				let jxz = lam * dxz;
+				let jzx = lam * dzx;
+				let jac = jxx * jzz - jxz * jzx;
+				var fnew = 0.0;
+				if jac < p.foam_bias {
+					fnew = clamp((p.foam_bias - jac) / max(p.foam_bias, 1.0e-4), 0.0, 1.0);
+				}
+				foam[i] = max(fnew, foam[i] * decay);
+				let nx = 0.0 - hx - lam * (dxx * hx + dzx * hz);
+				let nz = 0.0 - hz - lam * (dxz * hx + dzz * hz);
+				let ny = 1.0;
+				let len = sqrt(nx * nx + ny * ny + nz * nz);
+				nrm_x[i] = nx / len;
+				nrm_y[i] = ny / len;
+				nrm_z[i] = nz / len;
+			}
+		}
+	}
+}
+
+fn evolve(t real) {
+	if !built { if !build() { return; } }
+	let dt = t - t_now;
+	t_prev = t_now;
+	t_now = t;
+	for c in p.cascades { evolve_cascade(c, t); }
+	splash_step(if dt > 0.0 { dt } else { 1.0 / 60.0 });
+	rebuild_derived(if dt > 0.0 { dt } else { 1.0 / 60.0 });
+}
+
+fn step(t real) { evolve(t); }
+
+fn splash_setup(n int, L real) {
+	splash_n = max(n, 8);
+	splash_L = max(L, 1.0);
+	splash_h.resize(splash_n * splash_n, 0.0);
+	splash_v.resize(splash_n * splash_n, 0.0);
+	splash_on = true;
+}
+fn splash_at(x real, z real) real {
+	if !splash_on || splash_h.len == 0 { return 0.0; }
+	let u = wrapf(x + splash_L * 0.5, splash_L) / splash_L * (splash_n as real);
+	let v = wrapf(z + splash_L * 0.5, splash_L) / splash_L * (splash_n as real);
+	let x0 = floor(u) as int;
+	let z0 = floor(v) as int;
+	let tx = u - (x0 as real);
+	let tz = v - (z0 as real);
+	let ix0 = wrapi(x0, splash_n);
+	let iz0 = wrapi(z0, splash_n);
+	let ix1 = wrapi(x0 + 1, splash_n);
+	let iz1 = wrapi(z0 + 1, splash_n);
+	let a = splash_h[iz0 * splash_n + ix0];
+	let b = splash_h[iz0 * splash_n + ix1];
+	let c = splash_h[iz1 * splash_n + ix0];
+	let d = splash_h[iz1 * splash_n + ix1];
+	(a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * tz
+}
+fn splash_add(x real, z real, height_add real, vel_add real) {
+	if !splash_on { splash_setup(64, max(p.length * 0.25, 16.0)); }
+	let u = wrapf(x + splash_L * 0.5, splash_L) / splash_L * (splash_n as real);
+	let v = wrapf(z + splash_L * 0.5, splash_L) / splash_L * (splash_n as real);
+	let ix = wrapi(floor(u) as int, splash_n);
+	let iz = wrapi(floor(v) as int, splash_n);
+	for dz in -1..2 {
+		for dx in -1..2 {
+			let jx = wrapi(ix + dx, splash_n);
+			let jz = wrapi(iz + dz, splash_n);
+			let w = if dx == 0 && dz == 0 { 0.4 } else { 0.075 };
+			let i = jz * splash_n + jx;
+			splash_h[i] += height_add * w;
+			splash_v[i] += vel_add * w;
+		}
+	}
+}
+fn splash_step(dt real) {
+	if !splash_on { return; }
+	let n = splash_n;
+	let cell = splash_L / (n as real);
+	let c2 = 9.81 * max(dt, 0.0) * max(dt, 0.0) / (cell * cell);
+	var next real[>..] = [];
+	next.resize(n * n, 0.0);
+	for iz in n {
+		for ix in n {
+			let i = iz * n + ix;
+			let h = splash_h[i];
+			let lap = splash_h[iz * n + wrapi(ix - 1, n)] + splash_h[iz * n + wrapi(ix + 1, n)] + splash_h[wrapi(iz - 1, n) * n + ix] + splash_h[wrapi(iz + 1, n) * n + ix] - 4.0 * h;
+			splash_v[i] = (splash_v[i] + c2 * lap) * 0.992;
+			next[i] = h + splash_v[i] * dt;
+		}
+	}
+	for i in n * n { splash_h[i] = next[i] * 0.995; }
+}
+fn splash_slope(x real, z real) double3 {
+	let e = splash_L / (splash_n as real);
+	let dx = splash_at(x + e, z) - splash_at(x - e, z);
+	let dz = splash_at(x, z + e) - splash_at(x, z - e);
+	double3 { dx, dz, 0.0 }
+}
+
+fn height_fft(x real, z real) real {
+	if !built { return splash_at(x, z); }
+	var h = 0.0;
+	for c in p.cascades { h += sample_grid(height[..], c, x, z); }
+	h + kelvin(x, z) + splash_at(x, z)
+}
+fn chop_x(x real, z real) real {
+	if !built { return 0.0; }
+	var d = 0.0;
+	for c in p.cascades { d += sample_grid(disp_x[..], c, x, z); }
+	p.choppiness * d
+}
+fn chop_z(x real, z real) real {
+	if !built { return 0.0; }
+	var d = 0.0;
+	for c in p.cascades { d += sample_grid(disp_z[..], c, x, z); }
+	p.choppiness * d
+}
+fn foam_at(x real, z real) real {
+	if !built { return 0.0; }
+	var f = 0.0;
+	for c in p.cascades { f = max(f, sample_grid(foam[..], c, x, z)); }
+	if boat_on {
+		let dx = x - boat_x;
+		let dz = z - boat_z;
+		let along = dx * boat_hx + dz * boat_hz;
+		if along < 0.0 && along > -12.0 {
+			let cross = abs(dx * (0.0 - boat_hz) + dz * boat_hx);
+			f = max(f, clamp(1.0 - cross / 2.4, 0.0, 1.0) * clamp(1.0 + along / 12.0, 0.0, 1.0));
+		}
+	}
+	clamp(f, 0.0, 1.0)
+}
+fn normal_fft(x real, z real) double3 {
+	if !built { return double3 { 0.0, 1.0, 0.0 }; }
+	var nx = 0.0;
+	var ny = 0.0;
+	var nz = 0.0;
+	for c in p.cascades {
+		nx += sample_grid(nrm_x[..], c, x, z);
+		ny += sample_grid(nrm_y[..], c, x, z);
+		nz += sample_grid(nrm_z[..], c, x, z);
+	}
+	let sl = splash_slope(x, z);
+	nx -= sl.x;
+	nz -= sl.y;
+	let len = sqrt(nx * nx + ny * ny + nz * nz);
+	if len < 1.0e-12 { return double3 { 0.0, 1.0, 0.0 }; }
+	double3 { nx / len, ny / len, nz / len }
+}
+
+fn displace_fft(x real, z real) double3 {
+	double3 { x + chop_x(x, z), height_fft(x, z), z + chop_z(x, z) }
+}
+
+// Same 11-wave sum as shaders/water.glsl.
+fn waves11(x real, z real, tm real, freq real, amp real, speed real) double3 {
+	var gx = 0.0;
+	var gz = 0.0;
+	var qx = x;
+	var qz = z;
+	var h = 0.0;
+	var f = freq;
+	var a = amp;
+	var ang = 0.7;
+	for i in 11 {
+		let dx = cos(ang);
+		let dz = sin(ang);
+		let ph = (qx * dx + qz * dz) * f + tm * sqrt(9.81 * f) * speed;
+		let s = sin(ph) * a / f;
+		gx += dx * a * cos(ph);
+		gz += dz * a * cos(ph);
+		h += s;
+		qx += dx * s * 0.5;
+		qz += dz * s * 0.5;
+		f *= 1.31;
+		a *= 0.87;
+		ang += 2.4;
+	}
+	double3 { gx, gz, h }
+}
+
+fn height_at(x real, z real) real {
+	if mode == MODE_FFT { height_fft(x, z) } else { waves11(x, z, t_now, 1.1, 0.062, 1.0).z }
+}
+fn displace_at(x real, z real) double3 {
+	if mode == MODE_FFT { displace_fft(x, z) } else {
+		let w = waves11(x, z, t_now, 1.1, 0.062, 1.0);
+		double3 { x, w.z, z }
+	}
+}
+fn normal_at(x real, z real) double3 {
+	if mode == MODE_FFT { normal_fft(x, z) } else {
+		let w = waves11(x, z, t_now, 1.1, 0.062, 1.0);
+		let nx = 0.0 - w.x;
+		let nz = 0.0 - w.y;
+		let len = sqrt(nx * nx + 1.0 + nz * nz);
+		double3 { nx / len, 1.0 / len, nz / len }
+	}
+}
+
+fn spectrum_energy() real {
+	var e = 0.0;
+	for v in spec_e { e += v; }
+	e
+}
+fn height_variance() real {
+	if !built { return 0.0; }
+	let n = n2() * p.cascades;
+	var mean = 0.0;
+	for i in n { mean += height[i]; }
+	mean /= n as real;
+	var v = 0.0;
+	for i in n { let d = height[i] - mean; v += d * d; }
+	v / (n as real)
+}
+fn cascade_length(c int) real { if c >= 0 && c < p.cascades { cascade_len[c] } else { 0.0 } }
+fn map_n() int { p.n }
+fn cascade_count() int { p.cascades }
+fn height_sample(c int, ix int, iz int) real {
+	if !built || c < 0 || c >= p.cascades { return 0.0; }
+	height[idx(c, wrapi(ix, p.n), wrapi(iz, p.n))]
+}
+
+fn set_boat(on bool, x real, z real, hx real, hz real, speed real, amp real) {
+	boat_on = on;
+	boat_x = x;
+	boat_z = z;
+	let len = sqrt(hx * hx + hz * hz);
+	if len > 1.0e-8 { boat_hx = hx / len; boat_hz = hz / len; }
+	boat_speed = speed;
+	boat_amp = amp;
+}
+
+fn spray_clear() { sprays.clear(); }
+fn spray_count() int { sprays.len }
+fn spray_at(i int) Spray { sprays[i] }
+
+fn spray_spawn_from_foam(dt real) {
+	if !built { return; }
+	let n = p.n;
+	let L = cascade_len[0];
+	let cell = L / (n as real);
+	for iz in n {
+		for ix in n {
+			if sprays.len >= spray_cap { return; }
+			let f = foam[idx(0, ix, iz)];
+			if f > 0.72 && randu() < f * dt * 8.0 {
+				let x = (ix as real) * cell;
+				let z = (iz as real) * cell;
+				let y = height[idx(0, ix, iz)];
+				sprays.push(Spray {
+					x: x, y: y + 0.05, z: z,
+					vx: (randu() - 0.5) * 2.0 + cos(p.wind_dir) * p.wind_speed * 0.08,
+					vy: 1.2 + randu() * 2.4,
+					vz: (randu() - 0.5) * 2.0 + sin(p.wind_dir) * p.wind_speed * 0.08,
+					life: 0.45 + randu() * 0.7
+				});
+			}
+		}
+	}
+}
+
+fn spray_step(dt real) {
+	var i = 0;
+	while i < sprays.len {
+		sprays[i].vy -= G * dt;
+		sprays[i].x += sprays[i].vx * dt;
+		sprays[i].y += sprays[i].vy * dt;
+		sprays[i].z += sprays[i].vz * dt;
+		sprays[i].life -= dt;
+		let sea = height_fft(sprays[i].x, sprays[i].z);
+		if sprays[i].life <= 0.0 || sprays[i].y < sea - 0.2 {
+			sprays[i] = sprays[sprays.len - 1];
+			sprays.pop();
+		} else {
+			i += 1;
+		}
+	}
+}
+
+fn fill_rgba_disp(c int, out f32[>..]&) {
+	if !built { return; }
+	let n = p.n;
+	for iz in n {
+		for ix in n {
+			let i = idx(c, ix, iz);
+			out.push(disp_x[i] as f32);
+			out.push(height[i] as f32);
+			out.push(disp_z[i] as f32);
+			out.push(foam[i] as f32);
+		}
+	}
+}
