@@ -1,0 +1,159 @@
+import os;
+import math;
+import gfx.cloth;
+
+var P f32[>..] = [];
+var I u32[>..] = [];
+
+fn sheet(n int, y real, z0 real) {
+	P.clear(); I.clear();
+	for j in n {
+		for i in n {
+			let u = i as real / (n - 1) as real - 0.5;
+			let t = j as real / (n - 1) as real;
+			P.push(u as f32); P.push(y as f32); P.push((z0 + t * 0.4) as f32);
+		}
+	}
+	for j in n - 1 {
+		for i in n - 1 {
+			let a = (j * n + i) as u32;
+			let b = a + n as u32;
+			I.append([a, b, a + 1, a + 1, b, b + 1]);
+		}
+	}
+}
+
+fn cross_sheets(n int) {
+	P.clear(); I.clear();
+	for j in n {
+		for i in n {
+			let u = i as real / (n - 1) as real - 0.5;
+			let t = j as real / (n - 1) as real - 0.5;
+			P.push(u as f32); P.push(0.9 as f32); P.push(t as f32);
+		}
+	}
+	let base = (P.len / 3) as u32;
+	for j in n {
+		for i in n {
+			let u = i as real / (n - 1) as real - 0.5;
+			let t = j as real / (n - 1) as real - 0.5;
+			P.push((u + 0.03) as f32); P.push((0.9 + t) as f32); P.push(0.02);
+		}
+	}
+	for s in 2 {
+		let off = if s == 0 { 0 as u32 } else { base };
+		for j in n - 1 {
+			for i in n - 1 {
+				let a = off + (j * n + i) as u32;
+				let b = a + n as u32;
+				I.append([a, b, a + 1, a + 1, b, b + 1]);
+			}
+		}
+	}
+}
+
+fn two_sheets(n int) {
+	P.clear(); I.clear();
+	for s in 2 {
+		let y = 0.9 - s as real * 0.03;
+		let base = (P.len / 3) as u32;
+		for j in n {
+			for i in n {
+				let u = i as real / (n - 1) as real - 0.5;
+				let t = j as real / (n - 1) as real - 0.5;
+				P.push(u as f32); P.push(y as f32); P.push(t as f32);
+			}
+		}
+		for j in n - 1 {
+			for i in n - 1 {
+				let a = base + (j * n + i) as u32;
+				let b = a + n as u32;
+				I.append([a, b, a + 1, a + 1, b, b + 1]);
+			}
+		}
+	}
+}
+
+fn fold_sheet(n int) {
+	P.clear(); I.clear();
+	for j in n {
+		for i in n {
+			let u = i as real / (n - 1) as real;
+			let t = j as real / (n - 1) as real;
+			var x = u * 0.5;
+			var y = 1.2;
+			if u > 0.5 { x = 0.25 - (u - 0.5) * 0.5; y = 1.2 - 0.02; }
+			P.push(x as f32); P.push(y as f32); P.push((t * 0.5 - 0.25) as f32);
+		}
+	}
+	for j in n - 1 {
+		for i in n - 1 {
+			let a = (j * n + i) as u32;
+			let b = a + n as u32;
+			I.append([a, b, a + 1, a + 1, b, b + 1]);
+		}
+	}
+}
+
+fn min_sep(c int) real {
+	let cl = cloth::cloths[c];
+	var m = 1e9;
+	for i in cl.p0..cl.p0 + cl.np {
+		for t in cl.t0..cl.t0 + cl.nt {
+			let a = cloth::tris[t * 3];
+			let b = cloth::tris[t * 3 + 1];
+			let d = cloth::tris[t * 3 + 2];
+			if i == a || i == b || i == d { continue; }
+			let qx, qy, qz, _u, _v, _w = cloth::closest_tri(cloth::pos[i * 3], cloth::pos[i * 3 + 1], cloth::pos[i * 3 + 2], cloth::pos[a * 3], cloth::pos[a * 3 + 1], cloth::pos[a * 3 + 2], cloth::pos[b * 3], cloth::pos[b * 3 + 1], cloth::pos[b * 3 + 2], cloth::pos[d * 3], cloth::pos[d * 3 + 1], cloth::pos[d * 3 + 2]);
+			let dx = cloth::pos[i * 3] - qx;
+			let dy = cloth::pos[i * 3 + 1] - qy;
+			let dz = cloth::pos[i * 3 + 2] - qz;
+			let dist = sqrt(dx * dx + dy * dy + dz * dz);
+			if dist < m { m = dist; }
+		}
+	}
+	m
+}
+
+fn main() {
+	var fails = 0;
+	cloth::reset();
+	two_sheets(9);
+	var c = cloth::make(P, 3, 0, P.len / 3, I);
+	cloth::cloths[c].self_collide = true;
+	cloth::cloths[c].thickness = 0.008;
+	cloth::cloths[c].gravity = 9.81;
+	cloth::ground(0.0);
+	let t0 = clock_ns();
+	for k in 90 { cloth::step(c, 1.0 / 60.0, 0.0, 0.0, 0.0); }
+	let t1 = clock_ns();
+	let hits = cloth::hits(c);
+	let sep = min_sep(c);
+	let ms = (t1 - t0) as real / 1.0e6 / 90.0;
+	print("self two sheets hits ", hits, " sep ", sep, " step_ms ", ms);
+	if hits != 0 || sep < 0.007 { fails += 1; print(" FAIL"); } else { print(" ok"); }
+
+	cloth::reset();
+	fold_sheet(11);
+	c = cloth::make(P, 3, 0, P.len / 3, I);
+	cloth::cloths[c].self_collide = true;
+	cloth::cloths[c].thickness = 0.008;
+	cloth::cloths[c].substeps = 10;
+	for i in 11 { cloth::pin(c, i, P[i * 3] as real, P[i * 3 + 1] as real, P[i * 3 + 2] as real); }
+	let t2 = clock_ns();
+	for k in 60 { cloth::step(c, 1.0 / 60.0, 0.0, 0.0, 0.0); }
+	let t3 = clock_ns();
+	let hits2 = cloth::hits(c);
+	let ms2 = (t3 - t2) as real / 1.0e6 / 60.0;
+	print("self fold hits ", hits2, " step_ms ", ms2);
+	if hits2 != 0 { fails += 1; print(" FAIL"); } else { print(" ok"); }
+
+	cloth::reset();
+	cross_sheets(8);
+	c = cloth::make(P, 3, 0, P.len / 3, I);
+	let hits_off = cloth::hits(c);
+	print("self control without self-collision hits ", hits_off);
+	if hits_off == 0 { fails += 1; print(" FAIL"); } else { print(" ok"); }
+
+	if fails == 0 { print("cloth self: ok"); } else { print("cloth self: FAILED"); }
+}

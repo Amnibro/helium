@@ -1,0 +1,162 @@
+import os;
+import math;
+import gfx;
+import gfx.linalg;
+import gfx.gltf;
+import gfx.shapes;
+import gfx.scene3d;
+import gfx.obj;
+import gfx.cloth;
+import gfx.sew;
+import gfx.codec_png;
+import gfx.video;
+
+fn add_mesh(P const f32[:], N const f32[:], UV const f32[:], I const u32[:], m gltf::Material) int {
+	let vfirst = gltf::verts.len / gltf::VERTEX_FLOATS;
+	let ifirst = gltf::indices.len;
+	var lo = linalg::v3(1e9, 1e9, 1e9);
+	var hi = linalg::v3(-1e9, -1e9, -1e9);
+	for v in P.len / 3 {
+		let p = linalg::v3(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+		let n = if N.len >= (v + 1) * 3 { linalg::v3(N[v * 3], N[v * 3 + 1], N[v * 3 + 2]) } else { linalg::v3(0.0, 1.0, 0.0) };
+		let u = if UV.len >= (v + 1) * 2 { UV[v * 2] } else { 0.0 };
+		let vv = if UV.len >= (v + 1) * 2 { UV[v * 2 + 1] } else { 0.0 };
+		shapes::vertex(p, n, u, vv, float4 { 1.0, 0.0, 0.0, 1.0 });
+		lo = linalg::v3(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z));
+		hi = linalg::v3(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z));
+	}
+	for i in I.len { gltf::indices.push(I[i]); }
+	shapes::finish(vfirst, ifirst, lo, hi, m)
+}
+
+fn body_asset(m gltf::Material) int {
+	let vfirst = gltf::verts.len / gltf::VERTEX_FLOATS;
+	let ifirst = gltf::indices.len;
+	var lo = linalg::v3(1e9, 1e9, 1e9);
+	var hi = linalg::v3(-1e9, -1e9, -1e9);
+	var bn f32[>..] = [];
+	bn.resize(obj::V.len, 0.0);
+	for t in obj::tris.len / 4 {
+		let ia = obj::tris[t * 4 + 1];
+		let ib = obj::tris[t * 4 + 2];
+		let ic = obj::tris[t * 4 + 3];
+		let ux = obj::V[ib * 3] - obj::V[ia * 3];
+		let uy = obj::V[ib * 3 + 1] - obj::V[ia * 3 + 1];
+		let uz = obj::V[ib * 3 + 2] - obj::V[ia * 3 + 2];
+		let vx = obj::V[ic * 3] - obj::V[ia * 3];
+		let vy = obj::V[ic * 3 + 1] - obj::V[ia * 3 + 1];
+		let vz = obj::V[ic * 3 + 2] - obj::V[ia * 3 + 2];
+		let nx = uy * vz - uz * vy;
+		let ny = uz * vx - ux * vz;
+		let nz = ux * vy - uy * vx;
+		bn[ia * 3] += nx; bn[ia * 3 + 1] += ny; bn[ia * 3 + 2] += nz;
+		bn[ib * 3] += nx; bn[ib * 3 + 1] += ny; bn[ib * 3 + 2] += nz;
+		bn[ic * 3] += nx; bn[ic * 3 + 1] += ny; bn[ic * 3 + 2] += nz;
+	}
+	for v in obj::V.len / 3 {
+		let p = linalg::v3(obj::V[v * 3], obj::V[v * 3 + 1], obj::V[v * 3 + 2]);
+		var nx = bn[v * 3] as real; var ny = bn[v * 3 + 1] as real; var nz = bn[v * 3 + 2] as real;
+		let l = sqrt(nx * nx + ny * ny + nz * nz);
+		if l < 1e-12 { nx = 0.0; ny = 1.0; nz = 0.0; } else { nx /= l; ny /= l; nz /= l; }
+		shapes::vertex(p, linalg::v3(nx as f32, ny as f32, nz as f32), 0.0, 0.0, float4 { 1.0, 0.0, 0.0, 1.0 });
+		lo = linalg::v3(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z));
+		hi = linalg::v3(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z));
+	}
+	for t in obj::tris.len / 4 {
+		gltf::indices.push(obj::tris[t * 4 + 1] as u32);
+		gltf::indices.push(obj::tris[t * 4 + 2] as u32);
+		gltf::indices.push(obj::tris[t * 4 + 3] as u32);
+	}
+	shapes::finish(vfirst, ifirst, lo, hi, m)
+}
+
+fn copy_f32(src const f32[:], dst f32[>..]&) {
+	dst.clear();
+	for x in src { dst.push(x); }
+}
+fn copy_u32(src const u32[:], dst u32[>..]&) {
+	dst.clear();
+	for x in src { dst.push(x); }
+}
+
+fn write_png(path const byte[:], w int, h int, px const byte[:]) {
+	codec_png::write(path, w, h, 4, px);
+}
+
+fn main() {
+	var out byte[>..] = [];
+	let a = args();
+	if a.len > 1 { out.append(a[1]); } else { out.append("/opt/cursor/artifacts"); }
+	make_dir(out);
+	var body_path byte[>..] = [];
+	if a.len > 2 { body_path.append(a[2]); } else { body_path.append("/tmp/gnm_body/body.obj"); }
+	if !obj::load(body_path) { print("sew look: no body"); return; }
+
+	sew::defaults_body();
+	var shirt_s = sew::spec();
+	shirt_s.nx = 10; shirt_s.ny = 12; shirt_s.length = 0.50; shirt_s.sleeve = 0.42;
+	sew::shirt(shirt_s);
+	let t0 = clock();
+	sew::sew_up(28);
+	let shirt_c = sew::drape(48);
+	let t1 = clock();
+	var shirt_p f32[>..] = []; var shirt_n f32[>..] = []; var shirt_uv f32[>..] = []; var shirt_i u32[>..] = [];
+	copy_f32(sew::pos, shirt_p); copy_f32(sew::nrm, shirt_n); copy_f32(sew::uv, shirt_uv); copy_u32(sew::idx, shirt_i);
+	let shirt_hits = cloth::hits(shirt_c);
+	let shirt_err = sew::stitch_error();
+
+	var skirt_s = sew::spec();
+	skirt_s.nx = 12; skirt_s.ny = 12; skirt_s.length = 0.50; skirt_s.flare = 0.18; skirt_s.width = 0.38;
+	sew::skirt(skirt_s);
+	sew::sew_up(24);
+	let skirt_c = sew::drape(48);
+	let t2 = clock();
+	var skirt_p f32[>..] = []; var skirt_n f32[>..] = []; var skirt_uv f32[>..] = []; var skirt_i u32[>..] = [];
+	copy_f32(sew::pos, skirt_p); copy_f32(sew::nrm, skirt_n); copy_f32(sew::uv, skirt_uv); copy_u32(sew::idx, skirt_i);
+	let skirt_hits = cloth::hits(skirt_c);
+	print("sew look shirt stitch ", shirt_err, " hits ", shirt_hits, " drape_s ", t1 - t0);
+	print("sew look skirt hits ", skirt_hits, " drape_s ", t2 - t1);
+
+	if !gfx::open_headless(960, 720) { print("sew look: skipped"); return; }
+	s3d::init(960, 720);
+	s3d::temporal = 0;
+	s3d::atmosphere(linalg::v3(-0.35, 0.75, 0.55), 4.5, 0.6, 0.15);
+	s3d::view.eye = float3 { 0.0, 1.15, 2.2 };
+	var skin = shapes::material(linalg::v3(0.76, 0.58, 0.48), 0.0, 0.55);
+	skin.double_sided = true;
+	var shirt_m = shapes::material(linalg::v3(0.25, 0.42, 0.68), 0.0, 0.7);
+	shirt_m.double_sided = true;
+	var skirt_m = shapes::material(linalg::v3(0.70, 0.22, 0.26), 0.0, 0.65);
+	skirt_m.double_sided = true;
+	s3d::add(body_asset(skin));
+	let shirt_a = add_mesh(shirt_p, shirt_n, shirt_uv, shirt_i, shirt_m);
+	let skirt_a = add_mesh(skirt_p, skirt_n, skirt_uv, skirt_i, skirt_m);
+	s3d::add(shirt_a);
+	s3d::add(skirt_a);
+	let rt = gfx::render_target(960, 720, gfx::RGBA8);
+	video::start(960, 720, 30, 26, 30);
+	var still_saved = false;
+	for f in 48 {
+		let ang = f as real / 48.0 * PI * 2.0;
+		s3d::view.eye = float3 { (sin(ang) * 2.1) as f32, 1.05, (cos(ang) * 2.1) as f32 };
+		s3d::view.target = float3 { 0.0, 0.95, 0.0 };
+		s3d::view.up = float3 { 0.0, 1.0, 0.0 };
+		s3d::view.fov_y = 0.55;
+		s3d::view.near = 0.05;
+		s3d::view.far = 20.0;
+		s3d::render(rt);
+		gfx::flush();
+		let px = gfx::read_pixels(rt);
+		video::add(px);
+		if f == 0 || f == 24 {
+			var path byte[>..] = [];
+			path.append(out); path.append(if f == 0 { "/sew_drape_start.png" } else { "/sew_drape_twirl.png" });
+			write_png(path, 960, 720, px);
+			still_saved = true;
+		}
+	}
+	var mp4 byte[>..] = [];
+	mp4.append(out); mp4.append("/sew_drape.mp4");
+	video::save(mp4);
+	if still_saved { print("sew look: ok"); } else { print("sew look: FAILED"); }
+}

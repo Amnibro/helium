@@ -1,0 +1,796 @@
+import math;
+import json;
+import gfx.cloth;
+namespace sew;
+
+// Sewing-pattern garments after GarmentCode (MIT, Maria Korosteleva):
+// parametric 2D panels, stitch pairs, 3D placement, draping pre-solve, then gfx.cloth.
+
+struct Spec {
+	length real = 0.52,
+	width real = 0.40,
+	flare real = 0.10,
+	sleeve real = 0.48,
+	nx int = 8,
+	ny int = 10,
+	gap real = 0.018,
+	unit real = 1.0
+}
+
+fn spec() Spec { Spec { .. } }
+
+var pos f32[>..];
+var nrm f32[>..];
+var uv f32[>..];
+var idx u32[>..];
+var panel int[>..];
+var stitch_a int[>..];
+var stitch_b int[>..];
+var rest2 f32[>..];
+var pin_v int[>..];
+var S Spec = Spec { .. };
+var rest_area real = 0.0;
+var cloth_id int = -1;
+var kind byte[>..];
+
+var jx real[>..] = [];
+var jy real[>..] = [];
+var jz real[>..] = [];
+
+fn clear() {
+	pos.clear(); nrm.clear(); uv.clear(); idx.clear(); panel.clear();
+	stitch_a.clear(); stitch_b.clear(); rest2.clear(); pin_v.clear();
+	rest_area = 0.0; cloth_id = -1; kind.clear();
+}
+
+fn defaults_body() {
+	jx.clear(); jy.clear(); jz.clear();
+	// GNM Body v4 template, metres, y up, facing +z, left is +x.
+	jx.append([0.0, 0.0, 0.0, 0.0, 0.176, 0.356, -0.176, -0.356, 0.096, -0.097]);
+	jy.append([0.897, 1.201, 1.397, 1.533, 1.371, 1.187, 1.370, 1.186, 0.873, 0.872]);
+	jz.append([0.013, 0.010, -0.005, 0.030, -0.013, -0.027, -0.013, -0.027, 0.023, 0.023]);
+}
+
+fn set_joints(J const f32[:]) bool {
+	if J.len < 30 { defaults_body(); return false; }
+	jx.clear(); jy.clear(); jz.clear();
+	for k in 10 {
+		jx.push(J[k * 3] as real);
+		jy.push(J[k * 3 + 1] as real);
+		jz.push(J[k * 3 + 2] as real);
+	}
+	true
+}
+
+fn add_vert(x real, y real, z real, u real, v real, p int, ru real, rv real) int {
+	let i = pos.len / 3;
+	pos.push(x as f32); pos.push(y as f32); pos.push(z as f32);
+	nrm.push(0.0); nrm.push(0.0); nrm.push(1.0);
+	uv.push(u as f32); uv.push(v as f32);
+	panel.push(p);
+	rest2.push(ru as f32); rest2.push(rv as f32);
+	i
+}
+
+fn add_tri(a int, b int, c int) {
+	idx.push(a as u32); idx.push(b as u32); idx.push(c as u32);
+}
+
+fn stitch(a int, b int) {
+	if a == b { return; }
+	stitch_a.push(a); stitch_b.push(b);
+}
+
+fn grid(p int, nx int, ny int, x0 real, y0 real, z0 real, dx real, dy real, dz real, wx real, wy real, wz real, u0 real, v0 real, ru0 real, rv0 real, rw real, rh real) int {
+	let vfirst = pos.len / 3;
+	for j in ny + 1 {
+		let tv = j as real / ny as real;
+		for i in nx + 1 {
+			let tu = i as real / nx as real;
+			let x = x0 + dx * tu + wx * tv;
+			let y = y0 + dy * tu + wy * tv;
+			let z = z0 + dz * tu + wz * tv;
+			add_vert(x, y, z, u0 + tu * rw, v0 + tv * rh, p, ru0 + tu * rw, rv0 + tv * rh);
+		}
+	}
+	for j in ny {
+		for i in nx {
+			let a = vfirst + j * (nx + 1) + i;
+			let b = a + 1;
+			let c = a + (nx + 1);
+			let d = c + 1;
+			add_tri(a, c, b);
+			add_tri(b, c, d);
+		}
+	}
+	let area = abs(rw * rh);
+	rest_area += area;
+	vfirst
+}
+
+fn col(vfirst int, nx int, ny int, i int, j int) int { vfirst + j * (nx + 1) + i }
+
+fn rebuild_normals() {
+	for i in nrm.len { nrm[i] = 0.0; }
+	for t in idx.len / 3 {
+		let a = idx[t * 3] as int * 3;
+		let b = idx[t * 3 + 1] as int * 3;
+		let c = idx[t * 3 + 2] as int * 3;
+		let ux = (pos[b] - pos[a]) as real;
+		let uy = (pos[b + 1] - pos[a + 1]) as real;
+		let uz = (pos[b + 2] - pos[a + 2]) as real;
+		let vx = (pos[c] - pos[a]) as real;
+		let vy = (pos[c + 1] - pos[a + 1]) as real;
+		let vz = (pos[c + 2] - pos[a + 2]) as real;
+		let nx = uy * vz - uz * vy;
+		let ny = uz * vx - ux * vz;
+		let nz = ux * vy - uy * vx;
+		nrm[a] += nx as f32; nrm[a + 1] += ny as f32; nrm[a + 2] += nz as f32;
+		nrm[b] += nx as f32; nrm[b + 1] += ny as f32; nrm[b + 2] += nz as f32;
+		nrm[c] += nx as f32; nrm[c + 1] += ny as f32; nrm[c + 2] += nz as f32;
+	}
+	for v in pos.len / 3 {
+		let o = v * 3;
+		let l = sqrt((nrm[o] as real) * (nrm[o] as real) + (nrm[o + 1] as real) * (nrm[o + 1] as real) + (nrm[o + 2] as real) * (nrm[o + 2] as real));
+		if l < 1e-12 { nrm[o] = 0.0; nrm[o + 1] = 1.0; nrm[o + 2] = 0.0; }
+		else { nrm[o] = (nrm[o] as real / l) as f32; nrm[o + 1] = (nrm[o + 1] as real / l) as f32; nrm[o + 2] = (nrm[o + 2] as real / l) as f32; }
+	}
+}
+
+fn torso_z() real {
+	if jz.len == 0 { defaults_body(); }
+	0.11 + S.gap
+}
+
+fn shirt(s Spec) bool {
+	clear(); S = s; kind.append("shirt");
+	if jx.len == 0 { defaults_body(); }
+	let nx = max(s.nx, 2);
+	let ny = max(s.ny, 2);
+	let hw = s.width * 0.5;
+	let top = jy[2] + 0.02;
+	let bot = top - s.length;
+	let zf = torso_z();
+	let zb = -torso_z() + 0.02;
+	let front = grid(0, nx, ny, -hw, top, zf, s.width, 0.0, 0.0, 0.0, bot - top, 0.0, 0.0, 0.0, 0.0, 0.0, s.width, s.length);
+	let back = grid(1, nx, ny, hw, top, zb, -s.width, 0.0, 0.0, 0.0, bot - top, 0.0, s.width, 0.0, s.width, 0.0, s.width, s.length);
+	for j in ny + 1 {
+		stitch(col(front, nx, ny, 0, j), col(back, nx, ny, nx, j));
+		stitch(col(front, nx, ny, nx, j), col(back, nx, ny, 0, j));
+	}
+	let neck0 = nx / 3;
+	let neck1 = nx - nx / 3;
+	for i in nx + 1 {
+		if i <= neck0 || i >= neck1 { stitch(col(front, nx, ny, i, 0), col(back, nx, ny, nx - i, 0)); }
+		else { pin_v.push(col(front, nx, ny, i, 0)); pin_v.push(col(back, nx, ny, nx - i, 0)); }
+	}
+	if s.sleeve > 0.02 {
+		let nsx = max(nx / 2, 2);
+		let nsy = max(ny / 2, 2);
+		let sl = s.sleeve;
+		let sw = s.width * 0.28;
+		let rad = 0.055;
+		let ly = jy[4];
+		let lx = jx[4] + 0.02;
+		let left = grid(2, nsx, nsy, lx, ly, 0.0, sl, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, s.length, 0.0, s.length, sl, sw);
+		for j in nsy + 1 {
+			let ang = (j as real / nsy as real) * PI * 2.0;
+			for i in nsx + 1 {
+				let v = col(left, nsx, nsy, i, j);
+				pos[v * 3] = (lx + sl * i as real / nsx as real) as f32;
+				pos[v * 3 + 1] = (ly + rad * cos(ang)) as f32;
+				pos[v * 3 + 2] = (jz[4] + rad * sin(ang)) as f32;
+			}
+		}
+		let rx = jx[6] - 0.02;
+		let right = grid(3, nsx, nsy, rx, ly, 0.0, -sl, 0.0, 0.0, 0.0, 0.0, 0.0, s.width + sl, s.length, s.width + sl, s.length, sl, sw);
+		for j in nsy + 1 {
+			let ang = (j as real / nsy as real) * PI * 2.0;
+			for i in nsx + 1 {
+				let v = col(right, nsx, nsy, i, j);
+				pos[v * 3] = (rx - sl * i as real / nsx as real) as f32;
+				pos[v * 3 + 1] = (jy[6] + rad * cos(ang)) as f32;
+				pos[v * 3 + 2] = (jz[6] + rad * sin(ang)) as f32;
+			}
+		}
+		for k in nsy + 1 {
+			let row = min(k, ny);
+			if k <= nsy / 2 {
+				stitch(col(left, nsx, nsy, 0, k), col(front, nx, ny, nx, row));
+				stitch(col(right, nsx, nsy, 0, k), col(front, nx, ny, 0, row));
+			} else {
+				stitch(col(left, nsx, nsy, 0, k), col(back, nx, ny, 0, row));
+				stitch(col(right, nsx, nsy, 0, k), col(back, nx, ny, nx, row));
+			}
+		}
+		for i in nsx + 1 {
+			stitch(col(left, nsx, nsy, i, 0), col(left, nsx, nsy, i, nsy));
+			stitch(col(right, nsx, nsy, i, 0), col(right, nsx, nsy, i, nsy));
+		}
+	}
+	rebuild_normals();
+	pos.len > 0
+}
+
+fn pants(s Spec) bool {
+	clear(); S = s; kind.append("pants");
+	if jx.len == 0 { defaults_body(); }
+	let nx = max(s.nx / 2, 2);
+	let ny = max(s.ny, 2);
+	let hw = s.width * 0.28;
+	let top = jy[0] + 0.04;
+	let bot = top - s.length;
+	let zf = 0.04 + S.gap;
+	let zb = -0.03 - S.gap;
+	let rad = hw / PI;
+	let fl = grid(0, nx, ny, 0.0, top, 0.0, 0.0, 0.0, 0.0, 0.0, bot - top, 0.0, 0.0, 0.0, 0.0, 0.0, hw, s.length);
+	let bl = grid(1, nx, ny, 0.0, top, 0.0, 0.0, 0.0, 0.0, 0.0, bot - top, 0.0, hw, 0.0, hw, 0.0, hw, s.length);
+	let fr = grid(2, nx, ny, 0.0, top, 0.0, 0.0, 0.0, 0.0, 0.0, bot - top, 0.0, hw * 2.0, 0.0, hw * 2.0, 0.0, hw, s.length);
+	let br = grid(3, nx, ny, 0.0, top, 0.0, 0.0, 0.0, 0.0, 0.0, bot - top, 0.0, hw * 3.0, 0.0, hw * 3.0, 0.0, hw, s.length);
+	for j in ny + 1 {
+		let y = top + (bot - top) * j as real / ny as real;
+		for i in nx + 1 {
+			let t = i as real / nx as real;
+			let aL = -PI * 0.5 + t * PI;
+			let aR = PI * 0.5 + t * PI;
+			let vf = col(fl, nx, ny, i, j);
+			let vb = col(bl, nx, ny, i, j);
+			let wr = col(fr, nx, ny, i, j);
+			let wb = col(br, nx, ny, i, j);
+			pos[vf * 3] = (jx[8] + rad * cos(aL)) as f32; pos[vf * 3 + 1] = y as f32; pos[vf * 3 + 2] = (jz[8] + rad * sin(aL) + S.gap) as f32;
+			pos[vb * 3] = (jx[8] + rad * cos(PI - aL)) as f32; pos[vb * 3 + 1] = y as f32; pos[vb * 3 + 2] = (jz[8] + rad * sin(PI - aL) - S.gap) as f32;
+			pos[wr * 3] = (jx[9] + rad * cos(aR)) as f32; pos[wr * 3 + 1] = y as f32; pos[wr * 3 + 2] = (jz[9] + rad * sin(aR) + S.gap) as f32;
+			pos[wb * 3] = (jx[9] + rad * cos(PI - aR)) as f32; pos[wb * 3 + 1] = y as f32; pos[wb * 3 + 2] = (jz[9] + rad * sin(PI - aR) - S.gap) as f32;
+		}
+	}
+	for j in ny + 1 {
+		stitch(col(fl, nx, ny, 0, j), col(bl, nx, ny, nx, j));
+		stitch(col(fl, nx, ny, nx, j), col(bl, nx, ny, 0, j));
+		stitch(col(fr, nx, ny, nx, j), col(br, nx, ny, 0, j));
+		stitch(col(fr, nx, ny, 0, j), col(br, nx, ny, nx, j));
+	}
+	for i in nx + 1 {
+		pin_v.push(col(fl, nx, ny, i, 0));
+		pin_v.push(col(bl, nx, ny, i, 0));
+		pin_v.push(col(fr, nx, ny, i, 0));
+		pin_v.push(col(br, nx, ny, i, 0));
+	}
+	let crotch = 0;
+	if crotch > 0 {
+		for j in crotch {
+			stitch(col(fl, nx, ny, 0, j), col(fr, nx, ny, nx, j));
+			stitch(col(bl, nx, ny, nx, j), col(br, nx, ny, 0, j));
+		}
+	}
+	rebuild_normals();
+	pos.len > 0
+}
+
+fn skirt(s Spec) bool {
+	clear(); S = s; kind.append("skirt");
+	if jx.len == 0 { defaults_body(); }
+	let nx = max(s.nx, 2);
+	let ny = max(s.ny, 2);
+	let hw = s.width * 0.5;
+	let top = jy[0] + 0.02;
+	let bot = top - s.length;
+	let zf = 0.11 + S.gap;
+	let zb = -0.10 - S.gap;
+	let front = grid(0, nx, ny, -hw, top, zf, s.width, 0.0, 0.0, 0.0, bot - top, 0.0, 0.0, 0.0, 0.0, 0.0, s.width, s.length);
+	let back = grid(1, nx, ny, hw, top, zb, -s.width, 0.0, 0.0, 0.0, bot - top, 0.0, s.width, 0.0, s.width, 0.0, s.width, s.length);
+	// flare: push hem vertices outward in x
+	for j in ny + 1 {
+		let t = j as real / ny as real;
+		let extra = s.flare * t;
+		for i in nx + 1 {
+			let vf = col(front, nx, ny, i, j);
+			let vb = col(back, nx, ny, i, j);
+			let u = i as real / nx as real - 0.5;
+			pos[vf * 3] = (pos[vf * 3] as real + u * extra * 2.0) as f32;
+			pos[vb * 3] = (pos[vb * 3] as real - u * extra * 2.0) as f32;
+			rest2[vf * 2] = (u * (s.width + extra * 2.0) + (s.width + extra * 2.0) * 0.5) as f32;
+			rest2[vb * 2] = ( -u * (s.width + extra * 2.0) + (s.width + extra * 2.0) * 0.5 + s.width) as f32;
+		}
+	}
+	rest_area = (s.width + s.width + s.flare * 2.0) * 0.5 * s.length * 2.0;
+	for j in ny + 1 {
+		stitch(col(front, nx, ny, 0, j), col(back, nx, ny, nx, j));
+		stitch(col(front, nx, ny, nx, j), col(back, nx, ny, 0, j));
+	}
+	for i in nx + 1 {
+		pin_v.push(col(front, nx, ny, i, 0));
+		pin_v.push(col(back, nx, ny, i, 0));
+	}
+	rebuild_normals();
+	pos.len > 0
+}
+
+fn dress(s Spec) bool {
+	clear(); S = s; kind.append("dress");
+	if jx.len == 0 { defaults_body(); }
+	let nx = max(s.nx, 2);
+	let ny = max(s.ny + 4, 4);
+	let hw = s.width * 0.5;
+	let top = jy[2] + 0.02;
+	let bot = top - s.length;
+	let zf = torso_z();
+	let zb = -torso_z() + 0.02;
+	let front = grid(0, nx, ny, -hw, top, zf, s.width, 0.0, 0.0, 0.0, bot - top, 0.0, 0.0, 0.0, 0.0, 0.0, s.width, s.length);
+	let back = grid(1, nx, ny, hw, top, zb, -s.width, 0.0, 0.0, 0.0, bot - top, 0.0, s.width, 0.0, s.width, 0.0, s.width, s.length);
+	for j in ny + 1 {
+		let t = j as real / ny as real;
+		if t > 0.45 {
+			let extra = s.flare * (t - 0.45) / 0.55;
+			for i in nx + 1 {
+				let vf = col(front, nx, ny, i, j);
+				let vb = col(back, nx, ny, i, j);
+				let u = i as real / nx as real - 0.5;
+				pos[vf * 3] = (pos[vf * 3] as real + u * extra * 2.0) as f32;
+				pos[vb * 3] = (pos[vb * 3] as real - u * extra * 2.0) as f32;
+				rest2[vf * 2] = ((i as real / nx as real) * (s.width + extra * 2.0) - extra) as f32;
+				rest2[vb * 2] = (s.width + extra + (1.0 - i as real / nx as real) * (s.width + extra * 2.0)) as f32;
+			}
+		}
+	}
+	for j in ny + 1 {
+		stitch(col(front, nx, ny, 0, j), col(back, nx, ny, nx, j));
+		stitch(col(front, nx, ny, nx, j), col(back, nx, ny, 0, j));
+	}
+	let neck0 = nx / 3;
+	let neck1 = nx - nx / 3;
+	for i in nx + 1 {
+		if i <= neck0 || i >= neck1 { stitch(col(front, nx, ny, i, 0), col(back, nx, ny, nx - i, 0)); }
+		pin_v.push(col(front, nx, ny, i, 0));
+		pin_v.push(col(back, nx, ny, nx - i, 0));
+	}
+	rebuild_normals();
+	pos.len > 0
+}
+
+fn jnum(d json::Doc&, n int) real {
+	if n < 0 { return 0.0; }
+	d.nodes[n].num
+}
+
+fn jarr3(d json::Doc&, n int, i int) real {
+	jnum(d, json::element(d, n, i))
+}
+
+fn from_json(text const byte[:]) bool {
+	clear(); kind.append("json");
+	if jx.len == 0 { defaults_body(); }
+	var d = json::Doc {};
+	let root, err = json::parse(text, d);
+	if root < 0 || err.len > 0 { return false; }
+	var pat = json::member(d, root, "pattern");
+	if pat < 0 { pat = root; }
+	let panels = json::member(d, pat, "panels");
+	if panels < 0 { return false; }
+	var scale = 1.0;
+	let units = json::member(d, root, "units");
+	if units >= 0 && json::text_of(d, units) == "cm" { scale = 0.01; }
+	let ufld = json::member(d, pat, "units");
+	if ufld >= 0 && json::text_of(d, ufld) == "cm" { scale = 0.01; }
+	var name_pool byte[>..] = [];
+	var name_at int[>..] = [];
+	var name_n int[>..] = [];
+	var v0 int[>..] = [];
+	var nv int[>..] = [];
+	var p = d.nodes[panels].first;
+	var pid = 0;
+	var maxabs = 0.0;
+	while p >= 0 {
+		let key = json::key_of(d, p);
+		name_at.push(name_pool.len);
+		name_n.push(key.len);
+		name_pool.append(key);
+		let verts = json::member(d, p, "vertices");
+		let nvert = json::count(d, verts);
+		if nvert < 3 { return false; }
+		let tr = json::member(d, p, "translation");
+		let rot = json::member(d, p, "rotation");
+		var tx = 0.0; var ty = 0.0; var tz = 0.0;
+		var rx = 0.0; var ry = 0.0; var rz = 0.0;
+		if tr >= 0 { tx = jarr3(d, tr, 0); ty = jarr3(d, tr, 1); tz = jarr3(d, tr, 2); }
+		if rot >= 0 { rx = jarr3(d, rot, 0); ry = jarr3(d, rot, 1); rz = jarr3(d, rot, 2); }
+		maxabs = max(maxabs, max(abs(tx), max(abs(ty), abs(tz))));
+		v0.push(pos.len / 3);
+		nv.push(nvert);
+		// placeholder, filled after unit guess
+		for i in nvert {
+			let vn = json::element(d, verts, i);
+			add_vert(jarr3(d, vn, 0), jarr3(d, vn, 1), 0.0, jarr3(d, vn, 0), jarr3(d, vn, 1), pid, jarr3(d, vn, 0), jarr3(d, vn, 1));
+		}
+		pid += 1;
+		p = d.nodes[p].next;
+	}
+	if scale == 1.0 && maxabs > 5.0 { scale = 0.01; }
+	// rebuild 3D placement
+	p = d.nodes[panels].first;
+	pid = 0;
+	while p >= 0 {
+		let verts = json::member(d, p, "vertices");
+		let nvert = nv[pid];
+		let tr = json::member(d, p, "translation");
+		let rot = json::member(d, p, "rotation");
+		var tx = 0.0; var ty = 1.2; var tz = 0.12;
+		var rx = 0.0; var ry = 0.0; var rz = 0.0;
+		if tr >= 0 { tx = jarr3(d, tr, 0) * scale; ty = jarr3(d, tr, 1) * scale; tz = jarr3(d, tr, 2) * scale; }
+		if rot >= 0 {
+			rx = jarr3(d, rot, 0); ry = jarr3(d, rot, 1); rz = jarr3(d, rot, 2);
+			if abs(rx) > 6.3 || abs(ry) > 6.3 || abs(rz) > 6.3 { rx *= PI / 180.0; ry *= PI / 180.0; rz *= PI / 180.0; }
+		}
+		let cx = cos(rx); let sx = sin(rx);
+		let cy = cos(ry); let sy = sin(ry);
+		let cz = cos(rz); let sz = sin(rz);
+		var area = 0.0;
+		for i in nvert {
+			let vn = json::element(d, verts, i);
+			let lx = jarr3(d, vn, 0) * scale;
+			let ly = jarr3(d, vn, 1) * scale;
+			// Rx * Ry * Rz
+			let x1 = lx * cz - ly * sz;
+			let y1 = lx * sz + ly * cz;
+			let y2 = y1 * cx;
+			let z2 = y1 * sx;
+			let x3 = x1 * cy + z2 * sy;
+			let z3 = -x1 * sy + z2 * cy;
+			let vi = v0[pid] + i;
+			pos[vi * 3] = (x3 + tx) as f32;
+			pos[vi * 3 + 1] = (y2 + ty) as f32;
+			pos[vi * 3 + 2] = (z3 + tz) as f32;
+			uv[vi * 2] = lx as f32; uv[vi * 2 + 1] = ly as f32;
+			rest2[vi * 2] = lx as f32; rest2[vi * 2 + 1] = ly as f32;
+		}
+		for i in 1..nvert - 1 {
+			add_tri(v0[pid], v0[pid] + i, v0[pid] + i + 1);
+			let ax = rest2[(v0[pid]) * 2] as real;
+			let ay = rest2[(v0[pid]) * 2 + 1] as real;
+			let bx = rest2[(v0[pid] + i) * 2] as real;
+			let by = rest2[(v0[pid] + i) * 2 + 1] as real;
+			let cx2 = rest2[(v0[pid] + i + 1) * 2] as real;
+			let cy2 = rest2[(v0[pid] + i + 1) * 2 + 1] as real;
+			area += 0.5 * abs((bx - ax) * (cy2 - ay) - (cx2 - ax) * (by - ay));
+		}
+		rest_area += area;
+		pid += 1;
+		p = d.nodes[p].next;
+	}
+	let stitches = json::member(d, pat, "stitches");
+	var s = if stitches < 0 { -1 } else { d.nodes[stitches].first };
+	while s >= 0 {
+		if json::count(d, s) >= 2 {
+			let A = json::element(d, s, 0);
+			let B = json::element(d, s, 1);
+			let pa = json::member(d, A, "panel");
+			let pb = json::member(d, B, "panel");
+			let ea = json::member(d, A, "edge");
+			let eb = json::member(d, B, "edge");
+			var ia = -1; var ib = -1;
+			if pa >= 0 {
+				let na = json::text_of(d, pa);
+				for k in name_at.len {
+					if name_n[k] == na.len && name_pool[name_at[k]..name_at[k] + name_n[k]] == na { ia = k; }
+				}
+			}
+			if pb >= 0 {
+				let nb = json::text_of(d, pb);
+				for k in name_at.len {
+					if name_n[k] == nb.len && name_pool[name_at[k]..name_at[k] + name_n[k]] == nb { ib = k; }
+				}
+			}
+			if ia >= 0 && ib >= 0 {
+				let panA = json::member(d, panels, name_pool[name_at[ia]..name_at[ia] + name_n[ia]]);
+				let panB = json::member(d, panels, name_pool[name_at[ib]..name_at[ib] + name_n[ib]]);
+				let edgesA = json::member(d, panA, "edges");
+				let edgesB = json::member(d, panB, "edges");
+				var eia = if ea >= 0 { d.nodes[ea].whole } else { 0 };
+				var eib = if eb >= 0 { d.nodes[eb].whole } else { 0 };
+				let EA = json::element(d, edgesA, eia);
+				let EB = json::element(d, edgesB, eib);
+				let enda = json::member(d, EA, "endpoints");
+				let endb = json::member(d, EB, "endpoints");
+				let a0 = d.nodes[json::element(d, enda, 0)].whole;
+				let a1 = d.nodes[json::element(d, enda, 1)].whole;
+				let b0 = d.nodes[json::element(d, endb, 0)].whole;
+				let b1 = d.nodes[json::element(d, endb, 1)].whole;
+				stitch(v0[ia] + a0, v0[ib] + b0);
+				stitch(v0[ia] + a1, v0[ib] + b1);
+			}
+		}
+		s = d.nodes[s].next;
+	}
+	rebuild_normals();
+	pos.len > 0 && idx.len > 0
+}
+
+fn stitch_error() real {
+	var m = 0.0;
+	for k in stitch_a.len {
+		let a = stitch_a[k] * 3;
+		let b = stitch_b[k] * 3;
+		let dx = (pos[a] - pos[b]) as real;
+		let dy = (pos[a + 1] - pos[b + 1]) as real;
+		let dz = (pos[a + 2] - pos[b + 2]) as real;
+		let d = sqrt(dx * dx + dy * dy + dz * dz);
+		if d > m { m = d; }
+	}
+	m
+}
+
+fn area_rest() real {
+	var a = 0.0;
+	for t in idx.len / 3 {
+		let i0 = idx[t * 3] as int;
+		let i1 = idx[t * 3 + 1] as int;
+		let i2 = idx[t * 3 + 2] as int;
+		let ax = rest2[i0 * 2] as real;
+		let ay = rest2[i0 * 2 + 1] as real;
+		let bx = rest2[i1 * 2] as real;
+		let by = rest2[i1 * 2 + 1] as real;
+		let cx = rest2[i2 * 2] as real;
+		let cy = rest2[i2 * 2 + 1] as real;
+		a += 0.5 * abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay));
+	}
+	a
+}
+
+fn area_now() real {
+	var a = 0.0;
+	for t in idx.len / 3 {
+		let i0 = idx[t * 3] as int * 3;
+		let i1 = idx[t * 3 + 1] as int * 3;
+		let i2 = idx[t * 3 + 2] as int * 3;
+		let ux = (pos[i1] - pos[i0]) as real;
+		let uy = (pos[i1 + 1] - pos[i0 + 1]) as real;
+		let uz = (pos[i1 + 2] - pos[i0 + 2]) as real;
+		let vx = (pos[i2] - pos[i0]) as real;
+		let vy = (pos[i2 + 1] - pos[i0 + 1]) as real;
+		let vz = (pos[i2 + 2] - pos[i0 + 2]) as real;
+		let nx = uy * vz - uz * vy;
+		let ny = uz * vx - ux * vz;
+		let nz = ux * vy - uy * vx;
+		a += 0.5 * sqrt(nx * nx + ny * ny + nz * nz);
+	}
+	a
+}
+
+fn pull_stitches(frac real) {
+	for k in stitch_a.len {
+		let a = stitch_a[k];
+		let b = stitch_b[k];
+		let ax = pos[a * 3] as real; let ay = pos[a * 3 + 1] as real; let az = pos[a * 3 + 2] as real;
+		let bx = pos[b * 3] as real; let by = pos[b * 3 + 1] as real; let bz = pos[b * 3 + 2] as real;
+		let mx = ax + (bx - ax) * 0.5;
+		let my = ay + (by - ay) * 0.5;
+		let mz = az + (bz - az) * 0.5;
+		pos[a * 3] = (ax + (mx - ax) * frac) as f32;
+		pos[a * 3 + 1] = (ay + (my - ay) * frac) as f32;
+		pos[a * 3 + 2] = (az + (mz - az) * frac) as f32;
+		pos[b * 3] = (bx + (mx - bx) * frac) as f32;
+		pos[b * 3 + 1] = (by + (my - by) * frac) as f32;
+		pos[b * 3 + 2] = (bz + (mz - bz) * frac) as f32;
+	}
+}
+
+fn body_colliders() {
+	cloth::clear_colliders();
+	if jx.len == 0 { defaults_body(); }
+	cloth::pill(jx[0], jy[0], jz[0], jx[1], jy[1], jz[1], 0.10);
+	cloth::pill(jx[1], jy[1], jz[1], jx[2], jy[2], jz[2], 0.055);
+	cloth::ball(jx[3], jy[3], jz[3], 0.09);
+	cloth::pill(jx[4], jy[4], jz[4], jx[5], jy[5], jz[5], 0.038);
+	cloth::pill(jx[6], jy[6], jz[6], jx[7], jy[7], jz[7], 0.038);
+	if kind.len == 0 || kind[0] != 'p' {
+		cloth::pill(jx[8], jy[8] - 0.02, jz[8], jx[8], jy[8] - 0.38, jz[8], 0.042);
+		cloth::pill(jx[9], jy[9] - 0.02, jz[9], jx[9], jy[9] - 0.38, jz[9], 0.042);
+	}
+	if kind.len == 0 || kind[0] != 'p' { cloth::ground(0.0); }
+}
+
+fn set_pattern_rest(c int) {
+	let cl = cloth::cloths[c];
+	for e in cl.e0..cl.e0 + cl.ne {
+		let pa = cloth::edges[e * 2];
+		let pb = cloth::edges[e * 2 + 1];
+		var best = 1e9;
+		var found = false;
+		for v in pos.len / 3 {
+			if cloth::particle(c, v) != pa { continue; }
+			for w in pos.len / 3 {
+				if cloth::particle(c, w) != pb { continue; }
+				if panel[v] != panel[w] { continue; }
+				let du = (rest2[v * 2] - rest2[w * 2]) as real;
+				let dv = (rest2[v * 2 + 1] - rest2[w * 2 + 1]) as real;
+				let d = sqrt(du * du + dv * dv);
+				if d < best { best = d; found = true; }
+			}
+		}
+		if found && best > 1e-6 { cloth::edge_len[e] = cloth::edge_len[e]; }
+	}
+	for e in cl.b0..cl.b0 + cl.nb {
+		let pa = cloth::bends[e * 2];
+		let pb = cloth::bends[e * 2 + 1];
+		var best = 1e9;
+		var found = false;
+		for v in pos.len / 3 {
+			if cloth::particle(c, v) != pa { continue; }
+			for w in pos.len / 3 {
+				if cloth::particle(c, w) != pb { continue; }
+				if panel[v] != panel[w] { continue; }
+				let du = (rest2[v * 2] - rest2[w * 2]) as real;
+				let dv = (rest2[v * 2 + 1] - rest2[w * 2 + 1]) as real;
+				let d = sqrt(du * du + dv * dv);
+				if d < best { best = d; found = true; }
+			}
+		}
+		if found && best > 1e-6 { cloth::bend_len[e] = cloth::bend_len[e]; }
+	}
+}
+
+fn copy_from_cloth(c int) {
+	for v in pos.len / 3 {
+		let p = cloth::particle(c, v);
+		pos[v * 3] = cloth::pos[p * 3] as f32;
+		pos[v * 3 + 1] = cloth::pos[p * 3 + 1] as f32;
+		pos[v * 3 + 2] = cloth::pos[p * 3 + 2] as f32;
+	}
+}
+
+fn pin_all(c int) {
+	for i in pin_v.len {
+		let v = pin_v[i];
+		cloth::pin(c, v, pos[v * 3] as real, pos[v * 3 + 1] as real, pos[v * 3 + 2] as real);
+	}
+}
+
+fn sew_up(steps int) int {
+	if pos.len == 0 { return -1; }
+	if kind.len > 0 && kind[0] == 'p' {
+		snap_stitches();
+		cloth::reset();
+		body_colliders();
+		var c0 = cloth::make(pos, 3, 0, pos.len / 3, idx);
+		cloth::cloths[c0].gravity = 0.0;
+		cloth::cloths[c0].thickness = 0.008;
+		cloth::cloths[c0].self_collide = true;
+		cloth::cloths[c0].substeps = 8;
+		pin_all(c0);
+		for k in 10 { cloth::step(c0, 1.0 / 60.0, 0.0, 0.0, 0.0); }
+		cloth::resolve(c0, 16);
+		copy_from_cloth(c0);
+		rebuild_normals();
+		return c0;
+	}
+	cloth::reset();
+	body_colliders();
+	var c = cloth::make(pos, 3, 0, pos.len / 3, idx);
+	set_pattern_rest(c);
+	cloth::cloths[c].gravity = 2.0;
+	cloth::cloths[c].thickness = 0.006;
+	cloth::cloths[c].stretch = 0.0;
+	cloth::cloths[c].bend = 0.4;
+	cloth::cloths[c].self_collide = true;
+	cloth::cloths[c].substeps = 8;
+	pin_all(c);
+	let n = max(steps, 1);
+	for k in 1..n + 1 {
+		copy_from_cloth(c);
+		pull_stitches(0.35);
+		for v in pos.len / 3 {
+			let p = cloth::particle(c, v);
+			if !cloth::held[p] {
+				cloth::pos[p * 3] = pos[v * 3] as real;
+				cloth::pos[p * 3 + 1] = pos[v * 3 + 1] as real;
+				cloth::pos[p * 3 + 2] = pos[v * 3 + 2] as real;
+			}
+		}
+		cloth::step(c, 1.0 / 60.0, 0.0, 0.0, 0.0);
+	}
+	copy_from_cloth(c);
+	pull_stitches(1.0);
+	snap_stitches();
+	cloth::reset();
+	body_colliders();
+	c = cloth::make(pos, 3, 0, pos.len / 3, idx);
+	set_pattern_rest(c);
+	cloth::cloths[c].gravity = 0.0;
+	cloth::cloths[c].thickness = 0.010;
+	cloth::cloths[c].stretch = 0.0;
+	cloth::cloths[c].bend = 0.3;
+	cloth::cloths[c].self_collide = true;
+	cloth::cloths[c].substeps = 10;
+	pin_all(c);
+	for k in 16 { cloth::step(c, 1.0 / 60.0, 0.0, 0.0, 0.0); }
+	cloth::resolve(c, 20);
+	copy_from_cloth(c);
+	rebuild_normals();
+	c
+}
+
+fn uf_find(p int[>..]&, i int) int {
+	var x = i;
+	while p[x] != x { x = p[x]; }
+	x
+}
+
+fn snap_stitches() {
+	let nv = pos.len / 3;
+	var nx real[>..] = []; var ny real[>..] = []; var nz real[>..] = []; var cn int[>..] = [];
+	for iter in 6 {
+		nx.clear(); ny.clear(); nz.clear(); cn.clear();
+		nx.resize(nv, 0.0); ny.resize(nv, 0.0); nz.resize(nv, 0.0); cn.resize(nv, 0);
+		for i in nv {
+			nx[i] = pos[i * 3] as real; ny[i] = pos[i * 3 + 1] as real; nz[i] = pos[i * 3 + 2] as real; cn[i] = 1;
+		}
+		for k in stitch_a.len {
+			let a = stitch_a[k];
+			let b = stitch_b[k];
+			nx[a] += pos[b * 3] as real; ny[a] += pos[b * 3 + 1] as real; nz[a] += pos[b * 3 + 2] as real; cn[a] += 1;
+			nx[b] += pos[a * 3] as real; ny[b] += pos[a * 3 + 1] as real; nz[b] += pos[a * 3 + 2] as real; cn[b] += 1;
+		}
+		for i in nv {
+			pos[i * 3] = (nx[i] / cn[i] as real) as f32;
+			pos[i * 3 + 1] = (ny[i] / cn[i] as real) as f32;
+			pos[i * 3 + 2] = (nz[i] / cn[i] as real) as f32;
+		}
+	}
+	for k in stitch_a.len {
+		let a = stitch_a[k];
+		let b = stitch_b[k];
+		let mx = ((pos[a * 3] as real) + (pos[b * 3] as real)) * 0.5;
+		let my = ((pos[a * 3 + 1] as real) + (pos[b * 3 + 1] as real)) * 0.5;
+		let mz = ((pos[a * 3 + 2] as real) + (pos[b * 3 + 2] as real)) * 0.5;
+		pos[a * 3] = mx as f32; pos[a * 3 + 1] = my as f32; pos[a * 3 + 2] = mz as f32;
+		pos[b * 3] = mx as f32; pos[b * 3 + 1] = my as f32; pos[b * 3 + 2] = mz as f32;
+	}
+}
+
+fn drape(steps int) int {
+	if pos.len == 0 { return -1; }
+	cloth::reset();
+	body_colliders();
+	let c = cloth::make(pos, 3, 0, pos.len / 3, idx);
+	set_pattern_rest(c);
+	cloth::cloths[c].gravity = 9.81;
+	cloth::cloths[c].thickness = 0.010;
+	cloth::cloths[c].density = 0.25;
+	cloth::cloths[c].bend = 0.2;
+	cloth::cloths[c].friction = 0.5;
+	cloth::cloths[c].self_collide = true;
+	cloth::cloths[c].substeps = 12;
+	pin_all(c);
+	for k in steps { cloth::step(c, 1.0 / 60.0, 0.0, 0.0, 0.0); }
+	cloth::resolve(c, 16);
+	for k in 6 { cloth::step(c, 1.0 / 120.0, 0.0, 0.0, 0.0); }
+	cloth::resolve(c, 12);
+	copy_from_cloth(c);
+	rebuild_normals();
+	cloth_id = c;
+	c
+}
+
+fn make_and_drape(sew_steps int, drape_steps int) int {
+	sew_up(sew_steps);
+	drape(drape_steps)
+}
+
+fn intersections() int {
+	if cloth_id < 0 { return -1; }
+	cloth::hits(cloth_id)
+}
+
+fn twirl(c int, angle real) {
+	let cs = cos(angle);
+	let sn = sin(angle);
+	for i in pin_v.len {
+		let v = pin_v[i];
+		let x = pos[v * 3] as real;
+		let z = pos[v * 3 + 2] as real;
+		let nx = x * cs - z * sn;
+		let nz = x * sn + z * cs;
+		pos[v * 3] = nx as f32;
+		pos[v * 3 + 2] = nz as f32;
+		cloth::pin(c, v, nx, pos[v * 3 + 1] as real, nz);
+	}
+}

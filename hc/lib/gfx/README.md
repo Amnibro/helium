@@ -1276,6 +1276,18 @@ or give pins, colliders and wind in that space. One step of a 65 x 65 sheet take
 about 2.4 ms on one core. The solver, `gfx.cloth`, does not depend on the renderer
 and can be used alone: `cloth::make`, `cloth::step` and `cloth::write`.
 
+Self-collision is off by default. Set `cloth::cloths[c].self_collide = true` to
+keep a cloth from passing through itself: each substep hashes triangles and edges,
+then resolves vertex-triangle and edge-edge contacts closer than `thickness`.
+`cloth::hits(c)` counts intersecting triangle pairs that share no particle.
+
+### Sewing patterns
+
+`gfx.sew` builds a shirt, pants, a skirt or a dress from 2D panels (length, width,
+flare, sleeve), stitches paired edges in a draping pre-solve, then hands the mesh
+to `gfx.cloth` with self-collision on. `sew::from_json` reads a GarmentCode-like
+pattern spec.
+
 ### Time of day (E6)
 
 ```

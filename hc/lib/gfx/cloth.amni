@@ -1,7 +1,7 @@
 import math;
 import dictionary;
 namespace cloth;
-struct Cloth { p0 int, np int, e0 int, ne int, b0 int, nb int, t0 int, nt int, v0 int, nv int, density real = 0.2, gravity real = 9.81, thickness real = 0.005, damping real = 1.0, air real = 1.2, drag real = 1.28, friction real = 0.5, stretch real = 0.0, bend real = 1.0, substeps int = 8, limit bool = true, stale bool = true, keep bool = false }
+struct Cloth { p0 int, np int, e0 int, ne int, b0 int, nb int, t0 int, nt int, v0 int, nv int, density real = 0.2, gravity real = 9.81, thickness real = 0.005, damping real = 1.0, air real = 1.2, drag real = 1.28, friction real = 0.5, stretch real = 0.0, bend real = 1.0, substeps int = 8, limit bool = true, stale bool = true, keep bool = false, self_collide bool = false }
 var cloths Cloth[>..];
 var pos real[>..];
 var old real[>..];
@@ -34,6 +34,12 @@ var balls real[>..];
 var pills real[>..];
 var floor_on bool = false;
 var floor_y real = 0.0;
+var hash_head int[>..];
+var hash_next int[>..];
+var hash_item int[>..];
+var hash_kind int[>..];
+var seen int[>..];
+var seen_id int = 1;
 fn pdist(a int, b int) real {
 	let dx = pos[a * 3] - pos[b * 3];
 	let dy = pos[a * 3 + 1] - pos[b * 3 + 1];
@@ -253,6 +259,11 @@ fn reset() {
 	bend_len.clear();
 	tris.clear();
 	vmap.clear();
+	hash_head.clear();
+	hash_next.clear();
+	hash_item.clear();
+	hash_kind.clear();
+	seen.clear();
 	clear_colliders();
 }
 fn clear_colliders() {
@@ -392,6 +403,392 @@ fn rule(a int, b int, rl real, soft real, h real) {
 	pos[bo + 1] += dy * (-m * inv[b]);
 	pos[bo + 2] += dz * (-m * inv[b]);
 }
+fn cell_of(x real, cs real) int {
+	floor(x / cs) as int
+}
+fn pack_cell(ix int, iy int, iz int) int {
+	(ix + 1024) + (iy + 1024) * 2048 + (iz + 1024) * 4194304
+}
+fn hash_reset() {
+	hash_head.clear();
+	hash_head.resize(4096, -1);
+	hash_next.clear();
+	hash_item.clear();
+	hash_kind.clear();
+}
+fn hash_put(key int, item int, kind int) {
+	let slot = (key & 4095);
+	hash_item.push(item);
+	hash_kind.push(kind);
+	hash_next.push(hash_head[slot]);
+	hash_head[slot] = hash_item.len - 1;
+}
+fn closest_tri(px real, py real, pz real, ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real) real, real, real, real, real, real {
+	let abx = bx - ax;
+	let aby = by - ay;
+	let abz = bz - az;
+	let acx = cx - ax;
+	let acy = cy - ay;
+	let acz = cz - az;
+	let apx = px - ax;
+	let apy = py - ay;
+	let apz = pz - az;
+	let d1 = abx * apx + aby * apy + abz * apz;
+	let d2 = acx * apx + acy * apy + acz * apz;
+	if d1 <= 0.0 && d2 <= 0.0 { return ax, ay, az, 1.0, 0.0, 0.0; }
+	let bpx = px - bx;
+	let bpy = py - by;
+	let bpz = pz - bz;
+	let d3 = abx * bpx + aby * bpy + abz * bpz;
+	let d4 = acx * bpx + acy * bpy + acz * bpz;
+	if d3 >= 0.0 && d4 <= d3 { return bx, by, bz, 0.0, 1.0, 0.0; }
+	let vc = d1 * d4 - d3 * d2;
+	if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+		let v = d1 / (d1 - d3);
+		return ax + abx * v, ay + aby * v, az + abz * v, 1.0 - v, v, 0.0;
+	}
+	let cpx = px - cx;
+	let cpy = py - cy;
+	let cpz = pz - cz;
+	let d5 = abx * cpx + aby * cpy + abz * cpz;
+	let d6 = acx * cpx + acy * cpy + acz * cpz;
+	if d6 >= 0.0 && d5 <= d6 { return cx, cy, cz, 0.0, 0.0, 1.0; }
+	let vb = d5 * d2 - d1 * d6;
+	if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+		let w = d2 / (d2 - d6);
+		return ax + acx * w, ay + acy * w, az + acz * w, 1.0 - w, 0.0, w;
+	}
+	let va = d3 * d6 - d5 * d4;
+	if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+		let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+		return bx + (cx - bx) * w, by + (cy - by) * w, bz + (cz - bz) * w, 0.0, 1.0 - w, w;
+	}
+	let den = 1.0 / (va + vb + vc);
+	let v = vb * den;
+	let w = vc * den;
+	return ax + abx * v + acx * w, ay + aby * v + acy * w, az + abz * v + acz * w, 1.0 - v - w, v, w
+}
+fn closest_ee(ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real, dx real, dy real, dz real) real, real, real, real, real, real, real, real {
+	let ux = bx - ax;
+	let uy = by - ay;
+	let uz = bz - az;
+	let vx = dx - cx;
+	let vy = dy - cy;
+	let vz = dz - cz;
+	let wx = ax - cx;
+	let wy = ay - cy;
+	let wz = az - cz;
+	let aa = ux * ux + uy * uy + uz * uz;
+	let bb = ux * vx + uy * vy + uz * vz;
+	let cc = vx * vx + vy * vy + vz * vz;
+	let dd = ux * wx + uy * wy + uz * wz;
+	let ee = vx * wx + vy * wy + vz * wz;
+	let den = aa * cc - bb * bb;
+	var s = 0.0;
+	var t = 0.0;
+	if den > 1e-20 {
+		s = clamp((bb * ee - cc * dd) / den, 0.0, 1.0);
+	} else if aa > 1e-20 {
+		s = clamp(-dd / aa, 0.0, 1.0);
+	}
+	if cc > 1e-20 {
+		t = clamp((bb * s + ee) / cc, 0.0, 1.0);
+	}
+	if aa > 1e-20 {
+		s = clamp((bb * t - dd) / aa, 0.0, 1.0);
+	}
+	return ax + ux * s, ay + uy * s, az + uz * s, cx + vx * t, cy + vy * t, cz + vz * t, s, t
+}
+fn share_vert(a0 int, a1 int, a2 int, b0 int, b1 int, b2 int) bool {
+	a0 == b0 || a0 == b1 || a0 == b2 || a1 == b0 || a1 == b1 || a1 == b2 || (a2 >= 0 && (a2 == b0 || a2 == b1 || a2 == b2))
+}
+fn push_pair(i int, j int, nx real, ny real, nz real, pen real) {
+	let wi = if held[i] { 0.0 } else { inv[i] };
+	let wj = if held[j] { 0.0 } else { inv[j] };
+	let w = wi + wj;
+	if w <= 0.0 || pen <= 0.0 { return; }
+	let si = pen * wi / w;
+	let sj = pen * wj / w;
+	pos[i * 3] += nx * si;
+	pos[i * 3 + 1] += ny * si;
+	pos[i * 3 + 2] += nz * si;
+	pos[j * 3] -= nx * sj;
+	pos[j * 3 + 1] -= ny * sj;
+	pos[j * 3 + 2] -= nz * sj;
+}
+fn self_solve(c int) {
+	let cl = cloths[c];
+	if cl.np == 0 || cl.nt == 0 { return; }
+	let thick = max(cl.thickness, 1e-5);
+	var emin = 1e9;
+	for e in cl.e0..cl.e0 + cl.ne {
+		if edge_len[e] < emin { emin = edge_len[e]; }
+	}
+	let cs = max(thick * 4.0, emin * 1.5);
+	hash_reset();
+	if seen.len < tris.len / 3 + edges.len / 2 { seen.resize(tris.len / 3 + edges.len / 2, 0); }
+	seen_id += 1;
+	if seen_id > 1000000000 { for i in seen.len { seen[i] = 0; } seen_id = 1; }
+	for t in cl.t0..cl.t0 + cl.nt {
+		let ia = tris[t * 3] * 3;
+		let ib = tris[t * 3 + 1] * 3;
+		let ic = tris[t * 3 + 2] * 3;
+		let lx = min(pos[ia], min(pos[ib], pos[ic])) - thick;
+		let ly = min(pos[ia + 1], min(pos[ib + 1], pos[ic + 1])) - thick;
+		let lz = min(pos[ia + 2], min(pos[ib + 2], pos[ic + 2])) - thick;
+		let hx = max(pos[ia], max(pos[ib], pos[ic])) + thick;
+		let hy = max(pos[ia + 1], max(pos[ib + 1], pos[ic + 1])) + thick;
+		let hz = max(pos[ia + 2], max(pos[ib + 2], pos[ic + 2])) + thick;
+		let x0 = cell_of(lx, cs);
+		let y0 = cell_of(ly, cs);
+		let z0 = cell_of(lz, cs);
+		let x1 = cell_of(hx, cs);
+		let y1 = cell_of(hy, cs);
+		let z1 = cell_of(hz, cs);
+		for iz in z0..z1 + 1 {
+			for iy in y0..y1 + 1 {
+				for ix in x0..x1 + 1 { hash_put(pack_cell(ix, iy, iz), t, 0); }
+			}
+		}
+	}
+	for e in cl.e0..cl.e0 + cl.ne {
+		let ia = edges[e * 2] * 3;
+		let ib = edges[e * 2 + 1] * 3;
+		let lx = min(pos[ia], pos[ib]) - thick;
+		let ly = min(pos[ia + 1], pos[ib + 1]) - thick;
+		let lz = min(pos[ia + 2], pos[ib + 2]) - thick;
+		let hx = max(pos[ia], pos[ib]) + thick;
+		let hy = max(pos[ia + 1], pos[ib + 1]) + thick;
+		let hz = max(pos[ia + 2], pos[ib + 2]) + thick;
+		let x0 = cell_of(lx, cs);
+		let y0 = cell_of(ly, cs);
+		let z0 = cell_of(lz, cs);
+		let x1 = cell_of(hx, cs);
+		let y1 = cell_of(hy, cs);
+		let z1 = cell_of(hz, cs);
+		for iz in z0..z1 + 1 {
+			for iy in y0..y1 + 1 {
+				for ix in x0..x1 + 1 { hash_put(pack_cell(ix, iy, iz), e, 1); }
+			}
+		}
+	}
+	for i in cl.p0..cl.p0 + cl.np {
+		if held[i] { continue; }
+		let o = i * 3;
+		let x0 = cell_of(min(pos[o], old[o]) - thick, cs);
+		let y0 = cell_of(min(pos[o + 1], old[o + 1]) - thick, cs);
+		let z0 = cell_of(min(pos[o + 2], old[o + 2]) - thick, cs);
+		let x1 = cell_of(max(pos[o], old[o]) + thick, cs);
+		let y1 = cell_of(max(pos[o + 1], old[o + 1]) + thick, cs);
+		let z1 = cell_of(max(pos[o + 2], old[o + 2]) + thick, cs);
+		for iz in z0..z1 + 1 {
+			for iy in y0..y1 + 1 {
+				for ix in x0..x1 + 1 {
+					var h = hash_head[pack_cell(ix, iy, iz) & 4095];
+					while h >= 0 {
+						if hash_kind[h] == 0 {
+							let t = hash_item[h];
+							if seen[t] != seen_id {
+							seen[t] = seen_id;
+							let pa = tris[t * 3];
+							let pb = tris[t * 3 + 1];
+							let pc = tris[t * 3 + 2];
+							if i != pa && i != pb && i != pc {
+								let qx, qy, qz, bw, bv, bu = closest_tri(pos[o], pos[o + 1], pos[o + 2], pos[pa * 3], pos[pa * 3 + 1], pos[pa * 3 + 2], pos[pb * 3], pos[pb * 3 + 1], pos[pb * 3 + 2], pos[pc * 3], pos[pc * 3 + 1], pos[pc * 3 + 2]);
+								var dx = pos[o] - qx;
+								var dy = pos[o + 1] - qy;
+								var dz = pos[o + 2] - qz;
+								var d = sqrt(dx * dx + dy * dy + dz * dz);
+								if d < thick {
+									if d < 1e-12 {
+										let ux = pos[pb * 3] - pos[pa * 3];
+										let uy = pos[pb * 3 + 1] - pos[pa * 3 + 1];
+										let uz = pos[pb * 3 + 2] - pos[pa * 3 + 2];
+										let vx = pos[pc * 3] - pos[pa * 3];
+										let vy = pos[pc * 3 + 1] - pos[pa * 3 + 1];
+										let vz = pos[pc * 3 + 2] - pos[pa * 3 + 2];
+										dx = uy * vz - uz * vy;
+										dy = uz * vx - ux * vz;
+										dz = ux * vy - uy * vx;
+										d = sqrt(dx * dx + dy * dy + dz * dz);
+										if d < 1e-20 { h = hash_next[h]; continue; }
+										let side = (old[o] - pos[pa * 3]) * dx + (old[o + 1] - pos[pa * 3 + 1]) * dy + (old[o + 2] - pos[pa * 3 + 2]) * dz;
+										if side < 0.0 { dx = -dx; dy = -dy; dz = -dz; }
+									}
+									dx /= d;
+									dy /= d;
+									dz /= d;
+									let pen = thick - min(d, thick);
+									let wi = inv[i];
+									let wa = if held[pa] { 0.0 } else { inv[pa] * bw };
+									let wb = if held[pb] { 0.0 } else { inv[pb] * bv };
+									let wc = if held[pc] { 0.0 } else { inv[pc] * bu };
+									let w = wi + wa + wb + wc;
+									if w > 0.0 {
+										pos[o] += dx * pen * wi / w;
+										pos[o + 1] += dy * pen * wi / w;
+										pos[o + 2] += dz * pen * wi / w;
+										pos[pa * 3] -= dx * pen * wa / w;
+										pos[pa * 3 + 1] -= dy * pen * wa / w;
+										pos[pa * 3 + 2] -= dz * pen * wa / w;
+										pos[pb * 3] -= dx * pen * wb / w;
+										pos[pb * 3 + 1] -= dy * pen * wb / w;
+										pos[pb * 3 + 2] -= dz * pen * wb / w;
+										pos[pc * 3] -= dx * pen * wc / w;
+										pos[pc * 3 + 1] -= dy * pen * wc / w;
+										pos[pc * 3 + 2] -= dz * pen * wc / w;
+									}
+								}
+							}
+							}
+						}
+						h = hash_next[h];
+					}
+				}
+			}
+		}
+		seen_id += 1;
+	}
+	for e in cl.e0..cl.e0 + cl.ne {
+		let a = edges[e * 2];
+		let b = edges[e * 2 + 1];
+		let o = a * 3;
+		let p = b * 3;
+		let x0 = cell_of(min(pos[o], pos[p]) - thick, cs);
+		let y0 = cell_of(min(pos[o + 1], pos[p + 1]) - thick, cs);
+		let z0 = cell_of(min(pos[o + 2], pos[p + 2]) - thick, cs);
+		let x1 = cell_of(max(pos[o], pos[p]) + thick, cs);
+		let y1 = cell_of(max(pos[o + 1], pos[p + 1]) + thick, cs);
+		let z1 = cell_of(max(pos[o + 2], pos[p + 2]) + thick, cs);
+		for iz in z0..z1 + 1 {
+			for iy in y0..y1 + 1 {
+				for ix in x0..x1 + 1 {
+					var h = hash_head[pack_cell(ix, iy, iz) & 4095];
+					while h >= 0 {
+						if hash_kind[h] == 1 {
+							let f = hash_item[h];
+							if f > e && seen[tris.len / 3 + f] != seen_id {
+								seen[tris.len / 3 + f] = seen_id;
+								let c0 = edges[f * 2];
+								let d0 = edges[f * 2 + 1];
+								if a != c0 && a != d0 && b != c0 && b != d0 {
+									let p1x, p1y, p1z, p2x, p2y, p2z, s, tpar = closest_ee(pos[o], pos[o + 1], pos[o + 2], pos[p], pos[p + 1], pos[p + 2], pos[c0 * 3], pos[c0 * 3 + 1], pos[c0 * 3 + 2], pos[d0 * 3], pos[d0 * 3 + 1], pos[d0 * 3 + 2]);
+									var dx = p1x - p2x;
+									var dy = p1y - p2y;
+									var dz = p1z - p2z;
+									var d = sqrt(dx * dx + dy * dy + dz * dz);
+									if d < thick {
+										if d < 1e-12 {
+											dx = pos[o + 1] - pos[p + 1];
+											dy = pos[p] - pos[o];
+											dz = 0.0;
+											d = sqrt(dx * dx + dy * dy + dz * dz);
+											if d < 1e-12 { dx = 1.0; dy = 0.0; dz = 0.0; d = 1.0; }
+										}
+										dx /= d;
+										dy /= d;
+										dz /= d;
+										let pen = thick - min(d, thick);
+										let wa = if held[a] { 0.0 } else { inv[a] * (1.0 - s) };
+										let wb = if held[b] { 0.0 } else { inv[b] * s };
+										let wc = if held[c0] { 0.0 } else { inv[c0] * (1.0 - tpar) };
+										let wd = if held[d0] { 0.0 } else { inv[d0] * tpar };
+										let w = wa + wb + wc + wd;
+										if w > 0.0 {
+											pos[a * 3] += dx * pen * wa / w;
+											pos[a * 3 + 1] += dy * pen * wa / w;
+											pos[a * 3 + 2] += dz * pen * wa / w;
+											pos[b * 3] += dx * pen * wb / w;
+											pos[b * 3 + 1] += dy * pen * wb / w;
+											pos[b * 3 + 2] += dz * pen * wb / w;
+											pos[c0 * 3] -= dx * pen * wc / w;
+											pos[c0 * 3 + 1] -= dy * pen * wc / w;
+											pos[c0 * 3 + 2] -= dz * pen * wc / w;
+											pos[d0 * 3] -= dx * pen * wd / w;
+											pos[d0 * 3 + 1] -= dy * pen * wd / w;
+											pos[d0 * 3 + 2] -= dz * pen * wd / w;
+										}
+									}
+								}
+							}
+						}
+						h = hash_next[h];
+					}
+				}
+			}
+		}
+		seen_id += 1;
+	}
+}
+fn resolve(c int, n int) {
+	if c < 0 || c >= cloths.len { return; }
+	for k in max(n, 1) { self_solve(c); }
+}
+fn hits(c int) int {
+	let cl = cloths[c];
+	var n = 0;
+	for t in cl.t0..cl.t0 + cl.nt {
+		let a0 = tris[t * 3];
+		let a1 = tris[t * 3 + 1];
+		let a2 = tris[t * 3 + 2];
+		for u in t + 1..cl.t0 + cl.nt {
+			let b0 = tris[u * 3];
+			let b1 = tris[u * 3 + 1];
+			let b2 = tris[u * 3 + 2];
+			if share_vert(a0, a1, a2, b0, b1, b2) { continue; }
+			if tri_hit(a0, a1, a2, b0, b1, b2) { n += 1; }
+		}
+	}
+	n
+}
+fn orient(ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real, dx real, dy real, dz real) real {
+	let ux = bx - ax;
+	let uy = by - ay;
+	let uz = bz - az;
+	let vx = cx - ax;
+	let vy = cy - ay;
+	let vz = cz - az;
+	let nx = uy * vz - uz * vy;
+	let ny = uz * vx - ux * vz;
+	let nz = ux * vy - uy * vx;
+	nx * (dx - ax) + ny * (dy - ay) + nz * (dz - az)
+}
+fn seg_tri(ax real, ay real, az real, bx real, by real, bz real, px real, py real, pz real, qx real, qy real, qz real, rx real, ry real, rz real) bool {
+	let o1 = orient(px, py, pz, qx, qy, qz, rx, ry, rz, ax, ay, az);
+	let o2 = orient(px, py, pz, qx, qy, qz, rx, ry, rz, bx, by, bz);
+	if o1 * o2 >= 0.0 { return false; }
+	let a = orient(ax, ay, az, bx, by, bz, px, py, pz, qx, qy, qz);
+	let b = orient(ax, ay, az, bx, by, bz, qx, qy, qz, rx, ry, rz);
+	let c = orient(ax, ay, az, bx, by, bz, rx, ry, rz, px, py, pz);
+	(a > 1e-12 && b > 1e-12 && c > 1e-12) || (a < -1e-12 && b < -1e-12 && c < -1e-12)
+}
+fn tri_hit(a0 int, a1 int, a2 int, b0 int, b1 int, b2 int) bool {
+	let ax = pos[a0 * 3];
+	let ay = pos[a0 * 3 + 1];
+	let az = pos[a0 * 3 + 2];
+	let bx = pos[a1 * 3];
+	let by = pos[a1 * 3 + 1];
+	let bz = pos[a1 * 3 + 2];
+	let cx = pos[a2 * 3];
+	let cy = pos[a2 * 3 + 1];
+	let cz = pos[a2 * 3 + 2];
+	let px = pos[b0 * 3];
+	let py = pos[b0 * 3 + 1];
+	let pz = pos[b0 * 3 + 2];
+	let qx = pos[b1 * 3];
+	let qy = pos[b1 * 3 + 1];
+	let qz = pos[b1 * 3 + 2];
+	let rx = pos[b2 * 3];
+	let ry = pos[b2 * 3 + 1];
+	let rz = pos[b2 * 3 + 2];
+	if seg_tri(ax, ay, az, bx, by, bz, px, py, pz, qx, qy, qz, rx, ry, rz) { return true; }
+	if seg_tri(bx, by, bz, cx, cy, cz, px, py, pz, qx, qy, qz, rx, ry, rz) { return true; }
+	if seg_tri(cx, cy, cz, ax, ay, az, px, py, pz, qx, qy, qz, rx, ry, rz) { return true; }
+	if seg_tri(px, py, pz, qx, qy, qz, ax, ay, az, bx, by, bz, cx, cy, cz) { return true; }
+	if seg_tri(qx, qy, qz, rx, ry, rz, ax, ay, az, bx, by, bz, cx, cy, cz) { return true; }
+	if seg_tri(rx, ry, rz, px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) { return true; }
+	false
+}
 fn step(c int, dt real, wx real, wy real, wz real) {
 	if !(dt > 0.0) { return; }
 	let cl = cloths[c];
@@ -476,8 +873,11 @@ fn step(c int, dt real, wx real, wy real, wz real) {
 				pos[o + 2] += h * vel[o + 2];
 			}
 		}
-		for e in cl.e0..cl.e0 + cl.ne { rule(edges[e * 2], edges[e * 2 + 1], edge_len[e], cl.stretch, h); }
-		for e in cl.b0..cl.b0 + cl.nb { rule(bends[e * 2], bends[e * 2 + 1], bend_len[e], cl.bend, h); }
+		let passes = if cloths[c].self_collide { 3 } else { 1 };
+		for pass in passes {
+			for e in cl.e0..cl.e0 + cl.ne { rule(edges[e * 2], edges[e * 2 + 1], edge_len[e], cl.stretch, h); }
+			for e in cl.b0..cl.b0 + cl.nb { rule(bends[e * 2], bends[e * 2 + 1], bend_len[e], cl.bend, h); }
+		}
 		if cl.limit {
 			for i in cl.p0..cl.p0 + cl.np {
 				let r = reach_to[i];
@@ -568,6 +968,13 @@ fn step(c int, dt real, wx real, wy real, wz real) {
 					pos[o + 2] -= mz / sl * f;
 				}
 			}
+		}
+		if cloths[c].self_collide {
+			self_solve(c);
+			self_solve(c);
+			for e in cloths[c].e0..cloths[c].e0 + cloths[c].ne { rule(edges[e * 2], edges[e * 2 + 1], edge_len[e], cloths[c].stretch, h); }
+			self_solve(c);
+			self_solve(c);
 		}
 		for i in cl.p0..cl.p0 + cl.np {
 			if held[i] { continue; }

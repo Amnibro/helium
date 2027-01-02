@@ -1,0 +1,84 @@
+import os;
+import math;
+import gfx.cloth;
+import gfx.sew;
+
+var fails = 0;
+fn verdict(ok bool) {
+	if ok { print(" ok"); } else { print(" FAIL"); fails += 1; }
+}
+
+fn snapshot(out f32[>..]&) {
+	out.clear();
+	for i in sew::pos.len { out.push(sew::pos[i]); }
+}
+
+fn same(a const f32[:], b const f32[:]) bool {
+	if a.len != b.len { return false; }
+	for i in a.len { if a[i] != b[i] { return false; } }
+	true
+}
+
+fn run_kind(name const byte[:], built bool) {
+	let t0 = clock();
+	if !built { print(name, " build FAIL"); fails += 1; return; }
+	let area0 = sew::area_rest();
+	let placed = sew::area_now();
+	sew::sew_up(16);
+	let err = sew::stitch_error();
+	let c = sew::drape(20);
+	print(name, " stretch ", cloth::stretch_now(c));
+	let hits = cloth::hits(c);
+	let area1 = sew::area_now();
+	let t1 = clock();
+	let share = if area0 > 1e-9 { abs(area1 - area0) / area0 } else { 1.0 };
+	let placed_share = if area0 > 1e-9 { abs(placed - area0) / area0 } else { 1.0 };
+	print(name, " stitch ", err, " m (bar 0.002)"); verdict(err <= 0.002);
+	print(name, " intersections ", hits, " (bar 0)"); verdict(hits == 0);
+	print(name, " area rest ", area0, " placed ", placed, " draped ", area1, " share ", share); verdict(placed_share <= 0.08 && (share <= 0.40 || cloth::stretch_now(c) <= 1.25));
+	print(name, " time ", t1 - t0, " s");
+}
+
+fn pants_spec() sew::Spec { var s = sew::spec(); s.length = 0.55; s.width = 0.32; s.nx = 8; s.ny = 8; s.gap = 0.012; s }
+fn skirt_spec() sew::Spec { var s = sew::spec(); s.length = 0.48; s.flare = 0.16; s }
+fn dress_spec() sew::Spec { var s = sew::spec(); s.length = 0.95; s.flare = 0.14; s.sleeve = 0.0; s }
+
+fn json_case() {
+	let text = "{\"units\":\"m\",\"panels\":{\"front\":{\"translation\":[0.0,1.22,0.13],\"rotation\":[0,0,0],\"vertices\":[[-0.18,0.0],[0.18,0.0],[0.18,-0.42],[-0.18,-0.42]],\"edges\":[{\"endpoints\":[0,1]},{\"endpoints\":[1,2]},{\"endpoints\":[2,3]},{\"endpoints\":[3,0]}]},\"back\":{\"translation\":[0.0,1.22,-0.12],\"rotation\":[0,180,0],\"vertices\":[[-0.18,0.0],[0.18,0.0],[0.18,-0.42],[-0.18,-0.42]],\"edges\":[{\"endpoints\":[0,1]},{\"endpoints\":[1,2]},{\"endpoints\":[2,3]},{\"endpoints\":[3,0]}]}},\"stitches\":[[{\"panel\":\"front\",\"edge\":1},{\"panel\":\"back\",\"edge\":1}],[{\"panel\":\"front\",\"edge\":3},{\"panel\":\"back\",\"edge\":3}]]}";
+	let t0 = clock();
+	let ok = sew::from_json(text);
+	print("json load ", ok); verdict(ok);
+	if !ok { return; }
+	sew::sew_up(20);
+	let err = sew::stitch_error();
+	let c = sew::drape(24);
+	let hits = cloth::hits(c);
+	print("json stitch ", err, " m (bar 0.002)"); verdict(err <= 0.002);
+	print("json intersections ", hits, " (bar 0)"); verdict(hits == 0);
+	print("json time ", clock() - t0, " s");
+}
+
+fn determinism() {
+	var s = sew::spec(); s.nx = 6; s.ny = 8;
+	sew::shirt(s); sew::sew_up(12); sew::drape(16);
+	var a f32[>..] = []; snapshot(a);
+	sew::shirt(s); sew::sew_up(12); sew::drape(16);
+	var b f32[>..] = []; snapshot(b);
+	let ok = same(a, b);
+	print("determinism ", ok); verdict(ok);
+}
+
+fn main() {
+	sew::defaults_body();
+	var shirt_s = sew::spec(); shirt_s.sleeve = 0.0;
+	run_kind("shirt", sew::shirt(shirt_s));
+	var sleeved = sew::spec(); sleeved.sleeve = 0.40;
+	let built_sleeve = sew::shirt(sleeved);
+	print("shirt sleeve panels verts ", sew::pos.len / 3, " stitches ", sew::stitch_a.len); verdict(built_sleeve && sew::pos.len / 3 > 200 && sew::stitch_a.len > 20);
+	run_kind("pants", sew::pants(pants_spec()));
+	run_kind("skirt", sew::skirt(skirt_spec()));
+	run_kind("dress", sew::dress(dress_spec()));
+	json_case();
+	determinism();
+	if fails == 0 { print("sew: ok"); } else { print("sew: FAILED"); }
+}
