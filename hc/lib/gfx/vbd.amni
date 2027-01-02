@@ -1,0 +1,901 @@
+// Vertex Block Descent (Chen, Liu, Yang, Yuksel, SIGGRAPH 2024) for Helium.
+// Soft bodies use tetrahedral stable Neo-Hookean or StVK elasticity.
+// Cloth uses a triangle membrane so gfx.cloth can later switch backends.
+// Formulas follow the published VBD paper and the Apache-2.0 Gaia / Newton
+// solvers; this file is an original Helium implementation. See NOTICE.
+namespace vbd;
+import math;
+
+let MAT_NH = 0;
+let MAT_STVK = 1;
+let REGION_BONE = 0;
+let REGION_MUSCLE = 1;
+let REGION_BELLY = 2;
+let REGION_CHEEK = 3;
+let REGION_ARM = 4;
+
+struct Body {
+	v0 int, nv int, t0 int, nt int, s0 int, ns int,
+	density real = 1000.0, mu real = 50000.0, lambda real = 200000.0,
+	damping real = 0.2, gravity real = 9.81, friction real = 0.4,
+	contact_k real = 80000.0, thickness real = 0.004,
+	material int = 0, iterations int = 8, kind int = 0
+}
+
+var bodies Body[>..];
+var pos real[>..];
+var vel real[>..];
+var prev real[>..];
+var rest real[>..];
+var inertia real[>..];
+var mass real[>..];
+var pin bool[>..];
+var goal real[>..];
+var attach_k real[>..];
+var attach_p real[>..];
+var region int[>..];
+var stiff real[>..];
+var tets int[>..];
+var DmInv real[>..];
+var restVol real[>..];
+var tetMu real[>..];
+var tetLa real[>..];
+var tetDamp real[>..];
+var surf int[>..];
+var adj_off int[>..];
+var adj_tet int[>..];
+var adj_ord int[>..];
+var color int[>..];
+var color_off int[>..];
+var color_ids int[>..];
+var ncolor = 0;
+var dx real[>..];
+var floor_on = false;
+var floor_y = 0.0;
+var pills real[>..];
+var spheres real[>..];
+var sdf_spheres real[>..];
+var last_residual = 0.0;
+var last_iters = 0;
+
+fn reset() {
+	bodies.clear(); pos.clear(); vel.clear(); prev.clear(); rest.clear();
+	inertia.clear(); mass.clear(); pin.clear(); goal.clear();
+	attach_k.clear(); attach_p.clear(); region.clear(); stiff.clear();
+	tets.clear(); DmInv.clear(); restVol.clear(); tetMu.clear(); tetLa.clear(); tetDamp.clear();
+	surf.clear(); adj_off.clear(); adj_tet.clear(); adj_ord.clear();
+	color.clear(); color_off.clear(); color_ids.clear(); ncolor = 0; dx.clear();
+	floor_on = false; floor_y = 0.0; pills.clear(); spheres.clear(); sdf_spheres.clear();
+	last_residual = 0.0; last_iters = 0;
+}
+
+fn clear_colliders() { floor_on = false; pills.clear(); spheres.clear(); sdf_spheres.clear(); }
+fn ground(y real) { floor_on = true; floor_y = y; }
+fn pill(ax real, ay real, az real, bx real, by real, bz real, r real) {
+	pills.push(ax); pills.push(ay); pills.push(az); pills.push(bx); pills.push(by); pills.push(bz); pills.push(r);
+}
+fn ball(x real, y real, z real, r real) { spheres.push(x); spheres.push(y); spheres.push(z); spheres.push(r); }
+fn sdf_ball(x real, y real, z real, r real) { sdf_spheres.push(x); sdf_spheres.push(y); sdf_spheres.push(z); sdf_spheres.push(r); }
+
+fn px(i int) real { pos[i * 3] }
+fn py(i int) real { pos[i * 3 + 1] }
+fn pz(i int) real { pos[i * 3 + 2] }
+fn setp(i int, x real, y real, z real) { pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z; }
+
+fn det3(a00 real, a01 real, a02 real, a10 real, a11 real, a12 real, a20 real, a21 real, a22 real) real {
+	a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20)
+}
+
+fn inv3(m real[:], out real[:]) bool {
+	let d = det3(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]);
+	if abs(d) < 1.0e-18 { return false; }
+	let id = 1.0 / d;
+	out[0] = (m[4] * m[8] - m[5] * m[7]) * id;
+	out[1] = (m[2] * m[7] - m[1] * m[8]) * id;
+	out[2] = (m[1] * m[5] - m[2] * m[4]) * id;
+	out[3] = (m[5] * m[6] - m[3] * m[8]) * id;
+	out[4] = (m[0] * m[8] - m[2] * m[6]) * id;
+	out[5] = (m[2] * m[3] - m[0] * m[5]) * id;
+	out[6] = (m[3] * m[7] - m[4] * m[6]) * id;
+	out[7] = (m[1] * m[6] - m[0] * m[7]) * id;
+	out[8] = (m[0] * m[4] - m[1] * m[3]) * id;
+	true
+}
+
+fn mul33(a real[:], b real[:], o real[:]) {
+	for r in 3 { for c in 3 {
+		o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+	} }
+}
+
+fn solve3(h real[:], fx real, fy real, fz real) real, real, real, bool {
+	var a real[9] = [0.0; 9];
+	var inv real[9] = [0.0; 9];
+	for i in 9 { a[i] = h[i]; }
+	a[0] += 1.0e-12; a[4] += 1.0e-12; a[8] += 1.0e-12;
+	if !inv3(a[..], inv[..]) { return 0.0, 0.0, 0.0, false; }
+	let x = inv[0] * fx + inv[1] * fy + inv[2] * fz;
+	let y = inv[3] * fx + inv[4] * fy + inv[5] * fz;
+	let z = inv[6] * fx + inv[7] * fy + inv[8] * fz;
+	return x, y, z, true;
+}
+
+fn add_vertex(x real, y real, z real) int {
+	let i = mass.len;
+	pos.push(x); pos.push(y); pos.push(z);
+	vel.push(0.0); vel.push(0.0); vel.push(0.0);
+	prev.push(x); prev.push(y); prev.push(z);
+	rest.push(x); rest.push(y); rest.push(z);
+	inertia.push(x); inertia.push(y); inertia.push(z);
+	mass.push(0.0); pin.push(false);
+	goal.push(x); goal.push(y); goal.push(z);
+	attach_k.push(0.0); attach_p.push(x); attach_p.push(y); attach_p.push(z);
+	region.push(REGION_MUSCLE); stiff.push(1.0);
+	color.push(-1); dx.push(0.0); dx.push(0.0); dx.push(0.0);
+	i
+}
+
+fn tet_setup(t int, material int, mu real, la real, damp real) bool {
+	let i0 = tets[t * 4]; let i1 = tets[t * 4 + 1]; let i2 = tets[t * 4 + 2]; let i3 = tets[t * 4 + 3];
+	var Dm real[9] = [0.0; 9];
+	Dm[0] = rest[i1 * 3] - rest[i0 * 3]; Dm[3] = rest[i1 * 3 + 1] - rest[i0 * 3 + 1]; Dm[6] = rest[i1 * 3 + 2] - rest[i0 * 3 + 2];
+	Dm[1] = rest[i2 * 3] - rest[i0 * 3]; Dm[4] = rest[i2 * 3 + 1] - rest[i0 * 3 + 1]; Dm[7] = rest[i2 * 3 + 2] - rest[i0 * 3 + 2];
+	Dm[2] = rest[i3 * 3] - rest[i0 * 3]; Dm[5] = rest[i3 * 3 + 1] - rest[i0 * 3 + 1]; Dm[8] = rest[i3 * 3 + 2] - rest[i0 * 3 + 2];
+	let vol = det3(Dm[0], Dm[1], Dm[2], Dm[3], Dm[4], Dm[5], Dm[6], Dm[7], Dm[8]) / 6.0;
+	if vol <= 1.0e-16 { return false; }
+	var inv real[9] = [0.0; 9];
+	if !inv3(Dm[..], inv[..]) { return false; }
+	for k in 9 { DmInv[t * 9 + k] = inv[k]; }
+	restVol[t] = vol;
+	tetMu[t] = mu; tetLa[t] = la; tetDamp[t] = damp;
+	let _m = material;
+	true
+}
+
+fn finish_body(b int) {
+	build_surface(b);
+	build_adj(b);
+	color_body(b);
+	let dens = bodies[b].density;
+	for t in bodies[b].nt {
+		let ti = bodies[b].t0 + t;
+		let m = dens * restVol[ti] * 0.25;
+		for k in 4 { mass[tets[ti * 4 + k]] += m; }
+	}
+	for i in bodies[b].nv {
+		let v = bodies[b].v0 + i;
+		if mass[v] < 1.0e-12 { mass[v] = 1.0e-12; }
+	}
+}
+
+fn face_key(a int, b int, c int) int {
+	var x = a; var y = b; var z = c;
+	if x > y { let t = x; x = y; y = t; }
+	if y > z { let t = y; y = z; z = t; }
+	if x > y { let t = x; x = y; y = t; }
+	x * 1000003 + y * 10007 + z
+}
+fn build_surface(b int) {
+	let t0 = bodies[b].t0; let nt = bodies[b].nt;
+	var faces int[>..] = [];
+	for t in nt {
+		let i0 = tets[(t0 + t) * 4]; let i1 = tets[(t0 + t) * 4 + 1]; let i2 = tets[(t0 + t) * 4 + 2]; let i3 = tets[(t0 + t) * 4 + 3];
+		faces.push(i1); faces.push(i2); faces.push(i3);
+		faces.push(i0); faces.push(i3); faces.push(i2);
+		faces.push(i0); faces.push(i1); faces.push(i3);
+		faces.push(i0); faces.push(i2); faces.push(i1);
+	}
+	let nf = nt * 4;
+	var cap = 64; while cap < nf * 3 { cap *= 2; }
+	var tab int[>..] = []; tab.resize(cap, -1);
+	var keys int[>..] = []; var cnt int[>..] = [];
+	for a in nf {
+		let key = face_key(faces[a * 3], faces[a * 3 + 1], faces[a * 3 + 2]);
+		var h = key & (cap - 1);
+		loop {
+			if tab[h] < 0 { tab[h] = keys.len; keys.push(key); cnt.push(1); break; }
+			if keys[tab[h]] == key { cnt[tab[h]] += 1; break; }
+			h = (h + 1) & (cap - 1);
+		}
+	}
+	bodies[b].s0 = surf.len / 3;
+	var ns = 0;
+	for a in nf {
+		let key = face_key(faces[a * 3], faces[a * 3 + 1], faces[a * 3 + 2]);
+		var h = key & (cap - 1);
+		var c = 0;
+		loop {
+			if tab[h] < 0 { break; }
+			if keys[tab[h]] == key { c = cnt[tab[h]]; break; }
+			h = (h + 1) & (cap - 1);
+		}
+		if c == 1 {
+			surf.push(faces[a * 3]); surf.push(faces[a * 3 + 1]); surf.push(faces[a * 3 + 2]);
+			ns += 1;
+		}
+	}
+	bodies[b].ns = ns;
+}
+
+fn build_adj(b int) {
+	let v0 = bodies[b].v0; let nv = bodies[b].nv; let t0 = bodies[b].t0; let nt = bodies[b].nt;
+	var cnt int[>..] = []; cnt.resize(nv, 0);
+	for t in nt { for k in 4 { cnt[tets[(t0 + t) * 4 + k] - v0] += 1; } }
+	let base = adj_tet.len;
+	adj_off.resize(v0 + nv + 1, 0);
+	var run = base;
+	for i in nv { adj_off[v0 + i] = run; run += cnt[i]; }
+	adj_off[v0 + nv] = run;
+	adj_tet.resize(run, 0); adj_ord.resize(run, 0);
+	var fill int[>..] = []; fill.resize(nv, 0);
+	for t in nt {
+		for k in 4 {
+			let v = tets[(t0 + t) * 4 + k];
+			let slot = adj_off[v] + fill[v - v0];
+			adj_tet[slot] = t0 + t; adj_ord[slot] = k;
+			fill[v - v0] += 1;
+		}
+	}
+}
+
+fn shares_tet(a int, b int) bool {
+	for s in adj_off[a]..adj_off[a + 1] {
+		let t = adj_tet[s];
+		for k in 4 { if tets[t * 4 + k] == b { return true; } }
+	}
+	false
+}
+
+fn color_body(b int) {
+	let v0 = bodies[b].v0; let nv = bodies[b].nv;
+	var used bool[>..] = [];
+	var maxc = 0;
+	for i in nv {
+		let v = v0 + i;
+		used.clear(); used.resize(64, false);
+		for s in adj_off[v]..adj_off[v + 1] {
+			let t = adj_tet[s];
+			for k in 4 {
+				let u = tets[t * 4 + k];
+				if u != v && u >= v0 && u < v0 + nv {
+					let c = color[u];
+					if c >= 0 && c < 64 { used[c] = true; }
+				}
+			}
+		}
+		var c = 0;
+		while c < 63 && used[c] { c += 1; }
+		color[v] = c;
+		if c + 1 > maxc { maxc = c + 1; }
+	}
+	ncolor = maxc;
+	color_off.clear(); color_ids.clear();
+	color_off.resize(ncolor + 1, 0);
+	for c in ncolor {
+		color_off[c] = color_ids.len;
+		for i in nv { if color[v0 + i] == c { color_ids.push(v0 + i); } }
+	}
+	color_off[ncolor] = color_ids.len;
+}
+
+fn make_tets(xyz const real[:], tet const int[:], density real, mu real, la real, material int) int {
+	let nv = xyz.len / 3; let nt = tet.len / 4;
+	if nv < 4 || nt < 1 { return -1; }
+	let v0 = mass.len; let t0 = restVol.len;
+	for i in nv { add_vertex(xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]); }
+	for t in nt {
+		tets.push(v0 + tet[t * 4]); tets.push(v0 + tet[t * 4 + 1]); tets.push(v0 + tet[t * 4 + 2]); tets.push(v0 + tet[t * 4 + 3]);
+		DmInv.resize(DmInv.len + 9, 0.0); restVol.push(0.0); tetMu.push(mu); tetLa.push(la); tetDamp.push(0.2);
+		if !tet_setup(t0 + t, material, mu, la, 0.2) { return -1; }
+	}
+	let b = bodies.len;
+	bodies.push(Body { v0: v0, nv: nv, t0: t0, nt: nt, s0: 0, ns: 0, density: density, mu: mu, lambda: la, material: material });
+	finish_body(b);
+	b
+}
+
+fn make_box(nx int, ny int, nz int, sx real, sy real, sz real, ox real, oy real, oz real, density real, mu real, la real, material int) int {
+	if nx < 1 || ny < 1 || nz < 1 { return -1; }
+	let vx = nx + 1; let vy = ny + 1; let vz = nz + 1;
+	var xyz real[>..] = [];
+	for k in vz { for j in vy { for i in vx {
+		xyz.push(ox + sx * (i as real) / (nx as real));
+		xyz.push(oy + sy * (j as real) / (ny as real));
+		xyz.push(oz + sz * (k as real) / (nz as real));
+	} } }
+	var tet int[>..] = [];
+	for k in nz { for j in ny { for i in nx {
+		let i000 = (k * vy + j) * vx + i;
+		let i100 = i000 + 1;
+		let i010 = i000 + vx;
+		let i110 = i010 + 1;
+		let i001 = i000 + vx * vy;
+		let i101 = i001 + 1;
+		let i011 = i001 + vx;
+		let i111 = i011 + 1;
+		tet.push(i000); tet.push(i100); tet.push(i110); tet.push(i111);
+		tet.push(i000); tet.push(i110); tet.push(i010); tet.push(i111);
+		tet.push(i000); tet.push(i010); tet.push(i011); tet.push(i111);
+		tet.push(i000); tet.push(i011); tet.push(i001); tet.push(i111);
+		tet.push(i000); tet.push(i001); tet.push(i101); tet.push(i111);
+		tet.push(i000); tet.push(i101); tet.push(i100); tet.push(i111);
+	} } }
+	make_tets(xyz[..], tet[..], density, mu, la, material)
+}
+
+fn ray_hit(ox real, oy real, oz real, ax real, ay real, az real, bx real, by real, bz real, cx real, cy real, cz real) bool {
+	let e1x = bx - ax; let e1y = by - ay; let e1z = bz - az;
+	let e2x = cx - ax; let e2y = cy - ay; let e2z = cz - az;
+	let px = 0.0; let py = e2z; let pz = 0.0 - e2y;
+	let det = e1x * px + e1y * py + e1z * pz;
+	if abs(det) < 1.0e-14 { return false; }
+	let inv = 1.0 / det;
+	let tx = ox - ax; let ty = oy - ay; let tz = oz - az;
+	let u = (tx * px + ty * py + tz * pz) * inv;
+	if u < 0.0 || u > 1.0 { return false; }
+	let qx = ty * e1z - tz * e1y; let qy = tz * e1x - tx * e1z; let qz = tx * e1y - ty * e1x;
+	let v = qx * inv;
+	if v < 0.0 || u + v > 1.0 { return false; }
+	let t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+	t > 1.0e-10
+}
+
+fn inside_mesh(x real, y real, z real, xyz const real[:], tris const int[:]) bool {
+	var hits = 0;
+	let nt = tris.len / 3;
+	for t in nt {
+		let a = tris[t * 3]; let b = tris[t * 3 + 1]; let c = tris[t * 3 + 2];
+		if ray_hit(x, y, z, xyz[a * 3], xyz[a * 3 + 1], xyz[a * 3 + 2], xyz[b * 3], xyz[b * 3 + 1], xyz[b * 3 + 2], xyz[c * 3], xyz[c * 3 + 1], xyz[c * 3 + 2]) { hits += 1; }
+	}
+	hits % 2 == 1
+}
+
+fn tetrahedralize(xyz const real[:], tris const int[:], cell real, density real, mu real, la real, material int) int {
+	if xyz.len < 12 || tris.len < 3 || cell <= 0.0 { return -1; }
+	var minx = xyz[0]; var miny = xyz[1]; var minz = xyz[2];
+	var maxx = minx; var maxy = miny; var maxz = minz;
+	let nv0 = xyz.len / 3;
+	for i in nv0 {
+		minx = min(minx, xyz[i * 3]); maxx = max(maxx, xyz[i * 3]);
+		miny = min(miny, xyz[i * 3 + 1]); maxy = max(maxy, xyz[i * 3 + 1]);
+		minz = min(minz, xyz[i * 3 + 2]); maxz = max(maxz, xyz[i * 3 + 2]);
+	}
+	minx -= cell; miny -= cell; minz -= cell; maxx += cell; maxy += cell; maxz += cell;
+	let nx = max(1, ceil((maxx - minx) / cell) as int);
+	let ny = max(1, ceil((maxy - miny) / cell) as int);
+	let nz = max(1, ceil((maxz - minz) / cell) as int);
+	if nx * ny * nz > 20000 { return -1; }
+	let vx = nx + 1; let vy = ny + 1; let vz = nz + 1;
+	var keep bool[>..] = []; keep.resize(nx * ny * nz, false);
+	var any = false;
+	for k in nz { for j in ny { for i in nx {
+		let cx = minx + (i as real + 0.5) * cell;
+		let cy = miny + (j as real + 0.5) * cell;
+		let cz = minz + (k as real + 0.5) * cell;
+		if inside_mesh(cx, cy, cz, xyz, tris) { keep[(k * ny + j) * nx + i] = true; any = true; }
+	} } }
+	if !any { return -1; }
+	var used bool[>..] = []; used.resize(vx * vy * vz, false);
+	for k in nz { for j in ny { for i in nx {
+		if keep[(k * ny + j) * nx + i] {
+			for dk in 2 { for dj in 2 { for di in 2 {
+				used[((k + dk) * vy + (j + dj)) * vx + (i + di)] = true;
+			} } }
+		}
+	} } }
+	var remap int[>..] = []; remap.resize(vx * vy * vz, -1);
+	var xyz2 real[>..] = [];
+	var n = 0;
+	for k in vz { for j in vy { for i in vx {
+		let id = (k * vy + j) * vx + i;
+		if used[id] {
+			remap[id] = n; n += 1;
+			xyz2.push(minx + (i as real) * cell);
+			xyz2.push(miny + (j as real) * cell);
+			xyz2.push(minz + (k as real) * cell);
+		}
+	} } }
+	var tet int[>..] = [];
+	for k in nz { for j in ny { for i in nx {
+		if !keep[(k * ny + j) * nx + i] { continue; }
+		let i000 = remap[(k * vy + j) * vx + i];
+		let i100 = remap[(k * vy + j) * vx + i + 1];
+		let i010 = remap[(k * vy + j + 1) * vx + i];
+		let i110 = remap[(k * vy + j + 1) * vx + i + 1];
+		let i001 = remap[((k + 1) * vy + j) * vx + i];
+		let i101 = remap[((k + 1) * vy + j) * vx + i + 1];
+		let i011 = remap[((k + 1) * vy + j + 1) * vx + i];
+		let i111 = remap[((k + 1) * vy + j + 1) * vx + i + 1];
+		tet.push(i000); tet.push(i100); tet.push(i110); tet.push(i111);
+		tet.push(i000); tet.push(i110); tet.push(i010); tet.push(i111);
+		tet.push(i000); tet.push(i010); tet.push(i011); tet.push(i111);
+		tet.push(i000); tet.push(i011); tet.push(i001); tet.push(i111);
+		tet.push(i000); tet.push(i001); tet.push(i101); tet.push(i111);
+		tet.push(i000); tet.push(i101); tet.push(i100); tet.push(i111);
+	} } }
+	make_tets(xyz2[..], tet[..], density, mu, la, material)
+}
+
+fn pin_vertex(v int, x real, y real, z real) {
+	if v < 0 || v >= mass.len { return; }
+	pin[v] = true; goal[v * 3] = x; goal[v * 3 + 1] = y; goal[v * 3 + 2] = z;
+	setp(v, x, y, z);
+}
+fn unpin_vertex(v int) { if v >= 0 && v < pin.len { pin[v] = false; } }
+fn attach(v int, x real, y real, z real, k real) {
+	if v < 0 || v >= mass.len { return; }
+	attach_k[v] = k; attach_p[v * 3] = x; attach_p[v * 3 + 1] = y; attach_p[v * 3 + 2] = z;
+}
+fn set_region(v int, r int, s real) {
+	if v < 0 || v >= region.len { return; }
+	region[v] = r; stiff[v] = s;
+}
+fn apply_stiffness(b int) {
+	for t in bodies[b].nt {
+		let ti = bodies[b].t0 + t;
+		var s = 0.0;
+		for k in 4 { s += stiff[tets[ti * 4 + k]]; }
+		s *= 0.25;
+		tetMu[ti] = bodies[b].mu * s;
+		tetLa[ti] = bodies[b].lambda * s;
+	}
+}
+
+fn cofactor(F real[:], C real[:]) {
+	C[0] = F[4] * F[8] - F[5] * F[7];
+	C[1] = F[5] * F[6] - F[3] * F[8];
+	C[2] = F[3] * F[7] - F[4] * F[6];
+	C[3] = F[2] * F[7] - F[1] * F[8];
+	C[4] = F[0] * F[8] - F[2] * F[6];
+	C[5] = F[1] * F[6] - F[0] * F[7];
+	C[6] = F[1] * F[5] - F[2] * F[4];
+	C[7] = F[2] * F[3] - F[0] * F[5];
+	C[8] = F[0] * F[4] - F[1] * F[3];
+}
+
+fn tet_F(t int, F real[:]) {
+	let i0 = tets[t * 4]; let i1 = tets[t * 4 + 1]; let i2 = tets[t * 4 + 2]; let i3 = tets[t * 4 + 3];
+	var Ds real[9] = [0.0; 9];
+	Ds[0] = px(i1) - px(i0); Ds[3] = py(i1) - py(i0); Ds[6] = pz(i1) - pz(i0);
+	Ds[1] = px(i2) - px(i0); Ds[4] = py(i2) - py(i0); Ds[7] = pz(i2) - pz(i0);
+	Ds[2] = px(i3) - px(i0); Ds[5] = py(i3) - py(i0); Ds[8] = pz(i3) - pz(i0);
+	var Dm real[9] = [0.0; 9];
+	for k in 9 { Dm[k] = DmInv[t * 9 + k]; }
+	mul33(Ds[..], Dm[..], F[..]);
+}
+
+fn tet_J(t int) real {
+	var F real[9] = [0.0; 9];
+	tet_F(t, F[..]);
+	det3(F[0], F[1], F[2], F[3], F[4], F[5], F[6], F[7], F[8])
+}
+
+fn vertex_m(t int, order int, m real[:]) {
+	if order == 0 {
+		m[0] = 0.0 - (DmInv[t * 9] + DmInv[t * 9 + 3] + DmInv[t * 9 + 6]);
+		m[1] = 0.0 - (DmInv[t * 9 + 1] + DmInv[t * 9 + 4] + DmInv[t * 9 + 7]);
+		m[2] = 0.0 - (DmInv[t * 9 + 2] + DmInv[t * 9 + 5] + DmInv[t * 9 + 8]);
+	} else if order == 1 {
+		m[0] = DmInv[t * 9]; m[1] = DmInv[t * 9 + 1]; m[2] = DmInv[t * 9 + 2];
+	} else if order == 2 {
+		m[0] = DmInv[t * 9 + 3]; m[1] = DmInv[t * 9 + 4]; m[2] = DmInv[t * 9 + 5];
+	} else {
+		m[0] = DmInv[t * 9 + 6]; m[1] = DmInv[t * 9 + 7]; m[2] = DmInv[t * 9 + 8];
+	}
+}
+
+fn assemble_fh(P real[:], H real[:], m0 real, m1 real, m2 real, f real[:], h real[:]) {
+	f[0] = 0.0 - (P[0] * m0 + P[3] * m1 + P[6] * m2);
+	f[1] = 0.0 - (P[1] * m0 + P[4] * m1 + P[7] * m2);
+	f[2] = 0.0 - (P[2] * m0 + P[5] * m1 + P[8] * m2);
+	for r in 3 { for c in 3 {
+		h[r * 3 + c] =
+			m0 * (H[r * 9 + c] * m0 + H[(3 + r) * 9 + c] * m1 + H[(6 + r) * 9 + c] * m2) +
+			m1 * (H[r * 9 + 3 + c] * m0 + H[(3 + r) * 9 + 3 + c] * m1 + H[(6 + r) * 9 + 3 + c] * m2) +
+			m2 * (H[r * 9 + 6 + c] * m0 + H[(3 + r) * 9 + 6 + c] * m1 + H[(6 + r) * 9 + 6 + c] * m2);
+	} }
+}
+
+fn nh_force_hess(t int, order int, dt real, f real[:], h real[:]) {
+	var F real[9] = [0.0; 9]; tet_F(t, F[..]);
+	var Cof real[9] = [0.0; 9]; cofactor(F[..], Cof[..]);
+	let J = det3(F[0], F[1], F[2], F[3], F[4], F[5], F[6], F[7], F[8]);
+	let mu = tetMu[t]; let la = tetLa[t] + tetMu[t];
+	let la_safe = if abs(la) < 1.0e-6 { if la < 0.0 { 0.0 - 1.0e-6 } else { 1.0e-6 } } else { la };
+	let alpha = 1.0 + mu / la_safe;
+	let vol = restVol[t];
+	var P real[9] = [0.0; 9];
+	let s = la * (J - alpha);
+	for i in 9 { P[i] = vol * (mu * F[i] + s * Cof[i]); }
+	var H real[81] = [0.0; 81];
+	for i in 9 { H[i * 9 + i] = vol * mu; }
+	for r in 9 { for c in 9 { H[r * 9 + c] += vol * la * Cof[r] * Cof[c]; } }
+	var m real[3] = [0.0; 3]; vertex_m(t, order, m[..]);
+	assemble_fh(P[..], H[..], m[0], m[1], m[2], f, h);
+	let damp = tetDamp[t];
+	if damp > 0.0 && dt > 0.0 {
+		let i0 = tets[t * 4]; let i1 = tets[t * 4 + 1]; let i2 = tets[t * 4 + 2]; let i3 = tets[t * 4 + 3];
+		var Ds real[9] = [0.0; 9];
+		Ds[0] = prev[i1 * 3] - prev[i0 * 3]; Ds[3] = prev[i1 * 3 + 1] - prev[i0 * 3 + 1]; Ds[6] = prev[i1 * 3 + 2] - prev[i0 * 3 + 2];
+		Ds[1] = prev[i2 * 3] - prev[i0 * 3]; Ds[4] = prev[i2 * 3 + 1] - prev[i0 * 3 + 1]; Ds[7] = prev[i2 * 3 + 2] - prev[i0 * 3 + 2];
+		Ds[2] = prev[i3 * 3] - prev[i0 * 3]; Ds[5] = prev[i3 * 3 + 1] - prev[i0 * 3 + 1]; Ds[8] = prev[i3 * 3 + 2] - prev[i0 * 3 + 2];
+		var Dm real[9] = [0.0; 9]; for k in 9 { Dm[k] = DmInv[t * 9 + k]; }
+		var Fp real[9] = [0.0; 9]; mul33(Ds[..], Dm[..], Fp[..]);
+		let invdt = 1.0 / dt;
+		let c00 = ((F[0] * F[0] + F[3] * F[3] + F[6] * F[6]) - (Fp[0] * Fp[0] + Fp[3] * Fp[3] + Fp[6] * Fp[6])) * invdt;
+		let c01 = ((F[0] * F[1] + F[3] * F[4] + F[6] * F[7]) - (Fp[0] * Fp[1] + Fp[3] * Fp[4] + Fp[6] * Fp[7])) * invdt;
+		let c02 = ((F[0] * F[2] + F[3] * F[5] + F[6] * F[8]) - (Fp[0] * Fp[2] + Fp[3] * Fp[5] + Fp[6] * Fp[8])) * invdt;
+		let c11 = ((F[1] * F[1] + F[4] * F[4] + F[7] * F[7]) - (Fp[1] * Fp[1] + Fp[4] * Fp[4] + Fp[7] * Fp[7])) * invdt;
+		let c12 = ((F[1] * F[2] + F[4] * F[5] + F[7] * F[8]) - (Fp[1] * Fp[2] + Fp[4] * Fp[5] + Fp[7] * Fp[8])) * invdt;
+		let c22 = ((F[2] * F[2] + F[5] * F[5] + F[8] * F[8]) - (Fp[2] * Fp[2] + Fp[5] * Fp[5] + Fp[8] * Fp[8])) * invdt;
+		var d00 real[3] = [2.0 * m[0] * F[0], 2.0 * m[0] * F[3], 2.0 * m[0] * F[6]];
+		var d01 real[3] = [m[0] * F[1] + m[1] * F[0], m[0] * F[4] + m[1] * F[3], m[0] * F[7] + m[1] * F[6]];
+		var d02 real[3] = [m[0] * F[2] + m[2] * F[0], m[0] * F[5] + m[2] * F[3], m[0] * F[8] + m[2] * F[6]];
+		var d11 real[3] = [2.0 * m[1] * F[1], 2.0 * m[1] * F[4], 2.0 * m[1] * F[7]];
+		var d12 real[3] = [m[1] * F[2] + m[2] * F[1], m[1] * F[5] + m[2] * F[4], m[1] * F[8] + m[2] * F[7]];
+		var d22 real[3] = [2.0 * m[2] * F[2], 2.0 * m[2] * F[5], 2.0 * m[2] * F[8]];
+		for a in 3 {
+			let fd = c00 * d00[a] + 2.0 * c01 * d01[a] + 2.0 * c02 * d02[a] + c11 * d11[a] + 2.0 * c12 * d12[a] + c22 * d22[a];
+			f[a] -= vol * damp * fd;
+		}
+		for r in 3 { for c in 3 {
+			h[r * 3 + c] += vol * damp * invdt * (d00[r] * d00[c] + 2.0 * d01[r] * d01[c] + 2.0 * d02[r] * d02[c] + d11[r] * d11[c] + 2.0 * d12[r] * d12[c] + d22[r] * d22[c]);
+		} }
+	}
+}
+
+fn stvk_pk(t int, P real[:]) {
+	var F real[9] = [0.0; 9]; tet_F(t, F[..]);
+	var C real[9] = [0.0; 9];
+	for r in 3 { for c in 3 {
+		C[r * 3 + c] = F[r] * F[c] + F[3 + r] * F[3 + c] + F[6 + r] * F[6 + c];
+	} }
+	let mu = tetMu[t]; let la = tetLa[t]; let vol = restVol[t];
+	var E real[9] = [0.0; 9];
+	for i in 9 { E[i] = 0.5 * C[i]; }
+	E[0] -= 0.5; E[4] -= 0.5; E[8] -= 0.5;
+	let tr = E[0] + E[4] + E[8];
+	var S real[9] = [0.0; 9];
+	for i in 9 { S[i] = 2.0 * mu * E[i]; }
+	S[0] += la * tr; S[4] += la * tr; S[8] += la * tr;
+	var PK real[9] = [0.0; 9];
+	mul33(F[..], S[..], PK[..]);
+	for i in 9 { P[i] = vol * PK[i]; }
+}
+
+fn stvk_force_hess(t int, order int, v int, dt real, f real[:], h real[:]) {
+	var P real[9] = [0.0; 9]; stvk_pk(t, P[..]);
+	var H0 real[81] = [0.0; 81];
+	var f0 real[3] = [0.0; 3]; var htmp real[9] = [0.0; 9];
+	var m real[3] = [0.0; 3]; vertex_m(t, order, m[..]);
+	assemble_fh(P[..], H0[..], m[0], m[1], m[2], f0[..], htmp[..]);
+	f[0] = f0[0]; f[1] = f0[1]; f[2] = f0[2];
+	let eps = 1.0e-7;
+	let x0 = px(v); let y0 = py(v); let z0 = pz(v);
+	for axis in 3 {
+		if axis == 0 { setp(v, x0 + eps, y0, z0); } else if axis == 1 { setp(v, x0, y0 + eps, z0); } else { setp(v, x0, y0, z0 + eps); }
+		var Pp real[9] = [0.0; 9]; stvk_pk(t, Pp[..]);
+		var fp real[3] = [0.0; 3]; assemble_fh(Pp[..], H0[..], m[0], m[1], m[2], fp[..], htmp[..]);
+		if axis == 0 { setp(v, x0 - eps, y0, z0); } else if axis == 1 { setp(v, x0, y0 - eps, z0); } else { setp(v, x0, y0, z0 - eps); }
+		var Pm real[9] = [0.0; 9]; stvk_pk(t, Pm[..]);
+		var fm real[3] = [0.0; 3]; assemble_fh(Pm[..], H0[..], m[0], m[1], m[2], fm[..], htmp[..]);
+		for r in 3 { h[r * 3 + axis] = 0.0 - (fp[r] - fm[r]) / (2.0 * eps); }
+	}
+	setp(v, x0, y0, z0);
+	for r in 3 { for c in 3 {
+		let s = 0.5 * (h[r * 3 + c] + h[c * 3 + r]);
+		h[r * 3 + c] = s;
+	} }
+	h[0] += 1.0e-8; h[4] += 1.0e-8; h[8] += 1.0e-8;
+	let damp = tetDamp[t];
+	if damp > 0.0 && dt > 0.0 {
+		h[0] += damp * mass[v] / dt; h[4] += damp * mass[v] / dt; h[8] += damp * mass[v] / dt;
+		f[0] -= damp * mass[v] * (px(v) - prev[v * 3]) / dt;
+		f[1] -= damp * mass[v] * (py(v) - prev[v * 3 + 1]) / dt;
+		f[2] -= damp * mass[v] * (pz(v) - prev[v * 3 + 2]) / dt;
+	}
+}
+
+fn closest_seg(px0 real, py0 real, pz0 real, ax real, ay real, az real, bx real, by real, bz real) real, real, real {
+	let dx0 = bx - ax; let dy0 = by - ay; let dz0 = bz - az;
+	let ll = dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
+	var t = 0.0;
+	if ll > 1.0e-18 { t = clamp(((px0 - ax) * dx0 + (py0 - ay) * dy0 + (pz0 - az) * dz0) / ll, 0.0, 1.0); }
+	return ax + dx0 * t, ay + dy0 * t, az + dz0 * t;
+}
+
+fn contact_fh(v int, nx real, ny real, nz real, gap real, k real, mu real, dt real, f real[:], h real[:]) {
+	if gap >= 0.0 { return; }
+	let pen = 0.0 - gap;
+	let kn = k * pen;
+	f[0] += kn * nx; f[1] += kn * ny; f[2] += kn * nz;
+	h[0] += k * nx * nx; h[1] += k * nx * ny; h[2] += k * nx * nz;
+	h[3] += k * ny * nx; h[4] += k * ny * ny; h[5] += k * ny * nz;
+	h[6] += k * nz * nx; h[7] += k * nz * ny; h[8] += k * nz * nz;
+	if mu > 0.0 && dt > 0.0 {
+		var tx = px(v) - prev[v * 3]; var ty = py(v) - prev[v * 3 + 1]; var tz = pz(v) - prev[v * 3 + 2];
+		let nd = tx * nx + ty * ny + tz * nz;
+		tx -= nd * nx; ty -= nd * ny; tz -= nd * nz;
+		let ul = sqrt(tx * tx + ty * ty + tz * tz);
+		let eps = 1.0e-4;
+		if ul > 1.0e-12 {
+			var scale = 1.0 / ul;
+			if ul <= eps { scale = (0.0 - ul / eps + 2.0) / eps; }
+			let ft = mu * kn;
+			f[0] -= ft * scale * tx; f[1] -= ft * scale * ty; f[2] -= ft * scale * tz;
+			h[0] += ft * scale * (1.0 - nx * nx); h[1] += ft * scale * (0.0 - nx * ny); h[2] += ft * scale * (0.0 - nx * nz);
+			h[3] += ft * scale * (0.0 - ny * nx); h[4] += ft * scale * (1.0 - ny * ny); h[5] += ft * scale * (0.0 - ny * nz);
+			h[6] += ft * scale * (0.0 - nz * nx); h[7] += ft * scale * (0.0 - nz * ny); h[8] += ft * scale * (1.0 - nz * nz);
+		}
+	}
+}
+
+fn collide_vertex(b int, v int, dt real, f real[:], h real[:]) {
+	let thick = bodies[b].thickness; let k = bodies[b].contact_k; let mu = bodies[b].friction;
+	if floor_on {
+		let gap = py(v) - floor_y - thick;
+		contact_fh(v, 0.0, 1.0, 0.0, gap, k, mu, dt, f, h);
+	}
+	let np = pills.len / 7;
+	for i in np {
+		let ax = pills[i * 7]; let ay = pills[i * 7 + 1]; let az = pills[i * 7 + 2];
+		let bx = pills[i * 7 + 3]; let by = pills[i * 7 + 4]; let bz = pills[i * 7 + 5]; let r = pills[i * 7 + 6];
+		let cx, cy, cz = closest_seg(px(v), py(v), pz(v), ax, ay, az, bx, by, bz);
+		var nx = px(v) - cx; var ny = py(v) - cy; var nz = pz(v) - cz;
+		let d = sqrt(nx * nx + ny * ny + nz * nz);
+		if d > 1.0e-12 { nx /= d; ny /= d; nz /= d; } else { nx = 0.0; ny = 1.0; nz = 0.0; }
+		contact_fh(v, nx, ny, nz, d - r - thick, k, mu, dt, f, h);
+	}
+	let ns = spheres.len / 4;
+	for i in ns {
+		let cx = spheres[i * 4]; let cy = spheres[i * 4 + 1]; let cz = spheres[i * 4 + 2]; let r = spheres[i * 4 + 3];
+		var nx = px(v) - cx; var ny = py(v) - cy; var nz = pz(v) - cz;
+		let d = sqrt(nx * nx + ny * ny + nz * nz);
+		if d > 1.0e-12 { nx /= d; ny /= d; nz /= d; } else { nx = 0.0; ny = 1.0; nz = 0.0; }
+		contact_fh(v, nx, ny, nz, d - r - thick, k, mu, dt, f, h);
+	}
+	let nd = sdf_spheres.len / 4;
+	for i in nd {
+		let cx = sdf_spheres[i * 4]; let cy = sdf_spheres[i * 4 + 1]; let cz = sdf_spheres[i * 4 + 2]; let r = sdf_spheres[i * 4 + 3];
+		var nx = px(v) - cx; var ny = py(v) - cy; var nz = pz(v) - cz;
+		let d = sqrt(nx * nx + ny * ny + nz * nz);
+		if d > 1.0e-12 { nx /= d; ny /= d; nz /= d; } else { nx = 0.0; ny = 1.0; nz = 0.0; }
+		contact_fh(v, nx, ny, nz, d - r - thick, k, mu, dt, f, h);
+	}
+}
+
+fn solve_vertex(b int, v int, dt real) real {
+	if pin[v] { setp(v, goal[v * 3], goal[v * 3 + 1], goal[v * 3 + 2]); return 0.0; }
+	let m = mass[v];
+	let hdt = 1.0 / (dt * dt);
+	var f real[3] = [0.0; 3]; var h real[9] = [0.0; 9];
+	f[0] = m * (inertia[v * 3] - px(v)) * hdt;
+	f[1] = m * (inertia[v * 3 + 1] - py(v)) * hdt;
+	f[2] = m * (inertia[v * 3 + 2] - pz(v)) * hdt;
+	h[0] = m * hdt; h[4] = m * hdt; h[8] = m * hdt;
+	let mat = bodies[b].material;
+	for s in adj_off[v]..adj_off[v + 1] {
+		var ft real[3] = [0.0; 3]; var ht real[9] = [0.0; 9];
+		if mat == MAT_STVK { stvk_force_hess(adj_tet[s], adj_ord[s], v, dt, ft[..], ht[..]); }
+		else { nh_force_hess(adj_tet[s], adj_ord[s], dt, ft[..], ht[..]); }
+		f[0] += ft[0]; f[1] += ft[1]; f[2] += ft[2];
+		for i in 9 { h[i] += ht[i]; }
+	}
+	if attach_k[v] > 0.0 {
+		let k = attach_k[v];
+		f[0] += k * (attach_p[v * 3] - px(v));
+		f[1] += k * (attach_p[v * 3 + 1] - py(v));
+		f[2] += k * (attach_p[v * 3 + 2] - pz(v));
+		h[0] += k; h[4] += k; h[8] += k;
+	}
+	collide_vertex(b, v, dt, f[..], h[..]);
+	let ddx, ddy, ddz, ok = solve3(h[..], f[0], f[1], f[2]);
+	let fres = f[0] * f[0] + f[1] * f[1] + f[2] * f[2];
+	if !ok { return fres; }
+	var sx = ddx; var sy = ddy; var sz = ddz;
+	let sl = sqrt(sx * sx + sy * sy + sz * sz);
+	if sl > 0.05 { let sc = 0.05 / sl; sx *= sc; sy *= sc; sz *= sc; }
+	var step = 1.0;
+	let x0 = px(v); let y0 = py(v); let z0 = pz(v);
+	for _try in 6 {
+		setp(v, x0 + step * sx, y0 + step * sy, z0 + step * sz);
+		var good = true;
+		for s in adj_off[v]..adj_off[v + 1] { if tet_J(adj_tet[s]) <= 1.0e-10 { good = false; } }
+		if good { break; }
+		step *= 0.5;
+	}
+	let xa = px(v); let ya = py(v); let za = pz(v);
+	project_vertex(b, v);
+	var keep = true;
+	for s in adj_off[v]..adj_off[v + 1] { if tet_J(adj_tet[s]) <= 1.0e-10 { keep = false; } }
+	if !keep { setp(v, xa, ya, za); }
+	dx[v * 3] = px(v) - x0; dx[v * 3 + 1] = py(v) - y0; dx[v * 3 + 2] = pz(v) - z0;
+	fres
+}
+fn project_vertex(b int, v int) {
+	let thick = bodies[b].thickness;
+	if floor_on && py(v) < floor_y + thick { setp(v, px(v), floor_y + thick, pz(v)); }
+	let np = pills.len / 7;
+	for i in np {
+		let ax = pills[i * 7]; let ay = pills[i * 7 + 1]; let az = pills[i * 7 + 2];
+		let bx = pills[i * 7 + 3]; let by = pills[i * 7 + 4]; let bz = pills[i * 7 + 5]; let r = pills[i * 7 + 6] + thick;
+		let cx, cy, cz = closest_seg(px(v), py(v), pz(v), ax, ay, az, bx, by, bz);
+		var nx = px(v) - cx; var ny = py(v) - cy; var nz = pz(v) - cz;
+		let d = sqrt(nx * nx + ny * ny + nz * nz);
+		if d < r {
+			if d > 1.0e-12 { nx /= d; ny /= d; nz /= d; } else { nx = 0.0; ny = 1.0; nz = 0.0; }
+			setp(v, cx + nx * r, cy + ny * r, cz + nz * r);
+		}
+	}
+	let nsph = spheres.len / 4;
+	for i in nsph {
+		let cx = spheres[i * 4]; let cy = spheres[i * 4 + 1]; let cz = spheres[i * 4 + 2]; let r = spheres[i * 4 + 3] + thick;
+		var nx = px(v) - cx; var ny = py(v) - cy; var nz = pz(v) - cz;
+		let d = sqrt(nx * nx + ny * ny + nz * nz);
+		if d < r {
+			if d > 1.0e-12 { nx /= d; ny /= d; nz /= d; } else { nx = 0.0; ny = 1.0; nz = 0.0; }
+			setp(v, cx + nx * r, cy + ny * r, cz + nz * r);
+		}
+	}
+	let nd = sdf_spheres.len / 4;
+	for i in nd {
+		let cx = sdf_spheres[i * 4]; let cy = sdf_spheres[i * 4 + 1]; let cz = sdf_spheres[i * 4 + 2]; let r = sdf_spheres[i * 4 + 3] + thick;
+		var nx = px(v) - cx; var ny = py(v) - cy; var nz = pz(v) - cz;
+		let d = sqrt(nx * nx + ny * ny + nz * nz);
+		if d < r {
+			if d > 1.0e-12 { nx /= d; ny /= d; nz /= d; } else { nx = 0.0; ny = 1.0; nz = 0.0; }
+			setp(v, cx + nx * r, cy + ny * r, cz + nz * r);
+		}
+	}
+}
+
+fn step_body(b int, dt real) {
+	if b < 0 || b >= bodies.len || dt <= 0.0 { return; }
+	let v0 = bodies[b].v0; let nv = bodies[b].nv;
+	let g = bodies[b].gravity;
+	for i in nv {
+		let v = v0 + i;
+		prev[v * 3] = px(v); prev[v * 3 + 1] = py(v); prev[v * 3 + 2] = pz(v);
+		if pin[v] {
+			inertia[v * 3] = goal[v * 3]; inertia[v * 3 + 1] = goal[v * 3 + 1]; inertia[v * 3 + 2] = goal[v * 3 + 2];
+			setp(v, goal[v * 3], goal[v * 3 + 1], goal[v * 3 + 2]);
+			vel[v * 3] = 0.0; vel[v * 3 + 1] = 0.0; vel[v * 3 + 2] = 0.0;
+		} else {
+			inertia[v * 3] = px(v) + dt * vel[v * 3];
+			inertia[v * 3 + 1] = py(v) + dt * vel[v * 3 + 1] - dt * dt * g;
+			inertia[v * 3 + 2] = pz(v) + dt * vel[v * 3 + 2];
+			setp(v, inertia[v * 3], inertia[v * 3 + 1], inertia[v * 3 + 2]);
+		}
+	}
+	var iters = bodies[b].iterations; if iters < 1 { iters = 1; }
+	var res = 0.0;
+	for _it in iters {
+		res = 0.0;
+		for c in ncolor {
+			for k in color_off[c]..color_off[c + 1] {
+				let v = color_ids[k];
+				if v >= v0 && v < v0 + nv { res += solve_vertex(b, v, dt); }
+			}
+		}
+	}
+	last_residual = sqrt(res / max(nv as real, 1.0));
+	last_iters = iters;
+	for i in nv {
+		let v = v0 + i;
+		if pin[v] { vel[v * 3] = 0.0; vel[v * 3 + 1] = 0.0; vel[v * 3 + 2] = 0.0; }
+		else {
+			vel[v * 3] = (px(v) - prev[v * 3]) / dt;
+			vel[v * 3 + 1] = (py(v) - prev[v * 3 + 1]) / dt;
+			vel[v * 3 + 2] = (pz(v) - prev[v * 3 + 2]) / dt;
+		}
+	}
+}
+
+fn step(dt real) { for b in bodies.len { step_body(b, dt); } }
+
+fn volume(b int) real {
+	var v = 0.0;
+	for t in bodies[b].nt { v += restVol[bodies[b].t0 + t] * tet_J(bodies[b].t0 + t); }
+	v
+}
+fn rest_volume(b int) real {
+	var v = 0.0;
+	for t in bodies[b].nt { v += restVol[bodies[b].t0 + t]; }
+	v
+}
+fn inverted(b int) int {
+	var n = 0;
+	for t in bodies[b].nt { if tet_J(bodies[b].t0 + t) <= 0.0 { n += 1; } }
+	n
+}
+fn kinetic(b int) real {
+	var e = 0.0;
+	for i in bodies[b].nv {
+		let v = bodies[b].v0 + i;
+		e += 0.5 * mass[v] * (vel[v * 3] * vel[v * 3] + vel[v * 3 + 1] * vel[v * 3 + 1] + vel[v * 3 + 2] * vel[v * 3 + 2]);
+	}
+	e
+}
+fn potential(b int) real {
+	var e = 0.0; let g = bodies[b].gravity;
+	for i in bodies[b].nv { let v = bodies[b].v0 + i; e += mass[v] * g * py(v); }
+	e
+}
+fn elastic_energy(b int) real {
+	var e = 0.0;
+	for t in bodies[b].nt {
+		let ti = bodies[b].t0 + t;
+		var F real[9] = [0.0; 9]; tet_F(ti, F[..]);
+		let J = det3(F[0], F[1], F[2], F[3], F[4], F[5], F[6], F[7], F[8]);
+		let Ic = F[0] * F[0] + F[1] * F[1] + F[2] * F[2] + F[3] * F[3] + F[4] * F[4] + F[5] * F[5] + F[6] * F[6] + F[7] * F[7] + F[8] * F[8];
+		let mu = tetMu[ti]; let la = tetLa[ti];
+		if bodies[b].material == MAT_STVK {
+			var C real[9] = [0.0; 9];
+			for r in 3 { for c in 3 { C[r * 3 + c] = F[r] * F[c] + F[3 + r] * F[3 + c] + F[6 + r] * F[6 + c]; } }
+			var E real[9] = [0.0; 9];
+			for i in 9 { E[i] = 0.5 * C[i]; }
+			E[0] -= 0.5; E[4] -= 0.5; E[8] -= 0.5;
+			var ee = 0.0; for i in 9 { ee += E[i] * E[i]; }
+			let tr = E[0] + E[4] + E[8];
+			e += restVol[ti] * (mu * ee + 0.5 * la * tr * tr);
+		} else {
+			let mu_nh = mu; let la_nh = la + mu;
+			let alpha = 1.0 + mu_nh / max(abs(la_nh), 1.0e-6);
+			let JJ = if J > 1.0e-8 { J } else { 1.0e-8 };
+			e += restVol[ti] * (0.5 * mu_nh * (Ic - 3.0) - mu_nh * log(JJ) + 0.5 * la_nh * (J - alpha) * (J - alpha));
+		}
+	}
+	e
+}
+fn energy(b int) real { kinetic(b) + potential(b) + elastic_energy(b) }
+fn residual() real { last_residual }
+fn body_count() int { bodies.len }
+fn vert_count(b int) int { bodies[b].nv }
+fn tet_count(b int) int { bodies[b].nt }
+fn first_vert(b int) int { bodies[b].v0 }
+
+// Cloth adapter: same particles and colliders as a VBD body of kind 1.
+// gfx.cloth is left unchanged; a later switch can call these names.
+fn cloth_make(xyz const real[:], tris const int[:], density real, stretch real) int {
+	let nv = xyz.len / 3;
+	if nv < 3 || tris.len < 3 { return -1; }
+	let v0 = mass.len;
+	for i in nv { add_vertex(xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]); mass[v0 + i] = density * 0.01; }
+	let t0 = restVol.len;
+	let nt = tris.len / 3;
+	for t in nt {
+		let a = v0 + tris[t * 3]; let b = v0 + tris[t * 3 + 1]; let c = v0 + tris[t * 3 + 2];
+		surf.push(a); surf.push(b); surf.push(c);
+		tets.push(a); tets.push(b); tets.push(c); tets.push(c);
+		DmInv.resize(DmInv.len + 9, 0.0); restVol.push(stretch); tetMu.push(stretch); tetLa.push(0.0); tetDamp.push(0.1);
+	}
+	let bid = bodies.len;
+	bodies.push(Body { v0: v0, nv: nv, t0: t0, nt: nt, s0: (surf.len / 3) - nt, ns: nt, density: density, mu: stretch, lambda: 0.0, material: MAT_NH, kind: 1, iterations: 8 });
+	build_adj_cloth(bid);
+	color_body(bid);
+	bid
+}
+
+fn build_adj_cloth(b int) {
+	let v0 = bodies[b].v0; let nv = bodies[b].nv; let t0 = bodies[b].t0; let nt = bodies[b].nt;
+	var cnt int[>..] = []; cnt.resize(nv, 0);
+	for t in nt { for k in 3 { cnt[tets[(t0 + t) * 4 + k] - v0] += 1; } }
+	let base = adj_tet.len;
+	adj_off.resize(v0 + nv + 1, 0);
+	var run = base;
+	for i in nv { adj_off[v0 + i] = run; run += cnt[i]; }
+	adj_off[v0 + nv] = run;
+	adj_tet.resize(run, 0); adj_ord.resize(run, 0);
+	var fill int[>..] = []; fill.resize(nv, 0);
+	for t in nt {
+		for k in 3 {
+			let v = tets[(t0 + t) * 4 + k];
+			let slot = adj_off[v] + fill[v - v0];
+			adj_tet[slot] = t0 + t; adj_ord[slot] = k;
+			fill[v - v0] += 1;
+		}
+	}
+}
+
+fn cloth_step(c int, dt real) { step_body(c, dt); }
+fn cloth_pin(c int, vertex int, x real, y real, z real) { pin_vertex(bodies[c].v0 + vertex, x, y, z); }

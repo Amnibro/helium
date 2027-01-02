@@ -1,0 +1,127 @@
+import os;
+import math;
+import gfx.vbd;
+import gfx.flesh;
+import gfx.codec_png;
+
+let W = 320;
+let H = 240;
+
+fn put(px byte[>..]&, x int, y int, r byte, g byte, b byte) {
+	if x < 0 || y < 0 || x >= W || y >= H { return; }
+	let i = (y * W + x) * 4;
+	px[i] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255;
+}
+fn clear(px byte[>..]&) {
+	for i in W * H { px[i * 4] = 18; px[i * 4 + 1] = 22; px[i * 4 + 2] = 28; px[i * 4 + 3] = 255; }
+}
+fn project(x real, y real, z real) int, int {
+	let sx = 150.0 + (x * 180.0) - (z * 70.0);
+	let sy = 220.0 - (y * 130.0) + (z * 24.0);
+	return sx as int, sy as int;
+}
+fn line(px byte[>..]&, x0 int, y0 int, x1 int, y1 int, r byte, g byte, b byte) {
+	var dx = abs(x1 - x0); var sx = if x0 < x1 { 1 } else { 0 - 1 };
+	var dy = 0 - abs(y1 - y0); var sy = if y0 < y1 { 1 } else { 0 - 1 };
+	var err = dx + dy; var x = x0; var y = y0;
+	loop {
+		put(px, x, y, r, g, b);
+		if x == x1 && y == y1 { break; }
+		let e2 = 2 * err;
+		if e2 >= dy { err += dy; x += sx; }
+		if e2 <= dx { err += dx; y += sy; }
+	}
+}
+fn draw_body(px byte[>..]&, b int, r byte, g byte, bl byte) {
+	let s0 = vbd::bodies[b].s0; let ns = vbd::bodies[b].ns;
+	for t in ns {
+		let a = vbd::surf[(s0 + t) * 3]; let c = vbd::surf[(s0 + t) * 3 + 1]; let d = vbd::surf[(s0 + t) * 3 + 2];
+		let x0, y0 = project(vbd::px(a), vbd::py(a), vbd::pz(a));
+		let x1, y1 = project(vbd::px(c), vbd::py(c), vbd::pz(c));
+		let x2, y2 = project(vbd::px(d), vbd::py(d), vbd::pz(d));
+		line(px, x0, y0, x1, y1, r, g, bl);
+		line(px, x1, y1, x2, y2, r, g, bl);
+		line(px, x2, y2, x0, y0, r, g, bl);
+	}
+}
+fn save_png(path const byte[:], px const byte[:]) {
+	var png byte[>..] = [];
+	codec_png::encode(W, H, 4, px, png);
+	write_file(path, png[..]);
+}
+fn frame_name(dir const byte[:], prefix const byte[:], i int, out byte[>..]&) {
+	out.clear(); out.append(dir); out.append("/"); out.append(prefix); out.append("_");
+	if i < 10 { out.append("0"); }
+	if i < 100 { }
+	// two-digit is enough for our clips; fall back to decimal via format
+	var tmp byte[>..] = []; format(tmp, i); out.append(tmp); out.append(".png");
+}
+
+fn demo_cubes(dir const byte[:]) real {
+	vbd::reset(); vbd::ground(0.0);
+	let a = vbd::make_box(2, 2, 2, 0.35, 0.35, 0.35, -0.45, 0.9, -0.1, 700.0, 18000.0, 60000.0, vbd::MAT_NH);
+	let b = vbd::make_box(2, 2, 2, 0.30, 0.30, 0.30, 0.15, 1.35, 0.05, 700.0, 12000.0, 40000.0, vbd::MAT_STVK);
+	vbd::bodies[a].iterations = 6; vbd::bodies[b].iterations = 6;
+	var px byte[>..] = []; px.resize(W * H * 4, 0);
+	let t0 = clock_ns();
+	for f in 36 {
+		vbd::step(1.0 / 60.0);
+		clear(px);
+		draw_body(px, a, 80, 190, 220);
+		draw_body(px, b, 230, 170, 70);
+		var name byte[>..] = []; frame_name(dir, "cubes", f, name);
+		save_png(name[..], px[..]);
+	}
+	let t1 = clock_ns();
+	((t1 - t0) as real) / 1000000.0
+}
+
+fn demo_stack(dir const byte[:]) real {
+	vbd::reset(); vbd::ground(0.0);
+	let a = vbd::make_box(2, 2, 2, 0.40, 0.28, 0.40, -0.20, 0.05, -0.20, 800.0, 22000.0, 90000.0, vbd::MAT_NH);
+	let b = vbd::make_box(2, 2, 2, 0.34, 0.26, 0.34, -0.17, 0.55, -0.17, 700.0, 14000.0, 50000.0, vbd::MAT_NH);
+	let c = vbd::make_box(2, 2, 2, 0.28, 0.24, 0.28, -0.14, 1.05, -0.14, 600.0, 9000.0, 30000.0, vbd::MAT_NH);
+	var px byte[>..] = []; px.resize(W * H * 4, 0);
+	let t0 = clock_ns();
+	for f in 36 {
+		vbd::step(1.0 / 60.0);
+		clear(px);
+		draw_body(px, a, 90, 200, 120);
+		draw_body(px, b, 90, 160, 220);
+		draw_body(px, c, 230, 120, 90);
+		var name byte[>..] = []; frame_name(dir, "stack", f, name);
+		save_png(name[..], px[..]);
+	}
+	let t1 = clock_ns();
+	((t1 - t0) as real) / 1000000.0
+}
+
+fn demo_flesh(dir const byte[:]) real {
+	vbd::reset();
+	if !flesh::load_tights("hc/test/gfx/fixtures/mh_tights.obj", 0.07) { print("flesh demo: load failed"); return 0.0; }
+	let b = flesh::body_id();
+	var px byte[>..] = []; px.resize(W * H * 4, 0);
+	let t0 = clock_ns();
+	for f in 48 {
+		flesh::step((f as real) / 30.0, 1.0 / 60.0);
+		clear(px);
+		draw_body(px, b, 220, 170, 140);
+		var name byte[>..] = []; frame_name(dir, "flesh", f, name);
+		save_png(name[..], px[..]);
+	}
+	let t1 = clock_ns();
+	((t1 - t0) as real) / 1000000.0
+}
+
+fn main() {
+	var dir byte[>..] = []; dir.append("/opt/cursor/artifacts/vbd");
+	if arg_count() > 1 { dir.clear(); arg(1, dir); }
+	make_dir(dir[..]);
+	let tc = demo_cubes(dir[..]);
+	print("demo cubes 36 frames ms ", tc);
+	let ts = demo_stack(dir[..]);
+	print("demo stack 36 frames ms ", ts);
+	let tf = demo_flesh(dir[..]);
+	print("demo flesh 48 frames ms ", tf);
+	print("vbd demo: done");
+}

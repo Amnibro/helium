@@ -1,0 +1,196 @@
+// Character flesh on top of gfx.vbd. Tetrahedralizes a body or GNM head mesh,
+// skins vertices to a skeleton, and runs secondary motion: jiggle, impact
+// squash, limb and ground contact. Regions stay general-purpose (belly, cheeks,
+// arms, muscle). This module does not change gfx.cloth or gfx.garment.
+namespace flesh;
+import math;
+import gfx.obj;
+import gfx.vbd;
+import gfx.gnm;
+
+let JOINTS = 10;
+var body = -1;
+var unit = 0.1;
+var jx real[>..];
+var jy real[>..];
+var jz real[>..];
+var parent int[>..];
+var skin_j int[>..];
+var skin_w real[>..];
+var bind_x real[>..];
+var bind_y real[>..];
+var bind_z real[>..];
+var surf_map int[>..];
+var mesh_x real[>..];
+var mesh_y real[>..];
+var mesh_z real[>..];
+var mesh_i int[>..];
+
+fn reset() {
+	body = -1; jx.clear(); jy.clear(); jz.clear(); parent.clear();
+	skin_j.clear(); skin_w.clear(); bind_x.clear(); bind_y.clear(); bind_z.clear();
+	surf_map.clear(); mesh_x.clear(); mesh_y.clear(); mesh_z.clear(); mesh_i.clear();
+}
+
+fn joint_default() {
+	jx.clear(); jy.clear(); jz.clear(); parent.clear();
+	// pelvis, spine, chest, neck, head, l/r shoulder, l/r elbow, l/r hip-ish wrists unused
+	jx.push(0.0); jy.push(0.95); jz.push(0.0); parent.push(-1);
+	jx.push(0.0); jy.push(1.10); jz.push(0.0); parent.push(0);
+	jx.push(0.0); jy.push(1.28); jz.push(0.0); parent.push(1);
+	jx.push(0.0); jy.push(1.45); jz.push(0.0); parent.push(2);
+	jx.push(0.0); jy.push(1.62); jz.push(0.02); parent.push(3);
+	jx.push(-0.18); jy.push(1.32); jz.push(0.0); parent.push(2);
+	jx.push(0.18); jy.push(1.32); jz.push(0.0); parent.push(2);
+	jx.push(-0.42); jy.push(1.32); jz.push(0.0); parent.push(5);
+	jx.push(0.42); jy.push(1.32); jz.push(0.0); parent.push(6);
+	jx.push(-0.10); jy.push(0.50); jz.push(0.0); parent.push(0);
+}
+
+fn region_of(x real, y real, z real) int, real {
+	if y > 1.50 && abs(x) < 0.12 { return vbd::REGION_CHEEK, 0.35; }
+	if y > 0.95 && y < 1.18 && abs(x) < 0.16 && z > 0.02 { return vbd::REGION_BELLY, 0.28; }
+	if abs(x) > 0.22 && y > 1.15 { return vbd::REGION_ARM, 0.45; }
+	if y < 0.20 { return vbd::REGION_BONE, 2.4; }
+	return vbd::REGION_MUSCLE, 1.0;
+}
+
+fn nearest_joint(x real, y real, z real) int {
+	var best = 0; var bd = 1.0e30;
+	for j in jx.len {
+		let dx = x - jx[j]; let dy = y - jy[j]; let dz = z - jz[j];
+		let d = dx * dx + dy * dy + dz * dz;
+		if d < bd { bd = d; best = j; }
+	}
+	best
+}
+
+fn skin_body() {
+	let v0 = vbd::first_vert(body); let nv = vbd::vert_count(body);
+	skin_j.clear(); skin_w.clear(); bind_x.clear(); bind_y.clear(); bind_z.clear();
+	for i in nv {
+		let v = v0 + i;
+		let x = vbd::px(v); let y = vbd::py(v); let z = vbd::pz(v);
+		bind_x.push(x); bind_y.push(y); bind_z.push(z);
+		let j = nearest_joint(x, y, z);
+		skin_j.push(j); skin_w.push(1.0);
+		let r, s = region_of(x, y, z);
+		vbd::set_region(v, r, s);
+		let k = if r == vbd::REGION_BONE { 80000.0 } else if r == vbd::REGION_BELLY { 4000.0 } else if r == vbd::REGION_CHEEK { 6000.0 } else if r == vbd::REGION_ARM { 9000.0 } else { 18000.0 };
+		vbd::attach(v, x, y, z, k);
+	}
+	vbd::apply_stiffness(body);
+}
+
+fn load_tights(path const byte[:], cell real) bool {
+	reset();
+	if !obj::load(path) { return false; }
+	var idx int[>..] = [];
+	obj::tris_of("helper-tights", idx);
+	if idx.len < 3 { return false; }
+	var xyz real[>..] = [];
+	let nv = obj::V.len / 3;
+	var miny0 = (obj::V[1] as real) * unit;
+	for i in nv { miny0 = min(miny0, (obj::V[i * 3 + 1] as real) * unit); }
+	for i in nv {
+		xyz.push((obj::V[i * 3] as real) * unit);
+		xyz.push((obj::V[i * 3 + 1] as real) * unit - miny0);
+		xyz.push((obj::V[i * 3 + 2] as real) * unit);
+	}
+	mesh_x.clear(); mesh_y.clear(); mesh_z.clear(); mesh_i.clear();
+	for i in nv { mesh_x.push(xyz[i * 3]); mesh_y.push(xyz[i * 3 + 1]); mesh_z.push(xyz[i * 3 + 2]); }
+	for t in idx.len { mesh_i.push(idx[t]); }
+	joint_default();
+	// Fit default joints to the mesh bounds.
+	var miny = xyz[1]; var maxy = xyz[1];
+	for i in nv { miny = min(miny, xyz[i * 3 + 1]); maxy = max(maxy, xyz[i * 3 + 1]); }
+	let h = maxy - miny;
+	if h > 0.2 {
+		for j in jx.len { jy[j] = miny + (jy[j] / 1.70) * h; }
+	}
+	body = vbd::tetrahedralize(xyz[..], idx[..], cell, 980.0, 18000.0, 70000.0, vbd::MAT_NH);
+	if body < 0 { return false; }
+	vbd::bodies[body].iterations = 6;
+	vbd::bodies[body].damping = 0.35;
+	vbd::bodies[body].friction = 0.55;
+	vbd::bodies[body].contact_k = 120000.0;
+	skin_body();
+	true
+}
+
+fn load_gnm_head(path const byte[:], cell real) bool {
+	reset();
+	if !gnm::load_path(path) || !gnm::neutral() { return false; }
+	var xyz real[>..] = [];
+	let nv = gnm::nvert;
+	for i in nv {
+		xyz.push(gnm::pos_at(i, 0) as real);
+		xyz.push(gnm::pos_at(i, 1) as real);
+		xyz.push(gnm::pos_at(i, 2) as real);
+	}
+	var tris int[>..] = [];
+	for t in gnm::ntri { tris.push(gnm::tri_at(t, 0)); tris.push(gnm::tri_at(t, 1)); tris.push(gnm::tri_at(t, 2)); }
+	joint_default();
+	jx.clear(); jy.clear(); jz.clear(); parent.clear();
+	var cx = 0.0; var cy = 0.0; var cz = 0.0;
+	for i in nv { cx += xyz[i * 3]; cy += xyz[i * 3 + 1]; cz += xyz[i * 3 + 2]; }
+	cx /= nv as real; cy /= nv as real; cz /= nv as real;
+	jx.push(cx); jy.push(cy); jz.push(cz); parent.push(-1);
+	body = vbd::tetrahedralize(xyz[..], tris[..], cell, 1000.0, 12000.0, 50000.0, vbd::MAT_NH);
+	if body < 0 { return false; }
+	vbd::bodies[body].iterations = 6;
+	vbd::bodies[body].damping = 0.3;
+	let v0 = vbd::first_vert(body); let nvt = vbd::vert_count(body);
+	for i in nvt {
+		let v = v0 + i;
+		let y = vbd::py(v); let x = vbd::px(v);
+		var r = vbd::REGION_MUSCLE; var s = 0.8; var k = 10000.0;
+		if abs(x - cx) > 0.04 && y > cy { r = vbd::REGION_CHEEK; s = 0.32; k = 3500.0; }
+		vbd::set_region(v, r, s);
+		vbd::attach(v, vbd::px(v), vbd::py(v), vbd::pz(v), k);
+	}
+	vbd::apply_stiffness(body);
+	true
+}
+
+fn pose_jump(t real) {
+	// t in seconds. Crouch, jump, land. Joints keep bind offsets; root follows a hop.
+	var root_y = 0.0; var squat = 0.0;
+	if t < 0.25 { squat = t / 0.25 * 0.08; }
+	else if t < 0.40 { squat = 0.08 - (t - 0.25) / 0.15 * 0.08; root_y = (t - 0.25) / 0.15 * 0.12; }
+	else if t < 0.85 {
+		let u = (t - 0.40) / 0.45;
+		root_y = 0.12 + 0.38 * 4.0 * u * (1.0 - u);
+	} else if t < 1.05 {
+		let u = (t - 0.85) / 0.20;
+		root_y = 0.12 * (1.0 - u);
+		squat = 0.10 * u;
+	} else {
+		let u = min((t - 1.05) / 0.25, 1.0);
+		squat = 0.10 * (1.0 - u);
+	}
+	let v0 = vbd::first_vert(body); let nv = vbd::vert_count(body);
+	for i in nv {
+		let v = v0 + i;
+		let j = skin_j[i];
+		var x = bind_x[i]; var y = bind_y[i] + root_y - squat * (1.0 - clamp((bind_y[i] - 0.4) / 0.8, 0.0, 1.0)); var z = bind_z[i];
+		if j == 7 { x -= 0.04 * sin(t * 8.0); }
+		if j == 8 { x += 0.04 * sin(t * 8.0); }
+		let k = vbd::attach_k[v];
+		vbd::attach(v, x, y, z, k);
+	}
+	vbd::clear_colliders();
+	vbd::ground(0.0);
+	// Limb capsules follow the posed joints.
+	vbd::pill(jx[5], jy[5] + root_y, jz[5], jx[7], jy[7] + root_y, jz[7], 0.045);
+	vbd::pill(jx[6], jy[6] + root_y, jz[6], jx[8], jy[8] + root_y, jz[8], 0.045);
+	vbd::pill(jx[0], jy[0] + root_y - squat, jz[0], jx[9], jy[9] + root_y, jz[9], 0.06);
+}
+
+fn step(t real, dt real) {
+	if body < 0 { return; }
+	pose_jump(t);
+	vbd::step_body(body, dt);
+}
+
+fn body_id() int { body }

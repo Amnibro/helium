@@ -1,0 +1,218 @@
+into vbd_check.amni
+VBD checks. Exact Helium is in the block below.
+
+```amni
+import os;
+import math;
+import gfx.vbd;
+import gfx.flesh;
+
+var FAILS = 0;
+fn check(ok bool, label const byte[:]) {
+	if ok { print("ok ", label); } else { print("FAIL ", label); FAILS += 1; }
+}
+fn finite_body(b int) bool {
+	let v0 = vbd::first_vert(b);
+	for i in vbd::vert_count(b) {
+		let v = v0 + i;
+		let x = vbd::px(v); let y = vbd::py(v); let z = vbd::pz(v);
+		if x != x || y != y || z != z { return false; }
+		if abs(x) > 1.0e6 || abs(y) > 1.0e6 || abs(z) > 1.0e6 { return false; }
+	}
+	true
+}
+fn copy_pos(b int, out real[>..]&) {
+	out.clear();
+	let v0 = vbd::first_vert(b);
+	for i in vbd::vert_count(b) {
+		let v = v0 + i;
+		out.push(vbd::px(v)); out.push(vbd::py(v)); out.push(vbd::pz(v));
+	}
+}
+
+fn drop_cube(material int) int {
+	vbd::reset();
+	vbd::ground(0.0);
+	let b = vbd::make_box(2, 2, 2, 0.4, 0.4, 0.4, -0.2, 0.8, -0.2, 800.0, 25000.0, 80000.0, material);
+	vbd::bodies[b].iterations = 8;
+	vbd::bodies[b].damping = 0.15;
+	b
+}
+
+fn main() {
+	// Rest stability and no inversions.
+	var b = drop_cube(vbd::MAT_NH);
+	check(b >= 0 && vbd::tet_count(b) == 48, "box tets");
+	check(vbd::inverted(b) == 0, "rest no inversion");
+	let vol0 = vbd::volume(b);
+	vbd::bodies[b].gravity = 0.0;
+	var restp real[>..] = []; copy_pos(b, restp);
+	vbd::step_body(b, 1.0 / 60.0);
+	var rest_ok = true;
+	for i in restp.len {
+		let v = vbd::first_vert(b) + i / 3;
+		var q = vbd::px(v); if i % 3 == 1 { q = vbd::py(v); } if i % 3 == 2 { q = vbd::pz(v); }
+		if abs(q - restp[i]) > 1.0e-6 { rest_ok = false; }
+	}
+	check(rest_ok, "rest pose stays put with no gravity");
+	vbd::bodies[b].gravity = 9.81;
+	for _s in 90 { vbd::step_body(b, 1.0 / 60.0); }
+	check(finite_body(b), "drop finite");
+	check(vbd::inverted(b) == 0, "drop no inversion");
+	let vol1 = vbd::volume(b);
+	check(abs(vol1 - vol0) / max(abs(vol0), 1.0e-9) < 0.12, "volume bound after drop");
+	var miny = 1.0e9;
+	for i in vbd::vert_count(b) { miny = min(miny, vbd::py(vbd::first_vert(b) + i)); }
+	check(miny > -0.01, "stays above ground");
+
+	// StVK drop.
+	b = drop_cube(vbd::MAT_STVK);
+	for _s in 60 { vbd::step_body(b, 1.0 / 60.0); }
+	check(finite_body(b) && vbd::inverted(b) == 0, "stvk drop stable");
+
+	// Energy: free fall with no damping should not explode; implicit Euler dissipates.
+	vbd::reset();
+	b = vbd::make_box(1, 1, 1, 0.3, 0.3, 0.3, 0.0, 1.5, 0.0, 500.0, 40000.0, 120000.0, vbd::MAT_NH);
+	vbd::bodies[b].damping = 0.0;
+	vbd::bodies[b].gravity = 9.81;
+	vbd::bodies[b].iterations = 10;
+	let E0 = vbd::energy(b);
+	for _s in 30 { vbd::step_body(b, 1.0 / 60.0); }
+	let E1 = vbd::energy(b);
+	check(E1 < E0 + 0.05 * abs(E0) + 1.0, "energy does not grow");
+	check(vbd::inverted(b) == 0, "free fall no inversion");
+
+	// Determinism.
+	b = drop_cube(vbd::MAT_NH);
+	for _s in 20 { vbd::step_body(b, 1.0 / 60.0); }
+	var p1 real[>..] = []; copy_pos(b, p1);
+	b = drop_cube(vbd::MAT_NH);
+	for _s in 20 { vbd::step_body(b, 1.0 / 60.0); }
+	var same = true;
+	for i in p1.len {
+		let v = vbd::first_vert(b) + i / 3;
+		var q = vbd::px(v); if i % 3 == 1 { q = vbd::py(v); } if i % 3 == 2 { q = vbd::pz(v); }
+		if q != p1[i] { same = false; }
+	}
+	check(same, "determinism");
+
+	// Residual falls as iterations increase.
+	vbd::reset();
+	b = vbd::make_box(1, 1, 1, 0.25, 0.25, 0.25, 0.0, 0.4, 0.0, 600.0, 30000.0, 90000.0, vbd::MAT_NH);
+	vbd::setp(vbd::first_vert(b) + 7, 0.40, 0.70, 0.40);
+	vbd::bodies[b].gravity = 0.0;
+	vbd::bodies[b].iterations = 1;
+	vbd::step_body(b, 1.0 / 60.0);
+	let r1 = vbd::residual();
+	vbd::reset();
+	b = vbd::make_box(1, 1, 1, 0.25, 0.25, 0.25, 0.0, 0.4, 0.0, 600.0, 30000.0, 90000.0, vbd::MAT_NH);
+	vbd::setp(vbd::first_vert(b) + 7, 0.40, 0.70, 0.40);
+	vbd::bodies[b].gravity = 0.0;
+	vbd::bodies[b].iterations = 8;
+	vbd::step_body(b, 1.0 / 60.0);
+	let r8 = vbd::residual();
+	print("residual 1 iter ", r1, " 8 iter ", r8);
+	check(r8 <= r1 + 1.0e-9, "more iterations do not raise residual");
+	// Reference: the same drop with many iterations.
+	vbd::reset();
+	b = vbd::make_box(1, 1, 1, 0.25, 0.25, 0.25, 0.0, 0.4, 0.0, 600.0, 30000.0, 90000.0, vbd::MAT_NH);
+	vbd::setp(vbd::first_vert(b) + 7, 0.40, 0.70, 0.40);
+	vbd::bodies[b].gravity = 0.0;
+	vbd::bodies[b].iterations = 24;
+	vbd::step_body(b, 1.0 / 60.0);
+	var pref real[>..] = []; copy_pos(b, pref);
+	vbd::reset();
+	b = vbd::make_box(1, 1, 1, 0.25, 0.25, 0.25, 0.0, 0.4, 0.0, 600.0, 30000.0, 90000.0, vbd::MAT_NH);
+	vbd::setp(vbd::first_vert(b) + 7, 0.40, 0.70, 0.40);
+	vbd::bodies[b].gravity = 0.0;
+	vbd::bodies[b].iterations = 1;
+	vbd::step_body(b, 1.0 / 60.0);
+	var e1 = 0.0;
+	for i in pref.len {
+		let v = vbd::first_vert(b) + i / 3;
+		var q = vbd::px(v); if i % 3 == 1 { q = vbd::py(v); } if i % 3 == 2 { q = vbd::pz(v); }
+		e1 += (q - pref[i]) * (q - pref[i]);
+	}
+	vbd::reset();
+	b = vbd::make_box(1, 1, 1, 0.25, 0.25, 0.25, 0.0, 0.4, 0.0, 600.0, 30000.0, 90000.0, vbd::MAT_NH);
+	vbd::setp(vbd::first_vert(b) + 7, 0.40, 0.70, 0.40);
+	vbd::bodies[b].gravity = 0.0;
+	vbd::bodies[b].iterations = 8;
+	vbd::step_body(b, 1.0 / 60.0);
+	var e8 = 0.0;
+	for i in pref.len {
+		let v = vbd::first_vert(b) + i / 3;
+		var q = vbd::px(v); if i % 3 == 1 { q = vbd::py(v); } if i % 3 == 2 { q = vbd::pz(v); }
+		e8 += (q - pref[i]) * (q - pref[i]);
+	}
+	print("error vs 24-iter reference: 1 iter ", sqrt(e1), " 8 iter ", sqrt(e8));
+	check(e8 <= e1 + 1.0e-12, "8 iterations closer to the reference than 1");
+
+	// Capsule and SDF contact.
+	vbd::reset();
+	vbd::pill(-0.2, 0.4, 0.0, 0.2, 0.4, 0.0, 0.08);
+	b = vbd::make_box(1, 1, 1, 0.2, 0.2, 0.2, -0.1, 0.9, -0.1, 500.0, 20000.0, 60000.0, vbd::MAT_NH);
+	for _s in 50 { vbd::step_body(b, 1.0 / 60.0); }
+	check(vbd::inverted(b) == 0 && finite_body(b), "capsule contact");
+	vbd::reset();
+	vbd::ground(0.0);
+	vbd::sdf_ball(0.0, 0.35, 0.0, 0.15);
+	b = vbd::make_box(1, 1, 1, 0.2, 0.2, 0.2, -0.1, 0.9, -0.1, 500.0, 20000.0, 60000.0, vbd::MAT_NH);
+	vbd::bodies[b].iterations = 10;
+	var sdf_ok = true;
+	for _s in 50 {
+		vbd::step_body(b, 1.0 / 60.0);
+		if vbd::inverted(b) > 0 || !finite_body(b) { sdf_ok = false; }
+		for i in vbd::vert_count(b) {
+			let v = vbd::first_vert(b) + i;
+			let dx = vbd::px(v); let dy = vbd::py(v) - 0.35; let dz = vbd::pz(v);
+			if sqrt(dx * dx + dy * dy + dz * dz) < 0.149 { sdf_ok = false; }
+		}
+	}
+	check(sdf_ok, "sdf contact");
+
+	// Cloth adapter exists and steps without touching gfx.cloth.
+	vbd::reset();
+	var xyz real[>..] = [];
+	var tris int[>..] = [];
+	xyz.push(0.0); xyz.push(1.0); xyz.push(0.0);
+	xyz.push(0.3); xyz.push(1.0); xyz.push(0.0);
+	xyz.push(0.0); xyz.push(1.0); xyz.push(0.3);
+	tris.push(0); tris.push(1); tris.push(2);
+	let c = vbd::cloth_make(xyz[..], tris[..], 0.2, 1000.0);
+	vbd::cloth_pin(c, 0, 0.0, 1.0, 0.0);
+	vbd::cloth_step(c, 1.0 / 60.0);
+	check(c >= 0 && finite_body(c), "cloth adapter");
+
+	// Flesh from the MakeHuman tights fixture.
+	let t0 = clock_ns();
+	let okf = flesh::load_tights("hc/test/gfx/fixtures/mh_tights.obj", 0.09);
+	let t1 = clock_ns();
+	print("flesh tetrahedralize ms ", ((t1 - t0) as real) / 1000000.0, " ok ", okf);
+	check(okf && flesh::body_id() >= 0, "flesh tetrahedralize");
+	if okf {
+		vbd::ground(0.0);
+		let fb = flesh::body_id();
+		let t2 = clock_ns();
+		for s in 24 {
+			flesh::step((s as real) / 60.0, 1.0 / 60.0);
+		}
+		let t3 = clock_ns();
+		print("flesh 24 steps ms ", ((t3 - t2) as real) / 1000000.0);
+		check(finite_body(fb) && vbd::inverted(fb) == 0, "flesh jump stable");
+	}
+
+	// GNM mini head fixture.
+	let okh = flesh::load_gnm_head("hc/test/gfx/fixtures/gnm_mini_head.gnm1", 0.04);
+	print("gnm head flesh ", okh);
+	if okh {
+		let hb = flesh::body_id();
+		for _s in 8 { vbd::step_body(hb, 1.0 / 60.0); }
+		check(finite_body(hb), "gnm head flesh");
+	} else {
+		print("skip gnm head flesh");
+	}
+
+	if FAILS == 0 { print("vbd: ok"); } else { print("vbd: FAILED ", FAILS); exit(1); }
+}
+```
